@@ -103,6 +103,8 @@ declare module "@babojubot/process/test-support" {
     RELAY_USERS_END: Record<string, never>;
     /** 중계의 역방향 주소를 얻기까지. */
     RELAY_ORIGIN: Record<string, never>;
+    /** 중계가 컨테이너의 역방향 연결을 기다리기 시작하기까지. */
+    RELAY_TAKE_WAIT: Record<string, never>;
     /** 정책 다시 보기가 끝나기까지. */
     RELAY_REVALIDATE: Record<string, never>;
     /** hook이 시작한 일이나 그 기다림이 끝나기까지. */
@@ -1613,6 +1615,40 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       { url: "/one", host },
       { url: "/two", host },
     ]);
+  });
+
+  it("stops waiting for a connection from the container when it closes, without calling it missing", async () => {
+    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    warned.mockImplementation(() => {});
+    const real = globalThis.setTimeout;
+    const waiting = Promise.withResolvers<unknown>();
+    ownedSpy(folders, () =>
+      vi.spyOn(globalThis, "setTimeout")
+    ).mockImplementation(((call: () => void, ms?: number) => {
+      const timer = real(call, ms);
+      if (ms === 15_000) waiting.resolve(timer);
+      return timer;
+    }) as typeof setTimeout);
+    const cleared = ownedSpy(folders, () =>
+      vi.spyOn(globalThis, "clearTimeout")
+    );
+    const { relays } = hub();
+    const relay = relays.open({ identity, required: [], inbound: true });
+    await ready(relay);
+    const origin = await folders.within(originOf(relay), "RELAY_ORIGIN");
+    ownedSocket(
+      folders,
+      () => net.connect(Number(new URL(origin).port), "127.0.0.1"),
+      "a connection no container answers"
+    );
+    // 기다림은 중계가 그 연결을 받은 때 시작한다.
+    const timer = await folders.wait(
+      folders.observe(waiting.promise, "the relay did not wait"),
+      "RELAY_TAKE_WAIT"
+    );
+    await folders.within(closingOf(relay, "the relay's close"), "RELAY_CLOSE");
+    expect(cleared.mock.calls.map(([each]) => each)).toContain(timer);
+    expect(loggedDiagnostics(warned.mock.calls)).toEqual([]);
   });
 
   /** 판정은 호출 전에 소유자에 맡긴다: hub 닫기가 끝난 뒤에도 듣는 서버가 있으면 그 서버를 닫고 "중계가 놓친 서버"로 실패한다. */

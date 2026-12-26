@@ -691,6 +691,7 @@ export const processNonLaunchers = [
   "TreeStopFailure",
   "OutputOpenAfterEnd",
   "TimeoutFailure",
+  "withinOn",
   "TestResourceFailure",
   "TestResourceMisuse",
   "ReadyLineFailure",

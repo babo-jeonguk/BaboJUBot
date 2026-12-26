@@ -103,7 +103,11 @@ import {
   failingConnectsDuring,
   failingRelayClosesDuring,
 } from "./connect-failure-support.ts";
-import { containerRunEndMs, dockerCommandEndMs, runEndMs } from "./process.ts";
+import {
+  containerRunEndMs,
+  containerRunUsersMs,
+  dockerCommandEndMs,
+} from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import type { RelayHub } from "./relay.ts";
@@ -547,7 +551,10 @@ const leftBehind = (held: string) => {
 `;
 };
 /** 컨테이너 실행 시도는 지우기 전에 설비를 더 쓰지 않게 된다. */
-const containerRunStages = { endMs: containerRunEndMs, usersMs: runEndMs };
+const containerRunStages = {
+  endMs: containerRunEndMs,
+  usersMs: containerRunUsersMs,
+};
 const runCall = (calls: Call[]) => {
   const runs = calls.filter((c) => c.args.includes("run"));
   expect(runs).toHaveLength(1);

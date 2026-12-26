@@ -49,8 +49,10 @@ export type RelayIdentity = {
 
 /** 붙이기 전에는 중계를 열지 않는다(실행 시작 거부). */
 export type RelayHooks = {
-  /** 초기 연구 승인 전이면 빈 목록이다. 읽지 못하면 던진다(거부). 연결마다 부른다. */
-  research(identity: RelayIdentity): Promise<readonly Destination[]>;
+  /** 초기 연구 승인 전이면 빈 목록이다. 읽지 못했으면 원인을 남기고 `unreadable`로 답한다(거부). 연결마다 부른다. */
+  research(
+    identity: RelayIdentity
+  ): Promise<readonly Destination[] | "unreadable">;
   /** 돌려준 Promise가 끝나야 그 요청의 일이 끝난 것으로 본다. 돌려주지 않으면 그 중계의 끝을 알 수 없다. */
   tools: (
     req: http.IncomingMessage,
@@ -915,11 +917,25 @@ export function createRelayHub({
       );
       const take = () =>
         new Promise<net.Socket>((resolve, reject) => {
+          if (life.signal.aborted) return reject(reason());
           const socket = idle.shift();
           if (socket) return resolve(socket);
-          const timer = setTimeout(() => {
+          const settle = () => {
+            clearTimeout(timer);
+            life.signal.removeEventListener("abort", stop);
             const at = waiting.indexOf(give);
             if (at >= 0) waiting.splice(at, 1);
+          };
+          const stop = () => {
+            settle();
+            reject(reason());
+          };
+          const give = (value: net.Socket) => {
+            settle();
+            resolve(value);
+          };
+          const timer = setTimeout(() => {
+            settle();
             reject(
               new RuntimeFailure(
                 "RELAY_REVERSE_CONNECTION_TIMEOUT",
@@ -927,10 +943,7 @@ export function createRelayHub({
               )
             );
           }, 15_000);
-          const give = (value: net.Socket) => {
-            clearTimeout(timer);
-            resolve(value);
-          };
+          life.signal.addEventListener("abort", stop, { once: true });
           waiting.push(give);
         });
       const opened: OpenRelay = {
@@ -955,13 +968,14 @@ export function createRelayHub({
                       client.resume();
                     },
                     (error: unknown) => {
+                      client.destroy();
+                      if (relay.closedBy(error)) return;
                       diagnostic(
                         "warn",
                         "relay.no-reverse-connection",
                         "no reverse relay connection was free; closing the inbound connection",
                         { cause: error }
                       );
-                      client.destroy();
                     }
                   );
                 }),

@@ -11,7 +11,13 @@ import {
 } from "@babojubot/runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
-import { containerOwner, IsolationError, IsolationGate } from "./isolation.ts";
+import { InFlight } from "./in-flight.ts";
+import {
+  containerOwner,
+  IsolationError,
+  IsolationGate,
+  relayResearch,
+} from "./isolation.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import { acquireListener } from "@babojubot/process/test-cleanup";
@@ -33,6 +39,8 @@ declare module "@babojubot/process/test-support" {
     ISOLATION_PLACE: Record<string, never>;
     /** 격리 관문이 남은 컨테이너를 지우기까지. */
     ISOLATION_REMOVE_ORPHANS: Record<string, never>;
+    /** 서버가 센 일이 모두 끝나기까지. */
+    ISOLATION_IDLE: Record<string, never>;
     /** 배치가 안전 확인을 기다리기 시작하기까지. */
     ISOLATION_PLACE_WAITING: Record<string, never>;
     /** 안전 확인이 데몬 점검을 부르기까지. */
@@ -809,4 +817,28 @@ it("names a product folder's containers by the first 16 characters of the SHA-25
   expect(containerOwner("C:\\Users\\research\\.babojubot")).toBe(
     "acc4f2ce6e6d3f88"
   );
+});
+
+it("answers a failed policy lookup, and tells of it, before the server counts it as done", async () => {
+  const warned = ownedSpy(owner, () =>
+    vi.spyOn(console, "warn")
+  ).mockImplementation(() => {});
+  const inFlight = new InFlight();
+  const research = relayResearch(inFlight, async () => {
+    throw Object.assign(new Error("db down"), { code: "DB_DOWN" });
+  });
+  const [answer, toldWhenIdle] = await owner.step("ISOLATION_IDLE", () =>
+    Promise.all([
+      research({ organizationId: "organization" }),
+      inFlight.idle().then(() => loggedDiagnostics(warned.mock.calls)),
+    ])
+  );
+  expect(answer).toBe("unreadable");
+  expect(toldWhenIdle).toEqual([
+    {
+      event: "isolation.destinations-unread",
+      fields: { organizationId: "organization" },
+      cause: "DB_DOWN",
+    },
+  ]);
 });

@@ -32,9 +32,9 @@ import {
 } from "./container.ts";
 import {
   containerRunEndMs,
+  containerRunUsersMs,
   dockerCommandEndMs,
   probeEndMs,
-  runEndMs,
 } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { RelayHub } from "./relay.ts";
@@ -108,7 +108,7 @@ const providers = providerOwnership(folders);
 /** 실행 시도는 설비를 더 쓰지 않게 된 뒤 다른 것을 놓게 하고, 본문은 스스로 끝나는 실행을 그 전체 끝까지 기다린다. */
 const containerRunStages = {
   endMs: containerRunEndMs,
-  usersMs: runEndMs,
+  usersMs: containerRunUsersMs,
   cap: reportAfter(containerRunEndMs),
 };
 

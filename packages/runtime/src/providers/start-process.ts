@@ -1,6 +1,7 @@
 import { StringDecoder } from "node:string_decoder";
 import {
   attemptEach,
+  continueAfterFailure,
   failureCode,
   isDisconnect,
   orIfUnreadable,
@@ -14,19 +15,22 @@ import {
   realClock,
   requireSupervisor,
   unconfirmedEnd,
+  withinOn,
   type Clock,
   type StartFailure,
 } from "@babojubot/process";
-import type { ContainerLaunch } from "./container.ts";
+import type { ContainerLaunch, ContainerLease } from "./container.ts";
 import {
   dockerClientEnv,
   dockerRunArgs,
   reserveContainer,
 } from "./container.ts";
 import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
+import { frameHandlingLimitMs, relayClosed } from "./run-limits.ts";
 import { acceptLeftRun } from "./left-runs.ts";
 import type { RecordedFolder } from "./owned-folder.ts";
 import { runRecord } from "./recovery.ts";
+import type { OpenRelay } from "./relay.ts";
 import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -65,40 +69,54 @@ export function startProcess(options: {
     inbound: options.container.relay.inbound !== undefined,
     recordHome: options.record?.home,
   });
-  const record =
-    options.record &&
-    runRecord(options.record.home, [
-      ...options.record.folders,
-      ...(relay ? [relay.recorded] : []),
-    ]);
-  const tree =
-    container && lease
-      ? lease.launch(
-          (name) =>
-            launchTree({
-              command: container.settings.docker,
-              args: dockerRunArgs(container, {
-                name,
-                cwd: options.cwd,
-                env: { ...options.env, ...container.env },
-                args: options.args,
-                relay: relay!.directory,
-              }),
-              env: dockerClientEnv({ ...options.env, ...container.env }),
-              cwd: options.cwd,
-              stdio: "pipe",
-              record,
-            }),
-          () => creationClosed.promise
-        )
-      : launchTree({
+  const launch = () => {
+    const record =
+      options.record &&
+      runRecord(options.record.home, [
+        ...options.record.folders,
+        ...(relay ? [relay.recorded] : []),
+      ]);
+    if (!container || !lease || !relay)
+      return {
+        record,
+        tree: launchTree({
           command: options.command,
           args: options.args,
           env: options.env,
           cwd: options.cwd,
           stdio: "pipe",
           record,
-        });
+        }),
+      };
+    const args = dockerRunArgs(container, {
+      name: lease.name,
+      cwd: options.cwd,
+      env: { ...options.env, ...container.env },
+      args: options.args,
+      relay: relay.directory,
+    });
+    const tree = lease.launch(
+      () =>
+        launchTree({
+          command: container.settings.docker,
+          args,
+          env: dockerClientEnv({ ...options.env, ...container.env }),
+          cwd: options.cwd,
+          stdio: "pipe",
+          record,
+        }),
+      () => creationClosed.promise
+    );
+    return { record, tree };
+  };
+  let launched: ReturnType<typeof launch>;
+  try {
+    launched = launch();
+  } catch (error) {
+    releaseUnlaunched(relay, lease);
+    throw error;
+  }
+  const { record, tree } = launched;
   let finishWithoutLeader = () => {};
   /** 대표가 SIGKILL 뒤에도 끝나지 않아 끄기가 실패하면 대표의 끝을 기다리지 않고 그 실패로 정리한다. */
   const stopTree = () =>
@@ -153,6 +171,8 @@ export function startProcess(options: {
     finished = false,
     skipping = false,
     buffer = "",
+    /** 처리가 시한을 넘었다. 그 뒤의 프레임은 넘기지 않는다. */
+    framesLeft = false,
     queue = Promise.resolve();
   const decoder = new StringDecoder("utf8");
   // 모르는 출력(안내문 등)은 건너뛴다. 프레임 처리 실패도 실행 시도를 끝내지 않는다.
@@ -161,7 +181,7 @@ export function startProcess(options: {
     const frame = orIfUnreadable((): unknown => JSON.parse(line), unreadable);
     if (frame === unreadable) return;
     queue = queue
-      .then(() => options.onFrame(frame))
+      .then(() => (framesLeft ? undefined : options.onFrame(frame)))
       .catch((error: unknown) => {
         diagnostic(
           "warn",
@@ -241,7 +261,7 @@ export function startProcess(options: {
     /** 종료 코드로 끝났거나 끄기가 대표의 끝 없이 실패했으면 `null`이다. */
     signal: NodeJS.Signals | null;
     broken: boolean;
-    /** 시작 실패·입력 실패처럼 끝을 확인한 뒤의 `broken`과 다르다. 실행 시도 폴더는 이 값으로 지울지 정한다. */
+    /** 이 실행의 폴더를 더 쓰는 것이 없음을 확인했다. 끝을 확인한 뒤의 `broken`(시작 실패·입력 실패)과 다르다. */
     ended: boolean;
     /** 끝을 확인하지 못한 것이 대표의 그룹 밖에만 있다. 이미 받은 답은 온전하다. */
     leftOutside?: true;
@@ -273,6 +293,11 @@ export function startProcess(options: {
         let outputClosed = false;
         /** 컨테이너로 돌지 않았으면 처음부터 참이다. */
         let containerGone = !options.container;
+        /** 처리가 남았으면 그 처리가 실행의 폴더를 아직 쓸 수 있다. */
+        let framesHandled = false;
+        let handling: Promise<void> = Promise.resolve();
+        const unused = () =>
+          stopped && outputClosed && containerGone && framesHandled;
         const failures = await attemptEach([
           // 중계 권한과 열린 연결을 먼저 회수한다. Docker가 컨테이너를 늦게 지우거나 못 지워도 그 사이 바깥·조직 도구에 닿지 못한다.
           reported(
@@ -283,7 +308,10 @@ export function startProcess(options: {
                 "the isolated run relay could not be closed",
                 { cause: error }
               ),
-            () => relay?.close()
+            async () => {
+              if (!relay) return;
+              await relayClosed(relay, clock);
+            }
           ),
           // 대표는 셸·MCP 자식보다 먼저 끝날 수 있다. 새 세션으로 나간 명령까지 트리 전체가 끝난 것을 확인해야 기록을 지운다.
           reported(
@@ -321,30 +349,22 @@ export function startProcess(options: {
                 { cause: error }
               ),
             async () => {
-              let limit: unknown;
               try {
-                await Promise.race([
+                await withinOn(
+                  clock,
                   outputsClosed,
-                  new Promise<never>((_, reject) => {
-                    limit = clock.setTimeout(
-                      () =>
-                        reject(
-                          new RuntimeFailure(
-                            "output_not_closed",
-                            `the output did not close within ${outputCloseLimitMs} ms`
-                          )
-                        ),
-                      outputCloseLimitMs
-                    );
-                  }),
-                ]);
+                  outputCloseLimitMs,
+                  () =>
+                    new RuntimeFailure(
+                      "output_not_closed",
+                      `the output did not close within ${outputCloseLimitMs} ms`
+                    )
+                );
                 outputClosed = true;
               } catch (error) {
                 tree.stdout.destroy();
                 tree.stderr.destroy();
                 throw error;
-              } finally {
-                clock.clearTimeout(limit);
               }
             }
           ),
@@ -352,7 +372,15 @@ export function startProcess(options: {
           () => {
             deliverRest();
             finished = true;
-            void queue.then(reportExit);
+            handling = withinOn(clock, queue, frameHandlingLimitMs, () => {
+              framesLeft = true;
+              return new RuntimeFailure(
+                "FRAMES_NOT_HANDLED",
+                `the received frames were not handled within ${frameHandlingLimitMs} ms`
+              );
+            });
+            // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
+            void settled(handling).then(reportExit);
             // 컨테이너 지우기 전에 증거를 여기서 정한다.
             finishing.resolve({ stopped, outputClosed, frames: queue });
           },
@@ -372,11 +400,23 @@ export function startProcess(options: {
               containerGone = true;
             }
           ),
-          // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
+          reported(
+            (error) =>
+              diagnostic(
+                "error",
+                "provider.frames-unhandled",
+                "the frames a program sent before it ended were not all handled; the rest are dropped",
+                { cause: error }
+              ),
+            async () => {
+              await handling;
+              framesHandled = true;
+            }
+          ),
+          // 대기하던 요청이 끝난 뒤에 `done`이 끝난다. 기록이 남아야 다음 시작이 그 폴더를 둘지 정한다.
           async () => {
             await exited;
-            // 기록이 남아야 다음 시작이 그 폴더를 둘지 정한다.
-            if (stopped && outputClosed && containerGone) record?.forget();
+            if (unused()) record?.forget();
           },
         ]);
         if (failures.length > 0) broken = true;
@@ -397,8 +437,8 @@ export function startProcess(options: {
           code,
           signal,
           broken,
-          ended: stopped && outputClosed && containerGone,
-          ...(leftOutside && outputClosed && containerGone
+          ended: unused(),
+          ...(leftOutside && outputClosed && containerGone && framesHandled
             ? { leftOutside: true as const }
             : {}),
           causes,
@@ -429,4 +469,31 @@ export function startProcess(options: {
   };
   recordProcessUsers(run, relay, finishing.promise);
   return run;
+}
+
+/** 띄우지 못한 실행의 `done`은 없으므로 먼저 연 것을 여기서 놓는다. */
+function releaseUnlaunched(
+  relay: OpenRelay | undefined,
+  lease: ContainerLease | undefined
+) {
+  void continueAfterFailure(
+    () => relay?.close(),
+    (error) =>
+      diagnostic(
+        "error",
+        "relay.close-failed",
+        "the isolated run relay could not be closed",
+        { cause: error }
+      )
+  );
+  void continueAfterFailure(
+    () => lease?.end(),
+    (error) =>
+      diagnostic(
+        "error",
+        "provider.container-removal-deferred",
+        "a container could not be removed; it is removed at the next server start",
+        { cause: error }
+      )
+  );
 }

@@ -145,7 +145,7 @@ import {
   loadHarnessLibrary,
 } from "./harness.ts";
 import { HeartbeatScheduler } from "./heartbeat.ts";
-import { IsolationGate } from "./isolation.ts";
+import { IsolationGate, relayResearch } from "./isolation.ts";
 import { NotificationRelay } from "./notifications.ts";
 import { ownerRefusalResponses, type OwnerRefusal } from "./problems.ts";
 import { createProviderRegistry } from "./providers.ts";
@@ -418,12 +418,9 @@ export async function startServer({
       })
     : () => {};
   relay?.attach({
-    research: (identity) =>
-      inFlight.track(
-        async () =>
-          (await loadResearchDestinations(db, identity.organizationId)) ?? [],
-        "isolation relay policy lookup"
-      ),
+    research: relayResearch(inFlight, (organizationId) =>
+      loadResearchDestinations(db, organizationId)
+    ),
     tools: toolsApp,
     protectedPorts,
     refused: (identity, { host, port, reason }) => {

@@ -5,6 +5,7 @@ import {
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
+import { reportAfter } from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
@@ -13,6 +14,7 @@ import { withContainerRemoval } from "./container.ts";
 import { codexSteerMs } from "./codex.ts";
 import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
 import { probeEndMs, runEndMs } from "./process.ts";
+import { relayCloseLimitMs } from "./run-limits.ts";
 import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub, type RelayHooks, type RelayHub } from "./relay.ts";
 
@@ -120,12 +122,12 @@ export const kiroCallLimits = {
   listModels: probeEndMs,
 } satisfies CallLimits;
 export const grokCallLimits = kiroCallLimits;
-/** 실행·압축이 컨테이너로 돌면 그 끝에 컨테이너 지우기가 더해진다. 실행이 설비를 쓰는 것은 지우기 전까지다. */
+/** 실행·압축이 컨테이너로 돌면 그 끝에 중계 닫기와 컨테이너 지우기가 더해진다. 실행이 설비를 쓰는 것은 지우기 전까지다. */
 export const containerCallLimits = <L extends CallLimits>(limits: L) =>
   ({
     ...limits,
     execute: withContainerRemoval(limits.execute),
-    executeUsers: limits.execute,
+    executeUsers: limits.execute + relayCloseLimitMs,
     ...(limits.precompact !== undefined && {
       precompact: withContainerRemoval(limits.precompact),
     }),
@@ -196,7 +198,8 @@ export function fixedPolicyRelayHub(
       return hub;
     },
     (hub, deadline) => deadline.within(hub.close(), "RELAY_HUB_CLOSE"),
-    "the relay hub"
+    "the relay hub",
+    { releaseCap: reportAfter(relayCloseLimitMs) }
   );
 }
 

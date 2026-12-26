@@ -1240,7 +1240,7 @@ describe("Cursor ACP model discovery", () => {
     ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
   });
 
-  it("reports an abort error when cancelled in flight or after receiving models during cleanup", async () => {
+  it("reports an abort error when cancelled in flight", async () => {
     const inFlightRoot = await folders.within(
       folders.make("cursor-models-abort-inflight-"),
       "CURSOR_FOLDER"
@@ -1265,7 +1265,9 @@ describe("Cursor ACP model discovery", () => {
     expect(await refusal(pendingInFlight)).toEqual(
       failureOf(ModelListFailure, { code: "ABORTED" })
     );
+  });
 
+  it("reports an abort error when cancelled after receiving models during cleanup", async () => {
     const cleanupRoot = await folders.within(
       folders.make("cursor-models-abort-cleanup-"),
       "CURSOR_FOLDER"
