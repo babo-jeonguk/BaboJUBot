@@ -1,5 +1,5 @@
 // 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
-import { expect, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import {
   firstApprovalId,
   goalInput,
@@ -11,7 +11,7 @@ import {
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
-import { heldRoutes, routeWork } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 const widths = [
   { name: "desktop", width: 1280, height: 800 },
@@ -105,11 +105,15 @@ for (const size of widths) {
       await expect(posted).toContainText("다른 탭에서 보낸 메시지");
       await expect(composer).toBeFocused();
 
-      const held = heldRoutes(owner, page, "the held organization load");
-      await page.route(`**/api/organizations/${second.id}`, async (route) => {
-        await held.released();
-        await route.continue();
-      });
+      const routes = routeWork(owner, page, "the held organization load");
+      const held = routes.hold();
+      await page.route(
+        `**/api/organizations/${second.id}`,
+        routes.handler(async (route) => {
+          await held.released();
+          await route.continue();
+        })
+      );
       if (mobile) {
         await page.getByRole("button", { name: "탐색 열기" }).click();
         await page
@@ -124,7 +128,7 @@ for (const size of widths) {
       }
       await expect(page).toHaveURL(new RegExp(`/orgs/${second.id}$`));
       await expect(page).toHaveTitle("대시보드 · BaboJUBot");
-      await held.end();
+      held.release();
       await expect(h1).toHaveText(second.name);
       await expect(h1).toBeFocused();
       await expect(page).toHaveTitle(`대시보드 · ${second.name} · BaboJUBot`);
@@ -307,11 +311,15 @@ for (const size of widths) {
       expect(stops).toEqual([]);
       await expect(page.getByTestId("org-stage")).not.toHaveText("중단됨");
 
-      const held = heldRoutes(owner, page, "the held stop request");
-      await page.route(`**/api/organizations/${org.id}/stop`, async (route) => {
-        await held.released();
-        await route.abort();
-      });
+      const routes = routeWork(owner, page, "the held stop request");
+      const held = routes.hold();
+      await page.route(
+        `**/api/organizations/${org.id}/stop`,
+        routes.handler(async (route) => {
+          await held.released();
+          await route.abort();
+        })
+      );
       await trigger.click();
       await confirm.getByRole("button", { name: "중단", exact: true }).click();
       await expect(
@@ -319,7 +327,7 @@ for (const size of widths) {
       ).toBeDisabled();
       await page.keyboard.press("Escape");
       await expect(confirm).toBeVisible();
-      await held.end();
+      held.release();
       await expect(confirm).toBeHidden();
       await expect(page.getByTestId("org-stage")).not.toHaveText("중단됨");
     });
@@ -506,16 +514,17 @@ test("cancelling the final completion confirmation returns focus to its button w
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await openWithLiveEvents(owner, page, paths[1]!);
-  const released = heldRoutes(owner, page, "the held decision");
+  const routes = routeWork(owner, page, "the held decision");
+  const held = routes.hold();
   const sent = owner.signal();
   await page.route(
     (url) => url.pathname === api(`/results/${submissionId}/decision`),
-    async (route: Route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       sent.fire();
-      await released.released();
+      await held.released();
       await route.continue();
-    }
+    })
   );
   await trigger.click();
   await confirm.getByRole("button", { name: "최종 완료" }).click();
@@ -523,10 +532,9 @@ test("cancelling the final completion confirmation returns focus to its button w
   await expect(confirm.getByRole("button", { name: "취소" })).toBeDisabled();
   await page.keyboard.press("Escape");
   await expect(confirm).toBeVisible();
-  released.release();
+  held.release();
   await expect(decision).toContainText("연구를 최종 완료했습니다");
   await expect(decision).toBeFocused();
   await expect(page).toHaveURL(paths[1]!);
-  await released.end();
   expect(decisions).toHaveLength(1);
 });

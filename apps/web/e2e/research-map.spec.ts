@@ -9,7 +9,7 @@ import {
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
 import { drawnPath, drawnTogether, readCurves } from "./support/map-curves.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 import {
   awaitedLater,
   type TieredOwner,
@@ -454,16 +454,17 @@ test("a discard answered after the detail panel closes still offers its undo toa
     "연구 문제 정리 1"
   );
   const discardPath = `/api/organizations/${org.id}/research-nodes/${await card.getAttribute("data-node-id")}/discard`;
-  const held = heldRoutes(owner, page, "the held discard");
+  const routes = routeWork(owner, page, "the held discard");
+  const held = routes.hold();
   const sent = owner.signal();
   await page.route(
     (url) => url.pathname === discardPath,
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       sent.fire();
       await held.released();
       await route.fallback();
-    }
+    })
   );
   const answered = awaitedLater(
     page.waitForResponse(
@@ -478,7 +479,6 @@ test("a discard answered after the detail panel closes still offers its undo toa
   await expect(panel).toHaveCount(0);
   held.release();
   expect((await answered).status()).toBe(200);
-  await held.end();
   await expect(card).toHaveAttribute("data-status", "discarded");
   const toast = page.getByTestId("toast");
   await expect(toast).toContainText("'연구 문제 정리 1' 노드를 폐기했습니다");

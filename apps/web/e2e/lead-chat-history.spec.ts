@@ -10,7 +10,7 @@ import {
   organizationState,
 } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 type HeldRuns = ReturnType<typeof heldRuns>;
 type Org = { id: string; leadId: string; api: (path: string) => string };
@@ -113,15 +113,16 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   const older = page.getByRole("button", { name: "이전 메시지 보기" });
   await expect(older).toBeVisible();
 
-  const held = heldRoutes(owner, page, "the held older messages");
+  const routes = routeWork(owner, page, "the held older messages");
+  const held = routes.hold();
   await page.route(
     (url) =>
       url.pathname === org.api("/messages") && url.searchParams.has("before"),
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       await held.released();
       await route.continue();
-    }
+    })
   );
   const top = messages.first();
   const topId = await top.getAttribute("data-message-id");
@@ -145,7 +146,6 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
     scroller.locator(`[data-message-id="${topId}"]`)
   );
   expect(Math.abs(after - before)).toBeLessThan(40);
-  await held.end();
 
   await older.focus();
   await page.keyboard.press("Enter");

@@ -90,3 +90,31 @@ test("a handler that failed before answering is reported with the handler that d
     "WEB_ROUTE_DETACH",
   ]);
 });
+
+test("opening the gate answers the held request and every later one, and leaves the page's other routes in place", async ({
+  page,
+  owner,
+}) => {
+  const routes = routeWork(owner, page, "the probe routes");
+  const held = routes.hold();
+  const reached = owner.signal();
+  await page.route(`${probe}/**`, (route) =>
+    route.fulfill({ body: new URL(route.request().url()).pathname })
+  );
+  await page.route(
+    `${probe}/held*`,
+    routes.handler(async (route) => {
+      reached.fire();
+      await held.released();
+      await route.fulfill({ body: "answered after the gate" });
+    })
+  );
+  const read = async (path: string) =>
+    (await page.goto(`${probe}${path}`))!.text();
+  const first = awaitedLater(read("/held"));
+  await owner.wait(reached.arrived, "WEB_ROUTE_ARRIVED");
+  held.release();
+  expect(await first).toBe("answered after the gate");
+  expect(await read("/held-again")).toBe("answered after the gate");
+  expect(await read("/other")).toBe("/other");
+});

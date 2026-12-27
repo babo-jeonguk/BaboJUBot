@@ -8,7 +8,7 @@ import {
   firstRunCompleted,
 } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 // E2E 서버의 `fake`는 끼워 넣기를 하고 준비됨이며, `fake-2`는 끼워 넣기를 못 하고 제품 로그인이 없어 준비안됨이다
 // (global-setup.ts `BABOJUBOT_FAKE_PROVIDER_SETTINGS`).
@@ -60,11 +60,15 @@ test("the global settings show each connection's readiness with a recheck, and a
   });
   await expect(copy).toBeVisible();
 
-  const held = heldRoutes(owner, page, "the held readiness check");
-  await page.route("**/api/providers/fake-2/readiness", async (route) => {
-    await held.released();
-    await route.continue();
-  });
+  const routes = routeWork(owner, page, "the held readiness check");
+  const held = routes.hold();
+  await page.route(
+    "**/api/providers/fake-2/readiness",
+    routes.handler(async (route) => {
+      await held.released();
+      await route.continue();
+    })
+  );
   await fake2
     .getByRole("button", { name: "가짜 프로바이더 2 다시 확인" })
     .click();
@@ -75,7 +79,6 @@ test("the global settings show each connection's readiness with a recheck, and a
   ).toBeVisible();
   held.release();
   await expect(fake2.getByTestId("readiness-badge")).toHaveText("!준비안됨");
-  await held.end();
 
   const lead = providers.getByRole("combobox", {
     name: "Lead 기본 프로바이더",

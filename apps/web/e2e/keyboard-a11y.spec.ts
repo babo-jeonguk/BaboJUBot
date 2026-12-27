@@ -17,7 +17,7 @@ import {
 } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
-import { heldRoutes, routeWork } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 // 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
 
@@ -634,14 +634,15 @@ settingsTest(
     const was = await isolation.isChecked();
     await isolation.click();
     await expect(isolation).toHaveAccessibleDescription("격리 실행 저장됨");
-    const held = heldRoutes(owner, page, "the held isolation check");
+    const routes = routeWork(owner, page, "the held isolation check");
+    const held = routes.hold();
     await page.route(
       (url) => url.pathname === "/api/providers/isolation",
-      async (route) => {
+      routes.handler(async (route) => {
         if (route.request().method() !== "PUT") return route.fallback();
         await held.released();
         await route.fallback();
-      }
+      })
     );
     await isolation.click();
     await expect(isolation).toHaveAccessibleDescription(
@@ -688,14 +689,15 @@ test("a policy switch's saving or saved state stays with its organization when h
     await expect(page).toHaveURL(new RegExp(`/orgs/${a.id}/settings$`));
   };
 
-  const held = heldRoutes(owner, page, "the held approval policy save");
+  const routes = routeWork(owner, page, "the held approval policy save");
+  const held = routes.hold();
   await page.route(
     (url) => url.pathname === a.api("/approval-policy"),
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "PUT") return route.fallback();
       await held.released();
       await route.fallback();
-    }
+    })
   );
   const saved = awaitedLater(
     page.waitForResponse(
@@ -712,7 +714,6 @@ test("a policy switch's saving or saved state stays with its organization when h
   await expect(policy).toHaveAccessibleDescription("");
   held.release();
   expect((await saved).status()).toBe(200);
-  await held.end();
   await expect(policy).not.toBeChecked();
   await expect(policy).toHaveAccessibleDescription("");
 

@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { goalInput, readState } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
-import { heldRoutes, routeWork } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 const allowed = { host: "api.example.com", port: 443 };
 
@@ -81,11 +81,15 @@ test("a list that has not come yet is neither called empty nor open to changes",
   owner,
 }) => {
   const org = await withAllowed(page, "허용 목록 읽는 중 E2E 조직");
-  const held = heldRoutes(owner, page, "the held allow list");
-  await page.route(`**${org.policy}`, async (route) => {
-    await held.released();
-    await route.continue();
-  });
+  const routes = routeWork(owner, page, "the held allow list");
+  const held = routes.hold();
+  await page.route(
+    `**${org.policy}`,
+    routes.handler(async (route) => {
+      await held.released();
+      await route.continue();
+    })
+  );
 
   await page.goto(org.settings);
   const section = page.getByRole("region", { name: "외부 연결 허용 목록" });
@@ -93,7 +97,7 @@ test("a list that has not come yet is neither called empty nor open to changes",
   await expect(section.getByText("허용한 곳이 없습니다")).toHaveCount(0);
   await expect(section.getByRole("button", { name: "추가" })).toHaveCount(0);
 
-  await held.end();
+  held.release();
   await expect(section.getByText("api.example.com:443")).toBeVisible();
   await expect(section.getByRole("button", { name: "추가" })).toBeEnabled();
 });

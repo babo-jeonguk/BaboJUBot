@@ -31,32 +31,6 @@ async function detachRoutes(page: Page, deadline: StageDeadline) {
 }
 
 /**
- * 처리기가 기다릴 gate(소유자 gate)와 그 page의 route 떼기를 놓기로 둔 획득을 함께 만든다. route를 걸기 전에 부른다.
- * 시험 중간의 한 지점에서 붙잡기를 끝내려면 `end()`를 부른다: 놓기를 그때 한 번 돌려 gate를 열고 route를 떼고, 정리는 같은 결과를 받는다.
- * 처리기는 기다리는 자리에서 `released()`를 부르고, 시험은 `release()`로 gate만 연다.
- */
-export function heldRoutes(
-  owner: Pick<TieredOwner, "acquire" | "end" | "gate">,
-  page: Page,
-  what: string
-) {
-  const gate = owner.gate();
-  const routes = owner.acquire(
-    () => ({ page }),
-    async (_held, deadline) => {
-      gate.open();
-      await detachRoutes(page, deadline);
-    },
-    what
-  );
-  return {
-    released: () => gate.wait(neverAborted),
-    release: () => gate.open(),
-    end: () => owner.end(routes),
-  };
-}
-
-/**
  * 처리기는 일을 소유자의 획득으로 시작하고 끝만 기다린다: Playwright는 처리기가 던진 오류를 처리되지 않은 오류로 다시 던져 시험을 곧바로 끝낸다.
  * route 떼기는 처리기의 일보다 먼저 소유자에 맡겨, 늦게 맡긴 것부터 놓는 정리에서 처리기의 일이 모두 끝난 뒤에 돈다.
  * 정리가 시작된 뒤 떼기 전에 온 요청은 맡지 않고 다음 처리기·서버로 넘긴다(`fallback`): 떼어 낸 route의 요청과 같다.
