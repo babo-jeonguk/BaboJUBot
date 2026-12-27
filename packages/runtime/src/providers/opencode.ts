@@ -58,13 +58,6 @@ import {
   type ResidueCheck,
   residueRefusal,
 } from "./credential-relay.ts";
-import { publishCallPlans, type CallPlan } from "./call-plans.ts";
-import {
-  gatheringUsers,
-  grantDrained,
-  type CallUsers,
-  usersEnded,
-} from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { connectionFolders } from "./folders.ts";
 import { record } from "./record.ts";
@@ -804,12 +797,11 @@ export function createOpenCodeProvider(options: {
     container?: ContainerLaunch,
     productHome = home,
     waiting?: () => Promise<void>,
-    runId?: string,
-    users?: CallUsers
+    runId?: string
   ) {
     const release = await startupTurn(productHome, signal, waiting);
     try {
-      return await launch(signal, config, container, productHome, runId, users);
+      return await launch(signal, config, container, productHome, runId);
     } finally {
       release();
     }
@@ -819,9 +811,7 @@ export function createOpenCodeProvider(options: {
     config: Record<string, unknown>,
     container: ContainerLaunch | undefined,
     productHome: string,
-    runId?: string,
-    /** 띄운 서버를 그 호출의 쓰는 쪽으로 단다. */
-    users?: CallUsers
+    runId?: string
   ) {
     const attempt = attemptFolder(
         {
@@ -920,7 +910,6 @@ export function createOpenCodeProvider(options: {
           },
         })
       );
-      users?.add(usersEnded(started));
       const stop = () => started.end();
       lifetime.signal.addEventListener("abort", stop, { once: true });
       if (lifetime.signal.aborted) stop();
@@ -1285,23 +1274,11 @@ export function createOpenCodeProvider(options: {
     async steer(message) {
       return active.get(message.runId)?.(message) ?? "rejected";
     },
-    execute: (request, control) => prepareExecute(request).run(control),
-  };
-  /** 실행 시도는 서버 하나뿐이라 다음 시도가 없다. 입력은 여기서 한 번 받아 둔다. */
-  const prepareExecute = (input: RunRequest): CallPlan => {
-    const request = { ...input };
-    return {
-      followUp: "none",
-      run: (control) =>
-        gatheringUsers(control, (users) =>
-          executeOpenCode(request, control, users)
-        ),
-    };
+    execute: executeOpenCode,
   };
   async function executeOpenCode(
     input: RunRequest,
-    control: Parameters<RuntimeAdapter["execute"]>[1],
-    users: CallUsers
+    control: Parameters<RuntimeAdapter["execute"]>[1]
   ): Promise<RunResult> {
     let service: Awaited<ReturnType<typeof server>> | undefined,
       grant: RelayGrant | undefined;
@@ -1364,7 +1341,6 @@ export function createOpenCodeProvider(options: {
             )
         );
         if (!grant) return { ...failure(), error: relayFailure };
-        users.add(grantDrained(grant));
       }
       const runControl = grant
         ? {
@@ -1437,8 +1413,7 @@ export function createOpenCodeProvider(options: {
             type: "progress",
             text: "먼저 시작한 OpenCode가 준비될 때까지 기다립니다.",
           }),
-        input.identity.runId,
-        users
+        input.identity.runId
       );
       const api = service;
       if (container) {
@@ -1464,8 +1439,6 @@ export function createOpenCodeProvider(options: {
           if (!pending.size) copying.delete(organizationId);
         }
       }
-      // 서버가 이 호출의 마지막 실행 시도다. 아래에서는 더 띄우지 않는다.
-      users.close();
       const { selected, events: feed } = await api.choose(input.model);
       let session: ListedSession | undefined;
       if (typeof input.previousSession?.id === "string") {
@@ -1668,7 +1641,6 @@ export function createOpenCodeProvider(options: {
       }
     }
   }
-  publishCallPlans(adapter, prepareExecute);
   return {
     id: connectionId,
     label: options.label ?? "OpenCode",

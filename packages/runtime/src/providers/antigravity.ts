@@ -41,8 +41,6 @@ import {
   type RelayGrant,
   type RelayProfile,
 } from "./credential-relay.ts";
-import { publishCallPlans, type CallPlan } from "./call-plans.ts";
-import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { fileLogin } from "./file-login.ts";
 import { ProbeFailure, programMissing } from "./probe-failure.ts";
@@ -328,23 +326,11 @@ export function createAntigravityProvider(options: {
         };
       }
     },
-    execute: (request, control) => prepareExecute(request).run(control),
-  };
-  /** 실행 시도는 하나뿐이라 다음 시도가 없다. 입력은 여기서 한 번 받아 둔다. */
-  const prepareExecute = (input: RunRequest): CallPlan => {
-    const request = { ...input };
-    return {
-      followUp: "none",
-      run: (control) =>
-        gatheringUsers(control, (users) =>
-          executeAntigravity(request, control, users)
-        ),
-    };
+    execute: executeAntigravity,
   };
   async function executeAntigravity(
     request: RunRequest,
-    control: Parameters<RuntimeAdapter["execute"]>[1],
-    users: CallUsers
+    control: Parameters<RuntimeAdapter["execute"]>[1]
   ): Promise<RunResult> {
     let grant: RelayGrant | undefined, folder: AttemptFolder | undefined;
     try {
@@ -379,7 +365,6 @@ export function createAntigravityProvider(options: {
             )
         );
         if (!grant) return failure(relayFailure);
-        users.add(grantDrained(grant));
         const attempt = attemptFolder(
           {
             home,
@@ -500,9 +485,6 @@ export function createAntigravityProvider(options: {
           }),
         (opened) => ({ end: () => opened.close(), done: opened.done })
       );
-      // 이 호출의 유일한 실행 시도다.
-      users.add(connection.usersEnded);
-      users.close();
       const startup = clock.setTimeout(
         () => connection.close(),
         startupLimitMs
@@ -647,7 +629,6 @@ export function createAntigravityProvider(options: {
       await folder?.remove();
     }
   }
-  publishCallPlans(adapter, prepareExecute);
   return {
     id: connectionId,
     label: options.label ?? "Antigravity",

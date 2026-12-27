@@ -22,13 +22,11 @@ import {
   ContainerRefusal,
   createDockerEnvironment,
   dockerCommandLimitMs,
-  isolationProbeUsersMs,
   placeAttempt,
   runDocker,
   type AttemptContainer,
   type ContainerSettings,
 } from "./container.ts";
-import { containerRunUsersMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { RelayHub } from "./relay.ts";
 import { reportAfter } from "@babojubot/process";
@@ -105,12 +103,8 @@ const engine = probeEnvironment({
 const folders = testFolders({ tier: "process" });
 const relayHub = sharedRelayHub(folders);
 const providers = providerOwnership(folders);
-/** 실행 시도는 설비를 더 쓰지 않게 된 뒤 다른 것을 놓게 하고, 본문은 스스로 끝나는 실행을 그 전체 끝까지 기다린다. */
-const containerRunStages = {
-  endMs: containerRunEndMs,
-  usersMs: containerRunUsersMs,
-  cap: reportAfter(containerRunEndMs),
-};
+/** 본문은 스스로 끝나는 실행을 그 전체 끝까지 기다린다. */
+const wholeRun = { cap: reportAfter(containerRunEndMs) };
 
 /**
  * 시험 하나의 Docker 환경: 준비한 이미지가 이 엔진·지금 재료의 것인지 확인하고, 이 시험만의 제품 폴더 이름(남은 컨테이너의 표시)과
@@ -269,7 +263,7 @@ async function inContainer(
   scriptMs = 0
 ) {
   const frames: unknown[] = [];
-  const { run, finished } = providers.ownRunInStages(
+  const { run, finished } = providers.ownStoppableRun(
     () =>
       startProcess({
         command: ["unused"],
@@ -281,10 +275,8 @@ async function inContainer(
           frames.push(frame);
         },
       }),
-    {
-      ...containerRunStages,
-      cap: reportAfter(scriptMs + containerRunEndMs),
-    }
+    containerRunEndMs,
+    { cap: reportAfter(scriptMs + containerRunEndMs) }
   );
   run.endInput();
   const done = await folders.within(finished, "REAL_DOCKER_RUN_END");
@@ -465,18 +457,15 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
       [api, db, everywhere].map((port) => ({ host, port }))
     );
     const result = await folders.within(
-      providers.ownCallInStages(
+      providers.ownCall(
         neverAborted,
         (signal) =>
           scene.environment.probe(
             { blocked: targets, forbidden: targets },
             signal
           ),
-        {
-          endMs: isolationProbeMs,
-          usersMs: isolationProbeUsersMs,
-          cap: reportAfter(isolationProbeMs),
-        }
+        isolationProbeMs,
+        reportAfter(isolationProbeMs)
       ),
       "REAL_DOCKER_PROBE"
     );
@@ -595,7 +584,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
     const scene = await dockerScene();
     const org = await organization(await dockerFolder());
     const results: string[] = [];
-    const { run: child, finished } = providers.ownRunInStages(
+    const { run: child, finished } = providers.ownStoppableRun(
       () =>
         startProcess({
           command: ["unused"],
@@ -622,7 +611,8 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
             }
           },
         }),
-      containerRunStages
+      containerRunEndMs,
+      wholeRun
     );
     await folders.within(finished, "REAL_DOCKER_RUN_END");
     expect(results).toEqual(["inside /hello"]);
@@ -633,7 +623,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
     const scene = await dockerScene();
     const org = await organization(await dockerFolder());
     const seen = { endAsked: false };
-    const { run: child, finished } = providers.ownRunInStages(
+    const { run: child, finished } = providers.ownStoppableRun(
       () =>
         startProcess({
           command: ["unused"],
@@ -649,7 +639,8 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
             child.end();
           },
         }),
-      containerRunStages
+      containerRunEndMs,
+      wholeRun
     );
     // 멈춤 단계의 순서는 가짜 docker로 container.test.ts가 본다. 여기서는 걸린 시간을 재지 않는다.
     const done = await folders.within(finished, "REAL_DOCKER_RUN_END");

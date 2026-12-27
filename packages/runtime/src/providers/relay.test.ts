@@ -59,7 +59,6 @@ import {
   type RelayHooks,
 } from "./relay.ts";
 import { relayRecords } from "./test-support.ts";
-import { relayDrained } from "./users-ended.ts";
 import { reverseConnectionLimitMs } from "./run-limits.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -101,8 +100,6 @@ declare module "@babojubot/process/test-support" {
     RELAY_TUNNEL_CLOSED: Record<string, never>;
     /** 중계의 닫기가 끝나기까지. */
     RELAY_CLOSE: Record<string, never>;
-    /** 중계를 쓴 쪽이 끝났는지 정해지기까지. */
-    RELAY_USERS_END: Record<string, never>;
     /** 중계의 역방향 주소를 얻기까지. */
     RELAY_ORIGIN: Record<string, never>;
     /** 중계가 컨테이너의 역방향 연결을 기다리기 시작하기까지. */
@@ -1363,13 +1360,6 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
     expect(entryState(relay.directory)).toBe("present");
     expect(warned.seen()).toEqual([keptWarning(relay, "EBUSY")]);
-    // 닫히지 않은 서버가 남았으니 이 중계를 쓴 쪽이 끝났다고 앞당겨 알리지 않는다.
-    expect(
-      await folders.wait(
-        folders.observe(relayDrained(relay), "the relay's users ending"),
-        "RELAY_USERS_END"
-      )
-    ).toBe("unknown");
   });
 
   // 남긴 폴더는 소유자의 마지막 단계가 모든 놓기·판정이 실패 없이 끝났을 때만 지운다.

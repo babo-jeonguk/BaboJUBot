@@ -297,10 +297,14 @@ describe("usage numbers outside the contract", () => {
         dataDir: root,
         mode,
         command: [...fake("replay.mjs"), file],
-      }).adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
+      }).adapter.execute(
+        input,
+        {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        },
+        mode === "exec" ? { attempts: 2 } : undefined
+      ),
       "PROVIDER_EXECUTE"
     );
   }

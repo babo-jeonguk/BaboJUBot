@@ -10,7 +10,7 @@ import {
   type TreeRun,
 } from "@babojubot/process";
 import { acceptQueryLeft } from "./left-runs.ts";
-import { frameHandlingLimitMs, relayCloseLimitMs } from "./run-limits.ts";
+import { frameHandlingLimitMs } from "./run-limits.ts";
 import { ProbeFailure, type ProbeEnd } from "./probe-failure.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -26,9 +26,6 @@ export const inputCloseGraceMs = 2000;
 export const runEndMs = reportAfter(
   inputCloseGraceMs + treeStopMs + outputCloseLimitMs + frameHandlingLimitMs
 );
-/** 컨테이너로 도는 실행이 설비를 더 쓰지 않게 되기까지. 컨테이너 지우기는 들지 않는다. */
-export const containerRunUsersMs = runEndMs + relayCloseLimitMs;
-
 /** 공개 기록에 옮기지 않고 판단에만 쓴다. */
 export const saysLoginProblem = (text: unknown) =>
   typeof text === "string" &&

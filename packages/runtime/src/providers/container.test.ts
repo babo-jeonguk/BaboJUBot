@@ -72,7 +72,6 @@ import {
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import {
-  type Acquiring,
   acquireListener,
   lifelineHolder,
   neverAborted,
@@ -113,10 +112,9 @@ import {
   containerRunEndMs,
   dockerCommandEndMs,
 } from "./end-limits-support.ts";
-import { containerRunUsersMs, probeTimeoutMs } from "./process.ts";
+import { probeTimeoutMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
-import type { RelayHub } from "./relay.ts";
 import {
   failureOf,
   sameAs,
@@ -128,20 +126,13 @@ import {
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
-import {
-  sharedFixturePoints,
-  type FixturePoints,
-} from "./fixture-points-support.ts";
+import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { grantsOf } from "./issued-grants-support.ts";
 import { slowPoint, stoodFor } from "./slow-program-support.ts";
 import type { NetworkScene } from "../../test-fixtures/container-network/scene.ts";
 import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
-import {
-  sharedRelayHub,
-  sharedRelayHubWithoutToolsEnd,
-} from "./shared-relay-hub-support.ts";
+import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { cleanupList } from "./cleanup-list.ts";
-import { callUsersEnded, usersEndedOf } from "./users-ended.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
 type TreeStub = { result: () => unknown; ran: unknown[][] };
@@ -338,12 +329,6 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_DOCKER: Record<string, never>;
     /** 컨테이너 시험이 시험 시계의 타이머를 기다리는 단계. */
     CONTAINER_CLOCK: Record<string, never>;
-    /** 가짜 docker의 지우기가 시험에 닿기까지. */
-    CONTAINER_USERS_REMOVAL: Record<string, never>;
-    /** 가짜 docker의 실행이 시작되기까지. */
-    CONTAINER_USERS_START: Record<string, never>;
-    /** 호출이 설비를 더 쓰지 않게 되기까지. */
-    CONTAINER_USERS_ENDED: Record<string, never>;
     /** 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 자리에 닿기까지. */
     CONTAINER_LOGIN_COPY_HELD: Record<string, never>;
     /** 입력이 닫힌 프로그램이 `left:end` 지점에 닿기까지. */
@@ -362,7 +347,6 @@ declare module "@babojubot/process/test-support" {
 const folders = testFolders({ tier: "process" });
 const fake = runtimeFakes(folders);
 const relayHub = sharedRelayHub(folders);
-const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const fixturePoints = sharedFixturePoints(folders);
 const providers = providerOwnership(folders);
 const python = python3();
@@ -433,13 +417,6 @@ const dockerCalls = (state: string): Promise<Call[]> =>
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as Call)
-  );
-const pointsFor = (state: string, p: FixturePoints) =>
-  folders.step("CONTAINER_IO", () =>
-    writeFile(
-      path.join(state, "fixture-points.json"),
-      JSON.stringify(p.address)
-    )
   );
 const image = "babojubot-runner-test";
 /** 남은 로그인이 있어 시작하지 않은 실행 시도의 안내. */
@@ -550,11 +527,6 @@ const leftBehind = (held: string) => {
   });
 `;
 };
-/** 컨테이너 실행 시도는 지우기 전에 설비를 더 쓰지 않게 된다. */
-const containerRunStages = {
-  endMs: containerRunEndMs,
-  usersMs: containerRunUsersMs,
-};
 const runCall = (calls: Call[]) => {
   const runs = calls.filter((c) => c.args.includes("run"));
   expect(runs).toHaveLength(1);
@@ -568,111 +540,6 @@ const removed = (calls: Call[], name: string) =>
 const control = (signal = new AbortController().signal) => ({
   signal,
   emit: async () => {},
-});
-
-const replaying = (record: `${string}.json`) => [
-  ...fake("replay.mjs"),
-  fixtureFile(record),
-];
-
-// 정리는 이 신호로 컨테이너 지우기를 기다리지 않고 그 호출이 쓰던 설비를 놓는다. 가짜 docker의 지우기는 시험이 놓아 줄 때까지 붙잡힌다.
-type ContainerCallCase = {
-  name: string;
-  programs: () => Record<string, string[]>;
-  create: (options: {
-    dataDir: string;
-    container: ContainerSettings;
-  }) => ProviderConnection;
-  limits: CallLimits;
-};
-describe("a call's users", needs("docker-isolation"), () => {
-  it.each<ContainerCallCase>([
-    {
-      name: "Claude",
-      programs: () => ({ claude: replaying("claude-finish.synthetic.json") }),
-      create: (options) => unownedClaudeProvider(options),
-      limits: claudeLimits,
-    },
-    {
-      name: "Codex (app-server)",
-      programs: () => ({ codex: replaying("codex-finish.synthetic.json") }),
-      create: (options) => unownedCodexProvider(options),
-      limits: codexLimits,
-    },
-    {
-      name: "Codex (exec)",
-      programs: () => ({ codex: replaying("codex-exec.synthetic.json") }),
-      create: (options) => unownedCodexProvider({ ...options, mode: "exec" }),
-      limits: codexLimits,
-    },
-    {
-      name: "OpenCode",
-      programs: () => ({ opencode: fake("opencode-simulator.mjs") }),
-      create: (options) =>
-        unownedOpenCodeProvider({
-          ...options,
-          command: fake("opencode-simulator.mjs"),
-        }),
-      limits: openCodeLimits,
-    },
-    {
-      name: "Antigravity",
-      programs: () => ({ agy: fake("antigravity-simulator.mjs") }),
-      create: (options) => unownedAntigravityProvider(options),
-      limits: antigravityLimits,
-    },
-  ])(
-    "tells that the $name call stopped using its fixtures while its container's removal is still held",
-    async ({ programs, create, limits }) => {
-      const env = await setup(programs());
-      const p = fixturePoints.scene();
-      await pointsFor(env.state, p);
-      const provider = create({ dataDir: env.root, container: env.container });
-      const cancel = new AbortController();
-      const callControl = control(cancel.signal);
-      const call = folders.acquire(
-        (stop) => {
-          // 시험이 중간에 실패해도 정리가 호출을 멈춘다.
-          stop.addEventListener(
-            "abort",
-            () => {
-              cancel.abort();
-            },
-            { once: true }
-          );
-          return provider.adapter.execute(env.isolated(), callControl);
-        },
-        "ends by itself",
-        "a provider call",
-        { cancel: { endMs: limits.execute } }
-      );
-      const users = callUsersEnded(callControl)!;
-      let usersEnded = false;
-      const usersEnding = folders.observe(
-        users.then(() => {
-          usersEnded = true;
-        }),
-        "the call's users ended"
-      );
-      await Promise.all([
-        folders.within(call, "PROVIDER_EXECUTE"),
-        (async () => {
-          await p.reached("docker:run", "CONTAINER_USERS_START", {
-            endsWith: call,
-          });
-          expect(usersEnded).toBe(false);
-          await p.reached("docker:rm", "CONTAINER_USERS_REMOVAL", {
-            endsWith: call,
-          });
-          expect(callUsersEnded(callControl)).toBeDefined();
-          // 정리가 하듯 호출을 멈춘다. 붙잡힌 지우기는 아직 끝나지 않았다.
-          cancel.abort();
-          await folders.wait(usersEnding, "CONTAINER_USERS_ENDED");
-          p.release("rm");
-        })(),
-      ]);
-    }
-  );
 });
 
 describe("an isolated attempt", needs("docker-isolation"), () => {
@@ -965,7 +832,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       writeFile(path.join(env.state, "pass-output"), "")
     );
     const log = path.join(env.root, "relay-at-stop");
-    const { run: started, finished } = providers.ownRunInStages(
+    const { run: started, finished } = providers.ownStoppableRun(
       () =>
         startProcess({
           command: ["unused"],
@@ -984,7 +851,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
             started.write({ go: true });
           },
         }),
-      containerRunStages
+      containerRunEndMs
     );
 
     await folders.within(finished, "CONTAINER_RUN_END");
@@ -1006,7 +873,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     // The stop timer (2 s after cancel) is on the test clock, so the program ends before it by state, not a race.
     // Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock.
     const clock = manualClock();
-    const { run: started, finished } = providers.ownRunInStages(
+    const { run: started, finished } = providers.ownStoppableRun(
       () =>
         startProcess({
           clock,
@@ -1027,9 +894,9 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
             started.end();
           },
         }),
-      containerRunStages,
+      containerRunEndMs,
       // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
-      clock
+      { clock }
     );
 
     await folders.step("CONTAINER_CLOCK", () => clock.whenScheduled(2_000));
@@ -4166,9 +4033,6 @@ describe("a leftover container that cannot be removed", () => {
 });
 
 describe("the isolation probe", needs("docker-isolation"), () => {
-  type ProbeRun = ReturnType<
-    ReturnType<typeof createDockerEnvironment>["probe"]
-  >;
   const probe = (
     environment: ReturnType<typeof createDockerEnvironment>,
     input: Parameters<ReturnType<typeof createDockerEnvironment>["probe"]>[0]
@@ -4178,178 +4042,6 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       (signal) => environment.probe(input, signal),
       isolationProbeMs
     );
-  /** 중계의 도구 경로에 한 번 묻고 나서 모두 막힌 결과를 내는 검사 프로그램. 지우기는 시험이 놓아 줄 때까지 붙잡힌다. */
-  async function probeScene(
-    hub: RelayHub,
-    call?: (start: () => ProbeRun) => Acquiring<Awaited<ProbeRun>>
-  ) {
-    const root = await folders.within(
-      folders.make("babojubot-probe-users-"),
-      "CONTAINER_FOLDER"
-    );
-    const answer = path.join(root, "answer.cjs");
-    const p = fixturePoints.scene();
-    await folders.step("CONTAINER_IO", async () => {
-      await writeFile(
-        answer,
-        [
-          'const http = require("node:http"), path = require("node:path");',
-          'const mount = JSON.parse(process.env.FAKE_DOCKER_MOUNTS).find((m) => m.target === "/run/babojubot");',
-          'http.get({ socketPath: path.join(mount.source, "tools.sock"), path: "/api/tools/mcp" }, (answer) => {',
-          "  answer.resume();",
-          `  answer.on("end", () => console.log(${JSON.stringify(JSON.stringify({ interfaces: [], reached: [], proxied: [], toolsReached: true, failures: [], proxyEnv: true }))}));`,
-          "});",
-        ].join("\n")
-      );
-      await writeFile(
-        path.join(root, "fixture-points.json"),
-        JSON.stringify(p.address)
-      );
-    });
-    const environment = createDockerEnvironment({
-      docker: [
-        ...fake("fake-docker.mjs"),
-        root,
-        JSON.stringify({ node: fake.written(answer) }),
-      ],
-      image,
-      owner: "owner-test",
-      relay: hub,
-    });
-    const seen = { done: false };
-    let running!: ProbeRun;
-    let finished!: Acquiring<Awaited<ProbeRun>>;
-    if (call) {
-      const stop = new AbortController();
-      folders.atClose(() => stop.abort());
-      finished = call(() => {
-        running = environment.probe(
-          { blocked: [], forbidden: [] },
-          stop.signal
-        );
-        return running;
-      });
-    } else {
-      finished = folders.acquire(
-        (stop): ProbeRun => {
-          running = environment.probe({ blocked: [], forbidden: [] }, stop);
-          return running.then((result) => {
-            seen.done = true;
-            return result;
-          });
-        },
-        "ends by itself",
-        "an isolation probe",
-        { cancel: { endMs: isolationProbeMs } }
-      );
-    }
-    const users = usersEndedOf(running)!;
-    const seenUsers = { ended: false };
-    const usersEnd = folders.observe(
-      users.then(() => {
-        seenUsers.ended = true;
-      }),
-      "the probe's users ended"
-    );
-    return {
-      seen,
-      seenUsers,
-      finished,
-      runStarted: () =>
-        p.reached("docker:run", "CONTAINER_USERS_START", {
-          endsWith: finished,
-        }),
-      removalAsked: () =>
-        p.reached("docker:rm", "CONTAINER_USERS_REMOVAL", {
-          endsWith: finished,
-        }),
-      users: () => users,
-      usersEnd,
-      releaseRemoval: () => p.release("rm"),
-    };
-  }
-
-  it("tells that the isolation probe stopped using its fixtures while its container's removal is still held", async () => {
-    const scene = await probeScene(relayHub);
-    await Promise.all([
-      folders.within(scene.finished, "CONTAINER_PROBE"),
-      (async () => {
-        await scene.runStarted();
-        expect(scene.seenUsers.ended).toBe(false);
-        await scene.removalAsked();
-        expect(scene.users()).toBeDefined();
-        await folders.wait(scene.usersEnd, "CONTAINER_USERS_ENDED");
-        expect(scene.seen.done).toBe(false);
-        scene.releaseRemoval();
-      })(),
-    ]);
-  });
-
-  it("tells that the isolation probe stopped using its fixtures only with its end when its relay's tools hook returns no promise", async () => {
-    const scene = await probeScene(relayHubWithoutToolsEnd);
-    const observed = { endedAfterDone: false };
-    await Promise.all([
-      folders.within(scene.finished, "CONTAINER_PROBE"),
-      (async () => {
-        await scene.removalAsked();
-        expect(scene.users()).toBeDefined();
-        const users = folders.observe(
-          scene.users()!.then(() => {
-            observed.endedAfterDone = scene.seen.done;
-          }),
-          "the probe's users ended"
-        );
-        // users 끝을 본 쪽이 그 순간 실행이 끝났는지 함께 기록한다. 그 기록이 실행 종료와 설비 사용 종료의 순서를 보인다.
-        scene.releaseRemoval();
-        await folders.wait(users, "CONTAINER_USERS_ENDED");
-      })(),
-    ]);
-    expect(observed.endedAfterDone).toBe(true);
-  });
-
-  // 끄기를 확인하지 못한 docker 클라이언트는 아직 시험 설비를 쓸 수 있어, 중계가 다 비어도 신호를 앞당기지 않는다.
-  it("tells that the isolation probe stopped using its fixtures only with its end when its docker client was not confirmed stopped", async () => {
-    const stub: TreeStub = {
-      result: () => Promise.reject(new Error("the docker client was left")),
-      ran: [],
-    };
-    const environment = createDockerEnvironment({
-      docker: ["docker"],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-    });
-    const seen = { settled: false, endedAfterSettled: false };
-    let running!: ReturnType<typeof environment.probe>;
-    const probed = providers.ownCall(
-      neverAborted,
-      (signal) =>
-        treeCalls.run(
-          stub,
-          () => {
-            running = environment.probe({ blocked: [], forbidden: [] }, signal);
-            return running.finally(() => {
-              seen.settled = true;
-            });
-          },
-          folders
-        ),
-      isolationProbeMs
-    );
-    expect(usersEndedOf(running)).toBeDefined();
-    const users = folders.observe(
-      usersEndedOf(running)!.then(() => {
-        seen.endedAfterSettled = seen.settled;
-      }),
-      "the probe's users ended"
-    );
-    expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
-      failureOf(AggregateError, {})
-    );
-    await folders.wait(users, "CONTAINER_USERS_ENDED");
-    expect(seen.endedAfterSettled).toBe(true);
-  });
-
   // 트리가 끝난 것은 확인했고 출력만 열려 있다. 컨테이너를 더 만들 수 없으므로 다음 서버 시작까지 남기지 않고 바로 지운다.
   it("removes the probe's container and still fails when its docker client ended with its output held open", async () => {
     // docker처럼 `run`이 만든 이름만 알고, 그 이름을 지운 뒤에만 없다고 답한다.
@@ -4415,145 +4107,25 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     ]);
   });
 
-  it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay closed", async () => {
-    const tools = folders.gate();
-    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
-    const scene = await probeScene(hub);
-    const seen = { toolsOpened: false, usersAfterTools: false };
-    const users = folders.observe(
-      scene.users()!.then(() => {
-        seen.usersAfterTools = seen.toolsOpened;
-      }),
-      "the probe's users ended"
-    );
-    await scene.runStarted();
-    expect(scene.seenUsers.ended).toBe(false);
-    await scene.removalAsked();
-    expect(scene.users()).toBeDefined();
-    scene.releaseRemoval();
-    await folders.within(scene.finished, "CONTAINER_PROBE");
-    seen.toolsOpened = true;
-    tools.open();
-    await folders.wait(users, "CONTAINER_USERS_ENDED");
-    expect(seen.usersAfterTools).toBe(true);
-  });
-
-  it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay did not close", async () => {
-    const tools = folders.gate();
-    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
-    const scene = await probeScene(
-      hub,
-      (start) =>
-        failingRelayClosesDuring(
-          folders,
-          (address) => path.basename(address) === relaySockets.egress,
-          start
-        ).result
-    );
-    const seen = { toolsOpened: false, usersAfterTools: false };
-    const users = folders.observe(
-      scene.users()!.then(() => {
-        seen.usersAfterTools = seen.toolsOpened;
-      }),
-      "the probe's users ended"
-    );
-    await scene.runStarted();
-    expect(scene.seenUsers.ended).toBe(false);
-    await scene.removalAsked();
-    expect(scene.users()).toBeDefined();
-    scene.releaseRemoval();
-    expect(
-      await folders.rejection(scene.finished, "CONTAINER_PROBE")
-    ).toMatchObject({ code: "relay_folder_kept" });
-    seen.toolsOpened = true;
-    tools.open();
-    await folders.wait(users, "CONTAINER_USERS_ENDED");
-    expect(seen.usersAfterTools).toBe(true);
-  });
-
-  it("waits for the relay's held tools work before telling the isolation probe's users ended, when its docker client was not confirmed stopped", async () => {
-    const tools = folders.gate();
-    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
-    const seen = {
-      toolsAnswered: false,
-      toolsOpened: false,
-      usersAfterTools: false,
-    };
+  it("fails with the original error as the cause of both failures when the probe's docker client was not confirmed stopped", async () => {
     const left = new Error("the docker client was left");
-    const stub: TreeStub = {
-      ran: [],
-      result: async () => {
-        const recorded = stub.ran.at(-1)?.[0];
-        if (
-          typeof recorded !== "object" ||
-          recorded === null ||
-          !("args" in recorded) ||
-          !Array.isArray(recorded.args)
-        )
-          throw new Error("the probe command was not recorded");
-        const args = recorded.args.filter(
-          (arg): arg is string => typeof arg === "string"
-        );
-        const mount = valuesOf(args, "--mount").find((value) =>
-          value.includes(",target=/run/babojubot")
-        );
-        const source = mount && /source=([^,]+)/.exec(mount)?.[1];
-        if (!source)
-          throw new Error("the probe command did not mount its relay");
-        await folders.step(
-          "CONTAINER_IO",
-          (signal) =>
-            new Promise<void>((resolve, reject) => {
-              const request = http.get(
-                {
-                  socketPath: path.join(source, "tools.sock"),
-                  path: "/api/tools/mcp",
-                  signal,
-                },
-                (answer) => {
-                  answer.once("error", reject);
-                  answer.once("end", () => {
-                    seen.toolsAnswered = true;
-                    resolve();
-                  });
-                  answer.resume();
-                }
-              );
-              request.once("error", reject);
-            }),
-          { cancel: { endMs: stageTierMs.step } }
-        );
-        throw left;
-      },
-    };
+    const stub: TreeStub = { ran: [], result: () => Promise.reject(left) };
     const environment = createDockerEnvironment({
       docker: ["docker"],
       image,
       owner: "owner-test",
-      relay: hub,
+      relay: relayHub,
     });
-    let running!: ProbeRun;
     const probed = providers.ownCall(
       neverAborted,
       (signal) =>
         treeCalls.run(
           stub,
-          () => {
-            running = environment.probe({ blocked: [], forbidden: [] }, signal);
-            return running;
-          },
+          () => environment.probe({ blocked: [], forbidden: [] }, signal),
           folders
         ),
       isolationProbeMs
     );
-    const users = folders.observe(
-      usersEndedOf(running)!.then(() => {
-        seen.usersAfterTools = seen.toolsOpened;
-      }),
-      "the probe's users ended"
-    );
-    expect(usersEndedOf(running)).toBeDefined();
-    // 실행기는 대역이 던진 오류를 끝남 정보로만 남기므로, 끄기를 확인하지 못한 두 실패의 모양과 도구 요청이 답을 받은 기록으로 본다.
     expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
       failureOf(AggregateError, {
         errors: [
@@ -4573,11 +4145,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         ],
       })
     );
-    expect(seen.toolsAnswered).toBe(true);
-    seen.toolsOpened = true;
-    tools.open();
-    await folders.wait(users, "CONTAINER_USERS_ENDED");
-    expect(seen.usersAfterTools).toBe(true);
+    expect(stub.ran).toHaveLength(1);
   });
 
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다.

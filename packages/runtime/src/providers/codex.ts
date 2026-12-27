@@ -60,8 +60,6 @@ import {
   type RelayGrant,
   type RelayProfile,
 } from "./credential-relay.ts";
-import { publishCallPlans, type CallPlan } from "./call-plans.ts";
-import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { type AttemptLoginFile, fileLogin } from "./file-login.ts";
 import { record } from "./record.ts";
@@ -415,27 +413,12 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               return active.get(message.runId)?.(message) ?? "rejected";
             },
           }),
-      execute: (request, control) => prepareExecute(request).run(control),
+      execute: executeCodex,
     },
-  };
-  /** 입력은 여기서 한 번 받아 둔다. exec만, 이어 갈 세션을 열지 못하면 새 세션으로 한 번 더 연다. */
-  const prepareExecute = (input: RunRequest): CallPlan => {
-    const request = { ...input };
-    return {
-      followUp:
-        options.mode === "exec" && request.previousSession
-          ? "possible"
-          : "none",
-      run: (control) =>
-        gatheringUsers(control, (users) =>
-          executeCodex(request, control, users)
-        ),
-    };
   };
   async function executeCodex(
     request: RunRequest,
-    control: Parameters<RuntimeAdapter["execute"]>[1],
-    users: CallUsers
+    control: Parameters<RuntimeAdapter["execute"]>[1]
   ): Promise<RunResult> {
     if (control.signal.aborted)
       return { ...failed(), stopReason: "cancelled", error: null };
@@ -472,7 +455,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
             )
         );
         if (!grant) return { ...failed(), error: relayFailure };
-        users.add(grantDrained(grant));
         attempt = attemptFolder(
           {
             home,
@@ -572,7 +554,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           env,
           container,
           attempt,
-          users,
         });
         // 중계가 실패해 멈췄으면 취소가 아니라 중계 실패다. 사용자의 중단은 그대로 취소다.
         if (grant?.failed.aborted && !control.signal.aborted)
@@ -643,9 +624,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           }),
         (opened) => ({ end: () => opened.close(), done: opened.done })
       );
-      // 연결 하나가 이 호출의 유일한 실행 시도다.
-      users.add(connection.usersEnded);
-      users.close();
       /** 응답이 없으면 실패이며 다시 보내지 않는다(아래 catch가 연결을 닫는다). */
       const rpc = (method: string, params: unknown) =>
         connection.request(method, params, { timeoutMs: timeouts.request });
@@ -798,6 +776,5 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
       await attempt?.remove();
     }
   }
-  publishCallPlans(provider.adapter, prepareExecute);
   return provider;
 }

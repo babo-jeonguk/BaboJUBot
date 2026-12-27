@@ -307,7 +307,8 @@ describe("what the program reports", () => {
     const second = await folders.within(
       adapter.execute(
         { ...request(), previousSession: first.nextSession },
-        control()
+        control(),
+        { attempts: 2 }
       ),
       "PROVIDER_EXECUTE"
     );
@@ -322,6 +323,12 @@ describe("what the program reports", () => {
 });
 
 describe("a session that cannot be resumed", () => {
+  // app-server는 한 연결 안에서 새 세션을 열고, 나머지는 프로그램을 다시 띄운다.
+  const attempts = {
+    claude: { attempts: 2 },
+    "codex app-server": undefined,
+    "codex exec": { attempts: 2 },
+  } as const;
   for (const name of ["claude", "codex app-server", "codex exec"] as const)
     it(`${name} starts a new one whatever the program said`, async () => {
       const dataDir = await home();
@@ -329,12 +336,16 @@ describe("a session that cannot be resumed", () => {
       const input = withSession("old-session");
       const progress: unknown[] = [];
       const result = await folders.within(
-        adapter.execute(input, {
-          signal: new AbortController().signal,
-          emit: async (activity) => {
-            progress.push(activity);
+        adapter.execute(
+          input,
+          {
+            signal: new AbortController().signal,
+            emit: async (activity) => {
+              progress.push(activity);
+            },
           },
-        }),
+          attempts[name]
+        ),
         "PROVIDER_EXECUTE"
       );
       expect(progress).toEqual([

@@ -54,7 +54,7 @@ export function openAcpConnection({
         ? { outcome: permissionAnswer(allowsTools() ? params.options : []) }
         : undefined,
   });
-  const { request, notify, close, done, usersEnded } = connection;
+  const { request, notify, close, done } = connection;
   let ending: unknown;
   void done.then(() => clock.clearTimeout(ending));
   return {
@@ -95,6 +95,5 @@ export function openAcpConnection({
     },
     close,
     done,
-    usersEnded,
   };
 }

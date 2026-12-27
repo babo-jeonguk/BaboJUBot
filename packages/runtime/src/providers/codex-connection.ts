@@ -19,7 +19,7 @@ export function openCodexConnection(
   }
 ) {
   const connection = openJsonRpcConnection({ ...options, header: "omitted" });
-  const { send, notify, close, done, usersEnded } = connection;
+  const { send, notify, close, done } = connection;
   const request = (method: string, params: unknown, options: RequestOptions) =>
     connection.request(method, params, options);
   return {
@@ -43,6 +43,5 @@ export function openCodexConnection(
       return connection.closedBy !== undefined;
     },
     done,
-    usersEnded,
   };
 }

@@ -31,7 +31,6 @@ import { acceptLeftRun } from "./left-runs.ts";
 import type { RecordedFolder } from "./owned-folder.ts";
 import { runRecord } from "./recovery.ts";
 import type { OpenRelay } from "./relay.ts";
-import { recordProcessUsers, type ProcessUse } from "./users-ended.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 /** 메모리를 지키려고 이보다 긴 줄은 그 줄만 버린다. */
@@ -68,7 +67,6 @@ export function startProcess(options: {
     : undefined;
   /** 컨테이너를 만드는 docker 명령은 트리 끄기를 확인한 뒤에는 더는 컨테이너를 만들 수 없다. 확인하지 못하면 그 원인으로 거절한다. */
   const creationClosed = Promise.withResolvers<void>();
-  const finishing = Promise.withResolvers<ProcessUse>();
   requireSupervisor();
   const relay = options.container?.settings.relay.open({
     identity: options.container.relay.identity,
@@ -397,8 +395,6 @@ export function startProcess(options: {
             });
             // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
             void settled(handling).then(reportExit);
-            // 컨테이너 지우기 전에 증거를 여기서 정한다.
-            finishing.resolve({ stopped, outputClosed, frames });
           },
           // docker 프로그램이 끝나도 컨테이너는 남을 수 있으므로 지우고 없어졌는지 확인한다. 만드는 명령의 닫힘을 확인하지 못했으면
           // 지우지 않는다. 어느 쪽이든 실패의 code(`ContainerLeaseFailure`)가 까닭을 가른다.
@@ -481,7 +477,6 @@ export function startProcess(options: {
       return closed;
     },
   };
-  recordProcessUsers(run, relay, finishing.promise);
   return run;
 }
 
