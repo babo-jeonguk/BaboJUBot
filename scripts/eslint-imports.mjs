@@ -273,7 +273,7 @@ const builtinGlobals = new Set(
 );
 
 /** 기본 모듈의 기본 가져오기(`default`)는 모듈 객체 자체이고, 전역 객체(`globalThis`·`global`)를 거친 전역은 그 전역이다. */
-function extend(origin, name) {
+export function extend(origin, name) {
   if (
     origin.global &&
     origin.path.length === 0 &&

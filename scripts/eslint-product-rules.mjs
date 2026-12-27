@@ -7,8 +7,10 @@ import {
   asyncLaunchers,
   bindingOf,
   combineVisitors,
+  extend,
   importSites,
   keyName,
+  moduleName,
   originName,
   originOf,
   propertyName,
@@ -3532,6 +3534,81 @@ const maxCommentLinesRule = {
   },
 };
 
+const globalTimers = new Set(["setTimeout", "setInterval", "setImmediate"]);
+const timerModules = new Set(["timers", "timers/promises"]);
+/** @param {import("./eslint-imports.mjs").Origin | undefined} origin */
+const isGlobalTimer = (origin) =>
+  origin?.global !== undefined &&
+  ((origin.path.length === 0 && globalTimers.has(origin.global)) ||
+    (origin.global === "AbortSignal" &&
+      origin.path.length === 1 &&
+      origin.path[0] === "timeout"));
+
+const noGlobalTimer = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "time a provider's work on the clock it was given",
+    },
+    schema: [],
+    messages: {
+      timer:
+        "프로바이더가 전역 타이머를 꺼내 씁니다. 받은 시계가 아니라 온 프로세스의 시계로 재므로, 시계를 넣는 시험은 그 시한을 보지 못하고 조용히 통과합니다. 받은 `Clock`(@babojubot/process)의 `setTimeout`·`clearTimeout`을 쓰세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const report = (node) => context.report({ node, messageId: "timer" });
+    // 다른 이름에 담거나 넘겨도 전역에서 꺼낸 자리에서 한 번 본다.
+    const taken = (pattern, origin) => {
+      if (pattern.type === "AssignmentPattern") taken(pattern.left, origin);
+      if (pattern.type !== "ObjectPattern" || !origin) return;
+      for (const property of pattern.properties) {
+        if (property.type !== "Property") continue;
+        const name = keyName(property);
+        if (name === undefined) continue;
+        const from = extend(origin, name);
+        if (isGlobalTimer(from)) report(property);
+        else taken(property.value, from);
+      }
+    };
+    const originAt = (node) => originOf(sourceCode.getScope(node), node);
+    const imports = importSites(context, (site) => {
+      if (!site.typeOnly && timerModules.has(moduleName(site.source)))
+        report(site.sourceNode);
+    });
+    return combineVisitors(imports, {
+      Program(program) {
+        const scope = sourceCode.getScope(program);
+        for (const { identifier } of [
+          ...scope.through,
+          ...scope.variables
+            .filter(({ defs }) => defs.length === 0)
+            .flatMap(({ references }) => references),
+        ])
+          if (
+            globalTimers.has(identifier.name) &&
+            identifier.parent.type !== "TSTypeQuery"
+          )
+            report(identifier);
+      },
+      MemberExpression(node) {
+        if (isGlobalTimer(originAt(node))) report(node);
+      },
+      VariableDeclarator(node) {
+        if (node.init) taken(node.id, originAt(node.init));
+      },
+      AssignmentExpression(node) {
+        taken(node.left, originAt(node.right));
+      },
+      AssignmentPattern(node) {
+        taken(node.left, originAt(node.right));
+      },
+    });
+  },
+};
+
 const noDotDotPrefix = {
   meta: {
     /** @type {"problem"} */
@@ -3589,6 +3666,7 @@ export default {
     "no-absent-call-as-empty": noAbsentCallAsEmpty,
     "no-folded-union-branch": noFoldedUnionBranch,
     "no-hand-poll": noHandPoll,
+    "no-global-timer": noGlobalTimer,
     "no-dot-dot-prefix": noDotDotPrefix,
   },
 };

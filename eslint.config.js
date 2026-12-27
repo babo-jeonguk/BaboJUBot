@@ -1079,6 +1079,12 @@ export default defineConfig([
     plugins: { product: productRules },
     rules: { "product/no-pg-ctl-run": "error" },
   },
+  {
+    files: [`packages/runtime/src/{providers,providers/**/*}.${codeFormats}`],
+    ignores: testFiles,
+    plugins: { product: productRules },
+    rules: { "product/no-global-timer": "error" },
+  },
   launchBoundary(
     [`packages/runtime/src/**/*.${codeFormats}`],
     [],
