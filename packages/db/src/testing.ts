@@ -9,6 +9,7 @@ import {
   type ConversationMessage,
   attemptEach,
   combinedFailure,
+  failureCode,
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
@@ -86,7 +87,6 @@ import {
   runs,
   toolOperations,
 } from "./schema.ts";
-import { failureCode } from "@babojubot/contracts";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import { openClusterEnd } from "./cluster-end-support.ts";
 

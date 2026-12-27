@@ -1,6 +1,9 @@
-import { reportAfter } from "@babojubot/process/test-cleanup";
 import { separateCleanup } from "@babojubot/process/separate-cleanup";
-import type { Acquiring, TieredOwner } from "@babojubot/process/test-cleanup";
+import {
+  type Acquiring,
+  type TieredOwner,
+  reportAfter,
+} from "@babojubot/process/test-cleanup";
 import { realClock } from "@babojubot/process";
 import {
   createDockerEnvironment,

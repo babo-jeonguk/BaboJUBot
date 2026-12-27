@@ -1,5 +1,5 @@
-import type express from "express";
 import type http from "node:http";
+import type express from "express";
 
 export type PeriodicCheck = "heartbeats" | "compactions" | "notifications";
 

@@ -1,4 +1,3 @@
-import { runEndMs } from "./end-limits-support.ts";
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -28,6 +27,7 @@ import {
   windowsSupervisorHelpers,
   type PreparedSupervisor,
 } from "./process-windows-support.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

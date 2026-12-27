@@ -1,4 +1,3 @@
-import { reportAfter } from "@babojubot/process/test-cleanup";
 import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
 import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,6 +5,7 @@ import { PassThrough } from "node:stream";
 import { TreeStopFailure, type Clock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { testFolders } from "@babojubot/process/testing";
+import { reportAfter } from "@babojubot/process/test-cleanup";
 import { expect, it, vi } from "vitest";
 import { cleanupList } from "./cleanup-list.ts";
 import { outputCloseLimitMs } from "./process.ts";

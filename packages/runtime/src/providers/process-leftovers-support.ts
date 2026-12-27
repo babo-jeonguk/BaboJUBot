@@ -1,4 +1,3 @@
-import { runEndMs } from "./end-limits-support.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -16,6 +15,7 @@ import {
   type LaunchedLeader,
   type TreeScene,
 } from "./test-folders.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

@@ -1,4 +1,3 @@
-import { testFolders } from "@babojubot/process/testing";
 import http from "node:http";
 import net from "node:net";
 import express from "express";
@@ -9,6 +8,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { describe, expect, it, vi } from "vitest";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 import { fakeClock, neverAborted, outcomeAfterDrain } from "../test/support.ts";
 import {
   createServerWork,

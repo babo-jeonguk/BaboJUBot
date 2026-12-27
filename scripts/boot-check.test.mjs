@@ -17,8 +17,8 @@ import {
   hasErrorCode,
   overviewSchema,
 } from "@babojubot/contracts";
-import { render } from "./boot-check-output.ts";
 import { openClusterEnd } from "@babojubot/db/cluster-end";
+import { render } from "./boot-check-output.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const bootCheck = fileURLToPath(new URL("./boot-check.mjs", import.meta.url));

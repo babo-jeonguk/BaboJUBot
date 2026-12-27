@@ -1,4 +1,3 @@
-import { runEndMs } from "./end-limits-support.ts";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -16,6 +15,7 @@ import { acquireLifelines } from "@babojubot/process/lifelines";
 import { awaitedLater, lifelineHolder } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import { providerOwnership } from "./test-folders.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

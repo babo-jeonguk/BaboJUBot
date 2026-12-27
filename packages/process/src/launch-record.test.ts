@@ -1,4 +1,3 @@
-import { treeStopMs } from "./test-cleanup.ts";
 import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -8,6 +7,7 @@ import { recordFile, StartWithheldFailure } from "./supervised.ts";
 import { testFolders } from "./test-folders.ts";
 import { entryState } from "./test-support.ts";
 import { reportAfter } from "./test-tiers.ts";
+import { treeStopMs } from "./test-cleanup.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {

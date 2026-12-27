@@ -1,5 +1,4 @@
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
-import { runEndMs } from "./end-limits-support.ts";
 import {
   TestResourceFailure,
   failureOf,
@@ -20,6 +19,7 @@ import {
   type CallLimits,
 } from "./test-folders.ts";
 import { request } from "./test-support.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

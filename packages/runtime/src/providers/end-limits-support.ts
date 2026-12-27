@@ -1,11 +1,10 @@
 // 멈춤 신호 뒤 제품 호출이 돌아오기까지의 상한. 단계마다의 제품 상수를 그 길대로 더한다.
-import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
+import { cleanupAnswerMs, endLimitMs } from "@babojubot/process";
 import {
   reportAfter,
   treeRunEndMs,
   treeStopMs,
 } from "@babojubot/process/test-cleanup";
-import { cleanupAnswerMs, endLimitMs } from "@babojubot/process";
 import { cancelGraceMs } from "./acp-connection.ts";
 import { defaultTimeouts } from "./codex.ts";
 import {
@@ -16,6 +15,7 @@ import {
   removeContainerPauseMs,
 } from "./container.ts";
 import { interruptRequestMs, steerTimeoutMs } from "./opencode.ts";
+import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
 import { frameHandlingLimitMs, relayCloseLimitMs } from "./run-limits.ts";
 
 /** 멈춤을 받은 실행 시도가 돌아오기까지: 입력 닫기 유예, 트리 끄기, 출력 닫힘, 프레임 처리. */

@@ -1,4 +1,3 @@
-import { runEndMs } from "./end-limits-support.ts";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -13,6 +12,7 @@ import { runtimeFakes } from "./fake-programs-support.ts";
 import { startProcess } from "./start-process.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

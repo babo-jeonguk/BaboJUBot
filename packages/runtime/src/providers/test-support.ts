@@ -1,13 +1,12 @@
 import type http from "node:http";
 import path from "node:path";
-import { reportAfter } from "@babojubot/process/test-cleanup";
 import {
   defaultApprovalPolicy,
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
 import { testRunFolder } from "@babojubot/process/run-folder";
-import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { type TieredOwner, reportAfter } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { relayCloseLimitMs } from "./run-limits.ts";
 import type { CallLimits } from "./test-folders.ts";

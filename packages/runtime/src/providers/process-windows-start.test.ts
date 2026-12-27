@@ -1,4 +1,3 @@
-import { runEndMs } from "./end-limits-support.ts";
 import { copyFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -15,6 +14,7 @@ import {
   preparingProcessMs,
   reportAfter,
 } from "@babojubot/process/test-cleanup";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
