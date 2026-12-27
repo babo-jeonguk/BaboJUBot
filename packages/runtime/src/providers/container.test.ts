@@ -38,6 +38,8 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { environmentSchema, jsonLines } from "../testing.ts";
+import { z } from "zod";
 import {
   actedEndImport,
   brokenRun,
@@ -399,24 +401,30 @@ const putFixtureFile = (file: string, contents: string, mode?: number) =>
     await writeFile(file, contents, mode === undefined ? {} : { mode });
   });
 
-type Call = {
-  args: string[];
-  env?: Record<string, string>;
-  relayOpen?: boolean;
-};
+const callSchema = z.object({
+  args: z.array(z.string()),
+  env: environmentSchema.optional(),
+  relayOpen: z.boolean().optional(),
+});
+type Call = z.infer<typeof callSchema>;
+const codexLoginSchema = z.object({
+  tokens: z.object({ access_token: z.string(), refresh_token: z.string() }),
+});
+const agyLoginSchema = z.object({
+  token: z.object({ access_token: z.string() }),
+  refreshed: z.number(),
+});
 /** 가짜 docker가 받은 호출(받은 차례대로). 프로그램이 아직 아무것도 받지 않았으면 빈 목록이다. */
 const dockerCalls = (state: string): Promise<Call[]> =>
   folders.step("CONTAINER_IO", async () =>
-    (
+    jsonLines(
       await orIfMissing(
         () => readFile(path.join(state, "calls.jsonl"), "utf8"),
         hasErrorCode("ENOENT"),
         ""
-      )
+      ),
+      callSchema
     )
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as Call)
   );
 const image = "babojubot-runner-test";
 /** 남은 로그인이 있어 시작하지 않은 실행 시도의 안내. */
@@ -949,11 +957,15 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const names = await folders.step("CONTAINER_IO", () => readdir(records));
     const runs = names.filter((file) => file.endsWith(".json"));
     expect(runs).toHaveLength(1);
-    const { folders: used } = JSON.parse(
-      await folders.step("CONTAINER_IO", () =>
-        readFile(path.join(records, runs[0]!), "utf8")
-      )
-    ) as { folders: string[] };
+    const { folders: used } = z
+      .object({ folders: z.array(z.string()) })
+      .parse(
+        JSON.parse(
+          await folders.step("CONTAINER_IO", () =>
+            readFile(path.join(records, runs[0]!), "utf8")
+          )
+        )
+      );
     expect(used).toHaveLength(2);
     expect(names.filter((file) => file.endsWith(".folder")).sort()).toEqual([
       `${used[0]}.folder`,
@@ -1812,17 +1824,17 @@ describe(
         request.access = { ...request.access, toolsBaseUrl: network.tools };
         return request;
       };
-      type Seen = {
-        login: { tokens: Record<string, string>; [key: string]: unknown };
-        args: string[];
-        refreshUrl: string | null;
-      };
+      const seenSchema = z.object({
+        login: z.looseObject({ tokens: z.record(z.string(), z.string()) }),
+        args: z.array(z.string()),
+        refreshUrl: z.string().nullable(),
+      });
       /** 프로그램들이 본 로그인·인수·갱신 주소(실행 시도마다 한 줄). */
       const seenAll = async () =>
-        (await readText(path.join(organization, "seen-auth.jsonl")))
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line) as Seen);
+        jsonLines(
+          await readText(path.join(organization, "seen-auth.jsonl")),
+          seenSchema
+        );
       const seen = async () => (await seenAll()).at(-1)!;
       return {
         env,
@@ -2074,9 +2086,9 @@ describe(
       );
       expect(result.stopReason).toBe("completed");
       expect(await t.refreshes()).toBe(1);
-      const login = JSON.parse(
-        await readText(path.join(t.loginFolder, "auth.json"))
-      ) as { tokens: Record<string, string> };
+      const login = codexLoginSchema.parse(
+        JSON.parse(await readText(path.join(t.loginFolder, "auth.json")))
+      );
       expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
       expect(t.network.seen[0]!.authorization).toBe(
         `Bearer ${login.tokens.access_token}`
@@ -2879,11 +2891,9 @@ describe(
       expect(mount).toMatch(/,readonly$/);
       expect(entryState(/source=([^,]+)/.exec(mount!)![1]!)).toBe("absent");
       // 조직 폴더에는 권한 없는 자리 표시만 남는다.
-      const placeholder = JSON.parse(await readText(t.loginAt)) as {
-        token: Record<string, string>;
-      };
-      expect(placeholder.token.access_token).toBe("");
-      expect(placeholder.token.refresh_token).toBeUndefined();
+      const placeholder: unknown = JSON.parse(await readText(t.loginAt));
+      expect(placeholder).toHaveProperty("token.access_token", "");
+      expect(placeholder).not.toHaveProperty("token.refresh_token");
     });
 
     it("ends the run as failed with the reason when the relay cannot read the login", async () => {
@@ -2948,10 +2958,9 @@ describe(
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
-      const login = JSON.parse(await readText(t.original)) as {
-        token: Record<string, string>;
-        refreshed: number;
-      };
+      const login = agyLoginSchema.parse(
+        JSON.parse(await readText(t.original))
+      );
       expect(login.refreshed).toBe(1);
       expect(login.token.access_token).not.toBe("old-agy-access");
       expect(t.network.seen[0]!.authorization).toBe(
@@ -3543,9 +3552,9 @@ describe(
       expect(refusedFolders(refuse)).toEqual([path.dirname(t.connectionPlace)]);
       expect(result.stopReason).toBe("completed");
       expect((await readText(log)).split("\n").filter(Boolean)).toHaveLength(1);
-      const login = JSON.parse(await readText(t.connectionPlace)) as {
-        tokens: Record<string, string>;
-      };
+      const login = codexLoginSchema.parse(
+        JSON.parse(await readText(t.connectionPlace))
+      );
       expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
       expect(t.authorizations()).toEqual([
         `Bearer ${login.tokens.access_token}`,
@@ -3571,10 +3580,9 @@ describe(
       const result = await t.execute(t.isolated());
       expect(refusedFolders(refuse)).toEqual([path.dirname(t.connectionPlace)]);
       expect(result.stopReason).toBe("completed");
-      const login = JSON.parse(await readText(t.connectionPlace)) as {
-        token: Record<string, string>;
-        refreshed: number;
-      };
+      const login = agyLoginSchema.parse(
+        JSON.parse(await readText(t.connectionPlace))
+      );
       expect(login.refreshed).toBe(1);
       expect(t.authorizations()).toEqual([
         `Bearer ${login.token.access_token}`,

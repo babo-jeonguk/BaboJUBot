@@ -1,10 +1,12 @@
 import http from "node:http";
+import type { ReadableStreamReadResult } from "node:stream/web";
 import net from "node:net";
 import { EventEmitter } from "node:events";
 import { gzipSync } from "node:zlib";
 import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assert, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   createCredentialRelay,
   credentialResidue,
@@ -399,6 +401,8 @@ const scope = (signal = new AbortController().signal) => ({ signal });
 const cutBySocket = (error: unknown) =>
   error instanceof TypeError && hasErrorCode("UND_ERR_SOCKET")(error.cause);
 
+const accessLogin = z.object({ access: z.string() });
+
 /** 끊김을 기대한 답이 정상 끝에 이르렀을 때의 실패. */
 class AnswerNotCut extends Error {
   override readonly name = "AnswerNotCut";
@@ -424,7 +428,8 @@ async function received(
   let first = true;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value }: ReadableStreamReadResult<Uint8Array> =
+        await reader.read();
       if (done) {
         if (cutExpected) throw new AnswerNotCut();
         return text;
@@ -577,7 +582,11 @@ async function streamed(
     next: () =>
       owner.step(
         "CREDENTIAL_RELAY_STREAM_READ",
-        (signal) => readWithCancel(signal, () => reader.read()),
+        (signal) =>
+          readWithCancel(
+            signal,
+            (): Promise<ReadableStreamReadResult<Uint8Array>> => reader.read()
+          ),
         { cancel: { endMs: stageTierMs.step } }
       ),
     rest: () => {
@@ -1107,7 +1116,7 @@ describe("the credential relay's per-connection differences", () => {
         path: "/family/messages",
         upstreamPath: "/anthropic/v1/messages",
         authorize: (credential) => {
-          const login = JSON.parse(credential) as { access: string };
+          const login = accessLogin.parse(JSON.parse(credential));
           return {
             headers: { "x-api-key": login.access },
             secrets: [login.access],
@@ -1134,10 +1143,9 @@ describe("the credential relay's per-connection differences", () => {
       },
     ],
     authorize: (credential) => {
-      const login = JSON.parse(credential) as {
-        access: string;
-        account: string;
-      };
+      const login = accessLogin
+        .extend({ account: z.string() })
+        .parse(JSON.parse(credential));
       return {
         headers: {
           authorization: `Bearer ${login.access}`,
@@ -1183,7 +1191,7 @@ describe("the credential relay's per-connection differences", () => {
         ...documentProfile(upstreamUrl),
         // 계정 ID를 붙이지 않는 프로필이어도 프로그램이 고른 계정이 상류에 가지 않는다.
         authorize: (credential) => {
-          const login = JSON.parse(credential) as { access: string };
+          const login = accessLogin.parse(JSON.parse(credential));
           return {
             headers: { authorization: `Bearer ${login.access}` },
             secrets: [login.access],

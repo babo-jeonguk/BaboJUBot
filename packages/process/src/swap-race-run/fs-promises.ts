@@ -20,7 +20,9 @@ export const open: typeof real.open = async (...args) => {
     get(target, key) {
       if (key === "stat") return handleStat;
       const value: unknown = Reflect.get(target, key, target);
-      return typeof value === "function" ? value.bind(target) : value;
+      return typeof value === "function"
+        ? (value.bind(target) as unknown)
+        : value;
     },
   });
 };

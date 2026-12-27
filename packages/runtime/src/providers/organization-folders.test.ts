@@ -16,6 +16,7 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { environmentSchema, jsonLines, runMountsIn } from "../testing.ts";
 import { folderHolds } from "@babojubot/process";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
@@ -225,11 +226,7 @@ async function setup() {
   const dumps = async (): Promise<NodeJS.ProcessEnv[]> =>
     folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       try {
-        return (await readFile(dump, "utf8"))
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line) as NodeJS.ProcessEnv);
+        return jsonLines(await readFile(dump, "utf8"), environmentSchema);
       } catch (error) {
         if (hasErrorCode("ENOENT")(error)) return [];
         throw error;
@@ -237,16 +234,7 @@ async function setup() {
     });
   const runMounts = async () =>
     folders.step("ORGANIZATION_FOLDERS_IO", async () =>
-      (await readFile(path.join(state, "calls.jsonl"), "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as { args: string[] })
-        .filter((call) => call.args.includes("run"))
-        .map((call) =>
-          call.args.flatMap((arg, i) =>
-            arg === "--mount" ? [call.args[i + 1]!] : []
-          )
-        )
+      runMountsIn(await readFile(path.join(state, "calls.jsonl"), "utf8"))
     );
   return { root, dumper, container, requestFor, dumps, runMounts };
 }
@@ -603,10 +591,15 @@ describe("OpenCode", () => {
     );
     expect(result.stopReason).toBe("completed");
     expect(
-      await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
-        JSON.parse(
-          await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
-        )
+      await folders.step(
+        "ORGANIZATION_FOLDERS_IO",
+        async (): Promise<unknown> =>
+          JSON.parse(
+            await readFile(
+              path.join(data, "synthetic-credentials.json"),
+              "utf8"
+            )
+          )
       )
     ).toEqual([login]);
     expect(
@@ -652,10 +645,15 @@ describe("OpenCode", () => {
     );
     expect(result.stopReason).toBe("completed");
     expect(
-      await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
-        JSON.parse(
-          await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
-        )
+      await folders.step(
+        "ORGANIZATION_FOLDERS_IO",
+        async (): Promise<unknown> =>
+          JSON.parse(
+            await readFile(
+              path.join(data, "synthetic-credentials.json"),
+              "utf8"
+            )
+          )
       )
     ).toEqual([own]);
   });
@@ -768,8 +766,10 @@ describe("Antigravity", () => {
     const original = path.join(connection, "login", "antigravity-oauth-token");
     // 갱신은 링크를 따라 원본 자리에 쓰인다. 원본이 낡지 않는다.
     expect(
-      await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
-        JSON.parse(await readFile(original, "utf8"))
+      await folders.step(
+        "ORGANIZATION_FOLDERS_IO",
+        async (): Promise<unknown> =>
+          JSON.parse(await readFile(original, "utf8"))
       )
     ).toEqual({
       expired: false,
@@ -782,8 +782,10 @@ describe("Antigravity", () => {
     expect(result.errorCode).toBeUndefined();
     // 다음 조직은 갱신된 로그인을 읽으므로 다시 갱신하지 않는다.
     expect(
-      await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
-        JSON.parse(await readFile(original, "utf8"))
+      await folders.step(
+        "ORGANIZATION_FOLDERS_IO",
+        async (): Promise<unknown> =>
+          JSON.parse(await readFile(original, "utf8"))
       )
     ).toEqual({
       expired: false,

@@ -384,18 +384,19 @@ async function connectOver(
     path: target,
     createConnection: () => socket,
   });
-  const stop = () => request.destroy(signal.reason);
+  const answer = Promise.withResolvers<http.IncomingMessage>();
+  const stop = () => {
+    answer.reject(signal.reason);
+    request.destroy();
+  };
   try {
-    const response = await new Promise<http.IncomingMessage>(
-      (resolve, reject) => {
-        request.once("error", reject);
-        // CONNECT 답 뒤 Node는 요청이 붙인 소켓 처리기를 떼지만, 터널(같은 소켓)의 오류는 `socketEnd`가 처음부터 받는다.
-        request.once("connect", (answer) => resolve(answer));
-        if (signal.aborted) stop();
-        else signal.addEventListener("abort", stop, { once: true });
-        request.end();
-      }
-    );
+    request.once("error", answer.reject);
+    // CONNECT 답 뒤 Node는 요청이 붙인 소켓 처리기를 떼지만, 터널(같은 소켓)의 오류는 `socketEnd`가 처음부터 받는다.
+    request.once("connect", (response) => answer.resolve(response));
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    request.end();
+    const response = await answer.promise;
     return {
       status: response.statusCode!,
       refusal: response.headers["x-babojubot-refusal"],

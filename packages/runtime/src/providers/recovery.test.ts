@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import {
   TreeStopFailure,
   unconfirmedEnd,
@@ -368,11 +369,15 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
   const directory = path.join(home, "processes");
   const [name, ...others] = await list(directory);
   expect(others).toEqual([]);
-  const saved = JSON.parse(
-    await folders.step("RECOVERY_IO", () =>
-      readFile(path.join(directory, name!), "utf8")
-    )
-  ) as { pid: number; start: string; lease: string };
+  const saved = z
+    .object({ pid: z.number(), start: z.string(), lease: z.string() })
+    .parse(
+      JSON.parse(
+        await folders.step("RECOVERY_IO", () =>
+          readFile(path.join(directory, name!), "utf8")
+        )
+      )
+    );
   return {
     saved,
     root,

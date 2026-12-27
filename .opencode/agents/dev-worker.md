@@ -744,6 +744,12 @@ permissions:
     resource: "*/packages/process/src/inside-folder-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/json-read-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/json-read-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/launcher-setup-support.ts"
     effect: deny
   - action: edit

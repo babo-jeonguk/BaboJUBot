@@ -7,9 +7,27 @@ import type {
   SwapRaceStep,
 } from "../swap-race-support.ts";
 import "./hooks.ts";
-import { watchOperations } from "./operations.ts";
+import {
+  isListOf,
+  isNumber,
+  isObjectOf,
+  isOneOf,
+  isText,
+  readJson,
+  type Is,
+} from "../json-read-support.ts";
+import { fileOperations, watchOperations } from "./operations.ts";
 
-const plan = JSON.parse(process.env.PLAN ?? "") as SwapRacePlan;
+const isPlan: Is<SwapRacePlan> = isObjectOf({
+  swapAt: isNumber,
+  restoreAt: isNumber,
+  from: isText,
+  to: isText,
+  kind: isOneOf("dir", "file", "move"),
+  watched: isListOf(isOneOf(...fileOperations)),
+  record: isText,
+});
+const plan = readJson(process.env.PLAN ?? "", isPlan);
 const kept = `${plan.from}-kept`;
 const record: SwapRaceRecord = {
   steps: 0,

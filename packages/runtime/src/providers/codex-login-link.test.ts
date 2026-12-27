@@ -13,6 +13,7 @@ import {
   type RunRequest,
 } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { environmentSchema, jsonLines } from "../testing.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import { loginLink } from "./login-link.ts";
 import { runtimeFakes } from "./fake-programs-support.ts";
@@ -143,16 +144,14 @@ async function setup() {
   // 프로그램이 돌기 전에는 파일이 없다.
   const dumps = async (): Promise<NodeJS.ProcessEnv[]> =>
     folders.step("CODEX_LOGIN_LINK_IO", async () =>
-      (
+      jsonLines(
         await orIfMissing(
           () => readFile(dump, "utf8"),
           hasErrorCode("ENOENT"),
           ""
-        )
+        ),
+        environmentSchema
       )
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as NodeJS.ProcessEnv)
     );
   return { root, connection, provider, requestFor, dumps };
 }

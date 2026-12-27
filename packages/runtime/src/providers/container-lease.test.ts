@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { dockerArgsIn } from "../testing.ts";
 import { realClock } from "@babojubot/process";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
@@ -46,11 +47,7 @@ async function fakeEngine(files: Record<string, string> = {}) {
   };
   const calls = () =>
     folders.step("CONTAINER_LEASE_IO", async () =>
-      (await readFile(path.join(root, "calls.jsonl"), "utf8"))
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => (JSON.parse(line) as { args: string[] }).args)
+      dockerArgsIn(await readFile(path.join(root, "calls.jsonl"), "utf8"))
     );
   return { settings, calls };
 }

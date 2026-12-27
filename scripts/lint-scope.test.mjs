@@ -136,6 +136,42 @@ test("every E2E file format gets the screen rules", async () => {
   );
 });
 
+test("every test file reads a reply through its entry, and every TypeScript one gives unknown data a shape before reading it", async () => {
+  const tests = execFileSync("git", ["ls-files", "-z"], {
+    timeout: stageTierMs.step,
+    killSignal: "SIGKILL",
+    cwd: repository,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter(
+      (file) =>
+        /\.[cm]?[jt]sx?$/.test(file) &&
+        isTestFile(file) &&
+        !file.endsWith(".d.ts")
+    );
+  assert.ok(tests.length > 0);
+  const gaps = [];
+  for (const file of tests) {
+    const set = await rulesOf(file);
+    for (const rule of [
+      "tests/no-unread-reply",
+      ...(/\.[cm]?tsx?$/.test(file)
+        ? [
+            "product/no-assertion-on-parsed-data",
+            "@typescript-eslint/no-explicit-any",
+            "@typescript-eslint/no-unsafe-member-access",
+            "@typescript-eslint/no-unsafe-call",
+            "@typescript-eslint/no-unsafe-return",
+            "@typescript-eslint/no-unsafe-argument",
+          ]
+        : []),
+    ])
+      if (!isError(set[rule])) gaps.push(`${file} ${rule}`);
+  }
+  assert.deepEqual(gaps, []);
+});
+
 test("every development script format gets the script rules", async () => {
   assert.deepEqual(
     await missing(scriptPlaces, [

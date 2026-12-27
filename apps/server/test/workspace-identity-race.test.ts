@@ -113,5 +113,5 @@ it("does not mistake a mark just written by another preparation for a missing on
   const mark = await owner.step("IDENTITY_RACE_READ_CHECK", () =>
     readFile(marker, "utf8")
   );
-  expect(JSON.parse(mark).organizationId).toBe(org.id);
+  expect(JSON.parse(mark)).toMatchObject({ organizationId: org.id });
 });

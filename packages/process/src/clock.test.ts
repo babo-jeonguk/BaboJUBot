@@ -23,7 +23,7 @@ it.each([
   const shown = [held, unheld].map((handle) => {
     assert(handle instanceof Object && "hasRef" in handle);
     assert(typeof handle.hasRef === "function");
-    return handle.hasRef();
+    return Reflect.apply(handle.hasRef, handle, []) as unknown;
   });
   expect(shown).toEqual([true, false]);
 });

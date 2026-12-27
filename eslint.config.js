@@ -623,13 +623,11 @@ export default defineConfig([
         tsconfigRootDir: import.meta.dirname,
       },
     },
-    plugins: { tests: testRules, product: productRules },
+    plugins: { tests: testRules },
     rules: {
-      "product/no-assertion-on-parsed-data": "error",
       "tests/no-one-shot-ui-read": "error",
       "tests/no-page-wide-locator": "error",
       "tests/no-request-in-ui-poll": "error",
-      "tests/no-unread-reply": "error",
     },
   },
   {
@@ -662,6 +660,21 @@ export default defineConfig([
       "tests/no-dropped-handler-errors": "error",
       "tests/no-unmarked-later-await": "error",
       "tests/no-unread-reply": "error",
+    },
+  },
+  {
+    // 시험도 형을 모르는 값(any)은 모양을 확인하고 읽는다. JS에는 형 표기와 단언 문법이 없어 TypeScript에만 건다.
+    // no-unsafe-assignment는 러너의 대역(`expect.any`)이 any라 걸지 않는다. 담은 값은 읽는 자리에서 막힌다.
+    files: typedTestFiles.filter((file) =>
+      typeScriptFormatNames.some((name) => file.endsWith(`.${name}`))
+    ),
+    plugins: { product: productRules },
+    rules: {
+      "product/no-assertion-on-parsed-data": "error",
+      "@typescript-eslint/no-unsafe-member-access": "error",
+      "@typescript-eslint/no-unsafe-call": "error",
+      "@typescript-eslint/no-unsafe-return": "error",
+      "@typescript-eslint/no-unsafe-argument": "error",
     },
   },
   {
@@ -1127,12 +1140,6 @@ export default defineConfig([
     { message: launchMessages.processPackage },
     restrictedSyntax.processPackageLaunch
   ),
-  {
-    // 테스트는 응답 JSON을 그대로 다룬다.
-    files: ["**/test/**", `**/*.test.${codeFormats}`],
-    ignores: fakeProgramsAmongTests,
-    rules: { "@typescript-eslint/no-explicit-any": "off" },
-  },
   {
     files: ["apps/web/src/**"],
     extends: [reactHooks.configs.flat.recommended],

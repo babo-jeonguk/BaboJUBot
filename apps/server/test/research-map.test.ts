@@ -606,7 +606,7 @@ describe("research map", () => {
       events[0]!.payload.editId,
     ]);
     expect(mapEdits([next!])).toEqual(
-      events.slice(1).map((e) =>
+      events.slice(1).map((e): unknown =>
         expect.objectContaining({
           editId: e.payload.editId,
           operation: e.payload.operation,

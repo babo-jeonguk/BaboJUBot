@@ -1,15 +1,28 @@
 /** 대역이 알리는 파일 작업. `handle.stat`은 연 파일의 stat이고, `chdir` 말고 나머지는 `node:fs/promises`의 함수다. */
-export type FileOperation =
-  | "chdir"
-  | "handle.stat"
-  | "link"
-  | "lstat"
-  | "open"
-  | "readdir"
-  | "readlink"
-  | "rename"
-  | "stat"
-  | "unlink";
+export const fileOperations = [
+  "chdir",
+  "handle.stat",
+  "link",
+  "lstat",
+  "open",
+  "readdir",
+  "readlink",
+  "rename",
+  "stat",
+  "unlink",
+] as const;
+export type FileOperation = (typeof fileOperations)[number];
+
+/** 파일 작업 사이에 할 수 있는 일: `node:fs`의 동기 함수나, 프로그램 띄우기(`exec`). */
+export const plannedActions = [
+  "exec",
+  "linkSync",
+  "mkdirSync",
+  "renameSync",
+  "symlinkSync",
+  "unlinkSync",
+  "writeFileSync",
+] as const;
 
 /** 작업 앞과 뒤에 부르는 것. `before`가 던지면 진짜 작업은 돌지 않고 그 오류로 실패한다. */
 type OperationWatch = {

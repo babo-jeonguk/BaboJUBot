@@ -252,9 +252,14 @@ function answerTo(options: http.RequestOptions) {
     "RELAY_ANSWER",
     (signal) =>
       new Promise<http.IncomingMessage>((resolve, reject) => {
-        signal.addEventListener("abort", () => request.destroy(signal.reason), {
-          once: true,
-        });
+        signal.addEventListener(
+          "abort",
+          () => {
+            reject(signal.reason);
+            request.destroy();
+          },
+          { once: true }
+        );
         request.once("response", resolve);
         request.once("error", reject);
         request.end();
@@ -1567,7 +1572,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     }
     const origin = await folders.within(originOf(relay), "RELAY_ORIGIN");
     const { hostname, port, host } = new URL(origin);
-    const ask = async (where: string) =>
+    const ask = async (where: string): Promise<unknown> =>
       JSON.parse(await answerBody({ host: hostname, port, path: where }));
     expect([await ask("/one"), await ask("/two")]).toEqual([
       { url: "/one", host },

@@ -4,6 +4,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { supervisorBoot } from "@babojubot/process/recovery";
 import { cleanupList } from "./cleanup-list.ts";
@@ -72,7 +73,9 @@ function blockRenames(directory: string) {
 const savedIn = (directory: string) =>
   readdirSync(directory).map((name) => ({
     name,
-    ...JSON.parse(readFileSync(path.join(directory, name), "utf8")),
+    ...z
+      .record(z.string(), z.unknown())
+      .parse(JSON.parse(readFileSync(path.join(directory, name), "utf8"))),
   }));
 
 const folders = testFolders({ tier: "process" });

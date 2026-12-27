@@ -4,6 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import type { Clock } from "@babojubot/process";
 import {
   acquireListener,
@@ -1437,32 +1438,40 @@ it("ends without the event that is never handled, and keeps the run's folder and
   );
   const runs = records.filter((name) => name.endsWith(".json"));
   expect(runs).toHaveLength(1);
-  const { folders: used } = JSON.parse(
-    await folders.step("OPENCODE_FIXTURE_READ", () =>
-      readFile(
-        path.join(root, "providers", "opencode", "processes", runs[0]!),
-        "utf8"
+  const { folders: used } = z
+    .object({ folders: z.array(z.string()) })
+    .parse(
+      JSON.parse(
+        await folders.step("OPENCODE_FIXTURE_READ", () =>
+          readFile(
+            path.join(root, "providers", "opencode", "processes", runs[0]!),
+            "utf8"
+          )
+        )
       )
-    )
-  ) as { folders: string[] };
+    );
   expect(records.filter((name) => name.endsWith(".folder"))).toEqual(
     used.map((record) => `${record}.folder`)
   );
   expect(used).toHaveLength(1);
-  const { path: kept } = JSON.parse(
-    await folders.step("OPENCODE_FIXTURE_READ", () =>
-      readFile(
-        path.join(
-          root,
-          "providers",
-          "opencode",
-          "processes",
-          `${used[0]!}.folder`
-        ),
-        "utf8"
+  const { path: kept } = z
+    .object({ path: z.string() })
+    .parse(
+      JSON.parse(
+        await folders.step("OPENCODE_FIXTURE_READ", () =>
+          readFile(
+            path.join(
+              root,
+              "providers",
+              "opencode",
+              "processes",
+              `${used[0]!}.folder`
+            ),
+            "utf8"
+          )
+        )
       )
-    )
-  ) as { path: string };
+    );
   expect(entryState(kept)).toBe("present");
   expect(logged.seen().map(({ event, cause }) => ({ event, cause }))).toEqual([
     { event: "provider.frames-unhandled", cause: "FRAMES_NOT_HANDLED" },

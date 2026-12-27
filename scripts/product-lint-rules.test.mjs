@@ -400,7 +400,7 @@ const unsafeRules = [
   "@typescript-eslint/no-unsafe-argument",
 ];
 
-test("product code may not use outside data before checking its shape", async () => {
+test("code may not use outside data before checking its shape", async () => {
   const unchecked = {
     assignment: `export function read(text: string) {\n  const row = JSON.parse(text);\n  return typeof row;\n}\n`,
     "member access": `export function read(text: string): unknown {\n  return JSON.parse(text).id;\n}\n`,
@@ -415,15 +415,23 @@ test("product code may not use outside data before checking its shape", async ()
         [],
         `${place}: ${shape} not reported`
       );
+  // 러너의 대역(`expect.any`)이 any라 시험은 담는 자리(assignment)가 아니라 읽는 자리에서 본다.
+  const { assignment, ...used } = unchecked;
+  for (const place of testPlaces) {
+    for (const [shape, code] of Object.entries(used))
+      assert.notDeepEqual(
+        await lint(code, place, unsafeRules),
+        [],
+        `${place}: ${shape} not reported`
+      );
+    assert.deepEqual(await lint(assignment, place, unsafeRules), [], place);
+  }
 });
 
-test("product code may read outside data as unknown and check it, and tests are left alone", async () => {
+test("code may read outside data as unknown and check it", async () => {
   const checked = `export function read(text: string): number | undefined {\n  const row: unknown = JSON.parse(text);\n  return typeof row === "object" && row !== null && "id" in row && typeof row.id === "number"\n    ? row.id\n    : undefined;\n}\n`;
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...testPlaces])
     assert.deepEqual(await lint(checked, place, unsafeRules), [], place);
-  const unchecked = `export function read(text: string): number {\n  return JSON.parse(text).id;\n}\n`;
-  for (const place of testPlaces)
-    assert.deepEqual(await lint(unchecked, place, unsafeRules), [], place);
 });
 
 const assertionRule = ["@typescript-eslint/consistent-type-assertions"];
@@ -664,7 +672,7 @@ test("product code does not use what is marked deprecated", async () => {
 
 const parsedRule = ["product/no-assertion-on-parsed-data"];
 
-test("product code does not assert a type on data it has just read", async () => {
+test("code does not assert a type on data it has just read", async () => {
   const asserted = {
     "parsed text": `type Row = { id: number };\nexport const read = (text: string) => JSON.parse(text) as Row;\n`,
     "a const alias of JSON.parse": `type Row = { id: number };\nconst parse = JSON.parse;\nexport const read = (text: string) => parse(text) as Row;\n`,
@@ -679,7 +687,7 @@ test("product code does not assert a type on data it has just read", async () =>
     "a body read in then": `type Row = { id: number };\nexport const read = (url: string) => fetch(url).then((res) => res.json()) as Promise<Row>;\n`,
     "a body with a fallback": `type Row = { id: number };\nexport const read = async (res: Response) =>\n  (await res.json().catch(() => undefined)) as Row | undefined;\n`,
   };
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...testPlaces])
     for (const [shape, code] of Object.entries(asserted))
       await reportedAs(
         code,
@@ -706,12 +714,6 @@ test("product code does not assert a type on data it has just read", async () =>
     `type Row = { id: number };\nconst JSON = { parse: (text: string): Row => ({ id: text.length }) };\nexport const read = (text: string) => JSON.parse(text) as Row;\n`;
   for (const [shape, code] of Object.entries(checked))
     assert.deepEqual(await lint(code, productPlaces[0], parsedRule), [], shape);
-  for (const place of testPlaces)
-    assert.deepEqual(
-      await lint(asserted["parsed text"], place, parsedRule),
-      [],
-      place
-    );
 });
 
 test("the read-assertion rule does not replace the bans already on server and runtime code", async () => {

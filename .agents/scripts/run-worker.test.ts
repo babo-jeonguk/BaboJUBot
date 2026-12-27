@@ -336,7 +336,7 @@ ownedTest(
       const calls = readFileSync(f.calls, "utf8")
         .split("\n")
         .filter(Boolean)
-        .map((line) => JSON.parse(line));
+        .map((line): unknown => JSON.parse(line));
       assert.deepEqual(
         calls,
         [
@@ -576,7 +576,7 @@ ownedTest(
     const calls = readFileSync(f.calls, "utf8")
       .split("\n")
       .filter(Boolean)
-      .map((line) => JSON.parse(line));
+      .map((line): unknown => JSON.parse(line));
     assert.deepEqual(calls, [
       {
         args: [

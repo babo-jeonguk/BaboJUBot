@@ -1,4 +1,5 @@
 import { run } from "node:test";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
@@ -76,26 +77,26 @@ const childEvents = (file: string, env: NodeJS.ProcessEnv) =>
       const results: Result[] = [];
       const output: string[] = [];
       const diagnostics: unknown[] = [];
-      for await (const event of run({ files: [file], signal, env })) {
-        if (event.type === "test:fail")
+      const events = run({ files: [file], signal, env })
+        .on("test:fail", ({ name, details }) =>
           results.push({
-            type: event.type,
-            name: event.data.name,
-            cause: crossed(event.data.details.error),
-          });
-        else if (event.type === "test:pass")
-          results.push({
-            type: event.type,
-            name: event.data.name,
-            ...(event.data.skip === undefined ? {} : { skip: event.data.skip }),
-          });
-        else if (event.type === "test:stdout") output.push(event.data.message);
-        else if (
-          event.type === "test:diagnostic" &&
-          event.data.file !== undefined
+            type: "test:fail",
+            name,
+            cause: crossed(details.error),
+          })
         )
-          diagnostics.push(JSON.parse(event.data.message));
-      }
+        .on("test:pass", ({ name, skip }) =>
+          results.push({
+            type: "test:pass",
+            name,
+            ...(skip === undefined ? {} : { skip }),
+          })
+        )
+        .on("test:stdout", ({ message }) => output.push(message))
+        .on("test:diagnostic", ({ file: from, message }) => {
+          if (from !== undefined) diagnostics.push(JSON.parse(message));
+        });
+      await finished(events.resume());
       return { results, output, diagnostics };
     },
     { cancel: { endMs: stageTierMs.step } }
