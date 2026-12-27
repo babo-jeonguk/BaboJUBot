@@ -103,17 +103,21 @@ export function watchedWork() {
     }
   }
 
-  /** 지금부터 이 에이전트의 처리가 시작하는지 본다. 요청의 촉진은 응답 전에 시작하므로, 요청을 보내기 전에 부른다. */
-  function watchAgent(agentId: string) {
+  /**
+   * 앞 처리가 끝나기를 기다린 뒤 이 에이전트의 처리가 시작하는지 본다: 앞 처리가 도는 동안의 촉진은 거기에 합쳐져 시작으로 세지 않는다.
+   * 요청의 촉진은 응답 전에 시작하므로, 요청을 보내기 전에 부른다.
+   */
+  async function watchAgent(agentId: string) {
+    const own = (name: WorkName) =>
+      name.kind === "agent" && name.agentId === agentId;
+    while (work.pending().some(own)) await work.idle(own);
     const before = handlings.get(agentId) ?? 0;
     return {
       /** 그 뒤 시작한 처리(시작했다면 실행 시도 포함)가 끝날 때까지. 시작한 처리가 없으면 실패한다. */
       async handled(): Promise<void> {
         if ((handlings.get(agentId) ?? 0) === before)
           throw new WatchedWorkFailure({ code: "NOT_HANDLED", agentId });
-        await work.idle(
-          (name) => name.kind === "agent" && name.agentId === agentId
-        );
+        await work.idle(own);
       },
     };
   }

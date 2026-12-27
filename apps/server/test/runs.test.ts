@@ -450,7 +450,7 @@ describe("Lead conversation", () => {
     await say(a.id, "첫 메시지");
     await owner.wait(gate.arrived, "RUNS_RUN_HELD");
     // 자리가 하나라 B는 A의 종료가 자리를 비울 때까지 기다린다. 그 뒤 B를 깨우는 것은 다시 저장한 종료의 자리 촉진뿐이다.
-    const leadB = t.watchAgent(b.lead.id);
+    const leadB = await t.watchAgent(b.lead.id);
     await say(b.id, "B의 메시지");
     // B의 촉진 처리가 끝난 뒤에 본다. 자리가 없으면 실행 시도를 시작하지 않고 끝난다. 잘못 시작했다면 그 실행 시도가
     // 붙잡혀 이 대기가 끝나지 않거나, 끝나서 아래 단언이 실패한다. 처리는 소유한 서버 작업이라 그 단계에서 기다린다.

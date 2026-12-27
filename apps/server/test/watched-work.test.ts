@@ -165,7 +165,22 @@ describe("watching one agent", () => {
     fakeClock(owner);
     const { work, watchAgent } = watchedWork();
     work.begin({ kind: "agent", agentId: "b" });
-    const watching = watchAgent("a");
+    const watching = await watchAgent("a");
+    const end = work.begin({ kind: "agent", agentId: "a" });
+    const handled = awaitedLater(watching.handled());
+    expect(await outcomeAfterDrain(handled)).toBe("pending");
+    end();
+    await handled;
+  });
+
+  it("begins to watch only once the handling already running has ended, and counts only what starts after", async () => {
+    fakeClock(owner);
+    const { work, watchAgent } = watchedWork();
+    const endEarlier = work.begin({ kind: "agent", agentId: "a" });
+    const beginning = awaitedLater(watchAgent("a"));
+    expect(await outcomeAfterDrain(beginning)).toBe("pending");
+    endEarlier();
+    const watching = await beginning;
     const end = work.begin({ kind: "agent", agentId: "a" });
     const handled = awaitedLater(watching.handled());
     expect(await outcomeAfterDrain(handled)).toBe("pending");
@@ -176,7 +191,8 @@ describe("watching one agent", () => {
   it("fails when no handling started since the watch, even if one ended before it", async () => {
     const { work, watchAgent } = watchedWork();
     work.begin({ kind: "agent", agentId: "a" })();
-    await expect(watchAgent("a").handled()).rejects.toEqual(
+    const watching = await watchAgent("a");
+    await expect(watching.handled()).rejects.toEqual(
       failureOf(WatchedWorkFailure, {
         detail: { code: "NOT_HANDLED", agentId: "a" },
       })

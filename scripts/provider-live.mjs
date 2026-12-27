@@ -11,7 +11,10 @@ import {
   createGrokProvider,
   createCursorProvider,
 } from "@babojubot/runtime";
-import { openEphemeralDatabase } from "@babojubot/db";
+import {
+  listAgentsWithPendingWakes,
+  openEphemeralDatabase,
+} from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
 import {
@@ -248,7 +251,9 @@ async function scenes({ database, server, commands }) {
         )[0]
     );
   const drain = (signal) =>
-    local(signal, () => runsSettled(serverWork, database.db));
+    local(signal, () =>
+      runsSettled(serverWork, () => listAgentsWithPendingWakes(database.db))
+    );
   const created = await api(
     "POST",
     "/api/organizations",

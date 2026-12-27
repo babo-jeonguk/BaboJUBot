@@ -52,6 +52,8 @@ declare module "@babojubot/process/test-support" {
     SERVER_REQUEST: Record<string, never>;
     /** 시험 서버의 깨우기 대기열과 실행 시도가 비기까지. */
     SERVER_DRAIN: Record<string, never>;
+    /** 지켜볼 에이전트의 앞 처리가 끝나기까지. */
+    SERVER_AGENT_WATCH: Record<string, never>;
     /** 지켜본 에이전트 하나의 처리가 끝나기까지. */
     SERVER_AGENT_HANDLED: Record<string, never>;
     /** 지난 heartbeat 처리가 끝나기까지. */
@@ -137,10 +139,11 @@ export type TestServerClient = {
    */
   drain: () => Promise<void>;
   /**
-   * 지금부터 이 에이전트의 처리를 지켜본다. 요청을 보내기 전에 부르고, 요청 뒤에 `handled()`로 그 요청이 시작한 처리의 끝을 기다린다.
+   * 이 에이전트의 앞 처리가 끝난 뒤부터 처리를 지켜본다. 요청을 보내기 전에 부르고, 요청 뒤에 `handled()`로 그 요청이 시작한 처리의 끝을
+   * 기다린다.
    * 그때는 실행 시도를 시작했는지가 정해져 있어, "시작하지 않았다"를 시간 대신 이것 뒤에 확인한다. 시작한 처리가 없으면 실패한다.
    */
-  watchAgent: (agentId: string) => { handled: () => Promise<void> };
+  watchAgent: (agentId: string) => Promise<{ handled: () => Promise<void> }>;
   /** 서버가 건 정기 확인을 지금 한 번 돌린다(서버 시계의 지금 시각으로 지난 heartbeat를 처리한다). */
   tickHeartbeats: () => Promise<void>;
   tickCompactions: () => Promise<void>;
@@ -725,8 +728,10 @@ export function acquireServer(
         url: running.url,
         progress: running.progress,
         drain: () => owner.step("SERVER_DRAIN", server.drain),
-        watchAgent: (agentId) => {
-          const { handled } = watchAgent(agentId);
+        watchAgent: async (agentId) => {
+          const { handled } = await owner.step("SERVER_AGENT_WATCH", () =>
+            watchAgent(agentId)
+          );
           return { handled: () => owner.step("SERVER_AGENT_HANDLED", handled) };
         },
         tickHeartbeats: () =>

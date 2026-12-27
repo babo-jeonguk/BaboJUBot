@@ -245,7 +245,7 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
   const tick = t.startCompactionTick();
   // 붙잡은 압축을 푼 뒤에 다음 실행 시도를 본다.
   await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
-  const lead = t.watchAgent(leadOf(org));
+  const lead = await t.watchAgent(leadOf(org));
   expect(
     (
       await t.request("POST", `/api/organizations/${org.id}/messages`, {
@@ -331,7 +331,7 @@ it.each([
     fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
     const tick = t.startCompactionTick();
     await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
-    const lead = t.watchAgent(leadOf(org));
+    const lead = await t.watchAgent(leadOf(org));
     expect(
       (
         await t.request("POST", `/api/organizations/${org.id}/messages`, {

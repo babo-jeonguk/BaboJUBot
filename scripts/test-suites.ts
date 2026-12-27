@@ -249,6 +249,7 @@ export const testSuites: TestSuite[] = [
       "scripts/live/record-cli.test.mjs",
       "scripts/live/chaos-interrupt.test.ts",
       "scripts/live/chaos-preflight.test.ts",
+      "scripts/live/runs-settled.test.ts",
     ],
   },
   // 실제 서버·내장 DB를 띄우는 부팅 확인(pnpm test:root, CI db·macOS·Windows job).

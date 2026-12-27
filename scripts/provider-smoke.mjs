@@ -15,7 +15,10 @@ import {
   runDetailSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
-import { openEphemeralDatabase } from "@babojubot/db";
+import {
+  listAgentsWithPendingWakes,
+  openEphemeralDatabase,
+} from "@babojubot/db";
 import { createServerWork, startServer } from "@babojubot/server";
 import { withCheckServer } from "./live/check-server.mjs";
 import {
@@ -145,7 +148,7 @@ async function check(database, server) {
     })
   );
   const base = `/api/organizations/${organization.id}`;
-  await runsSettled(work, database.db);
+  await runsSettled(work, () => listAgentsWithPendingWakes(database.db));
   const runs = runSummaryListSchema.parse(await read("runs", `${base}/runs`));
   const conversation = conversationPageSchema.parse(
     await read("messages", `${base}/messages`)
