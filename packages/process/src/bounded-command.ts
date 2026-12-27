@@ -3,7 +3,7 @@ import { collectOutput } from "./collect-output.ts";
 
 /**
  * Node.js `timeout`은 신호만 보내고 끝을 기다려, 신호를 무시하면 끝나지 않는다. 그래서 시한에 SIGKILL을 보내고 유예 뒤에도 끝나지 않으면 던진다.
- * 트리가 아니라 띄운 프로세스 하나만 끈다: 데몬(`pg_ctl`)의 트리는 끄면 안 된다.
+ * 트리가 아니라 띄운 프로세스 하나만 끈다.
  */
 
 const killGraceMs = 5_000;
@@ -108,29 +108,16 @@ type CommandOptions = {
   signal?: AbortSignal;
 };
 
-/**
- * 출력을 받지 않는 짧은 명령. 답은 종료 code뿐이다. 데몬을 띄우는 명령(`pg_ctl start`)은 데몬이 출력을 물려받으므로 이것으로 돌린다.
- * `inherit`는 그 명령과 자손이 3번으로 물려받는 열린 파일이다. 닫기는 부른 쪽 몫이다.
- */
+/** 출력을 받지 않는 짧은 명령. 답은 종료 code뿐이다. */
 export async function runCommand(
   file: string,
   args: readonly string[],
-  {
-    cwd,
-    env,
-    inherit,
-    ...bound
-  }: CommandOptions & { inherit?: number | undefined }
+  { cwd, env, ...bound }: CommandOptions
 ): Promise<BoundedExit> {
   const child = spawn(file, [...args], {
     cwd,
     env,
-    stdio: [
-      "ignore",
-      "ignore",
-      "ignore",
-      ...(inherit === undefined ? [] : [inherit]),
-    ],
+    stdio: "ignore",
     windowsHide: true,
   });
   return boundChild(child, bound);

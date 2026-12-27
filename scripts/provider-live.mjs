@@ -14,12 +14,18 @@ import { openEphemeralDatabase } from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
 import { compactionTimeLimitMs, startServer } from "@babojubot/server";
+import { attemptAll, combinedFailure } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import { ownedUntil, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
 import { acceptedBody, readAnswer } from "./live/live-check-failure.ts";
 import { organizationState } from "./live/organization-state.ts";
-import { matchingPids } from "./live/processes.mjs";
+import {
+  busyScript,
+  commandsEnded,
+  commandsEvidence,
+  sceneCommands,
+} from "./live/scene-commands.ts";
 import {
   movedToFreshSession,
   onCommandShown,
@@ -112,15 +118,14 @@ const ready = await connection.adapter.checkReadiness(stop.signal);
 console.log(JSON.stringify({ readiness: ready }));
 if (ready.status === "not_ready") process.exit(await afterOutput(1));
 
-const busy = path.resolve("scripts/live/busy.mjs");
 // 실행이 끝나기를 기다리는 상한. 가장 긴 장면 명령(45초)과 모델의 답을 감당한다.
 const runEndMs = 10 * 60_000;
 // 장면이 실행 시작(`started`) 하나에 내주는 몫.
 const runStartMs = 90_000;
-// 장면이 시킨 명령의 프로세스가 보이기까지 내주는 몫.
+// 장면이 시킨 명령이 연결하기까지 내주는 몫.
 const commandStartMs = 90_000;
 const commandLookMs = 250;
-// 셀 수 없음 — 로컬 API·DB·정리와 cancel 장면의 프로세스 조회(`matchingPids`의 짧은 `pgrep` 두 번); 덮는 것: 장면 하나의 짧은 조회들.
+// 셀 수 없음 — 로컬 API·DB·정리와 cancel 장면의 명령에게 묻기(`commandLimitMs` 하나); 덮는 것: 장면 하나의 짧은 조회들.
 const localCallsMs = 30_000;
 // 장면은 실행 끝(runEndMs), 시작(runStartMs), 압축(compactionTimeLimitMs), 명령의 시작(commandStartMs), 로컬 호출만큼만 기다린다.
 const sceneMs = ({ runs, starts = 0, compactions = 0, commands = 0 }) =>
@@ -184,16 +189,29 @@ const startLiveServer = ({ database, workspace }) => {
   });
 };
 
-/** 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다. */
+/** 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 하고, 장면이 시킨 명령을 끝낸다. */
 async function runScenes({ database, server }) {
-  try {
-    return await scenes({ database, server });
-  } finally {
-    stop.abort();
-  }
+  const commands = sceneCommands(realClock);
+  let passed;
+  await attemptAll(
+    [
+      async () => {
+        await commands.ready();
+        passed = await scenes({ database, server, commands });
+      },
+      () => stop.abort(),
+      async () => {
+        const { failures } = await commands.end();
+        if (failures.length > 0)
+          throw combinedFailure(failures, "the test commands did not end");
+      },
+    ],
+    "the scenes or the end of their commands failed"
+  );
+  return passed;
 }
 
-async function scenes({ database, server }) {
+async function scenes({ database, server, commands }) {
   /** @returns {Promise<{ status: number, body: any }>} */
   const api = async (method, route, body, signal) => {
     const response = await fetch(server.url + route, {
@@ -303,12 +321,12 @@ async function scenes({ database, server }) {
         (await detail(id, reading)).status === "running" ? undefined : true,
       signal
     );
-  /** 모델이 띄운 명령은 OS가 알리지 않아 다시 본다. 도는 실행의 명령을 찾은 수를 돌려주고, 실행이 먼저 끝났으면 0이다. 조회의 실패는 장면의 실패다. */
+  /** 시킨 명령이 연결하기를 기다려 그 수를 돌려준다. 실행이 먼저 끝났으면 0이다. */
   const commandShown = (command, id, signal) =>
     pollFor(
       async (looking) => {
         if ((await detail(id, looking)).status !== "running") return 0;
-        return matchingPids(`^${command}`).length || undefined;
+        return commands.runs(command).length || undefined;
       },
       { intervalMs: commandLookMs, timers: realClock, signal }
     );
@@ -345,7 +363,7 @@ async function scenes({ database, server }) {
     await drain(signal);
     const previous = (await newest(signal))?.id;
     await say(
-      `Do these in order. 1) If you have a tool for launching a subagent, launch one subagent in the foreground (not in the background) whose only job is to reply with the word SUB, and wait for its answer; if you have no such tool, skip this step. 2) Run the shell command \`node ${busy} 45\` in the background (the shell tool's run_in_background option) and end your turn right away without waiting for it. 3) When you are told the background command finished, send_message with body "BG DONE" once.`,
+      `Do these in order. 1) If you have a tool for launching a subagent, launch one subagent in the foreground (not in the background) whose only job is to reply with the word SUB, and wait for its answer; if you have no such tool, skip this step. 2) Run the shell command \`node ${busyScript} 45\` in the background (the shell tool's run_in_background option) and end your turn right away without waiting for it. 3) When you are told the background command finished, send_message with body "BG DONE" once.`,
       signal
     );
     const run = await started(previous, signal);
@@ -418,10 +436,10 @@ async function scenes({ database, server }) {
       { runs: 1, starts: 1, commands: 1 },
       async (signal) => {
         const word = `STEER${Date.now().toString(36).toUpperCase()}`;
-        const command = `node ${busy} 25 live${Date.now().toString(36)}`;
+        const command = commands.ask(25);
         const previous = (await newest(signal))?.id;
         await say(
-          `First run the shell command \`${command}\` in the foreground and wait for it to finish. Only after it finishes, send_message once. If I send another message while it runs, the body must be exactly the word that message gives; otherwise send NONE.`,
+          `First run the shell command \`${command.line}\` in the foreground and wait for it to finish. Only after it finishes, send_message once. If I send another message while it runs, the body must be exactly the word that message gives; otherwise send NONE.`,
           signal
         );
         const run = await started(previous, signal);
@@ -454,15 +472,13 @@ async function scenes({ database, server }) {
     "cancel",
     { runs: 2, starts: 1, commands: 1 },
     async (signal) => {
-      const command = `node ${busy} ${3000 + (Date.now() % 600)}`;
+      const command = commands.ask(3000);
       const previous = (await newest(signal))?.id;
       await say(
-        `Run the shell command \`${command}\` in the foreground and wait for it. Do nothing else.`,
+        `Run the shell command \`${command.line}\` in the foreground and wait for it. Do nothing else.`,
         signal
       );
       const run = await started(previous, signal);
-      // 찾지 못한 것과 조회 실패를 구분한다(조회 실패는 장면 실패로 드러난다).
-      const listed = () => String(matchingPids(`^${command}`).length);
       const shown = await commandShown(command, run.id, signal);
       return onCommandShown(shown, async (before) => {
         const at = Date.now();
@@ -474,13 +490,14 @@ async function scenes({ database, server }) {
         await ended(run.id, signal);
         const settleSeconds = (Date.now() - at) / 1000;
         await drain(signal);
+        const afterEnd = await commands.look(commands.runs(command));
         return {
           ok:
             (await detail(run.id, signal)).status === "cancelled" &&
-            listed() === "0" &&
+            commandsEnded(afterEnd) &&
             (await replies(signal)).at(-1)?.trim() === "STOPPED",
-          runningBefore: String(before),
-          runningAfter: listed(),
+          commandsBefore: before,
+          commandsAfter: commandsEvidence(afterEnd),
           settleSeconds,
           afterwards: (await replies(signal)).at(-1)?.trim() === "STOPPED",
           ...(await finished(run.id, signal)),

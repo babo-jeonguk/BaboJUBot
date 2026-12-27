@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import {
   protocolBreakExit,
+  unnamedStart,
   type FakeSupervisor,
 } from "./fake-supervisor-support.ts";
 import {
@@ -27,7 +28,12 @@ const program = fileURLToPath(
 const hello = `babojubot-supervisor ${supervisorProtocol} - -`;
 const answering: FakeSupervisor = {
   answers: ["ok PID"],
-  stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
+  ending: {
+    kind: "when-stopped",
+    replies: ["ended"],
+    exitCode: 0,
+    lingerMs: 0,
+  },
 };
 
 /** 가짜 실행기를 띄워 `sent`를 통로에 쓰고, 끝난 뒤 그 끝과 들은 메시지를 돌려준다. */
@@ -59,6 +65,15 @@ it("answers the start the server sends and its stop", async () => {
   expect({ code, heard }).toEqual({
     code: 0,
     heard: [hello, `ok ${pid}`, "ended"],
+  });
+});
+
+// 서버가 첫 메시지를 읽기 전에 시작을 청해도, 약속을 어긴 실행기의 끝은 서버의 강제 종료여야 한다. 스스로 끝나면 둘이 경합한다.
+it("is still there after the start when only its first message is wrong", async () => {
+  const { code, heard } = await talk(unnamedStart, framed("start", "stop 100"));
+  expect({ code, heard }).toEqual({
+    code: 0,
+    heard: [unnamedStart.hello, "ended"],
   });
 });
 

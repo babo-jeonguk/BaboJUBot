@@ -5,6 +5,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 시험이 쓸 임시 폴더 만들기. */
     CHAOS_FOLDER: Record<string, never>;
+    /** 남긴 장면 홈의 Postgres가 돌지 않음을 한 번 보기까지. */
+    CHAOS_HOME_POSTGRES: Record<string, never>;
     /** chaos 실행 하나가 끝나기까지. */
     CHAOS_RUN: Record<string, never>;
     /** 장면 본문이 멈춤을 기다리기 시작하기까지. */

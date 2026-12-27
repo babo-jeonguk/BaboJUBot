@@ -12,7 +12,10 @@ import { providerOwnership } from "./test-folders.ts";
 vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree({
     ...(await original<typeof import("@babojubot/process")>()),
-    launchTree: () => ({ stop: async (..._received: unknown[]) => {} }),
+    launchTree: () => ({
+      stop: async (..._received: unknown[]) => {},
+      killLeader() {},
+    }),
   })
 );
 

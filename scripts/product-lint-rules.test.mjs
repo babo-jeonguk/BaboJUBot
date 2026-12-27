@@ -190,7 +190,6 @@ test("launch-boundary checks the launch messages the config exports, only at the
   for (const place of [
     "packages/process/src/supervised.ts",
     "packages/process/src/bounded-command.ts",
-    "packages/process/src/ps.ts",
     "packages/runtime/src/providers/process.test.ts",
     ...testPlaces,
   ])
@@ -321,7 +320,7 @@ test("process owners, type imports and code outside runtime may use child_proces
     "packages/runtime/src/providers/container.ts",
     "packages/runtime/src/providers/recovery.ts",
     "packages/runtime/src/providers/login.ts",
-    "packages/process/src/process-test-support.ts",
+    "packages/process/src/ready-line-support.ts",
     "packages/runtime/src/providers/process.test.ts",
     "packages/db/src/embedded.ts",
     "apps/server/src/workspace.ts",

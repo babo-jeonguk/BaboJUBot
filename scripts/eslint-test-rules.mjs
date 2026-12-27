@@ -849,7 +849,7 @@ const noCleanupInFinally = {
       awaited:
         "finally에서 정리를 기다립니다. 정리가 실패하면 그 오류가 시험의 원래 실패를 가리고, 앞 정리가 실패하면 뒤 정리를 건너뛰어 프로그램·폴더가 남습니다. 자원은 시험의 소유자로 얻으세요: Vitest는 testFolders(@babojubot/process/testing), node:test는 ownedTest(@babojubot/process/owned-test). 소유자는 얻은 것을 역순으로 모두 놓고 그 실패를 원래 실패와 함께 알립니다. 앞 단계가 끝나야 하는 정리(프로그램을 끈 뒤 그 폴더 지우기)는 그 차례에 맡기고, 서로 무관한 단계는 attemptAll로 모두 시도하세요.",
       thrown:
-        "finally에서 던질 수 있는 동기 정리(process.kill·*Sync)를 부릅니다. 대상이 이미 끝났거나 지우기가 실패하면 그 오류가 시험의 원래 실패를 가리고 뒤 정리를 건너뜁니다. 이미 사라진 대상만 넘어가는 끄기 함수(killUnlessGone 등)를 쓰고, 자원은 시험의 소유자(testFolders·ownedTest)로 얻으세요.",
+        "finally에서 던질 수 있는 동기 정리(process.kill·*Sync)를 부릅니다. 대상이 이미 끝났거나 지우기가 실패하면 그 오류가 시험의 원래 실패를 가리고 뒤 정리를 건너뜁니다. 자원은 시험의 소유자(testFolders·ownedTest)로 얻으세요.",
     },
   },
   create(context) {
@@ -1252,33 +1252,6 @@ function throwsOf(handler) {
   return throws;
 }
 
-function killsIn(block, sourceCode) {
-  const kills = [];
-  const visit = (node) => {
-    if (!node || typeof node.type !== "string") return;
-    if (isFunction(node) || node.type === "FunctionDeclaration") return;
-    if (node.type === "CallExpression" && processKill(node, sourceCode))
-      kills.push(node);
-    if (
-      node.type === "TryStatement" &&
-      node.handler &&
-      throwsOf(node.handler).length === 0
-    ) {
-      visit(node.handler);
-      visit(node.finalizer);
-      return;
-    }
-    for (const key of Object.keys(node)) {
-      if (key === "parent") continue;
-      const value = node[key];
-      if (Array.isArray(value)) value.forEach(visit);
-      else if (value && typeof value.type === "string") visit(value);
-    }
-  };
-  visit(block);
-  return kills;
-}
-
 const consoleCall = (call, sourceCode) =>
   call?.type === "CallExpression" &&
   /^global:console\.[^.]+$/.test(originName(sourceCode, call.callee) ?? "");
@@ -1351,41 +1324,6 @@ function loggingStatement(statement, sourceCode) {
       return false;
   }
 }
-
-const noIgnoredKillError = {
-  meta: {
-    /** @type {"problem"} */
-    type: "problem",
-    docs: {
-      description: "disallow ignoring the error of process.kill in tests",
-    },
-    schema: [],
-    messages: {
-      probe:
-        '신호 0의 실패를 넘기거나 원인 없이 바꿉니다(로그만 남기거나, 코드를 묻기만 하고 나머지를 다시 던지지 않아도 같습니다). 권한 거부(EPERM)·I/O 오류까지 "프로세스가 끝났다"로 숨어, 남은 프로그램의 폴더를 지우거나 멈춤 확인이 일찍 통과합니다. processAlive(@babojubot/process/test-cleanup)를 쓰세요. "프로세스 없음"(ESRCH)만 끝난 것으로 보고 다른 실패는 pid·원인과 함께 던집니다.',
-      signal:
-        '끄는 신호의 실패를 넘기거나 원인 없이 바꿉니다(로그만 남기거나, 코드를 묻기만 하고 나머지를 다시 던지지 않아도 같습니다). 권한 거부(EPERM) 같은 실패까지 "이미 끝났다"로 숨어 프로그램이 남습니다. killUnlessGone(@babojubot/process/test-cleanup)을 쓰세요. 이미 끝난 대상(ESRCH)만 넘어가고 다른 실패는 pid·신호·원인과 함께 던집니다.',
-    },
-  },
-  create(context) {
-    const { sourceCode } = context;
-    return {
-      TryStatement(node) {
-        if (!node.handler || !handlerVerdict(node.handler, sourceCode)) return;
-        const kills = killsIn(node.block, sourceCode);
-        if (kills.length === 0) return;
-        const probe = kills.some(
-          ({ arguments: [, signal] }) =>
-            signal?.type === "Literal" && signal.value === 0
-        );
-        context.report({
-          node: node.handler,
-          messageId: probe ? "probe" : "signal",
-        });
-      },
-    };
-  },
-};
 
 function dropsCloseError(callback, resolver, sourceCode) {
   if (callback.type === "Identifier")
@@ -3003,8 +2941,7 @@ const noDroppedRejection = {
       },
       CatchClause(node) {
         const verdict = handlerVerdict(node, sourceCode);
-        // 신호 보내기의 실패는 no-ignored-kill-error가 같은 판정으로 알린다.
-        if (verdict && killsIn(node.parent.block, sourceCode).length === 0)
+        if (verdict)
           context.report({ node, messageId: handlerMessages[verdict] });
       },
     };
@@ -5613,7 +5550,6 @@ export default {
     "hoisted-state-at-call": hoistedStateAtCall,
     "call-context-through-arming": callContextThroughArming,
     "no-ignored-close-error": noIgnoredCloseError,
-    "no-ignored-kill-error": noIgnoredKillError,
     "no-one-shot-ui-read": noOneShotUiRead,
     "no-page-wide-locator": noPageWideLocator,
     "no-process-env-change": noProcessEnvChange,

@@ -6,7 +6,6 @@ import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { entryState } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
 import { resultsOf, runPlaywright } from "./playwright-run.ts";
-import { alive } from "./server-process.ts";
 import { readState, type SharedRunState } from "./shared-server-run/state.ts";
 
 const config = fileURLToPath(
@@ -42,8 +41,7 @@ function testCounts({ stats }: JSONReport) {
 
 function expectNothingLeft(state: SharedRunState | undefined, output: string) {
   expect(state, output).toBeDefined();
-  expect(alive(state!.pid), output).toBe(false);
-  expect(alive(state!.postgresPid), output).toBe(false);
+  expect(state!.after, output).toEqual({ serverExit: 0, postgres: "ended" });
   expect(entryState(state!.folder), output).toBe("absent");
 }
 

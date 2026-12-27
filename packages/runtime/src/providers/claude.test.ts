@@ -1,9 +1,10 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { acquireLifelines } from "@babojubot/process/lifelines";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, claudeCallLimits } from "./test-support.ts";
-import { exited, testFolders, needs } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
@@ -804,9 +805,13 @@ it("compacts the saved launch with the same session and requires a compact bound
 it("waits for an orphaned child to exit before settling cancellation", async () => {
   const root = await home(),
     controller = new AbortController();
+  const lifelines = await acquireLifelines(folders);
   const provider = createClaudeProvider({
     dataDir: root,
-    command: fake("claude-orphan.synthetic.mjs"),
+    command: [
+      ...fake("claude-orphan.synthetic.mjs"),
+      lifelines.hold("orphan", 'process.send("ready");'),
+    ],
   });
   const input = request();
   const result = await folders.within(
@@ -819,20 +824,7 @@ it("waits for an orphaned child to exit before settling cancellation", async () 
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("cancelled");
-  const orphan = Number(
-    await folders.step("CLAUDE_FIXTURE_READ", () =>
-      readFile(
-        path.join(
-          root,
-          "providers/claude/organizations",
-          input.identity.organizationId,
-          "orphan-pid"
-        ),
-        "utf8"
-      )
-    )
-  );
-  expect(exited(orphan)).toBe(true);
+  await lifelines.endedWhenAsked("orphan");
 });
 
 it("compacts through the real compact protocol output", async () => {

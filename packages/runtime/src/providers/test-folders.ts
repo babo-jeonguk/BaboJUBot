@@ -24,7 +24,9 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-type StoppableTree = Pick<LaunchedTree, "stop">;
+type StoppableTree = Pick<LaunchedTree, "stop" | "killLeader">;
+/** 시험이 번호 없이 대표만 강제로 끝낼 수 있는 트리. */
+export type LaunchedLeader = Pick<LaunchedTree, "killLeader">;
 type TreeStop = {
   stopMs: number;
   TreeStopFailure: typeof TreeStopFailure;
@@ -66,8 +68,9 @@ export function owningLaunchTree<
  * 그때 확인되는 것은 실행기의 끝뿐이라 남은 프로그램의 끝은 그 장면이 따로 맡은 정리가 확인한다.
  * `failProductStop`은 제품에 실패로 답하는 끄기를 주며, 제품이 그것을 부르지 않았거나 인수를 넘겼으면 장면의 정리가 실패한다.
  */
-type TreeScene = {
+export type TreeScene = {
   expectStop?: "TREE_LEFT";
+  launched?: (tree: LaunchedLeader) => void;
   failProductStop?: "without-stopping" | "after-stopping";
 };
 
@@ -244,7 +247,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
     { stopMs, TreeStopFailure }: TreeStop,
-    { expectStop, failProductStop }: TreeScene,
+    { expectStop, launched, failProductStop }: TreeScene,
     calls: unknown[][] = []
   ): T => {
     const tree = face.held(
@@ -266,6 +269,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       "a launched tree, by its real stop",
       stopMs
     );
+    launched?.(tree);
     if (!failProductStop) return tree;
     return {
       ...tree,

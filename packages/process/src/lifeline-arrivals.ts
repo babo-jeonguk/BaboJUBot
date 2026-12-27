@@ -2,10 +2,11 @@
 // 정리 도움(`lifelineHolder`·`lifelineClosed`)만 읽는다. 패키지 exports에 넣지 않는다.
 import { TestResourceMisuse } from "./resource-owner-failure.ts";
 
-/** 이름이 연결하기까지와 그 연결이 닫히기까지(연결이 온 적이 없으면 그것부터). */
+/** 이름이 연결하기까지, 그 프로그램이 끝나기까지(연결이 온 적이 없으면 그것부터), 그 프로그램에 끝내라고 말하기. */
 export type LifelineArrivals = {
   connected: (name: string) => Promise<void>;
   closed: (name: string) => Promise<void>;
+  stop: (name: string) => void;
 };
 
 const arrivals = new WeakMap<object, LifelineArrivals>();

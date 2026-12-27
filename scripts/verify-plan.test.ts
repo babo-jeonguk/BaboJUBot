@@ -682,6 +682,7 @@ test("ciOnlySuites names only suites defined in testSuites", () => {
   for (const name of ciOnlySuites) assert.ok(names.includes(name), name);
   assert.deepEqual([...ciOnlySuites].sort(), [
     "ci-gate",
+    "db-sudden-end",
     "server-files",
     "server-opencode",
     "server-stop",

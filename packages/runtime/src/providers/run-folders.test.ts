@@ -290,12 +290,7 @@ it(
     const { root, home, records } = await connection();
     const lifelines = await acquireLifelines(folders);
     const program = "run-folders-program";
-    const held = lifelineHolder(
-      lifelines,
-      program,
-      path.join(root, "program.pid"),
-      'console.log("{}");'
-    );
+    const held = lifelineHolder(lifelines, program, 'console.log("{}");');
     folders.own(held.end, program);
     const module = (name: string) =>
       JSON.stringify(new URL(name, import.meta.url).href);

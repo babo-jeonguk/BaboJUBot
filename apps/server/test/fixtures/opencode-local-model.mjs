@@ -2,6 +2,7 @@
 // 사용: node opencode-local-model.mjs <opencode 실행 파일> <가짜 모델 주소(/v1까지)> <opencode 인자...>
 // 제품 adapter가 준 설정(OPENCODE_CONFIG_CONTENT: 조직 도구 MCP·권한)은 그대로 두고, 모델 공급자를 가짜 하나로 제한하는 설정만 더한다.
 import { spawn } from "node:child_process";
+import { constants } from "node:os";
 import { endActed, FakeFault } from "@babojubot/process/fake-end";
 
 const [program, baseURL, ...args] = process.argv.slice(2);
@@ -53,8 +54,9 @@ const end = await new Promise((resolve, reject) => {
   child.on("exit", (code, signal) => resolve({ code, signal }));
   child.on("error", reject);
 });
-if (end.signal) {
-  // 넘겨주던 처리기가 남아 있으면 이 프로그램은 그 신호로 끝나지 않는다.
-  process.removeAllListeners(end.signal);
-  process.kill(process.pid, end.signal);
-} else await endActed(end.code ?? 1);
+// 셸처럼 신호로 끝난 것은 128에 그 번호를 더한 코드로 알린다.
+if (end.signal)
+  process.stderr.write(`[opencode-local-model] ended by ${end.signal}\n`);
+await endActed(
+  end.signal ? 128 + constants.signals[end.signal] : (end.code ?? 1)
+);

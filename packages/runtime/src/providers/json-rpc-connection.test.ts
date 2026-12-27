@@ -73,7 +73,7 @@ function fakeProgram() {
     stdin,
     stdout,
     stderr,
-    started: Promise.resolve({ kind: "running" }),
+    started: Promise.resolve({ kind: "running", leaderPid: 1 }),
     supervisorStart: Promise.resolve(undefined),
     exited: exited.promise,
     interrupt() {},

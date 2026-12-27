@@ -311,8 +311,8 @@ describe("startProcess on Windows", needs("windows-job"), () => {
     const name = await child();
     await ended(attempt);
     await lifelines.closed(name);
-    expect(lifelines.open(bystanderName)).toBe(true);
-    expect(lifelines.open(otherChild)).toBe(true);
+    await lifelines.answers(bystanderName);
+    await lifelines.answers(otherChild);
     other.attempt.end();
     await ended(other.attempt);
     await lifelines.closed(otherChild);

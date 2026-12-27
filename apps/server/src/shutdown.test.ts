@@ -160,7 +160,7 @@ describe("closeStarted", () => {
       },
       handle: {
         close: () => (atDatabase.fire(), databaseClosed.wait(neverAborted)),
-        progress: () => "stopping Postgres (fast)",
+        progress: () => "stopping Postgres",
       },
     });
     await owner.wait(atServer.arrived, "SHUTDOWN_SERVER_ENTERED", {
@@ -178,7 +178,7 @@ describe("closeStarted", () => {
     });
     expect(where?.()).toEqual({
       step: "database",
-      progress: "stopping Postgres (fast)",
+      progress: "stopping Postgres",
       ms,
       before: [
         { step: "start", ms },

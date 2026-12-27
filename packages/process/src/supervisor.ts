@@ -72,6 +72,8 @@ export type SupervisorProblem =
 export type SupervisorUnavailable = {
   reason: string;
   problem: SupervisorProblem;
+  /** 준비 중에 던져진 것이 있으면 그 원래 오류. */
+  cause?: unknown;
 };
 
 /** 그 체제의 실행기 빌드 파일, 빌드가 없는 체제면 그 까닭. 준비는 이 프로세스의 체제로 부른다. */
@@ -110,7 +112,11 @@ function unavailableOf(
   prepared: Extract<Supervisor, { ok: false }> | undefined
 ): SupervisorUnavailable {
   return prepared
-    ? { reason: prepared.reason, problem: prepared.problem }
+    ? {
+        reason: prepared.reason,
+        problem: prepared.problem,
+        ...("cause" in prepared && { cause: prepared.cause }),
+      }
     : {
         reason:
           "the supervisor was not prepared in this process (prepareSupervisor)",
@@ -239,6 +245,7 @@ async function trial(file: string): Promise<Supervisor> {
           ok: false,
           reason: start.reason,
           problem: { code: "TRIAL_NOT_STARTED", start: start.failure },
+          ...(start.error !== undefined && { cause: start.error }),
         };
       case "start-unknown":
         stopAfter({ stage: "START_UNKNOWN", start: start.failure });
@@ -281,6 +288,7 @@ async function trial(file: string): Promise<Supervisor> {
         ok: false,
         reason: `the supervisor's trial did not end as it should: ${failureMessage(error)}`,
         problem: thrownProblem(error),
+        cause: error,
       })),
       new Promise<void>((resolve) => {
         timer = setTimeout(resolve, trialLimitMs);
@@ -333,6 +341,7 @@ export async function prepareSupervisor(
       ok: false,
       reason: `the supervisor could not be prepared: ${failureMessage(error)}`,
       problem: { code: "PREPARE_THREW", failure: failureCode(error) },
+      cause: error,
     };
   }
   if (!supervisor.ok)

@@ -105,10 +105,10 @@ export interface StageCodes {
   RUN_FOLDER_CHECK: Record<string, never>;
   /** 생명선의 프로그램이 이름을 알리며 연결하기까지. */
   LIFELINE_CONNECT: Record<string, never>;
+  /** 생명선의 프로그램이 지금 물은 것에 답하기까지. */
+  LIFELINE_ANSWER: Record<string, never>;
   /** 생명선의 연결이 닫히기까지(그 프로그램이 끝나기까지). */
   LIFELINE_CLOSE: Record<string, never>;
-  /** `lifelineHolder`의 프로그램이 남긴 번호 파일을 읽는 단계. */
-  HOLDER_PID_FILE: Record<string, never>;
 }
 
 export type StageCode = keyof StageCodes;

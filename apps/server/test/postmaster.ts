@@ -52,26 +52,24 @@ export class PostmasterWaitFailure extends Error {
 
 /**
  * 서버가 띄운 Postgres가 pid 파일에 번호를 쓸 때까지 `clock`으로 재며 다시 본다. 상한은 그 일의 티어 값(`limit`)이다.
- * `observe`는 번호를 읽은 같은 동기 단계에서 그 프로세스를 관찰한다: 기다림을 거치면 그 번호가 다른 프로세스에 쓰였을 수 있다.
+ * 돌려준 번호는 준비의 표시일 뿐이다: 기다림을 거치면 그 번호가 다른 프로세스에 쓰였을 수 있다.
  */
-export async function waitForPostmaster<T = number>(
+export async function waitForPostmaster(
   child: ObservedChild,
   pidFile: string,
   {
     clock,
     limit,
     read = (file: string) => readFileSync(file, "utf8"),
-    observe = (pid: number) => pid as T,
   }: {
     clock: Pick<Clock, "setTimeout" | "clearTimeout">;
     limit: keyof typeof stageTierMs;
     read?: (file: string) => string;
-    observe?: (pid: number) => T;
   }
-): Promise<T> {
+): Promise<number> {
   const ms = stageTierMs[limit];
-  // 아직 아님만 다시 본다. 자식 종료·읽기나 관찰의 오류는 다시 보지 않고 그 원인으로 끝난다.
-  const { observed } = await pollFor(
+  // 아직 아님만 다시 본다. 자식 종료·읽기의 오류는 다시 보지 않고 그 원인으로 끝난다.
+  return pollFor(
     () => {
       if (child.exitCode !== null || child.signalCode !== null)
         throw new PostmasterWaitFailure({
@@ -80,8 +78,7 @@ export async function waitForPostmaster<T = number>(
           signal: child.signalCode,
           stderr: child.stderrText(),
         });
-      const pid = readPid(pidFile, read);
-      return pid === undefined ? undefined : { observed: observe(pid) };
+      return readPid(pidFile, read);
     },
     {
       timers: clock,
@@ -95,7 +92,6 @@ export async function waitForPostmaster<T = number>(
         }),
     }
   );
-  return observed;
 }
 
 /**

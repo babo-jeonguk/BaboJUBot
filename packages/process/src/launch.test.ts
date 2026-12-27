@@ -1,10 +1,13 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { FakeSupervisor } from "./fake-supervisor-support.ts";
+import {
+  unnamedStart,
+  type FakeSupervisor,
+} from "./fake-supervisor-support.ts";
 import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
 import { supervisorBuild } from "./supervisor.ts";
 import {
@@ -27,6 +30,7 @@ import { failureOf } from "./failure-of-support.ts";
 import { diagnosticsIn, manualClock, reportedPid } from "./test-support.ts";
 import type { Clock } from "./clock.ts";
 import { callArming } from "./call-arming-support.ts";
+import { entryState } from "./entry-state-support.ts";
 import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
@@ -181,7 +185,7 @@ describe("launchTree", () => {
         owner.observe(tree.started, "the tree's start"),
         "LAUNCH_TREE_STARTED"
       )
-    ).toEqual({ kind: "running" });
+    ).toEqual({ kind: "running", leaderPid: expect.any(Number) });
     await lifelines.connected(leader);
     await lifelines.connected(stubborn);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
@@ -225,7 +229,7 @@ describe("launchTree", () => {
         "LAUNCH_TREE_EXITED"
       )
     ).toMatchObject({ code: 3 });
-    expect(lifelines.open(left)).toBe(true);
+    await lifelines.answers(left);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
       cap: treeStopCapMs,
     });
@@ -246,7 +250,7 @@ describe("launchTree", () => {
       "LAUNCH_TREE_EXITED"
     );
     await lifelines.closed(leader);
-    expect(lifelines.open(left)).toBe(true);
+    await lifelines.answers(left);
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
       cap: treeStopCapMs,
     });
@@ -264,7 +268,7 @@ describe("launchTree", () => {
       cap: treeStopCapMs,
     });
     await lifelines.closed(ours);
-    expect(lifelines.open(theirs)).toBe(true);
+    await lifelines.answers(theirs);
     await owner.step("LAUNCH_TREE_STOP", () => other.stop(), {
       cap: treeStopCapMs,
     });
@@ -367,6 +371,147 @@ describe("launchTree", () => {
     await lifelines.closed(leader);
     await lifelines.closed(stubborn);
   });
+
+  it("gives the program its input file, puts its output after what the file held, and tells its number", async () => {
+    const input = path.join(dataDir, "input");
+    const output = path.join(dataDir, "output");
+    await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+      Promise.all([writeFile(input, "given"), writeFile(output, "before\n")])
+    );
+    const { file } = owner.acquire(
+      () => ({ file: openSync(input, "r") }),
+      async (opened) => closeSync(opened.file),
+      "the input file"
+    );
+    const tree = ownedTree({
+      command: [
+        process.execPath,
+        "-e",
+        `const fs = process.getBuiltinModule("node:fs"); fs.writeSync(1, fs.readFileSync(0, "utf8") + "\\n"); fs.writeSync(2, String(process.pid));`,
+      ],
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      stdio: [file, "ignore", "ignore"],
+      output,
+    });
+    const started = await owner.wait(
+      owner.observe(tree.started, "the tree's start"),
+      "LAUNCH_TREE_STARTED"
+    );
+    await owner.wait(
+      owner.observe(tree.exited, "the tree's exit"),
+      "LAUNCH_TREE_EXITED"
+    );
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopCapMs,
+    });
+    const written = await owner.step("LAUNCH_MARKER_READ", () =>
+      readFile(output, "utf8")
+    );
+    const [held, given, pid] = written.split("\n");
+    expect([held, given]).toEqual(["before", "given"]);
+    expect(started).toEqual({ kind: "running", leaderPid: Number(pid) });
+  });
+
+  it("does not start a program whose output file cannot be opened", async () => {
+    const ran = path.join(dataDir, "ran");
+    const tree = ownedTree({
+      command: [
+        process.execPath,
+        "-e",
+        `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(ran)}, "");`,
+      ],
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+      stdio: ["ignore", "ignore", "ignore"],
+      output: dataDir,
+    });
+    expect(
+      await owner.wait(
+        owner.observe(tree.started, "the tree's start"),
+        "LAUNCH_TREE_STARTED"
+      )
+    ).toMatchObject({
+      kind: "not-started",
+      failure: { code: "SUPERVISOR_FAILED" },
+    });
+    // 떴다가 거절된 프로그램이면 끝을 본 뒤에 표식이 남아 있다.
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopCapMs,
+    });
+    expect(
+      await owner.step("LAUNCH_MARKER_READ", async () => entryState(ran))
+    ).toBe("absent");
+  });
+
+  // 대표는 처음 받은 신호를 적고 끝난다. 트리 전체에 가는 SIGTERM이 먼저 왔다면 그것이 적힌다.
+  describe(
+    "of a program stopped by an interrupt",
+    needs("signal-handling"),
+    () => {
+      const interruptFirst = {
+        lostGraceMs: treeStopCapMs,
+        windowsPipe: { prefix: "\\\\.\\pipe\\unused_", byte: 2 },
+      };
+      const told = (name: string) => path.join(dataDir, `${name}.signal`);
+      const tellsSignal = (name: string) =>
+        `for (const each of ["SIGINT", "SIGTERM"]) process.on(each, () => { process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(told(name))}, each); process.exit(0); }); ${lifelines.hold(name)} ${keep}`;
+      const signalTold = (name: string) =>
+        owner.step("LAUNCH_MARKER_READ", () => readFile(told(name), "utf8"));
+
+      it("sends the interrupt first when asked to stop", async () => {
+        const leader = unique("leader");
+        const tree = ownedTree({
+          command: [process.execPath, "-e", tellsSignal(leader)],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", "ignore"],
+          interruptFirst,
+        });
+        await lifelines.connected(leader);
+        await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+          cap: treeStopCapMs,
+        });
+        expect(await signalTold(leader)).toBe("SIGINT");
+      });
+
+      it("sends the interrupt first when the process that launched it is killed", async () => {
+        const leader = unique("leader");
+        const script = path.join(dataDir, `${leader}.mjs`);
+        await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+          writeFile(
+            script,
+            `import { launchTree, prepareSupervisor } from ${launchModule};
+           const supervisor = await prepareSupervisor();
+           if (!supervisor.ok) throw new Error(supervisor.reason);
+           launchTree({
+             command: [process.execPath, "-e", ${JSON.stringify(tellsSignal(leader))}],
+             args: [],
+             cwd: process.cwd(),
+             env: { PATH: process.env.PATH },
+             stdio: ["ignore", "ignore", "ignore"],
+             interruptFirst: ${JSON.stringify(interruptFirst)},
+           });
+           setInterval(() => {}, 1000);`
+          )
+        );
+        const server = ownedTree({
+          command: [process.execPath, script],
+          args: [],
+          cwd: process.cwd(),
+          env: { PATH: process.env.PATH },
+          stdio: ["ignore", "ignore", 2],
+        });
+        await lifelines.connected(leader);
+        server.killLeader();
+        await lifelines.closed(leader);
+        expect(await signalTold(leader)).toBe("SIGINT");
+      });
+    }
+  );
 
   // 서버가 죽으면 서버 쪽 정리는 돌지 못한다. 트리 밖으로 나가 이 실행 시도의 표식만 지닌 프로그램도 감독 실행기가 표식으로 찾아 끈다.
   describe("by its marker", needs("posix-tree-cleanup"), () => {
@@ -520,12 +665,13 @@ const unavailable = (problem: SupervisorProblem) => ({
     reason: expect.any(String),
   },
 });
-/** 준비가 돌려준 실패: 사람이 읽는 이유와 그 문제의 구조. */
-const notPrepared = (problem: SupervisorProblem) => ({
-  ok: false,
-  reason: expect.any(String),
-  problem,
-});
+/** 준비가 돌려준 실패: 사람이 읽는 이유와 그 문제의 구조. 던져진 것이 있었으면 원래 오류(`cause`)도 함께 온다. */
+const notPrepared = (problem: SupervisorProblem): unknown =>
+  expect.objectContaining({
+    ok: false,
+    reason: expect.any(String),
+    problem,
+  });
 
 describe("launchTree without a supervisor", () => {
   it("refuses to start when no supervisor was prepared", () => {
@@ -549,6 +695,43 @@ describe("launchTree without a supervisor", () => {
     expect(JSON.parse(launched!)).toEqual(unavailable(problem));
   });
 
+  // 부르는 프로그램이 따로 준비하지 않아도 쓰는 쪽이 준비한다.
+  it("prepares the supervisor for a caller that asks for one", () => {
+    const [exit] = separately(
+      `import { ensureSupervisor, launchTree } from ${launchModule};
+       await ensureSupervisor();
+       const tree = launchTree({ command: [process.execPath, "-e", ""], args: [], cwd: process.cwd(), env: process.env, stdio: "pipe" });
+       const exit = await tree.exited;
+       await tree.stop();
+       console.log(JSON.stringify(exit));`
+    );
+    expect(JSON.parse(exit!)).toEqual({ code: 0, signal: null });
+  });
+
+  it(
+    "keeps the original error of a preparation that failed as the cause of its refusal",
+    needs("posix-shell"),
+    async () => {
+      const file = path.join(dataDir, "not-executable-supervisor");
+      await owner.step("LAUNCH_SCRIPT_WRITE", () =>
+        writeFile(file, "#!/bin/sh\n", { mode: 0o600 })
+      );
+      const [refused] = separately(
+        `import { prepareSupervisor, requireSupervisor } from ${launchModule};
+         await prepareSupervisor({ file: ${JSON.stringify(file)} });
+         try {
+           requireSupervisor();
+         } catch (error) {
+           console.log(JSON.stringify({ code: error.code, cause: error.cause?.code }));
+         }`
+      );
+      expect(JSON.parse(refused!)).toEqual({
+        code: "SUPERVISOR_UNAVAILABLE",
+        cause: "EACCES",
+      });
+    }
+  );
+
   /** 가짜 실행기가 제어 통로에 메시지 하나(netstring 하나)를 쓰는 셸 명령. 통로를 읽지 않는 가짜만 쓴다. */
   const say = (text: string) =>
     `printf '%s' '${Buffer.byteLength(text)}:${text},' >&3`;
@@ -571,12 +754,11 @@ describe("launchTree without a supervisor", () => {
       name,
       `exec ${quote(process.execPath)} ${quote(fakeProgram)} ${quote(JSON.stringify(config))}\n`
     );
-  /** `sleep`처럼 번호만 남기면 그 번호가 아직 그 프로그램인지 볼 수단이 없어, 번호를 남긴 뒤 연결을 쥐는 Node 프로그램을 띄운다. */
+  /** 셸이 띄울, 연결을 쥐는 Node 프로그램. */
   async function shellHolder(label: string) {
     const name = unique(label);
-    const pidFile = path.join(dataDir, `${name}.pid`);
     const file = path.join(dataDir, `${name}.cjs`);
-    const held = lifelineHolder(lifelines, name, pidFile);
+    const held = lifelineHolder(lifelines, name);
     await owner.step("LAUNCH_SCRIPT_WRITE", () =>
       writeFile(file, `${held.code} ${keep}`)
     );
@@ -610,7 +792,12 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("mimic-supervisor", {
         answers: ["exit 7"],
-        stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
+        ending: {
+          kind: "when-stopped",
+          replies: ["ended"],
+          exitCode: 0,
+          lingerMs: 0,
+        },
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
@@ -658,7 +845,12 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("endless-supervisor", {
         answers: ["ok PID"],
-        stop: { replies: ["ended"], exitCode: 0, lingerMs: 0 },
+        ending: {
+          kind: "when-stopped",
+          replies: ["ended"],
+          exitCode: 0,
+          lingerMs: 0,
+        },
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
@@ -769,10 +961,7 @@ describe("launchTree without a supervisor", () => {
     "refuses a supervisor of this protocol whose first message does not name its start and boot",
     needs("posix-shell"),
     async () => {
-      const old = await answeringSupervisor("old-supervisor", {
-        hello: `babojubot-supervisor ${supervisorProtocol}`,
-        answers: [],
-      });
+      const old = await answeringSupervisor("old-supervisor", unnamedStart);
       const [prepared, launched] = separately(
         `import { launchTree, prepareSupervisor } from ${launchModule};
          console.log(JSON.stringify(await prepareSupervisor({ file: ${JSON.stringify(old)} })));
@@ -782,7 +971,7 @@ describe("launchTree without a supervisor", () => {
         code: "PROTOCOL_BROKEN",
         protocol: {
           code: "UNKNOWN_MESSAGE",
-          message: `babojubot-supervisor ${supervisorProtocol}`,
+          message: unnamedStart.hello!,
         },
       });
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));
@@ -823,7 +1012,8 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("refused-signal-supervisor", {
         answers: ["ok PID", "exit 7"],
-        stop: {
+        ending: {
+          kind: "when-stopped",
           replies: [
             "ended SIGNAL_REFUSED,LOOK_FAILED: the program could not be signalled; the processes could not be listed",
           ],
@@ -855,7 +1045,8 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("unchecked-supervisor", {
         answers: ["ok PID", "exit 7"],
-        stop: {
+        ending: {
+          kind: "when-stopped",
           replies: ["left UNCHECKED 1: 1 could not be checked"],
           exitCode: 1,
           lingerMs: 0,
@@ -872,6 +1063,7 @@ describe("launchTree without a supervisor", () => {
     async () => {
       const file = await answeringSupervisor("wordless-supervisor", {
         answers: [],
+        ending: { kind: "after-answering" },
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(
@@ -981,15 +1173,15 @@ describe("launchTree without a supervisor", () => {
     async ({ answers, stopReply, stopExit, problem }) => {
       const file = await answeringSupervisor(unique("answering-supervisor"), {
         answers,
-        ...(stopReply === undefined
-          ? {}
-          : {
-              stop: {
+        ending:
+          stopReply === undefined
+            ? { kind: "after-answering" }
+            : {
+                kind: "when-stopped",
                 replies: [stopReply],
                 exitCode: stopExit ?? 0,
                 lingerMs: 0,
               },
-            }),
       });
       const [prepared] = tryPrepare(file);
       expect(JSON.parse(prepared!)).toEqual(notPrepared(problem));

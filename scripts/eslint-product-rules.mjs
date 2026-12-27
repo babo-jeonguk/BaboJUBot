@@ -631,43 +631,17 @@ const noCleanupChain = {
   },
 };
 
-const groupSignalers = new Set(["kill", "killUnlessGone", "processAlive"]);
-
-/** 알려진 한계: 음수 값을 변수에 담아 넘기는 호출은 따라가지 않으며 리뷰가 본다. */
-const noProcessGroupSignal = {
-  meta: {
-    /** @type {"problem"} */
-    type: "problem",
-    docs: {
-      description:
-        "allow signalling a process group (a negative pid) only in the product's process group stop",
-    },
-    schema: [],
-    messages: {
-      group:
-        "프로세스 그룹(음수 pid)에 직접 신호를 보냅니다. 그룹을 끄는 일은 감독 실행기(packages/process/supervisor)가 그룹을 쥔 채 생존 확인·SIGTERM·유예·SIGKILL·상한 있는 확인까지 합니다. 그룹이 살아 있는지 신호 0으로 보는 일도 제품은 하지 않습니다: 그룹 번호는 다시 주어질 수 있습니다. 프로그램은 launchTree(@babojubot/process)로 띄우고 그 stop()으로 끄세요. 트리 전체가 끝난 것을 확인하지 못하면 던지므로 그 실패를 결과로 다루세요.",
-    },
-  },
-  create(context) {
-    return {
-      CallExpression(node) {
-        const name =
-          calledMethod(node.callee) ??
-          (node.callee.type === "Identifier" ? node.callee.name : undefined);
-        const [target] = node.arguments;
-        if (
-          groupSignalers.has(name) &&
-          target?.type === "UnaryExpression" &&
-          target.operator === "-"
-        )
-          context.report({ node, messageId: "group" });
-      },
-    };
-  },
-};
-
-/** 번호로 프로세스를 끄는 명령(경로를 떼고 소문자로, `.exe` 없이). */
-const killCommands = new Set(["kill", "pkill", "killall", "taskkill"]);
+/** 번호나 이름으로 프로세스를 끄거나 찾는 명령(경로를 떼고 소문자로, `.exe` 없이). `ps`는 대상(`-p`)이 보이지 않으면 찾는 것이다. */
+const numberCommands = new Map([
+  ["kill", "signal"],
+  ["pkill", "signal"],
+  ["killall", "signal"],
+  ["taskkill", "signal"],
+  ["pgrep", "search"],
+  ["pidof", "search"],
+  ["tasklist", "search"],
+]);
+const shells = new Set(["sh", "bash", "dash", "zsh"]);
 export const processLaunchers = new Map([
   ["launchTree", "option"],
   ["runTree", "option"],
@@ -681,6 +655,9 @@ export const processLaunchers = new Map([
 ]);
 export const processNonLaunchers = [
   "prepareSupervisor",
+  "supervisorEndMs",
+  "treeStopLimitMs",
+  "ensureSupervisor",
   "unconfirmedEnd",
   "LeftRun",
   "recordFile",
@@ -700,8 +677,6 @@ export const processNonLaunchers = [
   "RequiredTestFailure",
   "CommandCheckFailure",
   "NotAProcessNumber",
-  "ProcessCheckFailure",
-  "PsQueryFailure",
   "suiteRefusal",
   "vitestTeardownMs",
   "reportAfter",
@@ -710,7 +685,6 @@ export const processNonLaunchers = [
   "CallArmingEnded",
   "BoundChildFailure",
   "boundChild",
-  "psField",
   "listenAttempt",
   "fakePrograms",
   "shellLauncher",
@@ -723,10 +697,10 @@ export const processNonLaunchers = [
   "removeFolder",
   "folderRemoval",
   "removeFolderWithin",
-  "processAlive",
-  "killUnlessGone",
   "lifelineHolder",
   "lifelineClosed",
+  "endLifeline",
+  "LifelineFailure",
   "ownedConnect",
   "ownedSocket",
   "acquireListener",
@@ -737,6 +711,8 @@ export const processNonLaunchers = [
   "ownedTreeRunCapMs",
   "awaitedLater",
   "acquireLifelines",
+  "watchLifelines",
+  "hold",
   "testFolders",
   "testedRoundsOn",
   "runSuiteSetup",
@@ -746,20 +722,10 @@ export const processNonLaunchers = [
   "setup",
   "testRunFolder",
   "ownedSpy",
-  "exited",
   "OutputLines",
   "lineMatching",
   "OrganizationStreamFailure",
   "readOnEvent",
-  "processRuns",
-  "observedProcess",
-  "nextStartSecond",
-  "processGone",
-  "processExited",
-  "processStopped",
-  "processesLeft",
-  "groupGone",
-  "groupExited",
   "pollFor",
   "boundedBy",
   "ownedUntil",
@@ -769,6 +735,8 @@ export const processNonLaunchers = [
   "unwritableByMode",
   "fileLinks",
   "probeEnvironment",
+  "python3",
+  "endsItselfBy",
   "needs",
   "noteCase",
   "endCase",
@@ -828,18 +796,45 @@ const commandName = (file) =>
     .at(-1)
     .toLowerCase()
     .replace(/\.exe$/, "");
-function launchedCommand(kind, args) {
-  if (kind === "first") return stringOf(args[0]);
-  if (kind === "line") return stringOf(args[0])?.trim().split(/\s+/)[0];
+/** 명령과 인자의 글자들. 글자로 적지 않은 자리는 undefined이고, 인자를 목록으로 적지 않았으면 명령만 돌려준다. */
+function launchedWords(kind, args) {
+  const words = (node) =>
+    node?.type === "ArrayExpression" ? node.elements.map(stringOf) : [];
+  if (kind === "first") return [stringOf(args[0]), ...words(args[1])];
   const options = kind === "ownerOption" ? args[1] : args[0];
-  if (options?.type !== "ObjectExpression") return undefined;
-  const command = options.properties.find(
-    (property) =>
-      property.type === "Property" && keyName(property) === "command"
-  );
-  return command?.value.type === "ArrayExpression"
-    ? stringOf(command.value.elements[0])
-    : undefined;
+  if (options?.type !== "ObjectExpression") return [];
+  const listed = (key) =>
+    words(
+      options.properties.find(
+        (property) => property.type === "Property" && keyName(property) === key
+      )?.value
+    );
+  return [...listed("command"), ...listed("args")];
+}
+/** 명령 줄을 셸의 구분자로 나눈 명령마다의 낱말. */
+const commandsInLine = (line) =>
+  line.split(/[;&|()`{}\n]+/).map((command) => command.trim().split(/\s+/));
+function numberCommandIn(words) {
+  const [file, ...args] = words;
+  if (file === undefined) return undefined;
+  const name = commandName(file);
+  if (shells.has(name)) {
+    // 한 글자 옵션은 묶어 쓸 수 있다(`-lc`).
+    const at = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg ?? ""));
+    const line = at === -1 ? undefined : args[at + 1];
+    return line === undefined
+      ? undefined
+      : firstNumberCommand(commandsInLine(line));
+  }
+  if (name === "ps") return args.includes("-p") ? undefined : "search";
+  return numberCommands.get(name);
+}
+function firstNumberCommand(commands) {
+  for (const words of commands) {
+    const found = numberCommandIn(words);
+    if (found) return found;
+  }
+  return undefined;
 }
 function launcherKind(context, callee) {
   const origin = originOf(context.sourceCode.getScope(callee), callee);
@@ -855,35 +850,175 @@ function launcherKind(context, callee) {
     return undefined;
   return processLaunchers.get(origin.path[0]);
 }
+/** 넘긴 글이 프로그램이 되어 도는 자리: 띄우는 호출, 연결을 쥐는 프로그램의 문장(`hold`·`lifelineHolder`), 파일로 쓰는 글. */
+const programWriters = new Set(
+  ["fs", "fs/promises"].flatMap((module) =>
+    ["writeFile", "writeFileSync"].map((name) => `module:${module}:${name}`)
+  )
+);
+function runsItsText(context, callee) {
+  const name = originName(context.sourceCode, callee) ?? "";
+  return (
+    programWriters.has(name) ||
+    calledMethod(callee) === "hold" ||
+    name.split(":").at(-1) === "lifelineHolder"
+  );
+}
+const signalText = /\bprocess\s*(?:\?\.|\.)\s*kill\b/;
+/** 인자 안의 글과, 그 인자가 이름으로 가리키는 상수의 글에 `process.kill`이 있는가. 함수 안과 다른 값의 흐름은 따라가지 않는다. */
+function signalsInText(sourceCode, node, seen = new Set()) {
+  if (!node || seen.has(node) || isFunction(node)) return false;
+  seen.add(node);
+  const inside = (child) => signalsInText(sourceCode, child, seen);
+  switch (node.type) {
+    case "Literal":
+      return typeof node.value === "string" && signalText.test(node.value);
+    case "TemplateLiteral":
+      return (
+        node.quasis.some(({ value }) => signalText.test(value.cooked ?? "")) ||
+        node.expressions.some(inside)
+      );
+    case "Identifier": {
+      const def = variableIn(sourceCode.getScope(node), node.name)?.defs[0];
+      return (
+        def?.type === "Variable" &&
+        def.parent.kind === "const" &&
+        def.node.id.type === "Identifier" &&
+        inside(def.node.init)
+      );
+    }
+    case "ArrayExpression":
+      return node.elements.some(inside);
+    case "ObjectExpression":
+      return node.properties.some((property) => inside(property.value));
+    case "BinaryExpression":
+      return inside(node.left) || inside(node.right);
+    case "CallExpression":
+      return node.arguments.some(inside);
+    default:
+      return false;
+  }
+}
+
+/**
+ * 부르는 모양이 아니라 `kill`을 얻는 자리를 본다: 신호 0, 자기 자신, 이름을 바꾸거나 넘긴 것도 같다. 알려진 한계: 실행하며 만든 글, 변수로
+ * 받은 명령, 지역 도움에 넘긴 글은 따라가지 않으며 리뷰가 본다.
+ */
 const noNumberSignal = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
     docs: {
       description:
-        "leave signalling a process by its number to the supervisor, which holds the process it checked",
+        "leave signalling and searching for processes by number to the supervisor, which holds the process it checked",
     },
     schema: [],
     messages: {
       signal:
-        "번호(pid)로 프로세스에 신호를 보냅니다. 찾은 번호에 나중에 신호하면 그 사이 번호가 다른 프로그램에 다시 주어질 수 있습니다. 번호로 끄는 일은 감독 실행기가 표식이나 시작 시각을 확인한 바로 그 프로세스에만 합니다(Linux pidfd, Windows 프로세스 핸들). 띄운 트리는 launchTree(@babojubot/process)가 돌려준 stop()으로, 서버와 실행기가 함께 죽은 뒤의 남은 프로그램은 재시작 복구의 cleanThroughSupervisor(@babojubot/process/recovery)로 끄세요. 살아 있는지만 볼 때는 신호 0을 씁니다.",
+        "번호(pid)로 프로세스에 신호를 보내거나 살아 있는지 묻습니다. 그 사이 번호가 다른 프로그램에 다시 주어질 수 있습니다. 번호는 기록과 진단 값이지 제어 핸들이 아닙니다. 직접 띄운 자식·트리(launchTree의 stop(), @babojubot/process) 또는 등록된 상대의 연결(acquireLifelines, @babojubot/process/lifelines)을 사용하고, 서버와 실행기가 함께 죽은 뒤의 남은 프로그램은 재시작 복구의 cleanThroughSupervisor(@babojubot/process/recovery)로 끄세요. 끝을 확인하지 못하면 원인과 폴더를 남기세요.",
+      search:
+        "이름이나 명령 줄로 프로세스를 찾습니다. 같은 글을 가진 다른 프로그램이 걸리고, 찾은 번호는 그 사이 다른 프로그램에 다시 주어질 수 있으며, 아무도 찾지 못한 것은 끝났다는 증거가 아닙니다. 직접 띄운 자식·트리 또는 등록된 상대의 연결(acquireLifelines, @babojubot/process/lifelines)로 보고, 끝을 확인하지 못하면 원인과 폴더를 남기세요.",
     },
   },
   create(context) {
+    const { sourceCode } = context;
+    const kill = (node) =>
+      originName(sourceCode, node) === "global:process.kill";
+    const signal = (node) => context.report({ node, messageId: "signal" });
     return {
+      MemberExpression(node) {
+        if (kill(node)) signal(node);
+      },
+      ImportSpecifier(node) {
+        if (kill(node.local)) signal(node);
+      },
+      ExportSpecifier(node) {
+        const { source } = node.parent;
+        if (
+          source &&
+          (node.local.name ?? node.local.value) === "kill" &&
+          /^(?:node:)?process$/.test(source.value)
+        )
+          signal(node);
+      },
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern") return;
+        for (const variable of sourceCode.getDeclaredVariables(node))
+          if (kill(variable.identifiers[0])) signal(node);
+      },
       CallExpression(node) {
         const { callee, arguments: args } = node;
-        if (originName(context.sourceCode, callee) === "global:process.kill") {
-          const signal = args[1];
-          const probe = signal?.type === "Literal" && signal.value === 0;
-          if (!probe) context.report({ node, messageId: "signal" });
-          return;
-        }
         const kind = launcherKind(context, callee);
-        const command = kind && launchedCommand(kind, args);
-        if (command !== undefined && killCommands.has(commandName(command)))
-          context.report({ node, messageId: "signal" });
+        if (kind) {
+          const found = firstNumberCommand(
+            kind === "line"
+              ? commandsInLine(stringOf(args[0]) ?? "")
+              : [launchedWords(kind, args)]
+          );
+          if (found) context.report({ node, messageId: found });
+        }
+        if (
+          (kind || runsItsText(context, callee)) &&
+          args.some((argument) => signalsInText(sourceCode, argument))
+        )
+          signal(node);
       },
+    };
+  },
+};
+
+const pgCtlFile = /(?:^|[\\/])pg_ctl(?:\.exe)?$/i;
+/** 사용자에게 알리는 글에 끼운 자리. 그 값 하나뿐인 글은 값 그대로라 글이 아니다. */
+const insideText = ({ parent }) =>
+  parent.type === "TemplateLiteral" &&
+  parent.quasis.some(({ value }) => value.cooked !== "");
+
+/**
+ * 부르는 모양이 아니라 `pg_ctl`의 경로를 글이 아닌 곳에 쓰는 자리를 본다. 알려진 한계: 글로 이은 명령 줄은 따라가지 않으며 리뷰가 본다.
+ */
+const noPgCtlRun = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "start and stop embedded Postgres only through its supervised tree",
+    },
+    schema: [],
+    messages: {
+      run: "제품이 pg_ctl을 돌립니다. pg_ctl은 잠금 파일의 번호로 신호하므로 그 사이 번호가 다른 프로그램에 다시 주어질 수 있고, 서버가 갑자기 끝나면 Postgres를 끌 쪽이 남지 않습니다. 켜기는 launchTree(@babojubot/process), 끄기는 그 트리의 stop(), 끝의 확인은 awaitClusterEnd(cluster-end.ts)로 하세요. 경로는 사용자가 직접 끄는 명령을 알리는 글에만 씁니다.",
+    },
+  },
+  create(context) {
+    const report = (node) => context.report({ node, messageId: "run" });
+    const isPgCtl = ({ key, property }) => {
+      const name = key ?? property;
+      return (name.name ?? stringOf(name)) === "pg_ctl";
+    };
+    const pathText = (node) => {
+      if (
+        pgCtlFile.test(stringOf(node) ?? "") &&
+        node.parent.type !== "MemberExpression" &&
+        node.parent.type !== "Property"
+      )
+        report(node);
+    };
+    return {
+      VariableDeclarator(node) {
+        if (node.id.type !== "ObjectPattern") return;
+        for (const property of node.id.properties) {
+          if (property.type !== "Property" || !isPgCtl(property)) continue;
+          for (const variable of context.sourceCode.getDeclaredVariables(node))
+            if (property.value === variable.identifiers[0])
+              for (const { identifier, init } of variable.references)
+                if (!init && !insideText(identifier)) report(identifier);
+        }
+      },
+      MemberExpression(node) {
+        if (isPgCtl(node) && !insideText(node)) report(node);
+      },
+      Literal: pathText,
+      TemplateLiteral: pathText,
     };
   },
 };
@@ -3436,7 +3571,6 @@ export default {
     "no-silent-exit-status": noSilentExitStatus,
     "no-undeclared-import": noUndeclaredImport,
     "no-cleanup-chain": noCleanupChain,
-    "no-process-group-signal": noProcessGroupSignal,
     "no-direct-launch": noDirectLaunch,
     "launch-boundary": launchBoundary,
     "bounded-command": boundedCommand,
@@ -3444,6 +3578,7 @@ export default {
     "package-entry-only": packageEntryOnly,
     "no-failure-collecting": noFailureCollecting,
     "no-number-signal": noNumberSignal,
+    "no-pg-ctl-run": noPgCtlRun,
     "no-bare-error": noBareError,
     "named-failure": namedFailure,
     "failure-message": failureMessageOnly,

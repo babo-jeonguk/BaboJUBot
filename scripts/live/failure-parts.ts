@@ -1,12 +1,10 @@
 import { failureCode, unreachable } from "@babojubot/contracts";
-import { ProcessCheckFailure } from "@babojubot/process/test-cleanup";
 import { ChaosServerFailure } from "./chaos-server.mjs";
 import { LiveCheckFailure } from "./live-check-failure.ts";
 
 export type FailurePart = {
   code: string;
   cause?: string;
-  pid?: number;
   detail?: Record<string, string | number | boolean | null>;
 };
 
@@ -67,7 +65,6 @@ export function failurePart(part: unknown): FailurePart {
   const result: FailurePart = { code: failureCode(part) };
   if (part instanceof Error && part.cause !== undefined)
     result.cause = failureCode(part.cause);
-  if (part instanceof ProcessCheckFailure) result.pid = part.detail.pid;
   if (part instanceof ChaosServerFailure)
     result.detail = detailFields(part.detail);
   if (part instanceof LiveCheckFailure) {

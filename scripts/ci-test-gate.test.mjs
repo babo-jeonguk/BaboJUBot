@@ -242,6 +242,12 @@ test("each mandatory suite has its own job result and direct gate dependency", (
   }
 });
 
+/** Windows job에는 없는 macOS job의 step. Windows에서는 boot-check가 강제로 끝난 서버 뒤의 다시 켜기를 본다. */
+const macosDatabaseEnd = {
+  name: "Check the database after a sudden server end",
+  suites: ["db-sudden-end"],
+};
+
 /** 기록표에 적은 step의 시한은 job마다의 평소 몫으로 티어 식이 정하므로, 같은 모양의 job끼리도 다를 수 있다. */
 const formulaLimitsDropped = (
   /** @type {string} */ id,
@@ -275,21 +281,29 @@ test("runs the macOS and Windows suites on their own systems", () => {
   const { env, ...fileStep } = windows[fileStepIndex];
   assert.deepEqual(env, { BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1" });
   windows[fileStepIndex] = fileStep;
+  const [ownSuite] = macosDatabaseEnd.suites;
+  const macos = workflow.jobs["test-macos"].steps
+    .filter((step) => step.name !== macosDatabaseEnd.name)
+    .map((step) =>
+      step.name === "Check test counts"
+        ? { ...step, run: step.run.replace(`,${ownSuite}`, "") }
+        : step
+    );
   assert.deepEqual(
     formulaLimitsDropped("test-windows", windows),
-    formulaLimitsDropped("test-macos", workflow.jobs["test-macos"].steps)
+    formulaLimitsDropped("test-macos", macos)
   );
-  // pty와 권한 비트는 Windows에 없어 필수로 두면 시험 파일이 실패한다. 그 밖의 필수는 같다.
+  // Python과 권한 비트는 Windows에 없어 필수로 두면 시험 파일이 실패한다. 그 밖의 필수는 같다.
   assert.deepEqual(
     {
       ...workflow.jobs["test-windows"].env,
-      BABOJUBOT_REQUIRE_PYTHON_PTY: "1",
+      BABOJUBOT_REQUIRE_PYTHON: "1",
       BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
     },
     workflow.jobs["test-macos"].env
   );
   for (const required of [
-    "BABOJUBOT_REQUIRE_PYTHON_PTY",
+    "BABOJUBOT_REQUIRE_PYTHON",
     "BABOJUBOT_REQUIRE_PERMISSION_DENIAL",
   ])
     assert.equal(workflow.jobs["test-windows"].env[required], undefined);
@@ -1284,6 +1298,8 @@ const timedJobs = Object.freeze([
         filesRuntime: 284_000,
         serverFiles: 144_000,
       },
+      // 이 step은 새것이라 main의 값이 아직 없다: PR run 51984228057 한 번의 값이다.
+      ownSteps: [{ ...macosDatabaseEnd, usualMs: 27_000 }],
     },
     {
       id: "test-windows",
@@ -1295,11 +1311,13 @@ const timedJobs = Object.freeze([
         filesRuntime: 171_000,
         serverFiles: 192_000,
       },
+      ownSteps: [],
     },
-  ].map(({ id, usualMs }) => ({
+  ].map(({ id, usualMs, ownSteps }) => ({
     id,
     reserveMinutes: 5,
     steps: [
+      ...ownSteps,
       {
         name: "Check CI gate portability",
         suites: ["ci-gate"],
@@ -2484,6 +2502,7 @@ const checkStepKeys = new Set([
 const checkTestEnv = {
   BABOJUBOT_REQUIRE_CURL: "1",
   BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1",
+  BABOJUBOT_REQUIRE_PYTHON: "1",
 };
 const stepLabel = (each) => each.name ?? each.run ?? each.uses;
 

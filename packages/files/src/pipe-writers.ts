@@ -17,15 +17,28 @@ export type PipeWriters =
 export function pipeWriters(pipe: PathLike): PipeWriters {
   let opened: number;
   try {
-    opened = openSync(
-      pipe,
-      constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
-    );
+    opened = openPipeReader(pipe);
   } catch (cause) {
     return hasErrorCode("ENOENT")(cause)
       ? { state: "missing" }
       : { state: "unreadable", cause };
   }
+  try {
+    return openedPipeWriters(opened);
+  } finally {
+    closeSync(opened);
+  }
+}
+
+/** 통로의 읽는 쪽을 연다. 쥐고 있으면 통로가 지워진 뒤에도 `openedPipeWriters`로 볼 수 있다. 여는 것은 쓰는 쪽을 쥐는 것이 아니다. */
+export const openPipeReader = (pipe: PathLike): number =>
+  openSync(
+    pipe,
+    constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
+  );
+
+/** `openPipeReader`로 연 통로를 한 번 본다. 닫지 않는다. */
+export function openedPipeWriters(opened: number): PipeWriters {
   try {
     if (!fstatSync(opened).isFIFO()) return { state: "not-a-pipe" };
     // 쓰는 쪽이 없으면 0을 읽고, 있는데 온 것이 없으면 EAGAIN이다.
@@ -36,7 +49,5 @@ export function pipeWriters(pipe: PathLike): PipeWriters {
     return hasErrorCode("EAGAIN")(cause)
       ? { state: "held" }
       : { state: "unreadable", cause };
-  } finally {
-    closeSync(opened);
   }
 }

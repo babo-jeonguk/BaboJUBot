@@ -4,7 +4,7 @@ import { failureOf, sameAs } from "./failure-of-support.ts";
 import { TestResourceFailure } from "./resource-owner-failure.ts";
 import { roundRecord, suiteRefusal } from "./runner-adapter-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
-import { ProcessCheckFailure } from "./test-cleanup-failure.ts";
+import { TestAcquireFailure } from "./test-cleanup-failure.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
@@ -69,12 +69,15 @@ it("refuses a tiered test file whose suite declares no context, an unreadable on
 });
 
 it("records which failure of its class ended the round, when the class tells its failures apart by code", () => {
-  const unanswered = new ProcessCheckFailure({ code: "ALIVE_UNKNOWN", pid: 7 });
-  const failures = [unanswered, new RangeError("no code")];
+  const unconfirmed = new TestAcquireFailure({
+    code: "RUN_NO_END_STEP",
+    what: "a run",
+  });
+  const failures = [unconfirmed, new RangeError("no code")];
   expect(roundRecord("quick", 65_000, { failures }, [])).toEqual({
     tier: "quick",
     runnerMs: 65_000,
-    failures: ["ProcessCheckFailure.ALIVE_UNKNOWN", "RangeError"],
+    failures: ["TestAcquireFailure.RUN_NO_END_STEP", "RangeError"],
   });
 });
 

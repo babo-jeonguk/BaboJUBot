@@ -140,6 +140,8 @@ pub enum StopFailure {
     #[cfg_attr(windows, allow(dead_code))]
     RecordedWatched { pid: i32, error: OsFailure },
     #[cfg_attr(unix, allow(dead_code))]
+    ProgramInterrupted { error: u32 },
+    #[cfg_attr(unix, allow(dead_code))]
     ProgramEnd { error: u32 },
     #[cfg_attr(unix, allow(dead_code))]
     ProgramWait { error: u32 },
@@ -178,6 +180,7 @@ impl StopFailure {
             | StopFailure::MarkedSignalled { .. }
             | StopFailure::JobEnd { .. }
             | StopFailure::RecordedEnd { .. }
+            | StopFailure::ProgramInterrupted { .. }
             | StopFailure::ProgramEnd { .. } => Step::Signal,
             StopFailure::ProgramStateRead { .. }
             | StopFailure::ProcessGroupListed { .. }
@@ -318,6 +321,9 @@ impl fmt::Display for StopFailure {
                     f,
                     "the end of the recorded process {pid} could not be watched for: {error}"
                 )
+            }
+            StopFailure::ProgramInterrupted { error } => {
+                write!(f, "the program could not be interrupted: error {error}")
             }
             StopFailure::ProgramEnd { error } => {
                 write!(f, "the program could not be ended: error {error}")
@@ -776,6 +782,10 @@ mod tests {
                 format!("the end of the recorded process 31 could not be watched for: {denied}"),
             ),
             (
+                StopFailure::ProgramInterrupted { error: 5 },
+                "the program could not be interrupted: error 5".to_owned(),
+            ),
+            (
                 StopFailure::ProgramEnd { error: 5 },
                 "the program could not be ended: error 5".to_owned(),
             ),
@@ -796,6 +806,7 @@ mod tests {
                 | StopFailure::ProgramStateRead { .. }
                 | StopFailure::RecordedWait { .. }
                 | StopFailure::RecordedWatched { .. }
+                | StopFailure::ProgramInterrupted { .. }
                 | StopFailure::ProgramEnd { .. }
                 | StopFailure::ProgramWait { .. }
                 | StopFailure::ProgramExitRead { .. }

@@ -83,12 +83,12 @@ it("admits one pending temporary cluster start with its folder and refuses a sec
     {
       what: "a start over the limit",
       term: "release or judgement",
-      ms: embeddedReleaseMs(false),
+      ms: embeddedReleaseMs,
     },
     {
       what: "a held start",
       term: "release or judgement",
-      ms: embeddedReleaseMs(false),
+      ms: embeddedReleaseMs,
     },
     { what: "a cluster folder", term: "folder removal", ms: folderRemoveMs },
   ] as const;

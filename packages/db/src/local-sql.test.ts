@@ -10,12 +10,7 @@ import {
 } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
-import {
-  databaseLimits,
-  dataDirectoryLimits,
-  ensureApplicationDatabase,
-  showDataDirectory,
-} from "./local-sql.ts";
+import { databaseLimits, ensureApplicationDatabase } from "./local-sql.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -308,64 +303,16 @@ async function fakeFrameFailure(frames: Buffer) {
   return failure;
 }
 
-const dataDirectory: Answer = {
-  column: "data_directory",
-  rows: ["/srv/data"],
-  tag: "SHOW",
-};
+const found: Answer = { column: "?column?", rows: ["1"], tag: "SELECT 1" };
 
 describe("local SQL on the embedded cluster", () => {
-  it("answers which data directory the cluster serves and closes its connection", async () => {
-    const { url, seen } = await fakePostgres({
-      startup: "answer",
-      queries: [dataDirectory],
-      terminate: "close",
-    });
-    expect(
-      await owner.step("LOCAL_SQL_CALL", () =>
-        showDataDirectory(url, manualClock())
-      )
-    ).toBe("/srv/data");
-    expect(seen.queries).toEqual(["show data_directory"]);
-    // 서버도 같은 상한으로 명령을 끊는다.
-    expect(seen.startup?.statement_timeout).toBe(
-      String(dataDirectoryLimits.show)
-    );
-  });
-
-  it("refuses an answer that names no data directory", async () => {
-    const { url } = await fakePostgres({
-      startup: "answer",
-      queries: [{ ...dataDirectory, rows: [] }],
-      terminate: "close",
-    });
-    const asked = owner.acquire(
-      () => showDataDirectory(url, manualClock()),
-      "ends by itself",
-      "asking for the data directory"
-    );
-    expect(await owner.rejection(asked, "LOCAL_SQL_CALL")).toEqual(
-      failureOf(EmbeddedPostgresFailure, {
-        code: "EMBEDDED_DATA_DIRECTORY_NO_ANSWER",
-      })
-    );
-  });
-
   it.each([
     {
       phase: "connect",
       stalled: "startup",
       script: { startup: "silent", queries: [], terminate: "close" },
-      limitMs: dataDirectoryLimits.connect,
+      limitMs: databaseLimits.connect,
       commandOutcome: "not-sent",
-      connectionEnd: "confirmed",
-    },
-    {
-      phase: "show",
-      stalled: "query 1",
-      script: { startup: "answer", queries: ["silent"], terminate: "close" },
-      limitMs: dataDirectoryLimits.show,
-      commandOutcome: "unknown",
       connectionEnd: "confirmed",
     },
     {
@@ -373,16 +320,16 @@ describe("local SQL on the embedded cluster", () => {
       stalled: "terminate",
       script: {
         startup: "answer",
-        queries: [dataDirectory],
+        queries: [found],
         terminate: "silent",
       },
-      limitMs: dataDirectoryLimits.end,
+      limitMs: databaseLimits.end,
       commandOutcome: "acknowledged",
       // 끝내기 상한이 지나 끊은 뒤에는 닫힘을 기다릴 몫이 남지 않는다.
       connectionEnd: "unconfirmed",
     },
   ] as const)(
-    "ends a data directory check that stops answering at $phase within its limit",
+    "ends a database check that stops answering at $phase within its limit",
     async ({
       phase,
       stalled,
@@ -395,7 +342,7 @@ describe("local SQL on the embedded cluster", () => {
       const clock = manualClock();
       const [failure] = await owner.step("LOCAL_SQL_CALL", () =>
         Promise.all([
-          showDataDirectory(url, clock).then(
+          ensureApplicationDatabase(url, clock).then(
             () => undefined,
             (error: unknown) => error
           ),
@@ -406,7 +353,6 @@ describe("local SQL on the embedded cluster", () => {
         failureOf(EmbeddedPostgresFailure, {
           detail: {
             code: "EMBEDDED_LOCAL_SQL_TIMEOUT",
-            operation: "data-directory",
             phase,
             limitMs,
             connectionEnd,
@@ -420,7 +366,7 @@ describe("local SQL on the embedded cluster", () => {
   it("does not create the database when it already exists", async () => {
     const { url, seen } = await fakePostgres({
       startup: "answer",
-      queries: [{ column: "?column?", rows: ["1"], tag: "SELECT 1" }],
+      queries: [found],
       terminate: "close",
     });
     await owner.step("LOCAL_SQL_CALL", () =>
@@ -490,7 +436,6 @@ describe("local SQL on the embedded cluster", () => {
         failureOf(EmbeddedPostgresFailure, {
           detail: {
             code: "EMBEDDED_LOCAL_SQL_TIMEOUT",
-            operation: "ensure-database",
             phase,
             limitMs,
             connectionEnd: "confirmed",

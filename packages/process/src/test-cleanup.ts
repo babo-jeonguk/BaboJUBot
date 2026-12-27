@@ -1,11 +1,8 @@
 // 러너의 정리가 맞지 않는 곳(시험 중간의 정리, node:test, Playwright, 여러 단계를 정리하는 도움)에 쓴다.
 // 실패를 묶은 `AggregateError`는 목록을 펼치지 않는 출력(node:test의 TAP)을 위해 메시지에도 모든 실패를 이어 적는다.
 
-import { readFile } from "node:fs/promises";
 // node:net·node:http는 형으로만 불러온다(runtime `connect-failure-support.ts` 머리의 대역 경로 제약).
 import type net from "node:net";
-// 신호는 `node:process`의 `kill`로 보낸다: 시험이 이 모듈 경계에서 대역하고 전역 `process.kill`을 바꾸지 않는다.
-import { kill } from "node:process";
 import { hasErrorCode } from "@babojubot/contracts";
 import type { TieredLifelineWatch } from "./lifeline-support.ts";
 import type { Acquiring } from "./acquire-types.ts";
@@ -14,15 +11,10 @@ import { arrivalsFor } from "./lifeline-arrivals.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
-import { reportedPid } from "./test-support.ts";
 import { runTree } from "./launch.ts";
 import { realWithin, type StageDeadline } from "./within-support.ts";
 import { folderRemoveTimeout } from "./stage-timeout.ts";
-import {
-  ProcessCheckFailure,
-  TestAcquireFailure,
-  TreeRunFailure,
-} from "./test-cleanup-failure.ts";
+import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { treeRunEndMs, type TreeLaunch } from "./supervised.ts";
 import { reportAfter } from "./test-tiers.ts";
 
@@ -30,7 +22,6 @@ export { neverAborted } from "./resource-owner-support.ts";
 export type { Acquiring, Observation } from "./acquire-types.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
 export type { StageDeadline } from "./within-support.ts";
-export { ProcessCheckFailure } from "./test-cleanup-failure.ts";
 // 도구 스크립트의 기다림: 남이 끝을 소유한 약속은 상한까지만 보고(`observeWithin`), 소유한 일은 상한·멈춤 뒤 끝까지 기다린다(`boundedBy`·`pollFor`).
 // 모두 주입 시계로 재고, 제품 트리·명령의 끝 상한으로 기다림의 몫을 센다.
 export { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
@@ -88,76 +79,40 @@ export function removeFolderWithin(
   return folderRemoval(folder, options).reported;
 }
 
-const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
-
-/**
- * EPERM은 그 번호의 프로세스가 있다는 뜻이지만 시험이 띄운 것인지 알 수 없어(다른 사용자가 번호를 다시 씀) 원인과 함께 던진다.
- * Windows도 libuv `uv_kill`이 같은 코드를 낸다. 거두어지기 전의 좀비는 있는 것으로 답한다(좀비를 끝난 것으로 볼 곳은 `exited`).
- */
-export function processAlive(pid: number) {
-  try {
-    kill(pid, 0);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ESRCH") return false;
-    throw new ProcessCheckFailure(
-      { code: "ALIVE_UNKNOWN", pid },
-      { cause: error }
-    );
-  }
-}
-
-/** 프로세스 그룹은 음수 번호로 준다. Windows는 SIGKILL·SIGTERM·SIGINT를 강제 종료로 보내고 이미 끝난 대상은 ESRCH로 답한다(libuv `uv_kill`). */
-export function killUnlessGone(
-  pid: number,
-  signal: NodeJS.Signals = "SIGKILL"
-) {
-  try {
-    kill(pid, signal);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "ESRCH") return false;
-    throw new ProcessCheckFailure(
-      { code: "SIGNAL_FAILED", pid, signal },
-      { cause: error }
-    );
-  }
-}
-
 export function awaitedLater<P extends Promise<unknown>>(promise: P): P {
   promise.catch(() => {});
   return promise;
 }
 
 /**
- * 연결이 열려 있음은 본 순간에만 그 번호가 아직 그 프로그램이라는 근거라, 열려 있음을 본 직후 사이에 기다림 없이 그 번호로 끈다.
- * 기다림은 정리의 단계 기한 하나를 나눠 쓴다: 연결(`LIFELINE_CONNECT`), 번호 파일(`HOLDER_PID_FILE`), 닫힘(`LIFELINE_CLOSE`).
+ * 연결을 쥐는 프로그램의 문장(`code`)과 그 프로그램을 끝내는 정리(`end`). 정리는 그 연결로 끝내라고 말하고 닫힘을 본다. 기한 하나를
+ * 연결(`LIFELINE_CONNECT`)과 닫힘(`LIFELINE_CLOSE`)이 나눠 쓴다.
  */
 export function lifelineHolder(
-  lifelines: Pick<TieredLifelineWatch, "hold" | "open">,
+  lifelines: Pick<TieredLifelineWatch, "hold">,
   name: string,
-  pidFile: string,
   then = ""
 ): { code: string; end: (deadline: StageDeadline) => Promise<void> } {
   return {
-    code: `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); ${lifelines.hold(name, then)}`,
-    end: async (deadline) => {
-      const arrived = arrivalsFor(lifelines, name);
-      await deadline.within(arrived.connected(name), "LIFELINE_CONNECT", {
-        what: name,
-      });
-      const pid = reportedPid(
-        await deadline.within(readFile(pidFile, "utf8"), "HOLDER_PID_FILE", {
-          what: name,
-        }),
-        `the pid file of ${name}`
-      );
-      if (lifelines.open(name)) killUnlessGone(pid);
-      await deadline.within(arrived.closed(name), "LIFELINE_CLOSE", {
-        what: name,
-      });
-    },
+    code: lifelines.hold(name, then),
+    end: (deadline) => endLifeline(lifelines, name, deadline),
   };
+}
+
+/** 그 이름의 프로그램에 끝내라고 말하고 끝을 본다. */
+export async function endLifeline(
+  lifelines: Pick<TieredLifelineWatch, "hold">,
+  name: string,
+  deadline: StageDeadline
+): Promise<void> {
+  const arrived = arrivalsFor(lifelines, name);
+  // 이미 연결된 프로그램에는 기한이 지났어도 끝내라고 말한다.
+  await deadline.within(
+    arrived.connected(name).then(() => arrived.stop(name)),
+    "LIFELINE_CONNECT",
+    { what: name }
+  );
+  await lifelineClosed(lifelines, name, deadline);
 }
 
 /**
@@ -165,7 +120,7 @@ export function lifelineHolder(
  * 닫힌 소유자에서 거절되므로, 정리는 이것으로 정리 기한의 `LIFELINE_CLOSE` 단계에서 잰다.
  */
 export function lifelineClosed(
-  lifelines: Pick<TieredLifelineWatch, "hold" | "open">,
+  lifelines: Pick<TieredLifelineWatch, "hold">,
   name: string,
   deadline: StageDeadline
 ): Promise<void> {
@@ -208,12 +163,13 @@ function closeListening(
 
 type ListenerOwner = Pick<TieredOwner, "acquire" | "within">;
 
-/** 듣기 시작을 그 획득의 상한(기본 `step`)까지 `LISTEN` 단계로 기다리고, 닫힘은 놓기 기한 안에서 기다린다. */
+/** 듣기 시작을 그 획득의 상한(기본 `step`)까지 `LISTEN` 단계로 기다리고, 닫힘은 놓기 기한 안에서 기다린다. `whenClosed`는 닫은 뒤에 판정한다. */
 export function acquireListener<S extends net.Server>(
   owner: ListenerOwner,
   create: () => S,
   at: net.ListenOptions,
-  what: string
+  what: string,
+  { whenClosed }: { whenClosed?: () => void } = {}
 ): Promise<S> {
   // 받은 연결은 서버를 만든 순간부터 모은다. 놓기는 얻은 서버(획득의 값)를 받고 그 연결을 먼저 끊는다.
   let connections = new Set<net.Socket>();
@@ -226,8 +182,13 @@ export function acquireListener<S extends net.Server>(
   return owner.within(
     owner.acquire(
       start,
-      (server, deadline) =>
-        deadline.within(closeListening(server, connections), "CLOSABLE_CLOSE"),
+      async (server, deadline) => {
+        await deadline.within(
+          closeListening(server, connections),
+          "CLOSABLE_CLOSE"
+        );
+        whenClosed?.();
+      },
       what
     ),
     "LISTEN"

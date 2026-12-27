@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { attemptAll, combinedFailure } from "@babojubot/contracts";
 import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
 import {
   entryState,
+  lineMatching,
   manualClock,
+  OutputLines,
   StageTimeout,
 } from "@babojubot/process/test-support";
 import { realClock, reportAfter } from "@babojubot/process";
-import { needs, ownedTest } from "@babojubot/process/owned-test";
+import { ownedTest } from "@babojubot/process/owned-test";
 import {
   cleanupScene,
   prepareScene,
@@ -19,9 +21,11 @@ import {
   sceneFailure,
 } from "./chaos-run.mjs";
 import { limits } from "./chaos-budget.mjs";
-import { busyScript, ProductInvariantBroken, NotRun } from "./chaos-scenes.mjs";
+import { ProductInvariantBroken, NotRun } from "./chaos-scenes.mjs";
 import { ChaosServerFailure, removeEndedFolder } from "./chaos-server.mjs";
 import { failurePart } from "./failure-parts.ts";
+import { LifelineFailure } from "@babojubot/process/lifelines";
+import { SceneCommandFailure, sceneCommands } from "./scene-commands.ts";
 import {
   acceptedBody,
   LiveCheckFailure,
@@ -93,8 +97,13 @@ ownedTest(
   }
 );
 
+/** 장면이 명령을 시킨 적이 없다. */
+const noCommands = {
+  end: async () => ({ seen: 0, ended: 0, left: 0, failures: [] }),
+};
+
 /**
- * @param {{ harnessDir?: (root: string) => string, marker?: string }} [options] 정리에 넘길 harness 경로(시험 폴더 안)와 명령 표시.
+ * @param {{ harnessDir?: (root: string) => string, commands?: Pick<import("./scene-commands.ts").SceneCommands, "end"> }} [options] 정리에 넘길 harness 경로(시험 폴더 안)와 장면의 명령.
  */
 async function cleanedUpWith(owner, dispose, options = {}) {
   const root = await owner.within(
@@ -120,7 +129,7 @@ async function cleanedUpWith(owner, dispose, options = {}) {
     const scene = await cleanupScene({
       server,
       harnessDir,
-      marker: options.marker ?? `chaos-cleanup-test-${randomUUID()}`,
+      commands: options.commands ?? noCommands,
     });
     await scene.harnessRemoval;
     return scene.cleanup;
@@ -259,87 +268,127 @@ ownedTest(
   }
 );
 
+const sceneCommandProgram = fileURLToPath(
+  new URL("./test-fixtures/scene-command.ts", import.meta.url)
+);
+/** 남은 것 없이 끝난 서버 정리. */
+const cleanServer = async () => ({
+  postgres: false,
+  providerRecordsFound: 0,
+  providerRecordsLeft: 0,
+  home: "removed",
+});
+const commandCleanup = ({
+  failures,
+  problems,
+  commandsSeen,
+  commandsLeft,
+  harness,
+}) => ({
+  failures,
+  problems,
+  commandsSeen,
+  commandsLeft,
+  harness,
+});
+
 ownedTest(
-  "a scene whose command lookup failed records the lookup failure in its step and keeps the harness",
+  "a scene records each command whose end it could not confirm in its step and keeps the harness",
   "quick",
   async (owner) => {
-    const { cleanup } = await cleanedUpWith(
-      owner,
-      async () => ({
-        postgres: false,
-        providerRecordsFound: 0,
-        providerRecordsLeft: 0,
-        home: "removed",
-      }),
-      // 표시는 pgrep의 정규식이 된다: 닫히지 않은 괄호는 pgrep이 거절한다.
-      { marker: "[" }
-    );
-    assert.deepEqual(
-      {
-        failures: cleanup.failures,
-        problems: cleanup.problems,
-        commandPidsLeft: cleanup.commandPidsLeft,
-        harness: cleanup.harness,
+    const { cleanup } = await cleanedUpWith(owner, cleanServer, {
+      commands: {
+        end: async () => ({
+          seen: 3,
+          ended: 1,
+          left: 2,
+          failures: [
+            new SceneCommandFailure("COMMAND_NOT_ENDED", "command-1#1"),
+            new LifelineFailure({ code: "CUT_BY_TEST", name: "command-1#2" }),
+          ],
+        }),
       },
-      {
-        failures: [{ step: "command list", code: "PGREP_FAILED" }],
-        problems: 1,
-        commandPidsLeft: null,
-        harness: "kept",
-      }
-    );
-  },
-  needs("process-listing-commands")
+    });
+    assert.deepEqual(commandCleanup(cleanup), {
+      failures: [
+        { step: "command end", code: "COMMAND_NOT_ENDED" },
+        { step: "command end", code: "CUT_BY_TEST" },
+      ],
+      problems: 2,
+      commandsSeen: 3,
+      commandsLeft: 2,
+      harness: "kept",
+    });
+  }
 );
 
 ownedTest(
-  "a scene's left commands are each signalled and confirmed ended before its harness is removed",
+  "a scene whose commands could not be ended records how many were left as unknown, not none",
   "quick",
   async (owner) => {
-    const marker = `chaos-cleanup-test-${randomUUID()}`;
-    const commands = [];
+    const { cleanup } = await cleanedUpWith(owner, cleanServer, {
+      commands: {
+        end: async () => {
+          throw Object.assign(new Error("the listener failed"), {
+            code: "EBUSY",
+          });
+        },
+      },
+    });
+    assert.deepEqual(commandCleanup(cleanup), {
+      failures: [{ step: "command end", code: "EBUSY" }],
+      problems: 1,
+      commandsSeen: null,
+      commandsLeft: null,
+      harness: "kept",
+    });
+  }
+);
+
+ownedTest(
+  "a scene's left commands are each ended before its harness is removed",
+  "quick",
+  async (owner) => {
+    const commands = owner.acquire(
+      () => sceneCommands(realClock),
+      async (created, deadline) => {
+        await deadline.within(created.end(), "SCENE_COMMANDS_ENDED");
+      },
+      "the scene commands"
+    );
+    await owner.step("SCENE_COMMANDS_READY", commands.ready);
+    const { line } = commands.ask(60);
+    const exits = [];
     for (let each = 0; each < 2; each += 1) {
-      // 명령 줄은 장면의 시험용 명령 모양(`busy.mjs <초> <표시>`)이라 정리의 조회가 찾는다. 그 뒤 인수는 읽지 않는 빈 프로그램이라
-      // 스스로 끝나지 않고, 정리의 신호로만 끝난다.
-      const command = owner.ownChild(() =>
+      const child = owner.ownChild(() =>
         spawn(
           process.execPath,
-          ["-e", "setInterval(() => {}, 1000)", busyScript, "1", marker],
-          { stdio: "ignore" }
+          [sceneCommandProgram, "obeys", ...line.split(" ").slice(-2)],
+          { stdio: ["ignore", "pipe", "inherit"] }
         )
       );
-      await owner.wait(owner.observe(command, "spawn"), "SCRIPT_CHILD_SPAWN");
-      commands.push(command);
+      exits.push(owner.observe(child, "exit"));
+      const lines = new OutputLines({ child, output: "stdout" });
+      await owner.wait(
+        owner.observe(lines, "line", { until: lineMatching("ready") }),
+        "SCENE_COMMAND_CONNECTED",
+        { unless: owner.observe(lines, "end") }
+      );
     }
-    const { cleanup, harnessDir } = await cleanedUpWith(
-      owner,
-      async () => ({
-        postgres: false,
-        providerRecordsFound: 0,
-        providerRecordsLeft: 0,
-        home: "removed",
-      }),
-      { marker }
-    );
-    assert.deepEqual(
-      {
-        failures: cleanup.failures,
-        problems: cleanup.problems,
-        commandPidsLeft: cleanup.commandPidsLeft,
-        harness: cleanup.harness,
-        signalled: commands.map((command) => command.signalCode),
-      },
-      {
-        failures: [],
-        problems: 0,
-        commandPidsLeft: 2,
-        harness: "removed",
-        signalled: ["SIGKILL", "SIGKILL"],
-      }
-    );
+    const { cleanup, harnessDir } = await cleanedUpWith(owner, cleanServer, {
+      commands,
+    });
+    assert.deepEqual(commandCleanup(cleanup), {
+      failures: [],
+      problems: 0,
+      commandsSeen: 2,
+      commandsLeft: 2,
+      harness: "removed",
+    });
+    for (const exit of exits)
+      assert.deepEqual(await owner.wait(exit, "SCRIPT_CHILD_EXIT"), [0, null]);
     assert.equal(entryState(harnessDir), "absent");
-  },
-  needs("process-listing-commands")
+  }
 );
 
 ownedTest(

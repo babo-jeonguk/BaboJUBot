@@ -1,4 +1,6 @@
+import { openClusterEnd } from "@babojubot/db/admin";
 import { realClock } from "@babojubot/process";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { entryState, testedRoundsOn } from "@babojubot/process/test-support";
 import { detailOf, expect } from "./failure-of.ts";
 import {
@@ -8,7 +10,7 @@ import {
 } from "./isolated-server.ts";
 import { goalInput, organizationState } from "./organization.ts";
 import { tieredTest } from "./owner.ts";
-import { alive, ServerProcessFailure } from "./server-process.ts";
+import { ServerProcessFailure } from "./server-process.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -21,6 +23,16 @@ declare module "@babojubot/process/test-support" {
 
 const test = tieredTest("process");
 
+/** 서버가 지울 폴더에서 돌던 Postgres의 끝. 도움과 따로 열어 두고 본다. */
+function watchPostgres(owner: TieredOwner, dataDir: string) {
+  const opened = owner.acquire(
+    () => openClusterEnd(dataDir),
+    async ({ close }) => close(),
+    "the opened end of the server's Postgres"
+  );
+  return opened.look;
+}
+
 // 모든 OS(Windows 포함)에서 같은 멈춤 경로(부모의 멈춤 메시지)로 확인한다.
 
 test("stopping a server that is still running succeeds after it stops its Postgres and removes its data", async ({
@@ -28,10 +40,11 @@ test("stopping a server that is still running succeeds after it stops its Postgr
 }) => {
   const rounds = testedRoundsOn(owner, realClock, "process");
   const server = await startIsolatedServer(rounds.owner);
-  expect(alive(server.postgresPid)).toBe(true);
+  const postgresEnd = watchPostgres(owner, server.dataDir);
+  expect(postgresEnd()).toMatchObject({ end: "unconfirmed", why: "held" });
   await server.stop();
-  expect(alive(server.pid)).toBe(false);
-  expect(alive(server.postgresPid)).toBe(false);
+  expect(server.child.exitCode).toBe(0);
+  expect(postgresEnd()).toEqual({ end: "ended" });
   await server.stop();
   await rounds.finish("passed");
   expect(entryState(server.folder)).toBe("absent");
@@ -44,6 +57,7 @@ test("a server that ended on its own during the test fails the teardown, even wi
   const server = await startIsolatedServer(rounds.owner, {
     stopFailureExpected: true,
   });
+  const postgresEnd = watchPostgres(owner, server.dataDir);
   const exited = rounds.owner.observe(server.child, "exit");
   server.child.send({ type: "babojubot:stop" });
   const [code] = await rounds.owner.wait(exited, "ISOLATED_SERVER_EXIT");
@@ -63,7 +77,7 @@ test("a server that ended on its own during the test fails the teardown, even wi
     label: "격리 E2E 서버",
     exit: { code: 0, signal: null },
   });
-  expect(alive(server.postgresPid)).toBe(false);
+  expect(postgresEnd()).toEqual({ end: "ended" });
   await rounds.finish("passed");
   expect(entryState(server.folder)).toBe("absent");
 });

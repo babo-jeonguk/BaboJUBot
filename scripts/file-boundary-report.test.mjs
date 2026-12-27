@@ -323,7 +323,7 @@ test("reads the volume run arguments only when each option is given once in its 
  * @type {(parts: { started?: Promise<import("@babojubot/process").TreeStart>, exited?: Promise<import("@babojubot/process").TreeExit>, stop?: () => Promise<void> }) => { tree: Parameters<typeof volumeRunEnd>[0], stops: () => number }}
  */
 const fakeTree = ({
-  started = Promise.resolve({ kind: "running" }),
+  started = Promise.resolve({ kind: "running", leaderPid: 1 }),
   exited = Promise.resolve({ code: 0, signal: null }),
   stop = () => Promise.resolve(),
 }) => {

@@ -9,10 +9,12 @@ import {
   CommandCheckFailure,
   RequiredTestFailure,
   commandFailure,
+  endsItselfBy,
   entryState,
   fileLinks,
   manualClock,
   probeEnvironment,
+  python3,
   reportedPid,
   unreadableByMode,
   unwritableByMode,
@@ -52,6 +54,7 @@ const linkCalls = callArming<{
   failedAt: string[];
 }>();
 const owner = testFolders({ tier: "quick" });
+const python = python3();
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const failure = (code: string) =>
@@ -329,10 +332,9 @@ describe("commandFailure", () => {
     );
   });
 
-  it("throws when a signal ended the command", needs("end-by-signal"), () => {
-    expect(() =>
-      node(`process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`)
-    ).toThrow(
+  it("throws when a signal ended the command", needs(python), () => {
+    const [command, ...args] = endsItselfBy(python.value!, "SIGTERM");
+    expect(() => commandFailure(command, args, stageTierMs.step)).toThrow(
       failureOf(CommandCheckFailure, {
         code: "SIGNALLED",
         detail: expect.objectContaining({ signal: "SIGTERM" }),
@@ -422,11 +424,11 @@ it("does not measure reading where the table says modes never stop it", () => {
 });
 
 describe("probeEnvironment on a system that never has it", () => {
-  const variable = "BABOJUBOT_REQUIRE_PYTHON_PTY";
+  const variable = "BABOJUBOT_REQUIRE_PYTHON";
   const probe = vi.fn(() => ({ value: "python3" }));
   const check = () =>
     probeEnvironment({
-      need: "python-pty",
+      need: "python",
       system: "windows",
       probe,
       say: () => {},
@@ -437,7 +439,7 @@ describe("probeEnvironment on a system that never has it", () => {
     probe.mockClear();
     expect(check()).toEqual({
       absent: {
-        need: "python-pty",
+        need: "python",
         system: "windows",
         detail: "windows에는 없다",
       },

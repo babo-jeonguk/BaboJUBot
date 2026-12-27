@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   embedded-postgres@18.6.0-beta.19:
-    hash: 23fca3fdc5edac867e32f440fb861f4d3957407ba54e1a05abcd714d8686789a
+    hash: 0fc070ec5218732ed3e8db184a5ead975f731335f0f28a8d81eac1f3a2fdde0c
     path: patches/embedded-postgres@18.6.0-beta.19.patch
 
 importers:
@@ -40,9 +40,6 @@ importers:
       drizzle-orm:
         specifier: 0.45.4
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
-      embedded-postgres:
-        specifier: 18.6.0-beta.19
-        version: 18.6.0-beta.19(patch_hash=23fca3fdc5edac867e32f440fb861f4d3957407ba54e1a05abcd714d8686789a)
       eslint:
         specifier: 10.12.0
         version: 10.12.0(jiti@2.7.0)
@@ -174,6 +171,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@babojubot/db':
+        specifier: workspace:*
+        version: link:../../packages/db
       '@babojubot/process':
         specifier: workspace:*
         version: link:../../packages/process
@@ -241,7 +241,7 @@ importers:
         version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)
       embedded-postgres:
         specifier: 18.6.0-beta.19
-        version: 18.6.0-beta.19(patch_hash=23fca3fdc5edac867e32f440fb861f4d3957407ba54e1a05abcd714d8686789a)
+        version: 18.6.0-beta.19(patch_hash=0fc070ec5218732ed3e8db184a5ead975f731335f0f28a8d81eac1f3a2fdde0c)
       pg:
         specifier: 8.23.1
         version: 8.23.1
@@ -4535,7 +4535,7 @@ snapshots:
 
   electron-to-chromium@1.5.458: {}
 
-  embedded-postgres@18.6.0-beta.19(patch_hash=23fca3fdc5edac867e32f440fb861f4d3957407ba54e1a05abcd714d8686789a):
+  embedded-postgres@18.6.0-beta.19(patch_hash=0fc070ec5218732ed3e8db184a5ead975f731335f0f28a8d81eac1f3a2fdde0c):
     dependencies:
       exit-hook: 5.1.0
       pg: 8.23.1

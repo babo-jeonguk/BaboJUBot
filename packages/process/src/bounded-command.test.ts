@@ -20,8 +20,6 @@ import { reportAfter, stageTierMs } from "./test-tiers.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
-    /** 자식이 출력을 쥔 채 남는 시험의 폴더를 만드는 단계. */
-    BOUNDED_FOLDER: Record<string, never>;
     /** 프로그램 한 번을 끝까지 기다리는 단계. */
     BOUNDED_COMMAND_RUN: Record<string, never>;
   }
@@ -102,21 +100,11 @@ describe("readCommand", () => {
 
   // 출력을 물려받은 자손이 남으면 출력이 다 왔는지 모르므로 답으로 돌려주지 않는다. 그 자손은 이 실행이 끄지 않으므로(트리 끄기가 아님) 시험이 끈다.
   it("fails with what it read when a child keeps the output open", async () => {
-    const folder = await owner.within(
-      owner.make("babojubot-bounded-"),
-      "BOUNDED_FOLDER"
-    );
-    const pidFile = path.join(folder, "child.pid");
     const name = unique("holder");
-    const holder = lifelineHolder(
-      lifelines,
-      name,
-      pidFile,
-      `process.send("held");`
-    );
+    const holder = lifelineHolder(lifelines, name, `process.send("held");`);
     owner.own(holder.end, "the child holding the output");
     const child = `${holder.code} ${keep}`;
-    // 자식은 번호를 먼저 남긴 뒤 연결을 쥔다(연결이 보이면 정리가 그 번호를 읽을 수 있다). 자식은 대표의 출력을 물려받아 쥔 채 남는다.
+    // 자식은 대표의 출력을 물려받아 쥔 채 남는다.
     const reason = await owner.rejection(
       owner.acquire(
         () =>
@@ -144,8 +132,7 @@ describe("readCommand", () => {
         },
       })
     );
-    await lifelines.connected(name);
-    expect(lifelines.open(name)).toBe(true);
+    await lifelines.answers(name);
   });
 
   it("throws the start error of a missing program", async () => {

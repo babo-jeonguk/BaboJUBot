@@ -16,9 +16,7 @@ import { applicationDatabase, ensureApplicationDatabase } from "./local-sql.ts";
 
 export {
   clusterUrl,
-  emergencyStopMs,
   ephemeralCluster,
-  processIdentity,
   startEmbeddedCluster,
   type EmbeddedCluster,
   type EmbeddedOptions,
@@ -173,10 +171,6 @@ async function connect(
 }
 
 /** 테스트와 E2E용이다. `close`가 cluster와 dataDir를 지운다. */
-export async function openEphemeralDatabase({
-  emergencyStopMs,
-}: { emergencyStopMs?: number } = {}): Promise<DatabaseHandle> {
-  return openDatabase({
-    embedded: { ...(await ephemeralCluster()), emergencyStopMs },
-  });
+export async function openEphemeralDatabase(): Promise<DatabaseHandle> {
+  return openDatabase({ embedded: await ephemeralCluster() });
 }

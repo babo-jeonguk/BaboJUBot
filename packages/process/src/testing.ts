@@ -7,7 +7,6 @@ export {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
-export { exited } from "./process-test-support.ts";
 export {
   endCase,
   needs,

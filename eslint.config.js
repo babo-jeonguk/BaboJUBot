@@ -175,16 +175,8 @@ const startProcessCallers = [
 const processPackageOwners = [
   "supervised.ts", // 감독 실행기 아래의 트리: 실행 시도(launch.ts)와 준비의 시험 실행(supervisor.ts)이 같이 띄우고 끈다
   "bounded-command.ts", // 공용 실행 위에 놓을 수 없는 짧은 명령: 시한에 SIGKILL과 끝 보장
-  "ps.ts", // ps 한 칸 조회: "대상 없음" 계약(출력 없이 1)을 한곳에 둔다
 ].map((name) => `packages/process/src/${name}`);
-// 위 두 목록 밖에서는 공용 실행의 끄기가 맞지 않는 실행만 둔다.
-const launchOwners = [
-  ...processOwners,
-  ...processPackageOwners,
-  // 내장 Postgres는 pg_ctl이 띄운 데몬이 pg_ctl보다 오래 살아야 한다. 공용 실행의 끄기는 그 데몬까지 끄므로 맞지 않는다.
-  // 데몬의 끄기는 pg_ctl stop과 잠금 파일·생성 신원 확인이 맡는다. pg_ctl의 기다림은 -t로 끝을 둔다.
-  "packages/db/src/embedded.ts",
-];
+const launchOwners = [...processOwners, ...processPackageOwners];
 const runtimeLaunchMessage =
   "runtime의 프로그램 실행은 JSON-RPC 프로그램이면 providers/json-rpc-connection.ts의 openJsonRpcConnection(ACP는 acp-connection.ts)으로, 확인 명령이면 process.ts의 runProbe로 합니다. 다른 규약을 말하는 실행 시도만 start-process.ts의 startProcess를 쓰고, 그 파일은 eslint.config.js의 startProcessCallers에 이유와 함께 올립니다. 호출자는 providerEnvironment로 격리 실행의 환경을 만들고, 이 함수들이 공용 실행(@babojubot/process의 launchTree·runTree)으로 띄워 입력·시작 오류와 종료를 처리하고 트리 전체를 끈 것을 확인합니다. 전용 실행이 꼭 필요하면 eslint.config.js의 processOwners에 이유와 함께 올립니다.";
 const processPackageLaunchMessage =
@@ -248,6 +240,9 @@ const processEntries = {
     "@babojubot/process",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
+    // 모델이 띄운 명령은 장면의 자식이 아니어서, 장면은 그 명령이 쥔 연결로만 끝을 안다(scene-commands.ts).
+    "@babojubot/process/lifelines",
+    "@babojubot/process/lifeline-holder",
     "@babojubot/process/test-needs",
     "@babojubot/process/test-tiers",
   ],
@@ -277,6 +272,12 @@ const processTestBodyEntries = [
   "@babojubot/process/owned-test",
   "@babojubot/process/launcher-setup-node",
 ];
+const separateCleanupWhy =
+  "따로 정리하는 사슬을 시험이 고르면 정리 셈을 피하는 길이 됩니다. 사슬은 실행 하나의 자원을 맡는 도움 파일이 만듭니다.";
+/** 화면 시험은 제품 서버를 띄워 보고, DB 패키지에서는 내장 Postgres의 끝 확인만 쓴다. */
+const webTestDbEntries = ["@babojubot/db/admin"];
+const webTestDbWhy =
+  "화면 시험이 DB를 직접 열거나 채우면 서버를 거치지 않은 상태로 화면을 봅니다.";
 
 // rm·rmSync는 recursive일 때만 폴더를 지운다(파일 지우기는 허용). rmdir·rmdirSync는 옵션 없이도 빈 폴더를 지운다.
 const removers = "/^(rm|rmSync|rmdir|rmdirSync)$/";
@@ -443,7 +444,6 @@ export default defineConfig([
       "tests/no-history-title": ["error", { repository: ownRepository }],
       "tests/hoisted-state-at-call": "error",
       "tests/no-ignored-close-error": "error",
-      "tests/no-ignored-kill-error": "error",
       "tests/no-process-env-change": "error",
       "tests/no-state-between-tests": "error",
       "tests/no-exists-sync": "error",
@@ -885,13 +885,6 @@ export default defineConfig([
     rules: { "product/no-cleanup-chain": "error" },
   },
   {
-    // 시험 코드는 이 범위에 아직 넣지 않았다.
-    files: [...productFiles, ...programFiles],
-    ignores: programIgnores,
-    plugins: { product: productRules },
-    rules: { "product/no-process-group-signal": "error" },
-  },
-  {
     // 시험 코드는 이 범위에 아직 넣지 않았다. 가짜는 자식을 띄우는 것이 제 일일 때만 띄우고, 그 안에는 자식을 맡길 공용 실행이 없다.
     files: [...productFiles, ...scriptFiles],
     ignores: [...scriptIgnores, ...launchOwners],
@@ -978,7 +971,54 @@ export default defineConfig([
         "error",
         {
           packages: { "@babojubot/process": processTestBodyEntries },
-          why: "따로 정리하는 사슬을 시험이 고르면 정리 셈을 피하는 길이 됩니다. 사슬은 실행 하나의 자원을 맡는 도움 파일이 만듭니다.",
+          why: separateCleanupWhy,
+        },
+      ],
+    },
+  },
+  {
+    // 화면 제품 코드는 서버와 API로만 만난다. 타입만 가져오는 것은 의존 선언 규칙(no-undeclared-import)이 통과시킨다.
+    files: [`apps/web/src/**/*.${codeFormats}`],
+    ignores: testFiles,
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        {
+          packages: {
+            "@babojubot/runtime": [],
+            "@babojubot/process": [],
+            "@babojubot/db": [],
+            "@babojubot/files": [],
+          },
+          why: "화면은 브라우저에서 돌아 서버 쪽 패키지를 쓸 수 없습니다.",
+        },
+      ],
+    },
+  },
+  {
+    files: [`apps/web/{e2e,bench,test}/**/*.${codeFormats}`],
+    ignores: [`**/*.{test,spec}.${codeFormats}`],
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        { packages: { "@babojubot/db": webTestDbEntries }, why: webTestDbWhy },
+      ],
+    },
+  },
+  {
+    files: [`apps/web/**/*.{test,spec}.${codeFormats}`],
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        {
+          packages: {
+            "@babojubot/process": processTestBodyEntries,
+            "@babojubot/db": webTestDbEntries,
+          },
+          why: `${separateCleanupWhy} ${webTestDbWhy}`,
         },
       ],
     },
@@ -1031,10 +1071,15 @@ export default defineConfig([
     rules: { "product/bounded-command": "error" },
   },
   {
+    files: [...productFiles, ...programFiles, ...testFiles],
+    plugins: { product: productRules },
+    rules: { "product/no-number-signal": "error" },
+  },
+  {
     files: productFiles,
     ignores: testFiles,
     plugins: { product: productRules },
-    rules: { "product/no-number-signal": "error" },
+    rules: { "product/no-pg-ctl-run": "error" },
   },
   launchBoundary(
     [`packages/runtime/src/**/*.${codeFormats}`],

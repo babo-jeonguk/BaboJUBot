@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import type { ClusterEnd } from "@babojubot/db/admin";
 import { failureNodes } from "@babojubot/process/test-support";
 
 // 안쪽 실행이 바깥 시험(../shared-server.spec.ts)에 넘기는 상태 파일(SHARED_SERVER_RUN_STATE)의 모양과, 안쪽 실행이 일부러 내는 실패.
@@ -30,14 +31,19 @@ export type SharedCleanup =
   | { ended: true }
   | { ended: false; failures: { kind: string; code?: string }[] };
 
-/** setup이 띄운 공용 서버, 안쪽 실행이 일부러 낸 실패(낸 차례대로), 정리가 끝나면 그 결과. */
+/** 정리가 끝난 뒤 본 서버의 종료 코드와 그 Postgres의 끝. */
+export type SharedServerAfter = {
+  serverExit: number | null;
+  postgres: ClusterEnd["end"];
+};
+
+/** setup이 띄운 공용 서버, 안쪽 실행이 일부러 낸 실패(낸 차례대로), 정리가 끝나면 그 결과와 남은 것. */
 export type SharedRunState = {
   url: string;
-  pid: number;
-  postgresPid: number;
   folder: string;
   failures: { code: SharedRunFailureCode }[];
   cleanup?: SharedCleanup;
+  after?: SharedServerAfter;
 };
 
 export const stateFile = () => process.env.SHARED_SERVER_RUN_STATE!;
@@ -76,6 +82,9 @@ export function failedCleanup(
   };
 }
 
-export function recordCleanup(cleanup: SharedCleanup) {
-  writeState({ ...readState(), cleanup });
+export function recordCleanup(
+  cleanup: SharedCleanup,
+  after: SharedServerAfter
+) {
+  writeState({ ...readState(), cleanup, after });
 }

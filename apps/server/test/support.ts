@@ -29,10 +29,7 @@ import {
   type RunningServer,
   type ServerOptions,
 } from "../src/index.ts";
-import {
-  defaultShutdownDeadlineMs,
-  shutdownBudget,
-} from "../src/shutdown-budget.ts";
+import { defaultShutdownDeadlineMs } from "../src/shutdown.ts";
 import {
   acquireClosable,
   acquireRun,
@@ -81,13 +78,10 @@ declare module "@babojubot/process/test-support" {
 
 /**
  * 시험이 띄운 서버의 끄기를 기다리는 상한(보고하는 시한). 제품의 서버 끄기(`app.ts`의 `stop`)는 단계마다 상한이 없고, 실행 진입점이
- * 종료 시한(`defaultShutdownDeadlineMs`)의 서버 정리 몫(`shutdownBudget`, 시험 서버는 내장 DB가 아니다)으로 끊으므로 같은 값으로 기다린다.
+ * 종료 시한(`defaultShutdownDeadlineMs`)으로 끊으므로 같은 값으로 기다린다.
  * 제품 시한 안의 느린 끄기를 실패로 바꾸지 않고, 넘기면 끝을 확인하지 못한 것으로 실패한다. 상한을 넘겨도 끄기는 멈추지 않는다.
  */
-export const serverStopMs = shutdownBudget(
-  defaultShutdownDeadlineMs,
-  false
-).cleanupMs;
+export const serverStopMs = defaultShutdownDeadlineMs;
 export type Received = { events: Event[]; settingsSignals: number };
 
 /**

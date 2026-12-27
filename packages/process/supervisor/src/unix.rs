@@ -4,7 +4,7 @@ use crate::leftover::{
     StopFailure, StopResult, after_failures,
 };
 use crate::marked::{self, Holder};
-use crate::protocol::{self, Channel, Exit, Read, Termination, Tree};
+use crate::protocol::{self, Channel, Exit, First, Read, Termination, Tree};
 use crate::recorded::{self, Recorded};
 use std::ffi::OsString;
 use std::io;
@@ -231,6 +231,7 @@ fn exit_of(code: libc::c_int, status: libc::c_int) -> Option<Exit> {
 
 struct Leader {
     pid: libc::pid_t,
+    first: First,
     marked: Marked,
 }
 
@@ -578,13 +579,18 @@ fn signal_orphans(reach: &impl Reach, signal: libc::c_int) -> Result<(), Vec<Sto
 
 /// During the last wait SIGKILL goes again to what is outside the group, so it reaches orphans taken in meanwhile
 /// (a program's children are taken in when it ends); a group being killed cannot grow.
-fn end_tree(reach: &impl Reach, grace: Duration, deadline: Instant) -> StopResult {
+fn end_tree(reach: &impl Reach, first: First, grace: Duration, deadline: Instant) -> StopResult {
     let within = |limit| deadline.min(Instant::now() + limit);
     let mut failures: attempt::Failures<StopFailure> = attempt::Failures::default();
     let look = || living(reach);
     let mut left = attempt::wait_until_empty(Instant::now(), look, || Ok(()), &mut failures);
     if !matches!(left, attempt::Left::Nothing) {
-        failures.note(signal_tree(reach, libc::SIGTERM));
+        failures.note(match first {
+            First::TerminateTree => signal_tree(reach, libc::SIGTERM),
+            First::InterruptProgram => reach
+                .signal_group(libc::SIGINT)
+                .map_err(|failure| vec![failure]),
+        });
         left = attempt::wait_until_empty(within(grace), look, || Ok(()), &mut failures);
     }
     if !matches!(left, attempt::Left::Nothing) {
@@ -684,7 +690,7 @@ impl Tree for Leader {
 
     fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult) {
         let deadline = Instant::now() + protocol::stop_limit(grace);
-        let ended = match end_tree(self, grace, deadline) {
+        let ended = match end_tree(self, self.first, grace, deadline) {
             Ok(ended) => ended,
             Err(left) => {
                 // The program stays unreaped so its ids stay taken.
@@ -974,7 +980,10 @@ enum StartFailure {
     NotStarted(&'static str, String),
 }
 
-fn start_program(arguments: &[OsString], env: &[(String, String)]) -> Result<Leader, StartFailure> {
+fn start_program(
+    arguments: &[OsString],
+    request: &protocol::Start,
+) -> Result<Leader, StartFailure> {
     let Some((program, rest)) = arguments.split_first() else {
         return Err(StartFailure::Failed(
             "the supervisor was not given a program".to_owned(),
@@ -984,8 +993,16 @@ fn start_program(arguments: &[OsString], env: &[(String, String)]) -> Result<Lea
     let mut command = Command::new(program);
     command
         .args(rest)
-        .envs(env.iter().map(|(name, value)| (name, value)))
+        .envs(request.env.iter().map(|(name, value)| (name, value)))
         .process_group(0);
+    if let Some(file) = &request.output {
+        let given = protocol::open_output(file)
+            .and_then(|output| Ok((output.try_clone()?, output)))
+            .map_err(|error| {
+                StartFailure::Failed(format!("the output file could not be opened: {error}"))
+            })?;
+        command.stdout(given.0).stderr(given.1);
+    }
     die_with_supervisor(&mut command);
     match command.spawn() {
         Ok(child) => {
@@ -995,6 +1012,7 @@ fn start_program(arguments: &[OsString], env: &[(String, String)]) -> Result<Lea
             drop(child);
             Ok(Leader {
                 pid,
+                first: request.stopping.first,
                 marked: Marked::default(),
             })
         }
@@ -1061,7 +1079,12 @@ fn end_run_of<H: Recorded, R: Reach>(
 /// Ends what a run without its supervisor left.
 fn end_unled(reach: &impl Reach) -> StopResult {
     let deadline = Instant::now() + protocol::OWN_END_LIMIT;
-    end_tree(reach, protocol::DEFAULT_GRACE, deadline)
+    end_tree(
+        reach,
+        First::TerminateTree,
+        protocol::DEFAULT_GRACE,
+        deadline,
+    )
 }
 
 pub fn run() -> i32 {
@@ -1096,7 +1119,7 @@ pub fn run() -> i32 {
         }
     };
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mut leader = match start_program(&arguments, &start_request.env) {
+    let mut leader = match start_program(&arguments, &start_request) {
         Ok(leader) => leader,
         Err(StartFailure::Failed(why)) => {
             control.write_message(&format!("failed: {why}"));
@@ -1230,6 +1253,7 @@ mod stop_tests {
         StopResult, end_messages,
     };
     use crate::marked::{Found, Handle, Holder};
+    use crate::protocol::First;
     use crate::recorded::Recorded;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
@@ -1255,6 +1279,9 @@ mod stop_tests {
         stubborn: Cell<bool>,
         group_look_fails: Cell<usize>,
         sent: RefCell<Vec<(libc::pid_t, libc::c_int)>>,
+        /// When the first SIGINT and the first SIGKILL went out.
+        interrupted_at: Cell<Option<Instant>>,
+        killed_at: Cell<Option<Instant>>,
     }
 
     #[derive(Clone)]
@@ -1323,6 +1350,8 @@ mod stop_tests {
                 stubborn: Cell::new(false),
                 group_look_fails: Cell::new(0),
                 sent: RefCell::new(Vec::new()),
+                interrupted_at: Cell::new(None),
+                killed_at: Cell::new(None),
             }))
         }
 
@@ -1332,6 +1361,16 @@ mod stop_tests {
 
         fn deliver(&self, target: libc::pid_t, signal: libc::c_int) -> Result<(), StopFailure> {
             self.sent.borrow_mut().push((target, signal));
+            let first = match signal {
+                libc::SIGINT => Some(&self.interrupted_at),
+                libc::SIGKILL => Some(&self.killed_at),
+                _ => None,
+            };
+            if let Some(first) = first
+                && first.get().is_none()
+            {
+                first.set(Some(Instant::now()));
+            }
             if self.stubborn.get() {
                 return Ok(());
             }
@@ -1478,7 +1517,12 @@ mod stop_tests {
     }
 
     fn stop_within(tree: &Fake, limit: Duration) -> StopResult {
-        end_tree(tree, Duration::ZERO, Instant::now() + limit)
+        end_tree(
+            tree,
+            First::TerminateTree,
+            Duration::ZERO,
+            Instant::now() + limit,
+        )
     }
 
     /// For a tree that ends: the stop answers as soon as it has.
@@ -1538,6 +1582,32 @@ mod stop_tests {
         );
         assert!(tree.got(0, libc::SIGKILL));
         assert!(tree.got(11, libc::SIGKILL));
+    }
+
+    /// Only the program knows what an interrupt means to it: what it started gets none, and SIGKILL waits for the grace.
+    #[test]
+    fn an_interrupt_goes_to_the_group_alone_and_the_rest_gets_only_the_kill_after_the_grace() {
+        let tree = Fake::new(1, &[12], &[]);
+        tree.marked.borrow_mut().insert(31);
+        let grace = Duration::from_millis(80);
+        let ended = end_tree(
+            &tree,
+            First::InterruptProgram,
+            grace,
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert_eq!(ended, Ok(Ended::default()));
+        let sent = tree.sent.borrow();
+        assert_eq!(sent[0], (0, libc::SIGINT));
+        assert!(
+            sent[1..].iter().all(|&(_, signal)| signal == libc::SIGKILL),
+            "{sent:?}"
+        );
+        for target in [0, 12, 31] {
+            assert!(tree.got(target, libc::SIGKILL), "{target}");
+        }
+        let interrupted = tree.interrupted_at.get().unwrap();
+        assert!(tree.killed_at.get().unwrap() - interrupted >= grace);
     }
 
     #[test]

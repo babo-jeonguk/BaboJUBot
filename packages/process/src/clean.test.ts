@@ -4,7 +4,10 @@ import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import { leaseVariable } from "./lease.ts";
-import { exited, lineMatching, OutputLines } from "./process-test-support.ts";
+import {
+  acquireLifelines,
+  type TieredLifelineWatch,
+} from "./lifeline-support.ts";
 import { TreeStopFailure, type LeftProgram } from "./supervised.ts";
 import { cleanThroughSupervisor } from "./supervisor.ts";
 import { testFolders } from "./test-folders.ts";
@@ -12,61 +15,58 @@ import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
-    /** 새 세션 프로그램이 준비 줄을 낼 때까지. */
-    CLEAN_PROGRAM_READY: Record<string, never>;
     /** 실행기가 표식 정리를 마치고 답할 때까지. */
     CLEAN_SUPERVISOR: Record<string, never>;
   }
 }
 
 // 찾은 번호가 다른 프로그램에 다시 주어지는 장면은 실행기의 Rust 시험(`marked.rs`)이 본다.
-// 띄운 프로그램은 Node 자식 객체로 끝낸다(끝을 본 자식에는 신호하지 않는다).
+// 띄운 프로그램은 저마다 연결을 쥔다. 정리 뒤의 끝과 살아 있음은 그 연결의 닫힘과 답으로 본다.
 const owner = testFolders({ tier: "process" });
 
-/** 새 세션(`detached`)에서 오래 도는 프로그램. TERM을 무시한다. 준비 줄을 낸 뒤에 돌려준다. */
+/** 새 세션(`detached`)에서 오래 도는 프로그램. TERM을 무시한다. 연결을 쥔 뒤에 돌려준다. */
 async function program(
+  lifelines: TieredLifelineWatch,
   options: { env?: NodeJS.ProcessEnv; args?: string[] } = {}
 ) {
+  const name = randomUUID();
   const child = owner.ownChild(() =>
     spawn(
       process.execPath,
       [
         "-e",
-        'process.on("SIGTERM", () => {}); console.log("ready"); setInterval(() => {}, 1000);',
+        `process.on("SIGTERM", () => {}); ${lifelines.hold(name)}`,
         ...(options.args ?? []),
       ],
       {
         detached: true,
-        stdio: ["ignore", "pipe", "ignore"],
+        stdio: "ignore",
         env: { PATH: process.env.PATH, ...options.env },
       }
     )
   );
-  const lines = new OutputLines(child);
-  await owner.wait(
-    owner.observe(lines, "line", { until: lineMatching("ready") }),
-    "CLEAN_PROGRAM_READY",
-    { unless: owner.observe(lines, "end") }
-  );
-  return child.pid!;
+  await lifelines.connected(name);
+  return { pid: child.pid!, name };
 }
 
 /** 표식을 지닌 프로그램 둘과, 비슷하지만 지니지 않은 프로그램들. */
 async function marked() {
+  const lifelines = await acquireLifelines(owner);
   const lease = randomUUID();
   const entry = `${leaseVariable}=${lease}`;
   const holders = [
-    await program({ env: { [leaseVariable]: lease } }),
-    await program({ env: { [`${leaseVariable}_2`]: lease } }),
+    await program(lifelines, { env: { [leaseVariable]: lease } }),
+    await program(lifelines, { env: { [`${leaseVariable}_2`]: lease } }),
   ];
   const spared = [
-    await program({ args: [entry] }),
-    await program({ env: { [leaseVariable]: randomUUID() } }),
-    await program({ env: { OTHER: entry } }),
-    await program({ env: { OTHER: `x ${entry}` } }),
-    await program(),
+    await program(lifelines, { args: [entry] }),
+    await program(lifelines, { env: { [leaseVariable]: randomUUID() } }),
+    await program(lifelines, { env: { OTHER: entry } }),
+    await program(lifelines, { env: { OTHER: `x ${entry}` } }),
+    await program(lifelines),
   ];
   return {
+    lifelines,
     holders,
     spared,
     // 기록된 실행기는 이미 없다. 시작 시각을 먼 뒤로 두어 이 컴퓨터의 확인할 수 없는 다른 프로그램이 답에 섞이지 않게 한다.
@@ -84,10 +84,10 @@ describe("cleaning by a run's marker", needs("posix-tree-cleanup"), () => {
     "stops only programs whose environment holds it exactly",
     needs("ending-found-programs"),
     async () => {
-      const { holders, spared, clean } = await marked();
+      const { lifelines, holders, spared, clean } = await marked();
       await owner.step("CLEAN_SUPERVISOR", clean);
-      for (const pid of holders) expect(exited(pid)).toBe(true);
-      for (const pid of spared) expect(exited(pid)).toBe(false);
+      for (const { name } of holders) await lifelines.endedWhenAsked(name);
+      for (const { name } of spared) await lifelines.answers(name);
     }
   );
 
@@ -95,7 +95,7 @@ describe("cleaning by a run's marker", needs("posix-tree-cleanup"), () => {
     "tells of only programs whose environment holds it exactly, and leaves them running",
     needs("telling-found-programs"),
     async () => {
-      const { holders, spared, clean } = await marked();
+      const { lifelines, holders, spared, clean } = await marked();
       const refused = await owner.rejection(
         owner.acquire(clean, "ends by itself", "the marker cleanup"),
         "CLEAN_SUPERVISOR"
@@ -111,14 +111,14 @@ describe("cleaning by a run's marker", needs("posix-tree-cleanup"), () => {
               (listed: readonly LeftProgram[]) =>
                 isDeepStrictEqual(
                   new Set(listed.map(({ pid }) => pid)),
-                  new Set(holders)
+                  new Set(holders.map(({ pid }) => pid))
                 ) && listed.length === holders.length
             ),
           },
         })
       );
-      for (const pid of [...holders, ...spared])
-        expect(exited(pid)).toBe(false);
+      for (const { name } of [...holders, ...spared])
+        await lifelines.answers(name);
     }
   );
 });

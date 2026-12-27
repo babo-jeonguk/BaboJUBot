@@ -41,6 +41,6 @@ index 574bc4522fa3fe222fd75b6019cccf3902a29137..e4cb950b9d4781e7afbda6b2103c735a
 -asyncExitHook(gracefulShutdown, {
 -    wait: 5000
 -});
-+// BaboJUBot: the program starts and stops the cluster with the bundled pg_ctl, so it needs the binary paths.
++// BaboJUBot: the program starts and stops the cluster through its own supervisor, so it needs the binary paths.
 +export { default as getBinaries } from './binary.js';
  export default EmbeddedPostgres;

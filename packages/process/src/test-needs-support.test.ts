@@ -98,27 +98,14 @@ const ended = async (command: string, args: string[]) =>
   told(await run(command, args));
 const node = (script: string) => ended(process.execPath, ["-e", script]);
 
-/** pgrep이 없는 것만 아는 없음이다. 있으면 둘 다 표준 출력에 번호로 답해야 한다. macOS의 pgrep은 조상을 빼므로 자기 번호는 찾지 않는다. */
-async function processListing(ask: typeof run): Promise<string> {
-  const found = await ask("pgrep", ["-f", "."]);
-  if (found.end === noCommand) return noCommand;
-  const pid = String(process.pid);
-  const asked = await ask("ps", ["-o", "pid=", "-p", pid]);
-  return found.end === "exit 0" &&
-    found.stdout.split("\n").every((line) => /^\d+$/.test(line)) &&
-    asked.end === "exit 0" &&
-    asked.stdout === pid
-    ? "both answer"
-    : `pgrep: ${told(found)}; ps: ${told(asked)}`;
-}
-
 /** 동작 하나를 실제로 해 본 것. OS의 이름은 보지 않는다. */
 type Witness = {
   /** 이 동작이 있을 때 보는 것. */
   has: string;
   /** 이 동작이 없는 OS에서 본다고 아는 것. */
   lacks: readonly string[];
-  seen: () => Promise<string>;
+  /** `received`는 `seen`으로 줄이기 전에 받은 것이다. 판정이 어긋나면 함께 보인다. */
+  seen: () => Promise<string | { seen: string; received?: string }>;
 };
 
 /** 있을 때도 없을 때도 보지 않는 것을 봤다. 준비나 관찰이 실패한 것이라 없다는 답으로 읽지 않는다. */
@@ -136,6 +123,40 @@ function present(seen: string, known: Omit<Witness, "seen">): boolean {
   if (seen === known.has) return true;
   if (known.lacks.includes(seen)) return false;
   throw new BehaviourUnclear(seen, known);
+}
+
+/** 자기 프로세스의 그룹을 `ps`에 물은 결과. */
+type Asked = {
+  pid: number;
+  error?: string;
+  status: number | null;
+  signal: string | null;
+  stdout: string;
+  stderr: string;
+};
+const ownGroup = `
+const { error, status, signal, stdout, stderr } = require("node:child_process").spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" });
+console.log(JSON.stringify({ pid: process.pid, error: error?.code, status, signal, stdout: stdout ?? "", stderr: stderr ?? "" }));`;
+const psRefused = "ps refused the question";
+/**
+ * Windows에 깐 Git의 `ps`는 `-o`를 몰라 stderr에만 안내를 쓰고 1로 끝난다(Cygwin `winsup/utils/ps.cc`). 그 끝만 모른다는 답이다. 다른 code,
+ * 신호, 띄우지 못한 것은 받은 그대로라 어느 답도 아니다.
+ */
+function groupSeen({ pid, error, status, signal, stdout, stderr }: Asked) {
+  if (error === "ENOENT") return { seen: noCommand };
+  const received = told({
+    end: error ?? signal ?? `exit ${status}`,
+    stdout: stdout.trim(),
+    stderr: stderr.trim(),
+  });
+  if (error !== undefined || signal !== null) return { seen: received };
+  if (status === 1 && stdout === "") return { seen: psRefused, received };
+  if (status !== 0) return { seen: received };
+  return {
+    seen:
+      Number(stdout) === pid ? "leads its own group" : "is in another group",
+    received,
+  };
 }
 
 const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
@@ -221,32 +242,25 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       return String(signal ?? `exit ${code}`);
     },
   },
-  // Windows에서 자기를 끝낸 프로그램은 신호 없이 1로 끝난 것으로 보인다. 다른 실패로 1이 되면 오류 출력이 있다.
-  "end-by-signal": {
-    has: "SIGTERM",
-    lacks: ["exit 1"],
-    seen: () =>
-      node(
-        `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
-      ),
-  },
+  // 자기 세션으로 띄운 프로그램이 자기 그룹의 대표인가를 그 프로그램이 스스로 읽는다. Windows에 깐 Git의 ps는 이 물음을 모른다.
   "process-groups": {
-    has: "done",
-    lacks: ["ESRCH"],
+    has: "leads its own group",
+    lacks: [noCommand, psRefused],
     seen: async () => {
       const child = owner.ownChild(() =>
-        spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        spawn(process.execPath, ["-e", ownGroup], {
           detached: true,
-          stdio: "ignore",
+          stdio: ["ignore", "pipe", "ignore"],
         })
       );
-      return answer(async () => process.kill(-child.pid!, 0), "ESRCH");
+      const lines = new OutputLines(child);
+      const [line] = await owner.wait(
+        owner.observe(lines, "line", { until: lineMatching(/./) }),
+        "NEED_CHILD_READY",
+        { unless: owner.observe(lines, "end") }
+      );
+      return groupSeen(JSON.parse(line) as Asked);
     },
-  },
-  "process-listing-commands": {
-    has: "both answer",
-    lacks: [noCommand],
-    seen: () => processListing(run),
   },
   "posix-open-errors": {
     has: "ENOTDIR, ELOOP",
@@ -363,8 +377,13 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
 it.each(osBehaviourNames)(
   "this system has %s exactly when the table says so",
   async (name) => {
-    const { seen, ...known } = witnesses[name];
-    expect(present(await seen(), known)).toBe(!missingOn(name, testSystem()));
+    const { seen: look, ...known } = witnesses[name];
+    const looked = await look();
+    const saw = typeof looked === "string" ? { seen: looked } : looked;
+    expect({ ...saw, present: present(saw.seen, known) }).toEqual({
+      ...saw,
+      present: !missingOn(name, testSystem()),
+    });
   }
 );
 
@@ -380,60 +399,27 @@ it("does not take a witness that saw something else for a missing behaviour", ()
     );
 });
 
-describe("telling whether ps and pgrep are there", () => {
-  const { has, lacks } = witnesses["process-listing-commands"];
-  const said = (end: string, stdout = "", stderr = ""): Ended => ({
-    end,
-    stdout,
-    stderr,
-  });
-  const none = said(noCommand);
-  const self = said("exit 0", String(process.pid));
-  const some = said("exit 0", "1\n4321");
-  /** 두 명령이 이렇게 끝났을 때의 판정과, 띄운 명령. */
-  const judged = async (ends: { pgrep: Ended; ps: Ended }) => {
-    const asked: string[] = [];
-    const seen = await processListing((command) => {
-      asked.push(command);
-      return Promise.resolve(ends[command as keyof typeof ends]);
-    });
-    return { asked, seen };
-  };
-
-  it("takes only a pgrep that is not there for the behaviour missing, without asking ps", async () => {
-    const { asked, seen } = await judged({ pgrep: none, ps: said("SIGKILL") });
-    expect(asked).toEqual(["pgrep"]);
-    expect(present(seen, { has, lacks })).toBe(false);
-  });
-
-  it("takes both answers for the behaviour", async () => {
-    const { seen } = await judged({ pgrep: some, ps: self });
-    expect(present(seen, { has, lacks })).toBe(true);
-  });
-
-  it.each([
-    ["pgrep that found nobody", { pgrep: said("exit 1"), ps: self }],
-    ["pgrep a signal ended", { pgrep: said("SIGKILL"), ps: none }],
-    [
-      "pgrep that wrote only to stderr",
-      { pgrep: said("exit 0", "", "1"), ps: self },
-    ],
-    [
-      "pgrep whose output is not numbers",
-      { pgrep: said("exit 0", "1 node"), ps: self },
-    ],
-    ["ps that is not there", { pgrep: some, ps: none }],
-    ["ps a signal ended", { pgrep: some, ps: said("SIGKILL") }],
-    [
-      "ps that wrote the number to stderr",
-      { pgrep: some, ps: said("exit 0", "", String(process.pid)) },
-    ],
-  ])("does not answer from a %s", async (_what, ends) => {
-    const { seen } = await judged(ends);
-    expect(() => present(seen, { has, lacks })).toThrow(
-      failureOf(BehaviourUnclear, { seen })
+it("takes only ps's own refusal as not telling the group", () => {
+  const known = witnesses["process-groups"];
+  const asked = { pid: 7, status: 0, signal: null, stdout: "7", stderr: "" };
+  const judged = (seen: Partial<Asked>) =>
+    present(groupSeen({ ...asked, ...seen }).seen, known);
+  expect(judged({})).toBe(true);
+  expect(groupSeen({ ...asked, status: 1, stdout: "", stderr: "why" })).toEqual(
+    { seen: psRefused, received: "exit 1 | stderr: why" }
+  );
+  expect(judged({ status: 1, stdout: "" })).toBe(false);
+  for (const broken of [
+    { status: 1 },
+    { status: 2, stdout: "" },
+    { status: 127, stdout: "" },
+    { status: null, signal: "SIGKILL" },
+    { status: null, error: "EACCES" },
+    { stdout: "8" },
+  ])
+    expect(() => judged(broken), JSON.stringify(broken)).toThrow(
+      BehaviourUnclear
     );
-  });
 });
 
 describe("judging a reported skip", () => {

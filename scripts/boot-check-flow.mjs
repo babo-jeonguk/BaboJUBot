@@ -33,7 +33,7 @@ export function createStop({ graceMs, onGraceExpired, clock }) {
 export const serveSteps = [
   {
     name: "first start",
-    after: ({ expectLeftover }) => expectLeftover(),
+    after: ({ expectSelfEnded }) => expectSelfEnded(),
   },
   {
     name: "start after a killed server",
@@ -47,13 +47,14 @@ export async function runBootCheckFlow({
   note,
   folder,
   serve,
-  expectLeftover,
+  expectSelfEnded,
   expectCleanStart,
   open,
+  expectHeld,
   close,
   expectClosed,
   stopServers,
-  stopPostgres,
+  expectPostgresEnd,
   removeFolder,
 }) {
   let handle;
@@ -86,11 +87,12 @@ export async function runBootCheckFlow({
           step = serveStep.name;
           await serve(step);
           stop.throwIfStopped(step);
-          await serveStep.after({ expectLeftover, expectCleanStart }, step);
+          await serveStep.after({ expectSelfEnded, expectCleanStart }, step);
         }
         step = "open after another killed server";
         stop.throwIfStopped(step);
         handle = await open();
+        await expectHeld();
         expectCleanStart(step);
         step = "close";
         stop.throwIfStopped(step);
@@ -103,11 +105,11 @@ export async function runBootCheckFlow({
       }
     },
     // 끄기가 모두 성공해야 폴더를 지운다: 끄지 못한 프로세스가 쓰는 폴더는 남긴다.
-    // Postgres는 서버 트리의 그룹 밖에 있어 트리 끄기에 맡기지 않고 먼저 멈춘다.
+    // Postgres는 서버가 끝나면 스스로 끝나므로, 서버를 모두 끈 뒤 그 끝만 본다.
     async () => {
       try {
         await attemptAll(
-          [closeOpened, stopPostgres, ...stopServers()],
+          [closeOpened, ...stopServers(), expectPostgresEnd],
           "the boot check could not stop everything it started"
         );
         await removeFolder();

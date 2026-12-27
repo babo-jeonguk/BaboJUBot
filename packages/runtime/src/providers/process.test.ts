@@ -1,4 +1,3 @@
-import path from "node:path";
 import { inspect, isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
@@ -13,8 +12,10 @@ import {
 } from "@babojubot/process";
 import { lifelineHolder, neverAborted } from "@babojubot/process/test-cleanup";
 import {
+  endsItselfBy,
   loggedDiagnostics,
   manualClock,
+  python3,
 } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
 import {
@@ -28,8 +29,6 @@ import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** A process test folder was made. */
-    PROCESS_FOLDER: Record<string, never>;
     /** The owned run attempt ended. */
     PROCESS_RUN_DONE: Record<string, never>;
   }
@@ -261,24 +260,32 @@ it("keeps the end of the error output for the caller", async () => {
 describe("runProbe", () => {
   const probeArgTimeoutMs = 5_000;
   const shortProbeTimeoutMs = 100;
+  const python = python3();
   const probe = (
-    script: string,
+    program: string | readonly [string, ...string[]],
     timeout = probeArgTimeoutMs,
     signal = neverAborted,
     clock?: Clock
   ) =>
-    runProbe([process.execPath, "-e", script], [], {
-      env: { PATH: process.env.PATH },
-      cwd: process.cwd(),
-      signal,
-      timeout,
-      maxBuffer: 1024 * 1024,
-      clock,
-    });
-  const probeCall = (script: string, timeout = probeArgTimeoutMs) =>
+    runProbe(
+      typeof program === "string" ? [process.execPath, "-e", program] : program,
+      [],
+      {
+        env: { PATH: process.env.PATH },
+        cwd: process.cwd(),
+        signal,
+        timeout,
+        maxBuffer: 1024 * 1024,
+        clock,
+      }
+    );
+  const probeCall = (
+    program: Parameters<typeof probe>[0],
+    timeout = probeArgTimeoutMs
+  ) =>
     providers.ownCall(
       neverAborted,
-      (signal) => probe(script, timeout, signal),
+      (signal) => probe(program, timeout, signal),
       probeEndMs
     );
 
@@ -508,26 +515,20 @@ describe("runProbe", () => {
     expect(faked.ran).toEqual([[process.execPath, "-e", script]]);
   });
 
-  it(
-    "names the signal that ended a program",
-    needs("end-by-signal"),
-    async () => {
-      const error = await folders.rejection(
-        probeCall(
-          `process.kill(process.pid, "SIGTERM"); setInterval(() => {}, 1000);`
-        ),
-        "PROVIDER_EXECUTE"
-      );
-      expect(error).toEqual(
-        failureOf(ProbeFailure, {
-          detail: {
-            code: "SIGNALLED",
-            signal: "SIGTERM",
-          },
-        })
-      );
-    }
-  );
+  it("names the signal that ended a program", needs(python), async () => {
+    const error = await folders.rejection(
+      probeCall(endsItselfBy(python.value!, "SIGTERM")),
+      "PROVIDER_EXECUTE"
+    );
+    expect(error).toEqual(
+      failureOf(ProbeFailure, {
+        detail: {
+          code: "SIGNALLED",
+          signal: "SIGTERM",
+        },
+      })
+    );
+  });
 
   // Windows의 종료는 프로그램이 거부할 수 없어 이 상황을 만들 수 없다.
   it(
@@ -535,15 +536,7 @@ describe("runProbe", () => {
     needs("signal-handling"),
     async () => {
       const lifelines = await acquireLifelines(folders);
-      const folder = await folders.within(
-        folders.make("babojubot-probe-"),
-        "PROCESS_FOLDER"
-      );
-      const held = lifelineHolder(
-        lifelines,
-        "check program",
-        path.join(folder, "pid")
-      );
+      const held = lifelineHolder(lifelines, "check program");
       folders.own(held.end, "the check program");
       const controller = new AbortController();
       // 취소로 멈춘 거절은 공용 실행이 트리 전체의 끝을 확인한 뒤의 거절이라 끝난 것이다.
@@ -603,16 +596,10 @@ describe("runProbe", () => {
   // `node:timers/promises`의 기다림은 가짜 시계가 덮지 않아, 그것으로 시간을 기다리는 회귀는 이 시험이 잡지 못한다.
   it("stops what the program left holding its output as soon as the program ends, and returns the program's result", async () => {
     const lifelines = await acquireLifelines(folders);
-    const folder = await folders.within(
-      folders.make("babojubot-probe-"),
-      "PROCESS_FOLDER"
-    );
-    const holderFile = path.join(folder, "holder");
     // 출력을 쥔 프로그램이 연결을 쥐었다고 알린 뒤에(넷째 핸들) 프로그램이 끝난다.
     const held = lifelineHolder(
       lifelines,
       "holder",
-      holderFile,
       'require("node:fs").writeSync(3, "ready\\n");'
     );
     folders.own(held.end, "the program holding the output");

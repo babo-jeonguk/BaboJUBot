@@ -84,9 +84,9 @@ function serve() {
     exitAfterRecorded(0).catch(breakFake);
   });
 }
-// With `lifeline: { module, port, prefix }` it holds a connection named `<prefix><pid>` to the test's lifeline server and logs its pid only
-// once the server took that name, so every logged program has a connection and its end shows as that connection closing.
+// With `lifeline: { module, port, name }` it holds a connection to the test's lifeline server and logs its pid only once the server took
+// it, so every logged program has a connection and its end shows as that connection closing.
 if (script.lifeline) {
   const { hold } = await import(pathToFileURL(script.lifeline.module).href);
-  hold(script.lifeline.port, `${script.lifeline.prefix}${process.pid}`, serve);
+  hold(script.lifeline.port, script.lifeline.name, serve);
 } else serve();
