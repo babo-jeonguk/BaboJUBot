@@ -3,7 +3,7 @@ import { registerHooks } from "node:module";
 
 const doubles = new Map([
   ["node:fs/promises", new URL("./fs-promises.ts", import.meta.url).href],
-  ["node:process", new URL("./process.ts", import.meta.url).href],
+  ["node:process", new URL("./node-process.ts", import.meta.url).href],
 ]);
 const here = new URL(".", import.meta.url).href;
 
