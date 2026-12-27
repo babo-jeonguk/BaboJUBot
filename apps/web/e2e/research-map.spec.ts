@@ -16,7 +16,11 @@ import {
 import { answered, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes, settledGroups, type Box } from "./support/layout.ts";
-import { drawnPath, drawnTogether, readCurves } from "./support/map-curves.ts";
+import {
+  drawnTogether,
+  expectDrawnTogether,
+  readCurves,
+} from "./support/map-curves.ts";
 import { routeWork } from "./support/route-work.ts";
 import {
   awaitedLater,
@@ -227,7 +231,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   // 주 연결은 노드 아래 정적 레이어에 있고, 고른 노드의 경로는 그 위에 같은 경로로 진하게 겹쳐 그린다.
   const primaryCurves = async () =>
     (await readCurves(page, "rm-layer", [`primary:${childId}`]))[0]!;
-  await drawnPath(primaryCurves);
+  await expectDrawnTogether(primaryCurves);
 
   await panel
     .getByLabel("제목", { exact: true })
@@ -245,7 +249,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(history).toContainText("상태 제안됨 → 진행 중");
 
   // 주 부모가 바뀌면 지도 질의를 다시 받아 노드를 새로 배치한다. 그 전의 연결 경로를 기억해 두고 바뀐 뒤에 잰다.
-  await drawnPath(primaryCurves);
+  await expectDrawnTogether(primaryCurves);
   const childPath = page.locator(
     `svg.rm-layer path[data-id="primary:${childId}"]`
   );

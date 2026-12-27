@@ -574,31 +574,123 @@ const locatorReads = new Map([
   ["allInnerTexts", "toHaveText"],
   ["inputValue", "toHaveValue"],
   ["count", "toHaveCount"],
+  ["evaluate", "toHaveJSProperty"],
+  ["evaluateAll", "toHaveCount"],
 ]);
-const pageReads = new Map([["title", "toHaveTitle"]]);
+const pageReads = new Map([
+  ["title", "toHaveTitle"],
+  ["url", "toHaveURL"],
+  ["evaluate", "toHaveJSProperty"],
+]);
 const conversions = ["global:Number", "global:String", "global:Boolean"];
+const gathers = ["global:Promise.all", "global:Promise.resolve"];
+/** 받은 값을 처리기의 첫 인수로 넘기는 메서드. */
+const feedsHandler = new Set([
+  "then",
+  "map",
+  "flatMap",
+  "forEach",
+  "filter",
+  "find",
+  "every",
+  "some",
+]);
+/** 처리기가 돌려준 값이 부른 결과에 담기는 메서드. */
+const returnsHandled = new Set(["then", "map", "flatMap", "step"]);
 
-function carriesRead(parent, child, sourceCode) {
+/**
+ * 읽은 값이 담긴 자리(`path`, 바깥 껍질이 뒤)에서 `key`를 꺼낸 뒤의 자리. 다른 칸을 꺼냈으면 undefined다. 자리를 모르면(`[]`) 어느 칸이든 그
+ * 값으로 본다.
+ */
+function pathAfter(path, key) {
+  const top = path.at(-1);
+  if (top === undefined) return path;
+  if (key === undefined || (typeof top === "number" && isNaN(Number(key))))
+    return [];
+  return String(top) === String(key) ? path.slice(0, -1) : undefined;
+}
+
+/** 구조 분해 `pattern`이 읽은 값에 붙이는 이름과, 그 이름에 남은 자리. */
+function namesBound(pattern, path) {
+  switch (pattern?.type) {
+    case "Identifier":
+      return [{ name: pattern, path }];
+    case "AssignmentPattern":
+      return namesBound(pattern.left, path);
+    case "RestElement":
+      return namesBound(pattern.argument, []);
+    case "ArrayPattern":
+      return pattern.elements.flatMap((element, at) => {
+        if (element?.type === "RestElement") return namesBound(element, []);
+        const rest = pathAfter(path, at);
+        return rest ? namesBound(element, rest) : [];
+      });
+    case "ObjectPattern":
+      return pattern.properties.flatMap((property) => {
+        if (property.type === "RestElement") return namesBound(property, []);
+        const rest = pathAfter(path, keyName(property));
+        return rest ? namesBound(property.value, rest) : [];
+      });
+    default:
+      return [];
+  }
+}
+
+/** `child`의 값이 `parent`에도 담겨 있으면 그 안에서의 자리, 아니면 undefined. */
+function pathThrough(parent, child, path, sourceCode) {
   switch (parent.type) {
     case "AwaitExpression":
-    case "UnaryExpression":
-    case "BinaryExpression":
-    case "LogicalExpression":
     case "TSNonNullExpression":
     case "TSAsExpression":
+    case "TSSatisfiesExpression":
     case "ChainExpression":
-      return true;
+    case "LogicalExpression":
+      return path;
+    case "ConditionalExpression":
+      return parent.test === child ? undefined : path;
+    case "UnaryExpression":
+    case "BinaryExpression":
+    case "TemplateLiteral":
+    case "SpreadElement":
+      return [];
+    case "ArrayExpression":
+      return parent.elements.some((each) => each?.type === "SpreadElement")
+        ? []
+        : [...path, parent.elements.indexOf(child)];
+    case "Property":
+      return parent.value === child ? path : undefined;
+    case "ObjectExpression": {
+      const key = child.type === "Property" ? keyName(child) : undefined;
+      return key === undefined ? [] : [...path, key];
+    }
     case "MemberExpression":
-      return parent.object === child;
+      return parent.object === child
+        ? pathAfter(
+            path,
+            parent.computed && parent.property.type === "Literal"
+              ? parent.property.value
+              : propertyName(parent)
+          )
+        : undefined;
     case "CallExpression":
-      return (
-        parent.callee === child ||
-        (parent.arguments.includes(child) &&
-          comesFrom(sourceCode, parent.callee, ...conversions))
-      );
+      if (parent.callee === child) return path;
+      if (!parent.arguments.includes(child)) return undefined;
+      if (comesFrom(sourceCode, parent.callee, ...gathers)) return path;
+      return comesFrom(sourceCode, parent.callee, ...conversions)
+        ? []
+        : undefined;
     default:
-      return false;
+      return undefined;
   }
+}
+
+/** 처리기 자리에 적은 함수. 이름으로 넘겼으면 그 이름이 가리키는 이 파일의 함수다. */
+function functionAt(node, sourceCode) {
+  if (isFunction(node)) return node;
+  if (node?.type !== "Identifier") return undefined;
+  const declared = bindingOf(sourceCode, node)?.defs[0]?.node;
+  const fn = declared?.type === "VariableDeclarator" ? declared.init : declared;
+  return isFunction(fn) || fn?.type === "FunctionDeclaration" ? fn : undefined;
 }
 
 function returningFunction(node) {
@@ -652,8 +744,8 @@ function assertionSubject(call, child, sourceCode) {
 }
 
 /**
- * 객체·배열에 담았다 꺼낸 값, 다른 파일의 함수가 돌려준 값, `evaluate`로 읽은 값은 따라가지 않고, 읽은 값으로 흐름을 가르는 것(`if`)은
- * 짚지 않는다.
+ * 다른 파일의 함수가 돌려준 값, 이미 있는 객체의 칸에 넣은 값(`seen.n = …`), 함수의 인수로 넘긴 값은 따라가지 않고, 읽은 값으로 흐름을
+ * 가르는 것(`if`)은 짚지 않는다.
  */
 const noOneShotUiRead = {
   meta: {
@@ -681,80 +773,97 @@ const noOneShotUiRead = {
      * `origin`은 값을 얻는 자리(읽기 또는 도움 함수 호출)다.
      * 그 자리와 단언이 함께 다시 시도하는 함수(`expect.poll`·`toPass`) 안에 있으면 다시 읽으므로 한 번 읽기가 아니다.
      */
-    function reachesSubject(node, seen, origin = node) {
+    function reachesSubject(node, seen, origin = node, path = []) {
       let child = node;
       for (let parent = child.parent; parent; parent = child.parent) {
         if (assertionSubject(parent, child, sourceCode)) {
           const retry = retryingFunction(parent, sourceCode);
           return !retry || !contains(retry, origin);
         }
-        if (
-          parent.type === "VariableDeclarator" &&
-          parent.init === child &&
-          parent.id.type === "Identifier"
-        )
-          return sourceCode
-            .getDeclaredVariables(parent)
-            .some((variable) => readsReach(variable, seen, origin));
-        if (
-          parent.type === "AssignmentExpression" &&
-          parent.right === child &&
-          parent.left.type === "Identifier"
-        ) {
-          const variable = bindingOf(sourceCode, parent.left);
-          return variable ? readsReach(variable, seen, origin) : false;
-        }
+        const bound =
+          parent.type === "VariableDeclarator" && parent.init === child
+            ? namesBound(parent.id, path)
+            : parent.type === "AssignmentExpression" && parent.right === child
+              ? namesBound(parent.left, path)
+              : parent.type === "ForOfStatement" && parent.right === child
+                ? namesBound(loopTarget(parent.left), [])
+                : undefined;
+        if (bound) return namesReach(bound, seen, origin);
         if (
           parent.type === "ReturnStatement" ||
           (parent.type === "ArrowFunctionExpression" && parent.body === child)
-        )
-          return callsReach(returningFunction(parent), seen);
-        if (
-          propertyName(parent) === "then" &&
-          parent.object === child &&
-          parent.parent.type === "CallExpression" &&
-          parent.parent.callee === parent
         ) {
-          const handler = parent.parent.arguments[0];
-          const param = isFunction(handler) ? handler.params[0] : undefined;
+          const fn = returningFunction(parent);
+          const call = fn?.parent;
           if (
-            param &&
-            sourceCode
-              .getDeclaredVariables(handler)
-              .some(
-                (variable) =>
-                  variable.defs.some((def) => contains(param, def.name)) &&
-                  readsReach(variable, seen, origin)
-              )
+            call?.type !== "CallExpression" ||
+            !call.arguments.includes(fn) ||
+            !returnsHandled.has(methodOf(call))
+          )
+            return callsReach(fn, seen, path);
+          // 배열 메서드는 돌려준 값을 배열에 담는다.
+          if (methodOf(call).endsWith("ap")) path = [];
+          child = call;
+          continue;
+        }
+        const call = parent.parent;
+        if (
+          parent.type === "MemberExpression" &&
+          parent.object === child &&
+          call.type === "CallExpression" &&
+          call.callee === parent &&
+          feedsHandler.has(propertyName(parent))
+        ) {
+          const handler = functionAt(call.arguments[0], sourceCode);
+          const given = propertyName(parent) === "then" ? path : [];
+          if (
+            handler &&
+            namesReach(namesBound(handler.params[0], given), seen, origin)
           )
             return true;
         }
-        if (!carriesRead(parent, child, sourceCode)) return false;
+        const through = pathThrough(parent, child, path, sourceCode);
+        if (!through) return false;
+        path = through;
         child = parent;
       }
       return false;
     }
 
-    function readsReach(variable, seen, origin) {
-      if (seen.has(variable)) return false;
-      seen.add(variable);
-      return variable.references.some(
-        (reference) =>
-          reference.isRead() &&
-          reachesSubject(reference.identifier, seen, origin)
-      );
+    const namesReach = (bound, seen, origin) =>
+      bound.some(({ name, path }) => {
+        const variable = bindingOf(sourceCode, name);
+        return variable ? readsReach(variable, seen, origin, path) : false;
+      });
+
+    /** 같은 이름이나 함수를 같은 자리로 다시 만나면 돌고 있는 것이다. 돌 때마다 깊어지는 자리(`x = [x]`)는 한 자리로 본다. */
+    function firstTime(seen, node, path) {
+      const key = JSON.stringify(path.slice(-4));
+      const paths = seen.get(node) ?? new Set();
+      if (paths.has(key)) return false;
+      seen.set(node, paths.add(key));
+      return true;
     }
 
-    function callsReach(fn, seen) {
+    const readsReach = (variable, seen, origin, path) =>
+      firstTime(seen, variable, path) &&
+      variable.references.some(
+        (reference) =>
+          reference.isRead() &&
+          reachesSubject(reference.identifier, seen, origin, path)
+      );
+
+    function callsReach(fn, seen, path) {
       const variable = functionVariable(sourceCode, fn);
-      if (!variable || seen.has(fn)) return false;
-      seen.add(fn);
+      if (!variable || !firstTime(seen, fn, path)) return false;
       return variable.references.some(({ identifier }) => {
         const call = identifier.parent;
         return (
           call.type === "CallExpression" &&
-          call.callee === identifier &&
-          reachesSubject(call, seen, call)
+          (call.callee === identifier ||
+            (call.arguments[0] === identifier &&
+              returnsHandled.has(methodOf(call)))) &&
+          reachesSubject(call, seen, call, path)
         );
       });
     }
@@ -768,7 +877,7 @@ const noOneShotUiRead = {
             : pageReads.has(method) && typeName(node.callee.object) === "Page"
               ? pageReads
               : undefined;
-        if (!reads || !reachesSubject(node, new Set())) return;
+        if (!reads || !reachesSubject(node, new Map())) return;
         context.report({
           node,
           messageId: "once",
@@ -778,6 +887,9 @@ const noOneShotUiRead = {
     };
   },
 };
+
+const loopTarget = (left) =>
+  left.type === "VariableDeclaration" ? left.declarations[0].id : left;
 
 export const contains = (outer, inner) =>
   outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];

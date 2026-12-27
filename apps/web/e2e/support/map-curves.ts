@@ -37,14 +37,11 @@ export const drawnTogether = ({ faint, strong }: Curves) =>
   faint.points.length === strong.points.length &&
   faint.points.every((value, i) => Math.abs(value - strong.points[i]!) < 0.5);
 
-/** 두 경로가 함께 그려진 때의 좌표. 그리는 때가 달라 자리 잡을 때까지 둘 다 다시 읽는다. */
-export async function drawnPath(read: () => Promise<Curves>) {
-  let last: Curves | undefined;
-  await expect
+/** 두 경로가 함께 그려질 때까지 기다린다. 그리는 때가 달라 자리 잡을 때까지 둘 다 다시 읽는다. */
+export const expectDrawnTogether = (read: () => Promise<Curves>) =>
+  expect
     .poll(async () => {
-      last = await read();
-      return drawnTogether(last) ? "drawn together" : last;
+      const curves = await read();
+      return drawnTogether(curves) ? "drawn together" : curves;
     })
     .toBe("drawn together");
-  return last!.faint.points;
-}

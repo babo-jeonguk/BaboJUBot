@@ -1,20 +1,13 @@
-import { expect, type Page } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   createdOrganization,
   inboxOrganizationLinks,
+  openInbox,
   firstRunCompleted,
 } from "./support/organization.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { test } from "./support/owner.ts";
-
-async function openInbox(page: Page) {
-  const button = page
-    .getByRole("navigation", { name: "연구 조직" })
-    .getByRole("button", { name: /^Inbox/ });
-  if ((await button.getAttribute("aria-expanded")) !== "true")
-    await button.click();
-}
 
 test("the owner reviews the initial research request from the Inbox, asks for changes, approves the resubmission and sees the team with their own copies", async ({
   page,
@@ -77,8 +70,7 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   await expect(decision).toContainText("데이터셋을 먼저 정해 주세요");
   await expect(decision.getByRole("button")).toHaveCount(0);
 
-  await openInbox(page);
-  // 앞서 결정한 첫 요청 항목이 아직 목록에 남아 있을 수 있어, 첫 요청과 다른 승인 요청의 항목을 고른다.
+  // 앞서 연 패널이 그대로 있다. 결정한 첫 요청 항목이 아직 목록에 남아 있을 수 있어, 첫 요청과 다른 승인 요청의 항목을 고른다.
   const firstId = firstUrl.split("/").pop()!;
   await inboxOrganizationLinks(inbox, org.id, new RegExp(name))
     .and(inbox.locator(`a[href*="/approval/"]:not([href$="/${firstId}"])`))
@@ -86,8 +78,8 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   await expect(page).toHaveURL(
     /\/inbox\/[0-9a-f-]{36}\/approval\/[0-9a-f-]{36}$/
   );
+  await expect(page).not.toHaveURL(new RegExp(`/${firstId}$`));
   const summaryUrl = page.url();
-  expect(summaryUrl.split("/").pop()).not.toBe(firstUrl.split("/").pop());
   const main = page.getByRole("main");
   await expect(main).toContainText("다시 제출됨");
   await expect(

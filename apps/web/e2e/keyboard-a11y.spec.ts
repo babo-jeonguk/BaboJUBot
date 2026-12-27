@@ -83,14 +83,6 @@ async function openMap(owner: TieredOwner, page: Page, path: string) {
   ).toBeVisible();
 }
 
-async function tabTo(page: Page, target: Locator, limit = 20) {
-  for (let i = 0; i < limit; i++) {
-    await page.keyboard.press("Tab");
-    if (await target.evaluate((el) => el === document.activeElement)) return;
-  }
-  throw new Error(`Tab ${limit}번 안에 닿지 못했습니다`);
-}
-
 /** `shown`은 재려는 화면이 다 그려졌다는 사실이다. */
 const expectReadable = async (page: Page, ...shown: AllShown) =>
   expect(await lowContrastTexts(page, shown)).toEqual([]);
@@ -145,7 +137,8 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
   await expect(transcript.getByRole("list", { name: "대화" })).toBeVisible();
 
   await page.getByRole("link", { name: "새 대화" }).focus();
-  await tabTo(page, transcript);
+  await page.keyboard.press("Tab");
+  await expect(transcript).toBeFocused();
   const top = () => transcript.evaluate((el) => el.scrollTop);
   await expect.poll(top).toBeGreaterThan(0);
   const bottom = await top();
@@ -807,24 +800,25 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   owner,
 }) => {
   const org = await createOrganization(owner, page, "A11y motion");
-  const probe = async () => {
+  const expectLoops = async (iterations: string) => {
     await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
     await expect(page.getByRole("figure", { name: "실행 시도" })).toBeVisible();
-    return page.evaluate(() =>
-      ["animate-spin", "animate-pulse"].map((name) => {
+    for (const loop of ["spin", "pulse"]) {
+      await page.evaluate((loop) => {
         const el = document.createElement("span");
-        el.className = name;
+        el.className = `animate-${loop}`;
+        el.id = `probe-${loop}`;
         document.body.append(el);
-        const { animationName, animationIterationCount } = getComputedStyle(el);
-        el.remove();
-        return `${animationName} ${animationIterationCount}`;
-      })
-    );
+      }, loop);
+      const probe = page.locator(`#probe-${loop}`);
+      await expect(probe).toHaveCSS("animation-name", loop);
+      await expect(probe).toHaveCSS("animation-iteration-count", iterations);
+    }
   };
   await page.emulateMedia({ reducedMotion: "reduce" });
-  expect(await probe()).toEqual(["spin 1", "pulse 1"]);
+  await expectLoops("1");
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  expect(await probe()).toEqual(["spin infinite", "pulse infinite"]);
+  await expectLoops("infinite");
   const routes = routeWork(owner, page, "the held dashboard requests");
   const held = routes.hold();
   await page.route(
@@ -973,13 +967,10 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
   await view.goto("/");
   // 창 폭 1280px의 200% 확대: 화소 비율은 2, CSS 폭은 창 안쪽 폭의 절반이다. Windows는 창 크기에 테두리(양쪽 8px)가
   // 들어가 안쪽 폭이 그만큼 좁다. 확대가 실제로 걸렸는지만 보고 시스템마다 다른 창 테두리 폭은 정하지 않는다.
-  const [cssWidth, ratio] = await view.evaluate(() => [
-    window.innerWidth,
-    window.devicePixelRatio,
-  ]);
-  expect(ratio).toBe(2);
-  expect(cssWidth).toBeLessThanOrEqual(640);
-  expect(cssWidth).toBeGreaterThan(600);
+  await expect.poll(() => view.evaluate(() => devicePixelRatio)).toBe(2);
+  const cssWidth = () => view.evaluate(() => innerWidth);
+  await expect.poll(cssWidth).toBeLessThanOrEqual(640);
+  await expect.poll(cssWidth).toBeGreaterThan(600);
   await expectMainScreensFit(owner, view, org, { at: "200%", wide: false });
 });
 
@@ -991,10 +982,6 @@ test("the Lead chat composer shows a visible focus style", async ({ page }) => {
 
   const input = page.getByLabel("Lead에게 보낼 메시지");
   await input.focus();
-  const outline = await input.evaluate((el) => {
-    const style = getComputedStyle(el);
-    return { style: style.outlineStyle, width: style.outlineWidth };
-  });
-  expect(outline.style).not.toBe("none");
-  expect(Number.parseFloat(outline.width)).toBeGreaterThan(0);
+  await expect(input).toHaveCSS("outline-style", "solid");
+  await expect(input).not.toHaveCSS("outline-width", "0px");
 });

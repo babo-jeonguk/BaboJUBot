@@ -5,18 +5,11 @@ import {
   createdOrganization,
   firstApprovalId,
   inboxOrganizationLinks,
+  openInbox,
   readState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
-
-async function openInbox(page: Page) {
-  const button = page
-    .getByRole("navigation", { name: "연구 조직" })
-    .getByRole("button", { name: /^Inbox/ });
-  if ((await button.getAttribute("aria-expanded")) !== "true")
-    await button.click();
-}
 
 test("the owner turns on the worker approval policy in settings, sees it in another tab, and decides the Lead's worker requests from the Inbox", async ({
   page,

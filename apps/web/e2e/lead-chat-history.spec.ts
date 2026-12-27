@@ -172,11 +172,18 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   await scroller.evaluate((el) => el.scrollTo(0, 0));
   await expect(toBottom).toBeVisible();
   const loaded = await messages.count();
+  const arrivals = page
+    .getByRole("main")
+    .locator('[aria-live="polite"]')
+    .filter({ hasText: /^새 메시지/ });
+  await expect(arrivals).toHaveCount(0);
   await toldLead(page.request, org.id, "새 소식이 있나요?");
   const asked = scroller.locator('[data-author="owner"]').last();
   await expect(asked).toContainText("새 소식이 있나요?");
-  expect(await scroller.evaluate((el) => el.scrollTop)).toBeLessThan(200);
-  await expect(messages.nth(loaded)).toBeAttached();
+  // 새 메시지 수는 목록이 늘 때의 스크롤을 정한 뒤에 센다. 보낸 말과 Lead의 답을 모두 센 뒤에 본다.
+  await expect(arrivals).toHaveText("새 메시지 2개");
+  await expect(scroller).toHaveJSProperty("scrollTop", 0);
+  await expect(messages).toHaveCount(loaded + 2);
 
   // 맨 아래에서 64px보다 멀면 `맨 아래로` 버튼이 있고 그 안이면 없다.
   await scroller.evaluate((el) =>
@@ -223,12 +230,8 @@ test("keeps only the latest window while following live messages at the bottom, 
   await scroller.hover();
   await page.mouse.wheel(0, -100_000);
   await expect(messages.nth(trimmed)).toBeAttached();
-  while (await older.count()) {
-    await older.click();
-    await expect(page.getByRole("list", { name: "대화" })).not.toHaveAttribute(
-      "aria-busy"
-    );
-  }
+  // 한 번 더 받으면 첫 메시지까지 모두 있다.
+  await expect(older).toHaveCount(0);
   await expect(scroller.getByText("기록 1-1", { exact: true })).toHaveCount(1);
 });
 

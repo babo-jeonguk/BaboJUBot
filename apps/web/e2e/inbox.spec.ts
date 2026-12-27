@@ -15,6 +15,7 @@ import {
   firstApprovalId,
   toldLead,
 } from "./support/organization.ts";
+import { effectsRan } from "./support/focus.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { otherPage } from "./support/other-page.ts";
@@ -479,10 +480,8 @@ test("deciding from the Inbox detail after another surface decided first shows t
   await expect(decision).toContainText("승인됨");
   await expect(decision).not.toContainText("늦게 보낸 반려");
   await expect(decision.getByRole("button")).toHaveCount(0);
-  await expect(decision).not.toBeFocused();
-  expect(
-    await page.evaluate(() => document.activeElement === document.body)
-  ).toBe(true);
+  await effectsRan(page);
+  await expect(page.locator("body")).toBeFocused();
 });
 
 test("global settings shows the provider settings and the places for environment templates, secrets and messaging apps", async ({

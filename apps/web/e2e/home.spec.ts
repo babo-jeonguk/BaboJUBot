@@ -115,18 +115,25 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await openWithLiveEvents(owner, page, "/");
   const main = page.getByRole("main");
   const room = (org: Org) => main.locator(`section[data-org-id="${org.id}"]`);
-  const order = async () => {
-    const ids = await main
-      .locator("section[data-org-id]")
-      .evaluateAll((s) => s.map((e) => e.getAttribute("data-org-id")));
-    return [first, second, later].map((o) => ids.indexOf(o.id));
-  };
+  const created = [first.id, second.id, later.id];
+  /** 이 시험이 만든 방이 만든 차례대로 놓였다. 다른 시험의 방은 사이에 있을 수 있다. */
+  const inCreationOrder = () =>
+    expect
+      .poll(() =>
+        main
+          .locator("section[data-org-id]")
+          .evaluateAll(
+            (rooms, created) =>
+              rooms
+                .map((room) => room.getAttribute("data-org-id") ?? "")
+                .filter((id) => created.includes(id)),
+            created
+          )
+      )
+      .toEqual(created);
 
   await expect(room(later)).toBeVisible();
-  const [a, b, c] = await order();
-  expect(a).toBeGreaterThanOrEqual(0);
-  expect(a).toBeLessThan(b!);
-  expect(b).toBeLessThan(c!);
+  await inCreationOrder();
   await expect(room(later).getByTestId("decision-bubble")).toHaveText(
     "?계획 승인"
   );
@@ -189,7 +196,7 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await expect(
     room(second).getByRole("link", { name: /· 마지막 실행 실패$/ })
   ).toBeVisible();
-  expect(await order()).toEqual([a, b, c]);
+  await inCreationOrder();
 
   // 여섯 명(Lead 포함)까지는 반 폭에 한 줄로 앉고, 일곱 명이 되면 한 줄 전체를 쓴다.
   for (let n = workers.length + 1; n < 6; n++) await first.addWorker();
@@ -211,7 +218,7 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   });
   await first.addWorker();
   await share(/ 7명$/, (share) => share > 0.95);
-  expect(await order()).toEqual([a, b, c]);
+  await inCreationOrder();
 
   const closedToggle = main.locator("summary", { hasText: "끝난 조직" });
   await expect(room(closed)).toBeHidden();

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
 import {
   conversationMessageListSchema,
@@ -454,8 +455,8 @@ test("messages held by a paused organization wait in the queue, can be edited, w
   );
   const queuedId = (body: string) => {
     const found = listed.find((m) => m.body === body);
-    expect(found, body).toBeDefined();
-    return found!.id;
+    assert(found !== undefined, body);
+    return found.id;
   };
   const firstId = queuedId("멈춘 동안 하나");
   const secondId = queuedId("멈춘 동안 둘");

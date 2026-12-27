@@ -1,23 +1,16 @@
 import { organizationSchema } from "@babojubot/contracts";
-import { expect, type Page } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   createdOrganization,
   inboxOrganizationLinks,
+  openInbox,
   leadComposer,
   railOrganizationLink,
 } from "./support/organization.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
 import { answered } from "./support/replies.ts";
-
-async function openInbox(page: Page) {
-  const button = page
-    .getByRole("navigation", { name: "연구 조직" })
-    .getByRole("button", { name: /^Inbox/ });
-  if ((await button.getAttribute("aria-expanded")) !== "true")
-    await button.click();
-}
 
 // CONTRIBUTING.md 데모 시나리오의 손 조작 순서와 같다. 주요 사용자 행동은 모두 화면으로 하고, 조회 API는 쓰지 않는다.
 test("the demo scenario walks one organization from creation with a goal through the initial approval, worker results, pause and resume, a worker approval and the result review to final completion", async ({
@@ -277,7 +270,7 @@ test("the demo scenario walks one organization from creation with a goal through
     await expect(decision.getByRole("button")).toHaveCount(0);
     await expect(stageLink("최종 완료")).toBeVisible();
 
-    await openInbox(page);
+    // 결과 검토 때 연 패널이 그대로 있다.
     const panel = page.getByRole("complementary", { name: "Inbox" });
     await panel.getByRole("button", { name: "현재 조직" }).click();
     await expect(panel).toContainText("주의가 필요한 항목이 없습니다.");

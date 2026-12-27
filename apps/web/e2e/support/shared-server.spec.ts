@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
@@ -40,9 +41,9 @@ function testCounts({ stats }: RunReport) {
 }
 
 function expectNothingLeft(state: SharedRunState | undefined, output: string) {
-  expect(state, output).toBeDefined();
-  expect(state!.after, output).toEqual({ serverExit: 0, postgres: "ended" });
-  expect(entryState(state!.folder), output).toBe("absent");
+  assert(state !== undefined, output);
+  expect(state.after, output).toEqual({ serverExit: 0, postgres: "ended" });
+  expect(entryState(state.folder), output).toBe("absent");
 }
 
 test("the shared server finishes its cleanup when the run passes", async ({

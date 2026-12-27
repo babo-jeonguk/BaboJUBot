@@ -1,4 +1,5 @@
 import {
+  expect,
   type APIRequestContext,
   type APIResponse,
   type Locator,
@@ -87,6 +88,19 @@ export function inboxOrganizationLinks(
   return name === undefined
     ? links
     : links.and(list.getByRole("link", { name }));
+}
+
+/**
+ * 탐색 띠의 버튼으로 닫힌 Inbox 패널을 연다. 폭 1280px부터는 항목을 골라도 화면을 새로 열 때까지 패널이 열려 있으므로, 그동안은 다시 부르지
+ * 않는다.
+ */
+export async function openInbox(page: Page) {
+  const button = page
+    .getByRole("navigation", { name: "연구 조직" })
+    .getByRole("button", { name: /^Inbox/ });
+  await expect(button).toHaveAttribute("aria-expanded", "false");
+  await button.click();
+  await expect(button).toHaveAttribute("aria-expanded", "true");
 }
 
 export function inboxOrganizationItems(list: Locator, organizationId: string) {

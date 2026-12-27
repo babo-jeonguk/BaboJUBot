@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import {
   expect,
   type Locator,
@@ -15,6 +16,7 @@ import {
   type DecideResultInput,
   type ResultSubmissionSummary,
 } from "@babojubot/contracts";
+import { effectsRan } from "./support/focus.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   approved,
@@ -79,8 +81,8 @@ async function pendingApprovals(page: Page, org: Org, kind: ApprovalKind) {
 /** 승인으로 생긴 팀이 첫 작업 두 개를 끝낼 때까지 기다린다. */
 async function approveInitial(owner: TieredOwner, page: Page, org: Org) {
   const [initial] = await pendingApprovals(page, org, "initial_research");
-  expect(initial).toBeDefined();
-  await approved(page.request, org.id, initial!.id);
+  assert(initial !== undefined);
+  await approved(page.request, org.id, initial.id);
   await initialTasksCompleted(owner, page.request, org.id);
 }
 
@@ -153,7 +155,7 @@ test("an approval decided here focuses its record even when the Event lands befo
 }) => {
   const org = await newOrganization(owner, page, "결정 표시 승인 E2E 조직");
   const [approval] = await pendingApprovals(page, org, "initial_research");
-  expect(approval).toBeDefined();
+  assert(approval !== undefined);
   await commanded(page.request, org.id, "pause");
   const pausedNotice = "조직이 일시정지 중입니다 · 결정하면 재개";
 
@@ -161,7 +163,7 @@ test("an approval decided here focuses its record even when the Event lands befo
   await openWithLiveEvents(
     owner,
     other,
-    `/inbox/${org.id}/approval/${approval!.id}`
+    `/inbox/${org.id}/approval/${approval.id}`
   );
   const otherDecision = other.getByRole("region", { name: "결정" });
   await expect(otherDecision).toContainText(pausedNotice);
@@ -169,20 +171,22 @@ test("an approval decided here focuses its record even when the Event lands befo
   await kept.focus();
   await expect(kept).toBeFocused();
 
-  const path = `/orgs/${org.id}/approvals/${approval!.id}`;
+  const path = `/orgs/${org.id}/approvals/${approval.id}`;
   await openWithLiveEvents(owner, page, path);
   const decision = page.getByRole("region", { name: "결정" });
   await expect(decision).toContainText(pausedNotice);
   const held = await holdDecisionReply(
     owner,
     page,
-    org.api(`/approvals/${approval!.id}/decision`)
+    org.api(`/approvals/${approval.id}/decision`)
   );
   await decision.getByRole("button", { name: "승인" }).click();
   await held.sent();
   await expect(decision).toContainText("승인됨");
+  await effectsRan(page);
   await expect(decision).not.toBeFocused();
   await expect(otherDecision).toContainText("승인됨");
+  await effectsRan(other);
   await expect(kept).toBeFocused();
 
   held.release();
@@ -265,6 +269,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
   await note.fill("다음 요청의 사유");
   await expect(note).toBeFocused();
   await held.deliver();
+  await effectsRan(page);
   await expect(note).toBeFocused();
   await expect(note).toHaveValue("다음 요청의 사유");
   await expect(decision.getByRole("button", { name: "반려" })).toBeEnabled();
@@ -326,8 +331,10 @@ test("result decisions say what they do to a paused organization, focus the reco
   await decision.getByRole("button", { name: "수정 요청" }).click();
   await held.sent();
   await expect(decision).toContainText("수정 요청됨");
+  await effectsRan(page);
   await expect(decision).not.toBeFocused();
   await expect(otherDecision).toContainText("수정 요청됨");
+  await effectsRan(other);
   await expect(kept).toBeFocused();
   held.release();
   await expect(decision).toBeFocused();
@@ -358,6 +365,7 @@ test("result decisions say what they do to a paused organization, focus the reco
     decision: "complete",
   });
   await expect(otherDecision).toContainText("연구를 최종 완료했습니다");
+  await effectsRan(other);
   await expect(evidence).toBeFocused();
 
   const staleHeld = await holdDecisionReply(
@@ -377,6 +385,7 @@ test("result decisions say what they do to a paused organization, focus the reco
   await expect(staleDecision).toContainText("연구를 최종 완료했습니다");
   await expect(staleDecision.getByRole("button")).toHaveCount(0);
   await expect(staleDecision).not.toContainText("늦게 보낸 수정 요청");
+  await effectsRan(stale);
   await expect(staleKept).toBeFocused();
   expect(await stage(page, org)).toBe("completed");
 });
@@ -471,10 +480,8 @@ test("switching between result submissions on the Inbox and detail screens leave
     decision: "complete",
   });
   await expect(decision).toContainText("연구를 최종 완료했습니다");
-  await expect(decision).not.toBeFocused();
-  expect(
-    await page.evaluate(() => document.activeElement === document.body)
-  ).toBe(true);
+  await effectsRan(page);
+  await expect(page.locator("body")).toBeFocused();
 });
 
 test("a result submitted to an organization that is then stopped cannot be decided on the detail or Inbox screens", async ({
