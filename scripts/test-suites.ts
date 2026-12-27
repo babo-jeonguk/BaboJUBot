@@ -235,6 +235,7 @@ export const testSuites: TestSuite[] = [
       "scripts/javascript-files.test.ts",
       "scripts/check-comments.test.ts",
       "scripts/mock-loads.test.ts",
+      "scripts/unreached-code.test.ts",
       "scripts/check-e2e-report.test.mjs",
       "scripts/verify-plan.test.ts",
       "scripts/verify-base.test.ts",

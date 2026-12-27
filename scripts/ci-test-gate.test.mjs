@@ -2358,13 +2358,20 @@ test("keeps the Linux E2E a job of its own that reports its required status even
   });
 });
 
-test("runs every script of the ci matrix without a step time limit when code changed", () => {
+test("runs every script of the ci matrix, and the unreached code check beside the typecheck, without a step time limit when code changed", () => {
   const runs = runSteps(workflow.jobs["ci-matrix"]).filter((each) =>
     /^pnpm run /.test(each.run)
   );
   assert.deepEqual(
     runs.map((each) => [each.if, each.run, each["timeout-minutes"]]),
-    [["env.RUN == 'true'", "pnpm run ${{ matrix.script }}", undefined]]
+    [
+      ["env.RUN == 'true'", "pnpm run ${{ matrix.script }}", undefined],
+      [
+        "env.RUN == 'true' && matrix.script == 'typecheck'",
+        "pnpm run lint:unreached-code",
+        undefined,
+      ],
+    ]
   );
 });
 

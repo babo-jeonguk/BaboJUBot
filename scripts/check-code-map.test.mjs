@@ -660,9 +660,9 @@ ownedTest(
     const dispatcher = [
       "class RunDispatcher {",
       "  #settle() {}",
-      "  handled() {}",
+      "  start() {}",
       "}",
-      "interface RunningServer { kickHandled(): void }",
+      "interface RunningServer { close(): void }",
       "export const queryKeys = { overview: ['overview'], nested: { deep: 1 } } as const;",
       "type Options = { clock: { now(): number } };",
       "enum Stage { Planning }",
@@ -673,7 +673,7 @@ ownedTest(
       "apps/server/src/dispatcher.ts": dispatcher,
       [area]: table([
         "깨우기",
-        "server/dispatcher.ts `RunDispatcher.handled`·`#settle`·`handled()`·`RunningServer.kickHandled`·`queryKeys.overview`·`queryKeys.nested.deep`·`Options.clock.now`·`Stage.Planning`·`message.created`·`hub.publish`·`RunDispatcher.kick`",
+        "server/dispatcher.ts `RunDispatcher.start`·`#settle`·`start()`·`RunningServer.close`·`queryKeys.overview`·`queryKeys.nested.deep`·`Options.clock.now`·`Stage.Planning`·`message.created`·`hub.publish`·`RunDispatcher.kick`",
         "",
       ]),
     });
