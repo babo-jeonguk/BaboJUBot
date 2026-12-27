@@ -1,3 +1,4 @@
+import http from "node:http";
 import net from "node:net";
 import {
   attemptAll,
@@ -157,6 +158,8 @@ export type TestServerClient = {
 };
 
 export type TestServerOptions = {
+  /** 시험이 서버가 받는 요청이나 듣기를 직접 볼 때만 준다. */
+  server?: http.Server;
   /** 가짜 프로바이더 연결 하나의 adapter. 기본은 가짜 프로바이더의 기본 시나리오다. */
   runtime?: RuntimeAdapter;
   /** 이름 붙은 프로바이더 연결 여러 개. `runtime`과 함께 쓰지 않는다. */
@@ -439,7 +442,12 @@ export type OwnedServer = Pick<
  * 소유자가 얻는 서버 시작의 선택. `dataDir`은 늘 밝힌다: 시험 자원 소유자의 폴더를 준다. 제품 기본 폴더(`BABOJUBOT_HOME`)를 쓰는
  * 시작(`undefined`)은 그 환경 변수를 그 시험의 소유자 폴더로 정한 시험만 쓴다(시험 사이에 제품 폴더를 함께 쓰지 않는다).
  */
-export type ServerStart = Omit<ServerOptions, "port" | "dataDir" | "work"> & {
+export type ServerStart = Omit<
+  ServerOptions,
+  "port" | "dataDir" | "work" | "server"
+> & {
+  /** 시험이 듣기나 요청을 직접 볼 때만 준다. 시작이 받아 닫는다. */
+  server?: http.Server;
   port?: number;
   dataDir: string | undefined;
 };
@@ -641,7 +649,7 @@ async function confirmFailedStartEnded(
   }: {
     what: string;
     expected: boolean;
-    /** 서버가 듣기 시작한 주소(`onListening`). 듣기 전 실패면 없다. */
+    /** 넣은 서버가 듣기 시작한 주소. 듣기 전 실패면 없다. */
     heard: string | undefined;
   },
   failure: unknown,
@@ -656,15 +664,22 @@ async function confirmFailedStartEnded(
   await refusal(refusedConnection(heard, `${what}'s failed start`));
 }
 
+/** 시험이 넣은 서버가 듣는 주소. */
+export const listeningUrl = (server: http.Server) =>
+  `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+
 /** 서버 하나의 시작과 끄기. 들은 주소(`heard`)는 거절된 시작의 판정이 쓴다. */
 function serverRun(
   what: string,
-  { port = 0, dataDir, onListening, ...options }: ServerStart
+  { port = 0, dataDir, server = http.createServer(), ...options }: ServerStart
 ) {
   // 실제 서버가 쓸 폴더(없으면 제품 기본 폴더)는 끝을 확인하지 않고 지우는 실행 단위 폴더 아래에 두지 않는다.
   const home = dataDir ?? process.env.BABOJUBOT_HOME;
   if (home !== undefined) refuseRealUserInRunFolder(home, what);
   const run: { heard?: string; close?: () => Promise<void> } = {};
+  server.once("listening", () => {
+    run.heard = listeningUrl(server);
+  });
   const watched = watchedWork();
   let stopping = false;
   return {
@@ -672,18 +687,15 @@ function serverRun(
     watched,
     drain: () => watched.drain(options.db, () => !stopping),
     start: async () => {
-      const { close, ...server } = await startServer({
+      const { close, ...running } = await startServer({
         ...options,
         work: watched.work,
+        server,
         port,
         dataDir,
-        onListening: (url) => {
-          run.heard = url;
-          onListening?.(url);
-        },
       });
       run.close = close;
-      return server;
+      return running;
     },
     stop: () => {
       stopping = true;

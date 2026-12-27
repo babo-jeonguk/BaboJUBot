@@ -169,6 +169,8 @@ export type ServerOptions = {
   db: Database;
   /** 서버가 스스로 벌이는 일의 장부. 부른 쪽도 이것으로 남은 일을 보고 기다린다. */
   work: ServerWork;
+  /** 아직 듣지 않는 서버. 시작이 받으면 시작이 듣게 하고, 시작이 실패하든 서버를 끄든 닫는다. */
+  server: http.Server;
   port: number;
   host?: string;
   webDistDir?: string;
@@ -182,8 +184,6 @@ export type ServerOptions = {
   notificationChannels?: NotificationChannel[];
   /** 없으면 격리를 켜도 실제 연결은 준비안됨이다. */
   isolation?: { docker: DockerEnvironment; protectedPorts: number[] };
-  /** 시작은 이 호출 뒤 남은 실행 시도의 복구까지 기다렸다가 돌아온다. */
-  onListening?: (url: string) => void;
 };
 
 /** 시작은 연 것을 끈 뒤에만 거절하므로, 이 형이 아닌 거절은 끄기를 마친 것이다. */
@@ -227,9 +227,13 @@ const serverErrors: ErrorRequestHandler = (error, _req, res, _next) => {
   res.status(500).json({ error: { code: "internal" } });
 };
 
+/** 시작이 받은 서버. 닫힌 뒤에도 앞 시작의 처리기가 붙어 있어 다시 쓰지 못한다. */
+const accepted = new WeakSet<http.Server>();
+
 export async function startServer({
   db,
   work,
+  server,
   port,
   host = "127.0.0.1",
   webDistDir,
@@ -246,7 +250,6 @@ export async function startServer({
     }),
   ],
   isolation,
-  onListening,
 }: ServerOptions): Promise<RunningServer> {
   if (notificationChannels.length !== 1)
     throw new ServerStartRefused({
@@ -256,6 +259,8 @@ export async function startServer({
   const channel = notificationChannels[0]!;
   if (providers && runtime)
     throw new ServerStartRefused({ code: "PROVIDERS_AND_RUNTIME" });
+  if (server.listening || accepted.has(server))
+    throw new ServerStartRefused({ code: "HTTP_SERVER_IN_USE" });
   const connections: ProviderConnection[] = providers ?? [
     createFakeProvider({ adapter: runtime }),
   ];
@@ -1136,7 +1141,8 @@ export async function startServer({
 
   app.use(serverErrors);
 
-  const server = http.createServer(app);
+  accepted.add(server);
+  server.on("request", app);
   /** 끄기 시작 뒤 받은 요청은 처리하되 응답 뒤 연결을 닫아, 같은 연결로 요청이 이어지지 않게 한다. */
   let stopping = false;
   server.prependListener("request", (_req, res) => {
@@ -1195,12 +1201,6 @@ export async function startServer({
     send({ type: "ready" });
   }
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, resolve);
-  });
-  const address = server.address() as net.AddressInfo;
-  url = `http://${host}:${address.port}`;
   let stopStep: string | undefined;
   /**
    * 정상 종료와 시작 실패가 같은 길을 쓰므로, 각 부분은 시작하지 않았거나 일부만 시작했어도 닫을 수 있어야 한다.
@@ -1239,12 +1239,14 @@ export async function startServer({
           wss.close();
           // 닫기 실패는 연결 정리를 마친 뒤 드러낸다(기다리는 동안 처리되지 않은 거절로 두지 않는다).
           let closeFailure: unknown;
-          const closed = new Promise<void>((resolve) =>
+          const closed = new Promise<void>((resolve) => {
+            // 듣기에 실패한 시작에는 닫을 듣기가 없다.
+            if (!server.listening) return resolve();
             server.close((error) => {
               if (error) closeFailure = error;
               resolve();
-            })
-          );
+            });
+          });
           await work.idle();
           stopStep = "connections";
           server.closeAllConnections();
@@ -1266,8 +1268,13 @@ export async function startServer({
     }
   };
   try {
-    // 듣기 뒤의 실패다: 부른 쪽의 콜백이 던져도 연 것을 끈 뒤 거절한다(아래 `catch`).
-    onListening?.(url);
+    // 듣기 전에 이미 중계·알림 채널에 붙었으므로, 듣기의 실패도 그것을 떼고 거절한다(아래 `catch`).
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, resolve);
+    });
+    const address = server.address() as net.AddressInfo;
+    url = `http://${host}:${address.port}`;
     // 감독 실행기를 준비하지 못해도 서버는 뜨고, 실행 시도는 띄우지 않고 그 이유로 실패한다.
     // 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
     await prepareRunSupervisor();

@@ -1,5 +1,6 @@
 // 출력은 메타데이터뿐이다. 모델 원문·토큰은 찍지 않는다.
 import { mkdir, chmod } from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import {
   createAntigravityProvider,
@@ -163,6 +164,7 @@ const startLiveServer = ({ database, workspace }) => {
   return startServer({
     db: database.db,
     work: serverWork,
+    server: http.createServer(),
     dataDir: workspace,
     port: 0,
     now: () => new Date(Date.now() + clockShiftMs),

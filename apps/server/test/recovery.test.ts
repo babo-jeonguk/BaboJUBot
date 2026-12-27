@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import path from "node:path";
 import {
   approvalSummaryListSchema,
@@ -58,6 +59,7 @@ import {
   testedRound,
   type ServerStart,
   type ServedTest,
+  listeningUrl,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -754,24 +756,22 @@ describe("server start recovery barrier", () => {
       "the row hold"
     );
     await owner.wait(held.arrived, "RESTART_ROW_HELD", { unless: holding });
-    // 서버는 복구가 끝나기 전에 듣기 시작하므로, 포트 0에서 듣게 하고 듣기 시작할 때 알리는 주소를 받는다(소유자의 신호).
+    // 서버는 복구가 끝나기 전에 듣기 시작하므로, 시험이 넣은 서버가 듣기 시작한 것을 보고 그 주소를 읽는다(소유자의 신호).
     const listening = owner.signal();
-    let heard: string | undefined;
+    const listener = createServer();
+    listener.once("listening", listening.fire);
     const starting = acquireServer(owner, {
       db: data.db,
       dataDir: data.dataDir,
       runtime: runtime.adapter,
-      onListening: (url) => {
-        heard = url;
-        listening.fire();
-      },
+      server: listener,
     });
     // 듣기는 제품 시작 안이라 그 티어 값까지 본다.
     await owner.wait(listening.arrived, "RESTART_LISTENING", {
       cap: stageTierMs.boot,
       unless: starting,
     });
-    base = heard!;
+    base = listeningUrl(listener);
     // 복구는 하나씩 차례로 저장하므로, 뒤쪽이 붙잡은 행을 기다리면 앞쪽은 이미 저장됐다(발행은 장벽 뒤라 알리는 Event가 없다).
     await lockWaiting(owner, "RESTART_EARLY_SAVED", data.db, { count: 1 });
     expect(await statement(() => runStatus(data.db, early!.runId))).toBe(
@@ -926,7 +926,7 @@ function holdRow(
   });
 }
 
-/** 서버가 듣기 시작한 뒤(`onListening`)에 부르므로 다시 시도하지 않는 `openEventStream`을 쓴다. */
+/** 서버가 듣기 시작한 뒤에 부르므로 다시 시도하지 않는 `openEventStream`을 쓴다. */
 function listen(base: string) {
   return openEventStream(owner, base.replace(/^http/, "ws") + eventStreamPath);
 }

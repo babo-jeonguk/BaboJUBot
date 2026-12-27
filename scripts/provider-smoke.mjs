@@ -1,3 +1,4 @@
+import http from "node:http";
 import path from "node:path";
 import {
   createClaudeProvider,
@@ -74,6 +75,7 @@ const startSmokeServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
     work,
+    server: http.createServer(),
     dataDir: workspace,
     port: 0,
     providers: [

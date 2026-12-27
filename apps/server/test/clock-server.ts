@@ -1,3 +1,4 @@
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
@@ -75,6 +76,7 @@ const startup = (async () => {
     const server = await startServer({
       db: handle.db,
       work: createServerWork(),
+      server: http.createServer(),
       port: Number(env.PORT ?? 0),
       host: env.HOST ?? "127.0.0.1",
       providers: createFakeProviders(

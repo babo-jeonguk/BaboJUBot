@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import http from "node:http";
 import { entryState } from "@babojubot/process/test-support";
 import {
   type ChannelInlet,
@@ -37,6 +38,7 @@ import {
   serverCalls,
   confirmPortRefuses,
   type ServedTest,
+  listeningUrl,
 } from "./support.ts";
 import { FailedStartCleanup, ServerStartRefused } from "../src/index.ts";
 import {
@@ -908,10 +910,12 @@ describe("channel replies", () => {
       },
       close: async () => {},
     };
+    const listener = http.createServer();
     const agents = scriptedAgents();
     const t = await serveTest(owner, {
       runtime: agents.runtime,
       notificationChannels: [phone],
+      server: listener,
     });
     const { awaitingApproval, say, organization } = helpers(t);
     const org = await awaitingApproval(agents, "입구 조직");
@@ -925,7 +929,11 @@ describe("channel replies", () => {
       (n) => n.kind === "lead_message" && n.organizationId === org.id
     );
 
-    const fetched = ownedSpy(owner, () => vi.spyOn(globalThis, "fetch"));
+    // 여기부터 서버가 받은 요청을 모두 적는다. 답장이 깨운 실행의 조직 도구 요청은 정상이다.
+    const requested: string[] = [];
+    listener.prependListener("request", (req) =>
+      requested.push(`${req.method} ${req.url}`)
+    );
     // 기록만 보는 엿보기다(출력을 바꾸지 않는다).
     const logged = ownedSpy(owner, () => vi.spyOn(console, "info"));
     expect(
@@ -965,8 +973,6 @@ describe("channel replies", () => {
         })
       )
     ).toMatchObject({ kind: "ok", value: { body: "비밀스러운 답장" } });
-    expect(fetched).not.toHaveBeenCalled();
-
     expect(loggedDiagnostics(logged.mock.calls)).toEqual([
       {
         event: "channel.reply-handled",
@@ -1008,9 +1014,11 @@ describe("channel replies", () => {
       },
     ]);
     expect(JSON.stringify(logged.mock.calls)).not.toContain("비밀스러운");
-    fetched.mockRestore();
     logged.mockRestore();
     await t.drain();
+    const isTool = (request: string) => request.includes(" /api/tools/");
+    expect(requested.some(isTool)).toBe(true);
+    expect(requested.filter((request) => !isTool(request))).toEqual([]);
     expect((await organization(org.id)).stage).toBe("researching");
   });
 
@@ -1147,16 +1155,16 @@ describe("channel replies", () => {
       code: "CHANNEL_CLOSE_FAILED",
     });
     const tokenRefused = new Error("토큰 거부");
-    let heard: string | undefined;
+    const listener = http.createServer();
+    const heard: string[] = [];
+    listener.once("listening", () => heard.push(listeningUrl(listener)));
     const failure = await driven.rejection(
       acquireServer(
         driven,
         {
           db: database.db,
           dataDir,
-          onListening: (url) => {
-            heard = url;
-          },
+          server: listener,
           notificationChannels: [
             {
               name: "broken",
@@ -1178,8 +1186,8 @@ describe("channel replies", () => {
         stopFailure: sameAs(refused),
       })
     );
-    if (heard === undefined) throw new Error("the server did not listen");
-    await confirmPortRefuses(driven, heard, "the failed start");
+    expect(heard).toHaveLength(1);
+    await confirmPortRefuses(driven, heard[0]!, "the failed start");
     await expect(cleanup("passed")()).rejects.toEqual(
       failureOf(TestResourceFailure, {
         detail: {

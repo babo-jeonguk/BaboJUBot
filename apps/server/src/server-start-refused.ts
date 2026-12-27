@@ -2,6 +2,7 @@
 export type ServerStartRefusal =
   | { code: "NOTIFICATION_CHANNEL_COUNT"; count: number }
   | { code: "PROVIDERS_AND_RUNTIME" }
+  | { code: "HTTP_SERVER_IN_USE" }
   | { code: "PROVIDER_CONNECTIONS_INVALID"; reason: string }
   | { code: "SHUTDOWN_DEADLINE_INVALID"; value: string };
 
@@ -11,6 +12,8 @@ function startRefusalMessage(detail: ServerStartRefusal) {
       return `exactly one notification channel is supported, got ${detail.count}`;
     case "PROVIDERS_AND_RUNTIME":
       return "pass either providers or runtime, not both";
+    case "HTTP_SERVER_IN_USE":
+      return "the HTTP server already listens or was given to another start";
     case "PROVIDER_CONNECTIONS_INVALID":
       return detail.reason;
     case "SHUTDOWN_DEADLINE_INVALID":
