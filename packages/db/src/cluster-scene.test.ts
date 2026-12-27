@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { realClock } from "@babojubot/process";
 import {
@@ -6,11 +7,17 @@ import {
   stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
-import { failureOf, needs, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  needs,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   awaitClusterEnd,
   holdClusterEnd,
+  logName,
   ownerDir,
   prepareClusterEnd,
   type ClusterEnd,
@@ -41,22 +48,12 @@ const ran = vi.hoisted(() => ({
   commands: [] as (readonly string[])[],
   /** 있으면 제품과 도움이 준 상한 대신 끝을 기다릴 짧은 상한. */
   endLimitMs: undefined as number | undefined,
-  /** 있으면 폴더를 본 답마다 부른다. */
-  onLook: undefined as ((seen: ClusterEnd) => void) | undefined,
 }));
 vi.mock("./cluster-end.ts", async (original) => {
   const real = await original<typeof import("./cluster-end.ts")>();
-  const awaitClusterEnd: typeof real.awaitClusterEnd = async (
-    dataDir,
-    limitMs
-  ) => {
-    const { endLimitMs = limitMs, onLook } = ran;
-    const seen = await real.awaitClusterEnd(
-      dataDir,
-      Math.min(limitMs, endLimitMs)
-    );
-    onLook?.(seen);
-    return seen;
+  const awaitClusterEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
+    const { endLimitMs = limitMs } = ran;
+    return real.awaitClusterEnd(dataDir, Math.min(limitMs, endLimitMs));
   };
   return { ...real, awaitClusterEnd };
 });
@@ -244,53 +241,55 @@ it(
   }
 );
 
-/** `held`의 기다림. 상한이나 정리가 멈춘다. */
-const holderOf = ({ held }: TestCluster) =>
-  owner.acquire(held, "ends by itself", "the wait for a holder", {
+/** `firstStarted`의 기다림. 상한이나 정리가 멈춘다. */
+const firstStartOf = ({ firstStarted }: TestCluster) =>
+  owner.acquire(firstStarted, "ends by itself", "the first start", {
     cancel: { endMs: stageTierMs.step },
   });
 
+// 제품은 Postgres를 띄우기 전에 스스로 통로를 쥔다. 잠금 파일을 얻지 못한 Postgres도 로그에 글을 남긴다.
 it(
-  "waits past a folder nobody holds until someone does",
+  "waits for the Postgres that took its lock file, not for a held pipe or any text in the log",
   needs("fifo"),
   async () => {
     const dataDir = path.join(await folder(), "data");
     const cluster = ownCluster(owner, dataDir);
     await quietCluster(dataDir);
-    const free = owner.signal();
-    owner.atClose(() => {
-      ran.onLook = undefined;
-    });
-    const looks: ClusterEnd[] = [];
-    ran.onLook = (seen) => {
-      looks.push(seen);
-      if (seen.end === "ended") free.fire();
-    };
-    const holder = holderOf(cluster);
-    await owner.wait(free.arrived, "CLUSTER_SCENE_FIXTURE", { unless: holder });
     await holding(dataDir);
-    await owner.within(holder, "CLUSTER_SCENE_FIXTURE");
-    expect(looks.at(-1)).toEqual({ end: "unconfirmed", why: "held" });
+    const log = path.join(dataDir, logName);
+    await fixture(() =>
+      fs.writeFileSync(log, 'FATAL:  lock file "postmaster.pid" is empty\n')
+    );
+    const { readFile } = fsp;
+    let looks = 0;
+    const lookedAgain = owner.signal();
+    ownedSpy(owner, () => vi.spyOn(fsp, "readFile")).mockImplementation(
+      (...args) => {
+        if (args[0] === log && ++looks === 2) lookedAgain.fire();
+        return readFile(...args);
+      }
+    );
+    const started = firstStartOf(cluster);
+    await owner.wait(lookedAgain.arrived, "CLUSTER_SCENE_FIXTURE", {
+      unless: started,
+    });
+    await fixture(() =>
+      fs.appendFileSync(log, "LOG:  starting PostgreSQL 18.6\n")
+    );
+    await owner.within(started, "CLUSTER_SCENE_FIXTURE");
   }
 );
 
-it(
-  "does not take a folder it cannot look at as one nobody holds yet",
-  needs("fifo"),
-  async () => {
-    const dataDir = path.join(await folder(), "data");
-    const rounds = testedRoundsOn(owner, realClock, "process");
-    const cluster = ownCluster(rounds.owner, dataDir);
-    await lookLikeCluster(dataDir);
-    await fixture(() =>
-      fs.symlinkSync("elsewhere", path.join(ownerDir(dataDir), "alive"))
-    );
-    expect(
-      await owner.rejection(holderOf(cluster), "CLUSTER_SCENE_FIXTURE")
-    ).toEqual(unconfirmed(dataDir, "unreadable"));
-    expect(await rounds.settle()).toEqual([unconfirmed(dataDir, "unreadable")]);
-  }
-);
+it("does not take a log it cannot read as a Postgres that has not started yet", async () => {
+  const dataDir = path.join(await folder(), "data");
+  const cluster = ownCluster(owner, dataDir);
+  await fixture(() =>
+    fs.mkdirSync(path.join(dataDir, logName), { recursive: true })
+  );
+  expect(
+    await owner.rejection(firstStartOf(cluster), "CLUSTER_SCENE_FIXTURE")
+  ).toMatchObject({ code: "EISDIR" });
+});
 
 it("claims only a folder that has no cluster yet", async () => {
   const temp = await folder();

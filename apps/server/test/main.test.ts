@@ -18,6 +18,7 @@ import {
 } from "@babojubot/db/testing";
 import { listOrganizations } from "@babojubot/db";
 import {
+  destinationSchema,
   eventStreamPath,
   hasErrorCode,
   orIfMissing,
@@ -63,8 +64,8 @@ declare module "@babojubot/process/test-support" {
     MAIN_IPC_SEND: Record<string, never>;
     /** 터미널의 신호를 받은 그룹 구성원의 보고가 닫히기까지. */
     MAIN_MEMBER_REPORT: Record<string, never>;
-    /** 서버가 띄우는 Postgres가 데이터 폴더를 쥐기까지. */
-    MAIN_POSTGRES_HELD: Record<string, never>;
+    /** 서버가 띄운 Postgres가 잠금 파일을 만들기까지. */
+    MAIN_POSTGRES_STARTED: Record<string, never>;
     /** 서버가 멈춘 Postgres의 끝을 보기까지. */
     MAIN_POSTGRES_GONE: Record<string, never>;
   }
@@ -249,15 +250,15 @@ for (const { name, ipc, options, send } of stopRequests)
       );
       // 내장 Postgres의 시작은 제품 시작(불러오기·initdb)의 일이라 그 티어 값까지 본다.
       const cap = stageTierMs.boot;
-      const held = owner.acquire(
-        cluster.held,
+      const started = owner.acquire(
+        cluster.firstStarted,
         "ends by itself",
         "the start of Postgres",
         { cap, cancel: { endMs: stageTierMs.step } }
       );
       await owner.wait(
-        owner.observe(held, "Postgres to hold its folder"),
-        "MAIN_POSTGRES_HELD",
+        owner.observe(started, "Postgres to take its lock file"),
+        "MAIN_POSTGRES_STARTED",
         { cap, unless: owner.observe(child.exited, "the server's exit") }
       );
       send(child);
@@ -718,8 +719,9 @@ function onlyCluster(clusters: ReturnType<typeof ownTemporaryClusters>) {
 /** 준비된 Postgres의 잠금 파일은 넷째 줄이 port다(PostgreSQL 문서 "Database File Layout"). 준비 뒤에는 바뀌지 않는다. */
 function postgresUrl(dataDir: string) {
   const lock = readFileSync(path.join(dataDir, "postmaster.pid"), "utf8");
-  const port = Number(lock.split("\n")[3]);
-  expect(port).toBeGreaterThan(0);
+  const line = lock.split("\n")[3]!.trim();
+  expect(line).toMatch(/^\d+$/);
+  const port = destinationSchema.shape.port.parse(Number(line));
   return `postgres://postgres:postgres@127.0.0.1:${port}/postgres`;
 }
 
