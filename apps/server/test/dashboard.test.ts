@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   dashboardDays,
   organizationDashboardSchema,
@@ -7,6 +8,11 @@ import {
   runSummaryListSchema,
   taskDetailSchema,
   taskStatuses,
+  agentDetailSchema,
+  organizationListSchema,
+  organizationSchema,
+  providerSettingsSchema,
+  taskCommentSchema,
 } from "@babojubot/contracts";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
@@ -50,31 +56,27 @@ function testClock(start = startTime) {
 
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
-  const dashboard = async (orgId: string, timeZone = "UTC") =>
-    organizationDashboardSchema.parse(
-      await served.get(
-        `/api/organizations/${orgId}/dashboard?timeZone=${encodeURIComponent(timeZone)}`
-      )
+  const dashboard = (orgId: string, timeZone = "UTC") =>
+    served.get(
+      `/api/organizations/${orgId}/dashboard?timeZone=${encodeURIComponent(timeZone)}`,
+      organizationDashboardSchema
     );
-  const overview = async () =>
-    overviewSchema.parse(await served.get("/api/overview"));
-  const runningRuns = async (orgId: string) =>
-    runSummaryListSchema.parse(
-      await served.get(`/api/organizations/${orgId}/runs?status=running`)
+  const overview = () => served.get("/api/overview", overviewSchema);
+  const runningRuns = (orgId: string) =>
+    served.get(
+      `/api/organizations/${orgId}/runs?status=running`,
+      runSummaryListSchema
     );
-  const allRuns = async (orgId: string) =>
-    runSummaryListSchema.parse(
-      await served.get(`/api/organizations/${orgId}/runs`)
-    );
+  const allRuns = (orgId: string) =>
+    served.get(`/api/organizations/${orgId}/runs`, runSummaryListSchema);
   /** 사용자가 목표를 적어 만든 조직. 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다린다. */
   async function createOrganization(name: string) {
-    const res = await t.request("POST", "/api/organizations", {
-      name,
-      ...goal,
-    });
-    expect(res.status).toBe(201);
+    const org = answered(
+      await t.request("POST", "/api/organizations", { name, ...goal }),
+      201,
+      organizationDetailSchema
+    );
     await t.drain();
-    const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   }
   return {
@@ -91,7 +93,10 @@ const countBy = <K extends string>(keys: readonly K[], values: K[]) =>
   Object.fromEntries(
     keys.map((k) => [k, values.filter((v) => v === k).length])
   ) as Record<K, number>;
-const nonZero = (days: { date: string }[], pick: (d: any) => number) =>
+const nonZero = <D extends { date: string }>(
+  days: D[],
+  pick: (d: D) => number
+) =>
   Object.fromEntries(days.flatMap((d) => (pick(d) ? [[d.date, pick(d)]] : [])));
 
 describe("organization dashboard", () => {
@@ -138,8 +143,9 @@ describe("organization dashboard", () => {
       const artifacts = (
         await allOwned(
           tasks.map(async (task) =>
-            taskDetailSchema.parse(
-              await get(`/api/organizations/${org.id}/tasks/${task.id}`)
+            get(
+              `/api/organizations/${org.id}/tasks/${task.id}`,
+              taskDetailSchema
             )
           )
         )
@@ -207,8 +213,9 @@ describe("organization dashboard", () => {
       });
     }
     // 실행 시도는 생성으로 깨어난 Lead의 것 하나다.
-    const empty = organizationDashboardSchema.parse(
-      await get(`/api/organizations/${org.id}/dashboard`)
+    const empty = await get(
+      `/api/organizations/${org.id}/dashboard`,
+      organizationDashboardSchema
     );
     expect(empty.timeZone).toBe("UTC");
     expect(empty.days).toHaveLength(dashboardDays);
@@ -368,9 +375,13 @@ describe("running runs on the dashboard and home", () => {
       createOrganization,
     } = helpers(t);
     // 가짜 프로바이더 실행 시도 셋을 함께 붙잡아 두므로 연결의 동시 실행 상한(기본 2)을 푼다.
-    await t.request("PUT", "/api/providers/fake/limit", {
-      maxConcurrentRuns: 0,
-    });
+    answered(
+      await t.request("PUT", "/api/providers/fake/limit", {
+        maxConcurrentRuns: 0,
+      }),
+      200,
+      providerSettingsSchema
+    );
     const a = await researching(agents, "실행 중 A");
     stuckOn.agentId = a.workers[0]!.id;
     const b = await createOrganization("실행 중 B");
@@ -415,7 +426,7 @@ describe("running runs on the dashboard and home", () => {
 
     const before = await overview();
     expect(before.runs).toEqual({ running: 3, cancelling: 0 });
-    const orgs = (await get("/api/organizations")) as { id: string }[];
+    const orgs = await get("/api/organizations", organizationListSchema);
     expect(before.organizations.map((o) => o.organizationId)).toEqual(
       orgs.map((o) => o.id)
     );
@@ -439,12 +450,15 @@ describe("running runs on the dashboard and home", () => {
       ])
     );
 
-    const paused = await t.request(
-      "POST",
-      `/api/organizations/${a.id}/agents/${a.workers[0]!.id}/pause`,
-      {}
+    answered(
+      await t.request(
+        "POST",
+        `/api/organizations/${a.id}/agents/${a.workers[0]!.id}/pause`,
+        {}
+      ),
+      200,
+      agentDetailSchema
     );
-    expect(paused.status).toBe(200);
 
     const after = await overview();
     expect(after.runs).toEqual({ running: 3, cancelling: 1 });
@@ -525,10 +539,11 @@ describe("rooms on the home", () => {
     const awaiting = await createOrganization("승인 기다리는 방");
     const room = await researching(agents, "작업하는 방");
     const closed = await createOrganization("끝난 방");
-    expect(
-      (await t.request("POST", `/api/organizations/${closed.id}/stop`, {}))
-        .status
-    ).toBe(200);
+    answered(
+      await t.request("POST", `/api/organizations/${closed.id}/stop`, {}),
+      200,
+      organizationSchema
+    );
     // 함께 들어온 작업자는 처음 받은 이름의 번호 순으로 앉는다.
     const [first, second] = [...room.workers].sort((a, b) =>
       a.name.localeCompare(b.name)
@@ -594,18 +609,18 @@ describe("rooms on the home", () => {
     ).toBe(true);
     expect(await runningRuns(room.id)).toHaveLength(1);
     await owner.end(stream);
-    expect(
-      (
-        await t.request(
-          "POST",
-          `/api/organizations/${room.id}/agents/${room.lead.id}/pause`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await t.request(
+        "POST",
+        `/api/organizations/${room.id}/agents/${room.lead.id}/pause`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
 
     const before = await overview();
-    const orgs = (await get("/api/organizations")) as { id: string }[];
+    const orgs = await get("/api/organizations", organizationListSchema);
     expect(before.organizations.map((o) => o.organizationId)).toEqual(
       orgs.map((o) => o.id)
     );
@@ -683,15 +698,15 @@ describe("rooms on the home", () => {
     const failedTask = (await tasksOf(room.id)).find(
       (task) => task.title === "실패할 분석"
     )!;
-    expect(
-      (
-        await t.request(
-          "POST",
-          `/api/organizations/${room.id}/tasks/${failedTask.id}/comments`,
-          { body: "다시 봐 주세요" }
-        )
-      ).status
-    ).toBe(201);
+    answered(
+      await t.request(
+        "POST",
+        `/api/organizations/${room.id}/tasks/${failedTask.id}/comments`,
+        { body: "다시 봐 주세요" }
+      ),
+      201,
+      taskCommentSchema
+    );
     await owner.wait(heldComment.arrived, "DASHBOARD_WORKER_RETRY_HELD");
     const retried = (await overview()).organizations
       .find((o) => o.organizationId === room.id)!

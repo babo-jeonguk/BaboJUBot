@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import path from "node:path";
 import { organizationDetailSchema } from "@babojubot/contracts";
 import { acquireTestDatabase } from "@babojubot/db/testing";
@@ -34,11 +35,14 @@ it("keeps the organizations of a server started without a data folder in BABOJUB
     acquireServer(owner, { db: database.db, dataDir: undefined }),
     "SERVER_START"
   );
-  const { body } = await serverCalls(owner, () => server.url).request(
-    "POST",
-    "/api/organizations",
-    { name: "임시 폴더 조직", ...goal }
+  const org = answered(
+    await serverCalls(owner, () => server.url).request(
+      "POST",
+      "/api/organizations",
+      { name: "임시 폴더 조직", ...goal }
+    ),
+    201,
+    organizationDetailSchema
   );
-  const org = organizationDetailSchema.parse(body);
   expect(entryState(path.join(home, "organizations", org.id))).toBe("present");
 });

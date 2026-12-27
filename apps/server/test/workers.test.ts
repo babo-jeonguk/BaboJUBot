@@ -12,7 +12,10 @@ import {
   type ApprovalStatus,
   type RuntimeAdapter,
   type WakeReason,
+  organizationSchema,
 } from "@babojubot/contracts";
+import assert from "node:assert/strict";
+import { answered, type Reply } from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -66,27 +69,31 @@ function capturingTokens(inner: RuntimeAdapter) {
   return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
 }
 
+/** 승인 정책이 켜진 작업자 추가의 답에서 결정을 기다리는 승인 요청의 ID. */
+function pendingApprovalId(reply: Reply) {
+  const outcome = answered(reply, 202, orgTools.add_worker.output);
+  assert(outcome.status === "pending_approval");
+  return outcome.approval.id;
+}
+
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const organization = async (orgId: string) =>
-    organizationDetailSchema.parse(
-      await served.get(`/api/organizations/${orgId}`)
-    );
+    served.get(`/api/organizations/${orgId}`, organizationDetailSchema);
   const workersOf = async (orgId: string) =>
     (await organization(orgId)).agents.filter((a) => a.role === "worker");
-  const fullInbox = async () =>
-    inboxSchema.parse(await served.get("/api/inbox"));
+  const fullInbox = async () => served.get("/api/inbox", inboxSchema);
   /** 앞서 결정한 초기 연구 승인 요청도 결정 기록으로 Inbox에 남아 있어 걸러 낸다. */
   const inbox = async () => (await fullInbox()).filter(awaitsDecision);
   const approval = async (orgId: string, approvalId: string) =>
-    approvalSchema.parse(
-      await served.get(`/api/organizations/${orgId}/approvals/${approvalId}`)
+    served.get(
+      `/api/organizations/${orgId}/approvals/${approvalId}`,
+      approvalSchema
     );
   const instructions = async (orgId: string, agentId: string) =>
-    agentInstructionsSchema.parse(
-      await served.get(
-        `/api/organizations/${orgId}/agents/${agentId}/instructions`
-      )
+    served.get(
+      `/api/organizations/${orgId}/agents/${agentId}/instructions`,
+      agentInstructionsSchema
     );
   const setPolicy = (orgId: string, body: unknown) =>
     t.request("PUT", `/api/organizations/${orgId}/approval-policy`, body);
@@ -146,8 +153,8 @@ describe("add_worker approval policy", () => {
     const before = await workersOf(s.org.id);
 
     const res = await s.addWorker();
-    expect(res.status).toBe(201);
-    expect(res.body).toMatchObject({
+    const outcome = answered(res, 201, orgTools.add_worker.output);
+    expect(outcome).toMatchObject({
       status: "added",
       agent: {
         organizationId: s.org.id,
@@ -155,7 +162,8 @@ describe("add_worker approval policy", () => {
         name: "연구원 3",
       },
     });
-    const added = res.body.agent.id as string;
+    assert(outcome.status === "added");
+    const added = outcome.agent.id;
     await s.finish();
 
     expect((await workersOf(s.org.id)).map((w) => w.id)).toEqual([
@@ -205,12 +213,16 @@ describe("add_worker approval policy", () => {
       fullInbox,
       t,
     } = s;
-    expect((await setPolicy(s.org.id, { addWorker: true })).status).toBe(200);
+    answered(
+      await setPolicy(s.org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
     const before = await workersOf(s.org.id);
 
     const res = await s.addWorker();
-    expect(res.status).toBe(202);
-    expect(res.body).toMatchObject({
+    const outcome = answered(res, 202, orgTools.add_worker.output);
+    expect(outcome).toMatchObject({
       status: "pending_approval",
       approval: {
         organizationId: s.org.id,
@@ -219,7 +231,7 @@ describe("add_worker approval policy", () => {
         requestedByAgentId: s.org.lead.id,
       },
     });
-    const approvalId = res.body.approval.id as string;
+    const approvalId = pendingApprovalId(res);
     await s.finish();
 
     expect(await workersOf(s.org.id)).toEqual(before);
@@ -237,8 +249,9 @@ describe("add_worker approval policy", () => {
     const decided = await decide(s.org.id, approvalId, {
       decision: "approve",
     });
-    expect(decided.status).toBe(200);
-    expect(decided.body).toMatchObject({ status: "approved" });
+    expect(answered(decided, 200, approvalSchema)).toMatchObject({
+      status: "approved",
+    });
     await t.drain();
 
     const after = await workersOf(s.org.id);
@@ -286,10 +299,13 @@ describe("add_worker approval policy", () => {
   it("rejecting creates no worker and wakes the Lead with the reason; a worker addition has no change request", async () => {
     const s = await leadSession("반려 조직");
     const { setPolicy, workersOf, decide, organization, t } = s;
-    await setPolicy(s.org.id, { addWorker: true });
+    answered(
+      await setPolicy(s.org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
     const before = await workersOf(s.org.id);
-    const res = await s.addWorker();
-    const approvalId = res.body.approval.id as string;
+    const approvalId = pendingApprovalId(await s.addWorker());
     await s.finish();
 
     const changes = await decide(s.org.id, approvalId, {
@@ -312,8 +328,7 @@ describe("add_worker approval policy", () => {
       decision: "reject",
       note: "지금은 인원이 충분합니다",
     });
-    expect(rejected.status).toBe(200);
-    expect(rejected.body).toMatchObject({
+    expect(answered(rejected, 200, approvalSchema)).toMatchObject({
       status: "rejected",
       decisionNote: "지금은 인원이 충분합니다",
     });
@@ -340,33 +355,48 @@ describe("add_worker approval policy", () => {
   it("still decides a waiting request after the research stage has moved on, keeping that stage", async () => {
     const s = await leadSession("단계 이동 조직");
     const { setPolicy, workersOf, organization, decide, t } = s;
-    await setPolicy(s.org.id, { addWorker: true });
+    answered(
+      await setPolicy(s.org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
     const before = await workersOf(s.org.id);
-    const approvalId = (await s.addWorker()).body.approval.id as string;
+    const approvalId = pendingApprovalId(await s.addWorker());
     // 요청이 기다리는 사이 Lead가 결과를 제출해 결과 검토 중이 된다.
     const lead = s.capture.tokenOf(s.org.lead.id);
-    const task = await t.tool(lead, "POST", orgTools.create_task.path, {
-      title: "정리",
-      assigneeAgentId: s.org.lead.id,
-    });
-    const artifact = await t.tool(lead, "POST", orgTools.record_artifact.path, {
-      taskId: task.body.id,
-      title: "메모",
-      format: "markdown",
-      content: "# 메모",
-    });
-    const submitted = await t.tool(lead, "POST", orgTools.submit_result.path, {
-      summary: "정리했다",
-      artifactIds: [artifact.body.id],
-    });
-    expect(submitted.status).toBe(201);
+    const task = answered(
+      await t.tool(lead, "POST", orgTools.create_task.path, {
+        title: "정리",
+        assigneeAgentId: s.org.lead.id,
+      }),
+      201,
+      orgTools.create_task.output
+    );
+    const artifact = answered(
+      await t.tool(lead, "POST", orgTools.record_artifact.path, {
+        taskId: task.id,
+        title: "메모",
+        format: "markdown",
+        content: "# 메모",
+      }),
+      201,
+      orgTools.record_artifact.output
+    );
+    answered(
+      await t.tool(lead, "POST", orgTools.submit_result.path, {
+        summary: "정리했다",
+        artifactIds: [artifact.id],
+      }),
+      201,
+      orgTools.submit_result.output
+    );
     await s.finish();
     expect((await organization(s.org.id)).stage).toBe("result_review");
 
     const decided = await decide(s.org.id, approvalId, {
       decision: "approve",
     });
-    expect(decided.status).toBe(200);
+    answered(decided, 200, approvalSchema);
     await t.drain();
     expect(await workersOf(s.org.id)).toHaveLength(before.length + 1);
     expect((await organization(s.org.id)).stage).toBe("result_review");
@@ -378,19 +408,24 @@ describe("add_worker approval policy", () => {
   it("decides a waiting request while the organization is paused without resuming it, and the Lead hears it after the resume", async () => {
     const s = await leadSession("일시정지 중 작업자 결정");
     const { setPolicy, workersOf, organization, decide, eventsOf, t } = s;
-    await setPolicy(s.org.id, { addWorker: true });
+    answered(
+      await setPolicy(s.org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
     const before = await workersOf(s.org.id);
-    const approvalId = (await s.addWorker()).body.approval.id as string;
+    const approvalId = pendingApprovalId(await s.addWorker());
     await s.finish();
-    expect(
-      (await t.request("POST", `/api/organizations/${s.org.id}/pause`, {}))
-        .status
-    ).toBe(200);
+    answered(
+      await t.request("POST", `/api/organizations/${s.org.id}/pause`, {}),
+      200,
+      organizationSchema
+    );
 
     const decided = await decide(s.org.id, approvalId, {
       decision: "approve",
     });
-    expect(decided.status).toBe(200);
+    answered(decided, 200, approvalSchema);
     await t.drain();
     expect(await workersOf(s.org.id)).toHaveLength(before.length + 1);
     expect(await organization(s.org.id)).toMatchObject({
@@ -404,7 +439,11 @@ describe("add_worker approval policy", () => {
     ).toEqual([]);
     expect(workerDecisions(s.agents.of(s.org.lead.id))).toEqual([]);
 
-    await t.request("POST", `/api/organizations/${s.org.id}/resume`, {});
+    answered(
+      await t.request("POST", `/api/organizations/${s.org.id}/resume`, {}),
+      200,
+      organizationSchema
+    );
     await t.drain();
     expect(workerDecisions(s.agents.of(s.org.lead.id))).toEqual([
       expect.objectContaining({ approvalId, decision: "approve" }),
@@ -414,23 +453,31 @@ describe("add_worker approval policy", () => {
   it("keeps each call a separate request, and leaves waiting requests in place when the policy is turned off", async () => {
     const s = await leadSession("여러 요청 조직");
     const { setPolicy, workersOf, inbox, decide, t } = s;
-    await setPolicy(s.org.id, { addWorker: true });
-    const first = await s.addWorker();
-    const second = await s.addWorker();
-    expect([first.status, second.status]).toEqual([202, 202]);
-    expect(first.body.approval.id).not.toBe(second.body.approval.id);
+    answered(
+      await setPolicy(s.org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
+    const first = pendingApprovalId(await s.addWorker());
+    const second = pendingApprovalId(await s.addWorker());
+    expect(first).not.toBe(second);
 
-    expect((await setPolicy(s.org.id, { addWorker: false })).status).toBe(200);
-    const third = await s.addWorker();
-    expect(third.status).toBe(201);
+    answered(
+      await setPolicy(s.org.id, { addWorker: false }),
+      200,
+      organizationSchema
+    );
+    answered(await s.addWorker(), 201, orgTools.add_worker.output);
     await s.finish();
 
     expect(
       (await inbox()).map((i) => i.kind === "approval" && i.approval.id)
-    ).toEqual([first.body.approval.id, second.body.approval.id]);
-    for (const id of [first.body.approval.id, second.body.approval.id])
-      expect((await decide(s.org.id, id, { decision: "approve" })).status).toBe(
-        200
+    ).toEqual([first, second]);
+    for (const id of [first, second])
+      answered(
+        await decide(s.org.id, id, { decision: "approve" }),
+        200,
+        approvalSchema
       );
     await t.drain();
     expect((await workersOf(s.org.id)).map((w) => w.name)).toEqual([
@@ -445,9 +492,13 @@ describe("add_worker approval policy", () => {
   it("applies one of several concurrent decisions once, creating at most one worker and one Lead wake", async () => {
     const s = await leadSession("동시 결정 조직");
     const { setPolicy, workersOf, decide, eventsOf, t } = s;
-    await setPolicy(s.org.id, { addWorker: true });
+    answered(
+      await setPolicy(s.org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
     const before = await workersOf(s.org.id);
-    const approvalId = (await s.addWorker()).body.approval.id as string;
+    const approvalId = pendingApprovalId(await s.addWorker());
     await s.finish();
 
     const results = await allOwned([
@@ -466,7 +517,7 @@ describe("add_worker approval policy", () => {
     const winners = results.filter((r) => r.status === 200);
     expect(winners).toHaveLength(1);
     await t.drain();
-    const winner = approvalSchema.parse(winners[0]!.body);
+    const winner = answered(winners[0]!, 200, approvalSchema);
     expect(await workersOf(s.org.id)).toHaveLength(
       before.length + addedWorkers(winner.status)
     );
@@ -485,14 +536,21 @@ describe("add_worker approval policy", () => {
       s.addWorker(),
     ]);
     await s.finish();
-    const [first, , last] = results;
+    const [first, policy, last] = results;
+    answered(policy!, 200, organizationSchema);
     const events = await eventsOf(s.org.id);
     const changedAt = events.find(
       (e) => e.type === "organization.approval_policy_changed"
     )!.id;
     for (const res of [first!, last!]) {
+      // 201과 202 가운데 어느 쪽이어야 하는지는 아래에서 Event의 차례로 가린다.
+      const outcome = answered(
+        res,
+        res.status === 202 ? 202 : 201,
+        orgTools.add_worker.output
+      );
       const id =
-        res.body.status === "added" ? res.body.agent.id : res.body.approval.id;
+        outcome.status === "added" ? outcome.agent.id : outcome.approval.id;
       const event = events.find((e) =>
         e.type === "worker.added"
           ? e.payload.workerAgentId === id
@@ -556,8 +614,7 @@ describe("add_worker approval policy", () => {
     });
 
     const on = await setPolicy(s.org.id, { addWorker: true });
-    expect(on.status).toBe(200);
-    expect(on.body).toMatchObject({
+    expect(answered(on, 200, organizationSchema)).toMatchObject({
       id: s.org.id,
       approvalPolicy: { addWorker: true },
     });
@@ -573,7 +630,11 @@ describe("add_worker approval policy", () => {
     });
     await owner.end(stream);
     // 같은 값은 아무것도 남기지 않는다.
-    expect((await setPolicy(s.org.id, { addWorker: true })).status).toBe(200);
+    answered(
+      await setPolicy(s.org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
     await s.finish();
     const policyEvents = (await eventsOf(s.org.id)).filter(
       (e) => e.type === "organization.approval_policy_changed"
@@ -608,27 +669,34 @@ describe("add_worker approval policy", () => {
     });
 
     const on = await setPolicy(s.org.id, { publishToGitHub: true });
-    expect(on.status).toBe(200);
     // 적지 않은 항목은 그대로다.
-    expect(on.body.approvalPolicy).toEqual({
+    expect(answered(on, 200, organizationSchema).approvalPolicy).toEqual({
       addWorker: false,
       publishToGitHub: true,
     });
-    const other = await t.request("POST", "/api/organizations", {
-      name: "GitHub 정책 다른 조직",
-      ...goal,
-    });
-    expect(other.body.approvalPolicy).toEqual({
+    const other = answered(
+      await t.request("POST", "/api/organizations", {
+        name: "GitHub 정책 다른 조직",
+        ...goal,
+      }),
+      201,
+      organizationDetailSchema
+    );
+    expect(other.approvalPolicy).toEqual({
       addWorker: false,
       publishToGitHub: false,
     });
     // Lead는 실행 맥락 조회로 지금의 정책을 읽는다(실행 중에 바뀐 값도).
-    const context = await t.tool(
-      s.capture.tokenOf(s.org.lead.id),
-      "GET",
-      orgTools.get_run_context.path
+    const { context } = answered(
+      await t.tool(
+        s.capture.tokenOf(s.org.lead.id),
+        "GET",
+        orgTools.get_run_context.path
+      ),
+      200,
+      orgTools.get_run_context.output
     );
-    expect(context.body.context.organization.approvalPolicy).toEqual({
+    expect(context.organization.approvalPolicy).toEqual({
       addWorker: false,
       publishToGitHub: true,
     });
@@ -649,21 +717,24 @@ describe("add_worker approval policy", () => {
   it("keeps the policy and worker approvals inside their organization", async () => {
     const s = await leadSession("경계 조직 A");
     const { setPolicy, organization, decide, eventsOf, t } = s;
-    const other = organizationDetailSchema.parse(
-      (
-        await t.request("POST", "/api/organizations", {
-          name: "경계 조직 B",
-          ...goal,
-        })
-      ).body
+    const other = answered(
+      await t.request("POST", "/api/organizations", {
+        name: "경계 조직 B",
+        ...goal,
+      }),
+      201,
+      organizationDetailSchema
     );
-    await setPolicy(s.org.id, { addWorker: true });
+    answered(
+      await setPolicy(s.org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
     expect((await organization(other.id)).approvalPolicy).toEqual({
       addWorker: false,
       publishToGitHub: false,
     });
-    const res = await s.addWorker();
-    const approvalId = res.body.approval.id as string;
+    const approvalId = pendingApprovalId(await s.addWorker());
     await s.finish();
 
     expect(await decide(other.id, approvalId, { decision: "approve" })).toEqual(
@@ -694,7 +765,11 @@ describe("add_worker approval policy", () => {
     await t.drain();
     expect(await workersOf(org.id)).toHaveLength(before.length + 1);
 
-    await setPolicy(org.id, { addWorker: true });
+    answered(
+      await setPolicy(org.id, { addWorker: true }),
+      200,
+      organizationSchema
+    );
     await say(org.id, "작업자 추가: researcher");
     await t.drain();
     expect(await workersOf(org.id)).toHaveLength(before.length + 1);

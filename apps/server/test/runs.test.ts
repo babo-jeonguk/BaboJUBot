@@ -6,7 +6,13 @@ import {
   type RunRequest,
   type RuntimeAdapter,
   type WakeReason,
+  agentDetailSchema,
+  conversationMessageSchema,
+  eventListSchema,
+  orgTools,
+  providerSettingsSchema,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import {
   createScriptedRuntime,
   leadReplyScript,
@@ -259,9 +265,8 @@ function helpers(t: ServedTest) {
       name,
       ...goal,
     });
-    expect(res.status).toBe(201);
+    const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   }
   const say = async (orgId: string, body: string) => {
@@ -272,18 +277,21 @@ function helpers(t: ServedTest) {
         body,
       }
     );
-    expect(res.status).toBe(201);
-    return res.body;
+    return answered(res, 201, conversationMessageSchema);
   };
   const conversation = (orgId: string) => chatMessages(t, orgId);
   /** 조직의 실행 시도(최근 것부터). 생성 깨우기를 받은 첫 실행 시도는 뺀다. */
   const runs = async (orgId: string) =>
-    runSummaryListSchema
-      .parse((await t.request("GET", `/api/organizations/${orgId}/runs`)).body)
-      .slice(0, -1);
+    answered(
+      await t.request("GET", `/api/organizations/${orgId}/runs`),
+      200,
+      runSummaryListSchema
+    ).slice(0, -1);
   const runDetail = async (orgId: string, runId: string) =>
-    runDetailSchema.parse(
-      (await t.request("GET", `/api/organizations/${orgId}/runs/${runId}`)).body
+    answered(
+      await t.request("GET", `/api/organizations/${orgId}/runs/${runId}`),
+      200,
+      runDetailSchema
     );
   return { createOrganization, say, conversation, runs, runDetail };
 }
@@ -441,13 +449,13 @@ describe("Lead conversation", () => {
     const { createOrganization, say, runs } = helpers(t);
     const a = await createOrganization("응답 유실 A");
     const b = await createOrganization("응답 유실 B");
-    expect(
-      (
-        await t.request("PUT", "/api/providers/fake/limit", {
-          maxConcurrentRuns: 1,
-        })
-      ).status
-    ).toBe(200);
+    answered(
+      await t.request("PUT", "/api/providers/fake/limit", {
+        maxConcurrentRuns: 1,
+      }),
+      200,
+      providerSettingsSchema
+    );
     const watchB = await t.subscribe({
       kind: "organization",
       organizationId: b.id,
@@ -476,8 +484,11 @@ describe("Lead conversation", () => {
     expect((await runs(b.id)).map((r) => r.status)).toEqual(["completed"]);
     expect(executions).toEqual([a.lead.id, b.lead.id]);
     const [first] = await runs(a.id);
-    const events = (await t.request("GET", `/api/organizations/${a.id}/events`))
-      .body as { type: string; payload: { runId?: string } }[];
+    const events = answered(
+      await t.request("GET", `/api/organizations/${a.id}/events`),
+      200,
+      eventListSchema
+    );
     expect(
       events.filter(
         (e) => e.type === "run.finished" && e.payload.runId === first!.id
@@ -654,7 +665,11 @@ describe("organization tools", () => {
       const org = await createOrganization("토큰 조직");
       const token = await heldRun(say, org.id, capture.tokens, gate);
       const ownMessage = (await conversation(org.id))[0]!;
-      expect((await t.tool(token, "GET", "/run-context")).status).toBe(200);
+      answered(
+        await t.tool(token, "GET", "/run-context"),
+        200,
+        orgTools.get_run_context.output
+      );
       gate.open();
       await t.drain();
 
@@ -730,11 +745,18 @@ describe("organization tools", () => {
     });
     const ownA = (await conversation(a.id))[0]!;
     expect(
-      (await t.tool(tokenA, "GET", `/messages/${ownA.id}`)).body
+      answered(
+        await t.tool(tokenA, "GET", `/messages/${ownA.id}`),
+        200,
+        orgTools.get_message.output
+      )
     ).toMatchObject({ id: ownA.id });
 
     const context = await t.tool(tokenA, "GET", "/run-context");
-    expect(context.body.identity.organizationId).toBe(a.id);
+    expect(
+      answered(context, 200, orgTools.get_run_context.output).identity
+        .organizationId
+    ).toBe(a.id);
     expect(JSON.stringify(context.body)).not.toContain("B의 비밀 메시지");
 
     for (const [key, value] of [
@@ -849,9 +871,15 @@ describe("run activity", () => {
       "run.activity",
       "run.finished",
     ]);
+    // 계약 스키마는 모르는 칸을 떼어 내므로, 새는지는 원본 본문에서 본다.
+    const logged = await t.request(
+      "GET",
+      `/api/organizations/${org.id}/events`
+    );
+    answered(logged, 200, eventListSchema);
     const everything = JSON.stringify([
       detail,
-      (await t.request("GET", `/api/organizations/${org.id}/events`)).body,
+      logged.body,
       await conversation(org.id),
     ]);
     expect(everything).not.toContain(tokens[0]!);
@@ -901,7 +929,9 @@ describe("run activity", () => {
     await owner.wait(gate.arrived, "RUNS_RUN_HELD");
 
     const agentPath = `/api/organizations/${org.id}/agents/${org.lead.id}`;
-    expect((await t.request("GET", agentPath)).body).toMatchObject({
+    expect(
+      answered(await t.request("GET", agentPath), 200, agentDetailSchema)
+    ).toMatchObject({
       id: org.lead.id,
       role: "lead",
       status: "running",
@@ -909,21 +939,25 @@ describe("run activity", () => {
     });
     gate.open();
     await t.drain();
-    const agent = (await t.request("GET", agentPath)).body;
+    const agent = answered(
+      await t.request("GET", agentPath),
+      200,
+      agentDetailSchema
+    );
     expect(agent).toMatchObject({
       status: "idle",
       recentRuns: [{ status: "completed" }, { status: "completed" }],
     });
 
-    const leadEvents = (
+    const leadEvents = answered(
       await t.request(
         "GET",
         `/api/organizations/${org.id}/events?agentId=${org.lead.id}`
-      )
-    ).body;
-    expect(leadEvents.map((e: { type: string }) => e.type)).not.toContain(
-      "organization.created"
+      ),
+      200,
+      eventListSchema
     );
+    expect(leadEvents.map((e) => e.type)).not.toContain("organization.created");
     expect(leadEvents.length).toBeGreaterThan(3);
     const missingAgent = await t.request(
       "GET",

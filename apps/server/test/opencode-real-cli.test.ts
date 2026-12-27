@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -6,7 +7,13 @@ import {
   organizationDetailSchema,
   runSummaryListSchema,
   taskListSchema,
+  agentDetailSchema,
+  eventListSchema,
+  providerSettingsSchema,
+  runDetailSchema,
+  taskCommentSchema,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import {
   createFakeProviders,
   createOpenCodeProvider,
@@ -141,19 +148,22 @@ async function served() {
       `/api/organizations/${orgId}/agents/${agentId}/provider`,
       { provider: "opencode", model: "fixture/test" }
     );
-    expect(res.status).toBe(200);
+    answered(res, 200, agentDetailSchema);
   };
   const runsOf = async (orgId: string, agentId: string) =>
-    runSummaryListSchema
-      .parse(await get(`/api/organizations/${orgId}/runs?agentId=${agentId}`))
-      .filter((run) => run.provider === "opencode");
+    (
+      await get(
+        `/api/organizations/${orgId}/runs?agentId=${agentId}`,
+        runSummaryListSchema
+      )
+    ).filter((run) => run.provider === "opencode");
   const comment = async (orgId: string, taskId: string, body: string) => {
     const res = await t.request(
       "POST",
       `/api/organizations/${orgId}/tasks/${taskId}/comments`,
       { body }
     );
-    expect(res.status).toBe(201);
+    answered(res, 201, taskCommentSchema);
   };
   const requestsOf = (orgId: string, others: string[]) => {
     const own = mainRequests(model.requests).filter((request) =>
@@ -221,8 +231,8 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     );
     await say(a.id, "작업 분담");
     await t.drain();
-    const task = taskListSchema.parse(
-      await get(`/api/organizations/${a.id}/tasks`)
+    const task = (
+      await get(`/api/organizations/${a.id}/tasks`, taskListSchema)
     )[0]!;
     await useOpenCode(a.id, a.lead.id);
     await useOpenCode(a.id, worker.id);
@@ -230,16 +240,16 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     const limit = await t.request("PUT", "/api/providers/opencode/limit", {
       maxConcurrentRuns: 3,
     });
-    expect(limit.status).toBe(200);
+    answered(limit, 200, providerSettingsSchema);
 
     // 같은 조직의 서로 다른 에이전트와 다른 조직의 Lead가 동시에 돈다.
-    await allOwned([
+    await allOwned<unknown>([
       say(a.id, "조직 A 첫 질문"),
       comment(a.id, task.id, "조직 A 작업자 첫 댓글"),
       say(b.id, "조직 B 첫 질문"),
     ]);
     await t.drain();
-    await allOwned([
+    await allOwned<unknown>([
       say(a.id, "조직 A 후속 질문"),
       comment(a.id, task.id, "조직 A 작업자 후속 댓글"),
       say(b.id, "조직 B 후속 질문"),
@@ -301,13 +311,12 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
 
     for (const orgId of [a.id, b.id])
       expect(
-        organizationDetailSchema.parse(await get(`/api/organizations/${orgId}`))
+        (await get(`/api/organizations/${orgId}`, organizationDetailSchema))
           .stage
       ).toBe("researching");
     expect(
-      organizationDetailSchema.parse(
-        await get(`/api/organizations/${planning.id}`)
-      ).stage
+      (await get(`/api/organizations/${planning.id}`, organizationDetailSchema))
+        .stage
     ).toBe("awaiting_approval");
   });
 
@@ -365,9 +374,9 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     }
     expect(new Set(intents.map((i) => i.key)).size).toBe(4);
     expect(new Set(intents.map((i) => i.runId))).toEqual(opencodeRuns);
-    const replies = conversationPageSchema
-      .parse(await get(`/api/organizations/${org.id}/messages`))
-      .messages.filter((m) => m.author === "agent" && m.body === "같은 내용");
+    const replies = (
+      await get(`/api/organizations/${org.id}/messages`, conversationPageSchema)
+    ).messages.filter((m) => m.author === "agent" && m.body === "같은 내용");
     expect(replies).toHaveLength(4);
     const followUps = mainRequests(model.requests).filter(
       (r) =>
@@ -381,7 +390,7 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
   });
 
   it("ends a refused request as a failed attempt with a safe reason, once, and an authentication refusal as login required", async () => {
-    const { t, model, agents, get, researching, say, useOpenCode, runsOf } =
+    const { t, model, agents, researching, say, useOpenCode, runsOf } =
       await served();
     const org = await researching(agents, "거부 조직");
     await useOpenCode(org.id, org.lead.id);
@@ -411,11 +420,23 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     });
 
     // 원문 오류(합성 비밀값·되돌려 준 연구 입력)는 실행 시도 상세·목록·Event 어디에도 없다.
+    // 계약 스키마는 모르는 칸을 떼어 내므로, 새는지는 원본 본문에서 본다.
+    const sent = async (path: string, schema: z.ZodType) => {
+      const res = await t.request("GET", path);
+      answered(res, 200, schema);
+      return res.body;
+    };
     const published = JSON.stringify([
-      await get(`/api/organizations/${org.id}/runs`),
-      await get(`/api/organizations/${org.id}/runs/${refused!.id}`),
-      await get(`/api/organizations/${org.id}/runs/${denied!.id}`),
-      await get(`/api/organizations/${org.id}/events`),
+      await sent(`/api/organizations/${org.id}/runs`, runSummaryListSchema),
+      await sent(
+        `/api/organizations/${org.id}/runs/${refused!.id}`,
+        runDetailSchema
+      ),
+      await sent(
+        `/api/organizations/${org.id}/runs/${denied!.id}`,
+        runDetailSchema
+      ),
+      await sent(`/api/organizations/${org.id}/events`, eventListSchema),
     ]);
     expect(published).not.toContain(modelSecret);
     expect(published).not.toContain("upstream_rejected_request");

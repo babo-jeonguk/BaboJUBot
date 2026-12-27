@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -13,6 +14,10 @@ import {
   type InstructionCopy,
   type RunRequest,
   type WakeReason,
+  organizationSchema,
+  resultSubmissionSchema,
+  taskCommentSchema,
+  taskDetailSchema,
 } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -47,24 +52,26 @@ const base = (orgId: string, agentId: string) =>
 
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
-  const instructions = async (orgId: string, agentId: string) =>
-    agentInstructionsSchema.parse(await served.get(base(orgId, agentId)));
+  const instructions = (orgId: string, agentId: string) =>
+    served.get(base(orgId, agentId), agentInstructionsSchema);
   const copyAt = async (orgId: string, agentId: string, filePath: string) =>
     (await instructions(orgId, agentId)).copies.find(
       (c) => c.path === filePath
     )!;
-  const revisions = async (orgId: string, agentId: string, copyId: string) =>
-    z
-      .array(instructionRevisionSummarySchema)
-      .parse(await served.get(`${base(orgId, agentId)}/${copyId}/revisions`));
-  const revisionAt = async (
+  const revisions = (orgId: string, agentId: string, copyId: string) =>
+    served.get(
+      `${base(orgId, agentId)}/${copyId}/revisions`,
+      z.array(instructionRevisionSummarySchema)
+    );
+  const revisionAt = (
     orgId: string,
     agentId: string,
     copyId: string,
     number: number
   ) =>
-    instructionRevisionSchema.parse(
-      await served.get(`${base(orgId, agentId)}/${copyId}/revisions/${number}`)
+    served.get(
+      `${base(orgId, agentId)}/${copyId}/revisions/${number}`,
+      instructionRevisionSchema
     );
   const save = (
     orgId: string,
@@ -117,8 +124,7 @@ describe("Role·Soul·Skill copy editing", () => {
       content: edited,
       expectedRevision: 1,
     });
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
-    expect(instructionCopySchema.parse(res.body)).toEqual({
+    expect(answered(res, 200, instructionCopySchema)).toEqual({
       ...before,
       content: edited,
       revision: 2,
@@ -266,20 +272,22 @@ describe("Role·Soul·Skill copy editing", () => {
         `/api/organizations/${org.id}/tasks/${taskId}/comments`,
         { body }
       );
-    expect((await comment(taskOf(w1!.id).id, "다시 봐 주세요")).status).toBe(
-      201
+    answered(
+      await comment(taskOf(w1!.id).id, "다시 봐 주세요"),
+      201,
+      taskCommentSchema
     );
     await owner.wait(gate.arrived, "INSTRUCTIONS_WORKER_HELD");
     const before = await instructions(org.id, w1!.id);
     const soul = before.copies.find((c) => c.path === "SOUL.md")!;
-    expect(
-      (
-        await save(org.id, w1!.id, soul.id, {
-          content: "# 고친 Soul\n",
-          expectedRevision: 1,
-        })
-      ).status
-    ).toBe(200);
+    answered(
+      await save(org.id, w1!.id, soul.id, {
+        content: "# 고친 Soul\n",
+        expectedRevision: 1,
+      }),
+      200,
+      instructionCopySchema
+    );
     gate.open();
     await t.drain();
     const heldRun = agents.of(w1!.id).at(-1)!.request;
@@ -290,8 +298,16 @@ describe("Role·Soul·Skill copy editing", () => {
     expect(after.bundleVersion).not.toBe(before.bundleVersion);
     agents.queue(w1!.id, idle);
     agents.queue(w2!.id, idle);
-    await comment(taskOf(w1!.id).id, "고친 지침으로 다시");
-    await comment(taskOf(w2!.id).id, "그대로 다시");
+    answered(
+      await comment(taskOf(w1!.id).id, "고친 지침으로 다시"),
+      201,
+      taskCommentSchema
+    );
+    answered(
+      await comment(taskOf(w2!.id).id, "그대로 다시"),
+      201,
+      taskCommentSchema
+    );
     await t.drain();
 
     const next: RunRequest = lastRun(w1!.id);
@@ -326,7 +342,7 @@ describe("Role·Soul·Skill copy editing", () => {
       { status: 409, body: { error: { code: "revision_conflict" } } },
     ]);
     expect(winners).toHaveLength(1);
-    const winner = instructionCopySchema.parse(winners[0]!.body);
+    const winner = answered(winners[0]!, 200, instructionCopySchema);
     expect(await copyAt(org.id, org.lead.id, "AGENTS.md")).toEqual(winner);
     expect(await revisions(org.id, org.lead.id, role.id)).toHaveLength(2);
     expect(await editEvents(org.id)).toHaveLength(1);
@@ -336,8 +352,7 @@ describe("Role·Soul·Skill copy editing", () => {
       content: winner.content,
       expectedRevision: 2,
     });
-    expect(same.status).toBe(200);
-    expect(instructionCopySchema.parse(same.body).revision).toBe(3);
+    expect(answered(same, 200, instructionCopySchema).revision).toBe(3);
     expect((await instructions(org.id, org.lead.id)).bundleVersion).toBe(
       bundle
     );
@@ -407,7 +422,7 @@ describe("Role·Soul·Skill copy editing", () => {
       content: fixed,
       expectedRevision: 1,
     });
-    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    answered(ok, 200, instructionCopySchema);
   });
 
   it("another organization's agents, copies and revisions are refused as if they did not exist", async () => {
@@ -474,10 +489,11 @@ describe("Role·Soul·Skill copy editing", () => {
       editEvents,
     } = helpers(t);
     const stopped = await researching(agents, "중단 조직");
-    expect(
-      (await t.request("POST", `/api/organizations/${stopped.id}/stop`, {}))
-        .status
-    ).toBe(200);
+    answered(
+      await t.request("POST", `/api/organizations/${stopped.id}/stop`, {}),
+      200,
+      organizationSchema
+    );
 
     const done = await researching(agents, "완료 조직");
     agents.queue(
@@ -490,28 +506,32 @@ describe("Role·Soul·Skill copy editing", () => {
     await say(done.id, "작업을 맡겨 주세요");
     await t.drain();
     const [task] = await tasksOf(done.id);
-    const detail = await get(`/api/organizations/${done.id}/tasks/${task!.id}`);
+    const detail = await get(
+      `/api/organizations/${done.id}/tasks/${task!.id}`,
+      taskDetailSchema
+    );
     agents.queue(
       done.lead.id,
       calls({
         tool: "submit_result",
-        input: { summary: "정리", artifactIds: [detail.artifacts[0].id] },
+        input: { summary: "정리", artifactIds: [detail.artifacts[0]!.id] },
       })
     );
     await say(done.id, "결과를 정리해 주세요");
     await t.drain();
-    const [pending] = resultSubmissionSummaryListSchema.parse(
-      await get(`/api/organizations/${done.id}/results`)
+    const [pending] = await get(
+      `/api/organizations/${done.id}/results`,
+      resultSubmissionSummaryListSchema
     );
-    expect(
-      (
-        await t.request(
-          "POST",
-          `/api/organizations/${done.id}/results/${pending!.id}/decision`,
-          { decision: "complete" }
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await t.request(
+        "POST",
+        `/api/organizations/${done.id}/results/${pending!.id}/decision`,
+        { decision: "complete" }
+      ),
+      200,
+      resultSubmissionSchema
+    );
 
     for (const org of [stopped, done]) {
       const copy = await copyAt(org.id, org.lead.id, "AGENTS.md");

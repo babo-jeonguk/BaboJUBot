@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -12,6 +13,9 @@ import {
   runDetailSchema,
   runSummaryListSchema,
   type RuntimeAdapter,
+  approvalSchema,
+  conversationMessageSchema,
+  resultSubmissionSummaryListSchema,
 } from "@babojubot/contracts";
 import {
   claimNextRun,
@@ -115,40 +119,55 @@ const api = (base: () => string) => {
     call,
     /** 생성으로 깨어난 Lead의 실행 시도를 기다리지 않는다. */
     async createOrganization(name: string) {
-      const org = organizationDetailSchema.parse(
-        (await call("POST", "/api/organizations", { name, ...goal })).body
+      const org = answered(
+        await call("POST", "/api/organizations", { name, ...goal }),
+        201,
+        organizationDetailSchema
       );
       return { id: org.id, lead: org.agents.find((a) => a.role === "lead")! };
     },
     organization: async (orgId: string) =>
-      organizationDetailSchema.parse(
-        (await call("GET", `/api/organizations/${orgId}`)).body
+      answered(
+        await call("GET", `/api/organizations/${orgId}`),
+        200,
+        organizationDetailSchema
       ),
     async say(orgId: string, body: string) {
-      expect(
-        (await call("POST", `/api/organizations/${orgId}/messages`, { body }))
-          .status
-      ).toBe(201);
+      answered(
+        await call("POST", `/api/organizations/${orgId}/messages`, { body }),
+        201,
+        conversationMessageSchema
+      );
     },
     runs: async (orgId: string) =>
-      runSummaryListSchema.parse(
-        (await call("GET", `/api/organizations/${orgId}/runs`)).body
+      answered(
+        await call("GET", `/api/organizations/${orgId}/runs`),
+        200,
+        runSummaryListSchema
       ),
     run: async (orgId: string, runId: string) =>
-      runDetailSchema.parse(
-        (await call("GET", `/api/organizations/${orgId}/runs/${runId}`)).body
+      answered(
+        await call("GET", `/api/organizations/${orgId}/runs/${runId}`),
+        200,
+        runDetailSchema
       ),
     conversation: async (orgId: string) => [
-      ...conversationPageSchema.parse(
-        (await call("GET", `/api/organizations/${orgId}/messages`)).body
+      ...answered(
+        await call("GET", `/api/organizations/${orgId}/messages`),
+        200,
+        conversationPageSchema
       ).messages,
-      ...conversationMessageListSchema.parse(
-        (await call("GET", `/api/organizations/${orgId}/queued-messages`)).body
+      ...answered(
+        await call("GET", `/api/organizations/${orgId}/queued-messages`),
+        200,
+        conversationMessageListSchema
       ),
     ],
     events: async (orgId: string) =>
-      eventListSchema.parse(
-        (await call("GET", `/api/organizations/${orgId}/events`)).body
+      answered(
+        await call("GET", `/api/organizations/${orgId}/events`),
+        200,
+        eventListSchema
       ),
   };
 };
@@ -267,8 +286,10 @@ describe("server restart recovery", () => {
         stage: "awaiting_approval",
         goal: "음성 인식 오류율을 절반으로 줄인다",
       });
-      const approvals = approvalSummaryListSchema.parse(
-        (await http.call("GET", `/api/organizations/${org.id}/approvals`)).body
+      const approvals = answered(
+        await http.call("GET", `/api/organizations/${org.id}/approvals`),
+        200,
+        approvalSummaryListSchema
       );
       expect(approvals.map((a) => [a.kind, a.status])).toEqual([
         ["initial_research", "pending"],
@@ -312,8 +333,10 @@ describe("server restart recovery", () => {
       stage: "awaiting_approval",
       goal: "음성 인식 오류율을 절반으로 줄인다",
     });
-    const approvals = approvalSummaryListSchema.parse(
-      (await http.call("GET", `/api/organizations/${org.id}/approvals`)).body
+    const approvals = answered(
+      await http.call("GET", `/api/organizations/${org.id}/approvals`),
+      200,
+      approvalSummaryListSchema
     );
     expect(approvals.map((a) => [a.kind, a.status])).toEqual([
       ["initial_research", "pending"],
@@ -366,7 +389,7 @@ describe("accepted steer across a restart", () => {
       `/api/organizations/${org.id}/messages`,
       { body: "받은 뒤 멈춤", delivery: "steer" }
     );
-    expect(steered.body).toMatchObject({
+    expect(answered(steered, 201, conversationMessageSchema)).toMatchObject({
       delivery: "steer",
       deliveredToRunId: running!.id,
     });
@@ -479,17 +502,25 @@ async function crashAndRestart(
   child.stderr!.setEncoding("utf8");
   // 자식은 완전한 줄 둘을 쓴다: 주소(`{"url"}`), 그리고 멈출 쓰기 뒤 붙잡힌 때(`{"held"}`). 다른 줄은 그 자리에서 실패로 둔다.
   const take = (line: string) => {
-    let parsed: { url?: unknown; held?: unknown };
+    let parsed: unknown;
     try {
-      parsed = JSON.parse(line) as typeof parsed;
+      parsed = JSON.parse(line);
     } catch (error) {
       return new Error(
         `crash server wrote an unreadable line: ${JSON.stringify(line)}`,
         { cause: error }
       );
     }
+    if (typeof parsed !== "object" || parsed === null)
+      return new Error(
+        `crash server wrote a line that is not an object: ${JSON.stringify(line)}`
+      );
     if (readyUrl === undefined) {
-      if (typeof parsed.url !== "string" || !/^https?:\/\//.test(parsed.url))
+      if (
+        !("url" in parsed) ||
+        typeof parsed.url !== "string" ||
+        !/^https?:\/\//.test(parsed.url)
+      )
         return new Error(
           `crash server's first line is not its address: ${JSON.stringify(line)}`
         );
@@ -497,7 +528,7 @@ async function crashAndRestart(
       startLine.fire();
       return undefined;
     }
-    if (parsed.held !== stopAfter)
+    if (!("held" in parsed) || parsed.held !== stopAfter)
       return new Error(
         `crash server wrote a line other than its hold after ${stopAfter}: ${JSON.stringify(line)}`
       );
@@ -639,8 +670,10 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
     const before = api(() => t.baseUrl);
     const org = await before.createOrganization("재요청 조직");
     await t.drain();
-    const [first] = approvalSummaryListSchema.parse(
-      (await before.call("GET", `/api/organizations/${org.id}/approvals`)).body
+    const [first] = answered(
+      await before.call("GET", `/api/organizations/${org.id}/approvals`),
+      200,
+      approvalSummaryListSchema
     );
 
     const http = await restartAfter(
@@ -649,12 +682,15 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
       org.lead.id,
       "request_initial_approval",
       async () => {
-        const res = await before.call(
-          "POST",
-          `/api/organizations/${org.id}/approvals/${first!.id}/decision`,
-          { decision: "reject", note: "데이터셋을 정해 주세요" }
+        answered(
+          await before.call(
+            "POST",
+            `/api/organizations/${org.id}/approvals/${first!.id}/decision`,
+            { decision: "reject", note: "데이터셋을 정해 주세요" }
+          ),
+          200,
+          approvalSchema
         );
-        expect(res.status).toBe(200);
       }
     );
     const [next, old] = await http.runs(org.id);
@@ -663,8 +699,10 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
       "completed",
     ]);
     expect((await http.organization(org.id)).stage).toBe("awaiting_approval");
-    const approvals = approvalSummaryListSchema.parse(
-      (await http.call("GET", `/api/organizations/${org.id}/approvals`)).body
+    const approvals = answered(
+      await http.call("GET", `/api/organizations/${org.id}/approvals`),
+      200,
+      approvalSummaryListSchema
     );
     expect(approvals.map((a) => a.status).sort()).toEqual([
       "pending",
@@ -709,9 +747,11 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
       "completed",
     ]);
     expect((await http.organization(org.id)).stage).toBe("result_review");
-    const submissions = (
-      await http.call("GET", `/api/organizations/${org.id}/results`)
-    ).body as unknown[];
+    const submissions = answered(
+      await http.call("GET", `/api/organizations/${org.id}/results`),
+      200,
+      resultSubmissionSummaryListSchema
+    );
     expect(submissions).toHaveLength(1);
     expect((await replies(http, org.id)).at(-1)).toContain(
       "근거 산출물 1개와 함께 제출했습니다"

@@ -11,7 +11,9 @@ import {
   type RunResult,
   type RuntimeAdapter,
   type WakeReason,
+  conversationSummaryListSchema,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import {
   createFakeProvider,
   defaultFakeUsage,
@@ -22,6 +24,7 @@ import {
 import { testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { chatMessages, goal, idle, scriptedAgents } from "./scenarios.ts";
 import { outsideContract } from "./stand-ins.ts";
 import {
@@ -40,17 +43,17 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-const get = async (t: ServedTest, path: string) => {
-  const res = await t.request("GET", path);
-  expect(res.status, path).toBe(200);
-  return res.body;
-};
-const settings = async (t: ServedTest) =>
-  providerSettingsSchema.parse(await get(t, "/api/providers"));
+const get = async <S extends z.ZodType>(
+  t: ServedTest,
+  path: string,
+  schema: S
+) => answered(await t.request("GET", path), 200, schema);
+const settings = (t: ServedTest) =>
+  get(t, "/api/providers", providerSettingsSchema);
 const readinessOf = async (t: ServedTest, provider: string) =>
   (await settings(t)).providers.find((p) => p.id === provider)!.readiness;
-const runsOf = async (t: ServedTest, orgId: string) =>
-  runSummaryListSchema.parse(await get(t, `/api/organizations/${orgId}/runs`));
+const runsOf = (t: ServedTest, orgId: string) =>
+  get(t, `/api/organizations/${orgId}/runs`, runSummaryListSchema);
 const bodies = (reasons: WakeReason[]) =>
   reasons.flatMap((r) => (r.kind === "owner_message" ? [r.body] : []));
 
@@ -105,17 +108,17 @@ async function createOrganization(
     ...goal,
     lead: { provider, model: null },
   });
-  expect(res.status).toBe(201);
+  const org = answered(res, 201, organizationDetailSchema);
   await t.drain();
-  const org = organizationDetailSchema.parse(res.body);
   const [conversation] = await get(
     t,
-    `/api/organizations/${org.id}/conversations`
+    `/api/organizations/${org.id}/conversations`,
+    conversationSummaryListSchema
   );
   return {
     ...org,
     lead: org.agents.find((a) => a.role === "lead")!,
-    conversationId: conversation.id as string,
+    conversationId: conversation!.id,
   };
 }
 
@@ -129,8 +132,7 @@ const send = async (
     body,
     delivery,
   });
-  expect(res.status).toBe(201);
-  return conversationMessageSchema.parse(res.body);
+  return answered(res, 201, conversationMessageSchema);
 };
 
 /** 실행 중에 멈춘 Lead. `received`는 끝까지 간 Lead 실행 시도가 받은 사용자 메시지다. */
@@ -145,12 +147,11 @@ async function heldLead(
   await send(t, org.id, "긴 일을 시작해 주세요");
   await owner.wait(gate.arrived, "PROVIDER_CONTRACT_RUN_HELD");
   const [running] = await runsOf(t, org.id);
-  const queue = async () =>
-    conversationMessageListSchema.parse(
-      await get(
-        t,
-        `/api/organizations/${org.id}/conversations/${org.conversationId}/queued-messages`
-      )
+  const queue = () =>
+    get(
+      t,
+      `/api/organizations/${org.id}/conversations/${org.conversationId}/queued-messages`,
+      conversationMessageListSchema
     );
   const received = () =>
     agents.of(org.lead.id).map((r) => bodies(r.request.wakeReasons));
@@ -169,8 +170,10 @@ describe("steering into the running run", () => {
     expect(
       (await chatMessages(t, org.id)).map((m) => [m.body, m.deliveredToRunId])
     ).toContainEqual(["이 방향으로 가 주세요", running.id]);
-    const detail = runDetailSchema.parse(
-      await get(t, `/api/organizations/${org.id}/runs/${running.id}`)
+    const detail = await get(
+      t,
+      `/api/organizations/${org.id}/runs/${running.id}`,
+      runDetailSchema
     );
     expect(detail.transcript.map((e) => e.type)).toContain("message.steered");
     expect(detail.wakeReasons.map((r) => r.kind)).toEqual([
@@ -214,10 +217,13 @@ describe("steering into the running run", () => {
       await send(t, org.id, "안녕하세요");
       await t.drain();
       await t.deliverNotifications();
-      const message = fakeChannelMessageSchema
-        .array()
-        .parse(await get(t, "/api/channels/fake/messages"))
-        .find((m) => m.organizationId === org.id && m.kind === "lead_message")!;
+      const message = (
+        await get(
+          t,
+          "/api/channels/fake/messages",
+          fakeChannelMessageSchema.array()
+        )
+      ).find((m) => m.organizationId === org.id && m.kind === "lead_message")!;
       const gate = owner.gate();
       agents.queue(org.lead.id, holding(gate));
       await send(t, org.id, "긴 일을 시작해 주세요");
@@ -231,8 +237,7 @@ describe("steering into the running run", () => {
         `/api/channels/fake/messages/${message.id}/reply`,
         { body: "이 방향으로 가 주세요", delivery: "steer" }
       );
-      expect(replied.status).toBe(201);
-      expect(conversationMessageSchema.parse(replied.body)).toMatchObject(
+      expect(answered(replied, 201, conversationMessageSchema)).toMatchObject(
         steerOutcome === "accepted"
           ? {
               conversationId: org.conversationId,
@@ -296,11 +301,11 @@ describe("provider readiness", () => {
       reason: "product_login_missing",
     });
     const catalog = await t.tool(tokens.get(org.lead.id), "GET", "/providers");
-    expect(catalog.status).toBe(200);
     expect(
-      providerCatalogSchema
-        .parse(catalog.body)
-        .providers.map((p) => [p.id, p.readiness])
+      answered(catalog, 200, providerCatalogSchema).providers.map((p) => [
+        p.id,
+        p.readiness,
+      ])
     ).toEqual([
       ["fake", { status: "ready", reason: null }],
       ["fake-2", { status: "not_ready", reason: "product_login_missing" }],
@@ -320,9 +325,8 @@ describe("provider readiness", () => {
       "POST",
       "/api/providers/fake-2/readiness"
     );
-    expect(rechecked.status).toBe(200);
     expect(
-      providerSettingsSchema.parse(rechecked.body).providers[1]!.readiness
+      answered(rechecked, 200, providerSettingsSchema).providers[1]!.readiness
     ).toMatchObject({ status: "ready", reason: null, checking: false });
     // 확인을 시작할 때와 끝낼 때 다시 불러오라는 신호가 간다.
     // 이 요청은 확인을 끝낸 뒤 답하므로 두 신호 모두 응답 전에 나갔다.
@@ -334,8 +338,10 @@ describe("provider readiness", () => {
     });
 
     fake2.readiness = { status: "unknown", reason: "credentials_unverified" };
-    expect((await t.request("POST", "/api/providers/readiness")).status).toBe(
-      202
+    answered(
+      await t.request("POST", "/api/providers/readiness"),
+      202,
+      z.strictObject({})
     );
     await readinessResettled(owner, t);
     expect((await readinessOf(t, "fake-2")).reason).toBe(
@@ -378,11 +384,15 @@ describe("provider readiness", () => {
     });
     const second = await t.request("POST", "/api/providers/fake-2/readiness");
     expect(
-      providerSettingsSchema.parse(second.body).providers[1]!.readiness
+      answered(second, 200, providerSettingsSchema).providers[1]!.readiness
     ).toMatchObject({ reason: "credentials_invalid", checking: false });
 
     older.open();
-    expect((await owner.within(first, "SERVER_REQUEST")).status).toBe(200);
+    answered(
+      await owner.within(first, "SERVER_REQUEST"),
+      200,
+      providerSettingsSchema
+    );
     expect(await readinessOf(t, "fake-2")).toMatchObject({
       reason: "credentials_invalid",
       checking: false,
@@ -425,7 +435,11 @@ describe("provider readiness", () => {
       ["fake-2", "completed"],
     ]);
     slow.open();
-    expect((await owner.within(rechecking, "SERVER_REQUEST")).status).toBe(200);
+    answered(
+      await owner.within(rechecking, "SERVER_REQUEST"),
+      200,
+      providerSettingsSchema
+    );
     expect((await readinessOf(t, "fake-2")).checking).toBe(false);
   });
 
@@ -475,8 +489,12 @@ describe("usage in the run detail", () => {
     const usageOf = async (provider: string) => {
       const org = await createOrganization(t, `사용량 ${provider}`, provider);
       const [run] = await runsOf(t, org.id);
-      return runDetailSchema.parse(
-        await get(t, `/api/organizations/${org.id}/runs/${run!.id}`)
+      return (
+        await get(
+          t,
+          `/api/organizations/${org.id}/runs/${run!.id}`,
+          runDetailSchema
+        )
       ).usage;
     };
     expect(await usageOf("fake")).toEqual(defaultFakeUsage);
@@ -520,8 +538,10 @@ describe("usage numbers outside the contract", () => {
     await t.drain();
     const latest = async (orgId: string) => {
       const [run] = await runsOf(t, orgId);
-      return runDetailSchema.parse(
-        await get(t, `/api/organizations/${orgId}/runs/${run!.id}`)
+      return get(
+        t,
+        `/api/organizations/${orgId}/runs/${run!.id}`,
+        runDetailSchema
       );
     };
     const badRun = await latest(bad.id);

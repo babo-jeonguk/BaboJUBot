@@ -2,7 +2,10 @@ import {
   agentDetailSchema,
   organizationDetailSchema,
   runSummaryListSchema,
+  conversationMessageSchema,
+  organizationSchema,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import { leadReplyScript } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -51,14 +54,15 @@ function helpers(t: ServedTest) {
       name,
       ...goal,
     });
-    expect(res.status).toBe(201);
+    const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   };
   const agent = async (orgId: string, agentId: string) =>
-    agentDetailSchema.parse(
-      (await t.request("GET", agentPath(orgId, agentId))).body
+    answered(
+      await t.request("GET", agentPath(orgId, agentId)),
+      200,
+      agentDetailSchema
     );
   const setHeartbeat = (
     orgId: string,
@@ -67,16 +71,18 @@ function helpers(t: ServedTest) {
   ) => t.request("PUT", `${agentPath(orgId, agentId)}/heartbeat`, input);
   /** 최근 것부터이고, 생성 깨우기를 받은 첫 실행 시도는 뺀다. */
   const runs = async (orgId: string) =>
-    runSummaryListSchema
-      .parse((await t.request("GET", `/api/organizations/${orgId}/runs`)).body)
-      .slice(0, -1);
+    answered(
+      await t.request("GET", `/api/organizations/${orgId}/runs`),
+      200,
+      runSummaryListSchema
+    ).slice(0, -1);
   const say = async (orgId: string, body: string) => {
     const res = await t.request(
       "POST",
       `/api/organizations/${orgId}/messages`,
       { body }
     );
-    expect(res.status).toBe(201);
+    answered(res, 201, conversationMessageSchema);
   };
   return { createOrganization, agent, setHeartbeat, runs, say };
 }
@@ -107,8 +113,7 @@ describe("heartbeat", () => {
       enabled: true,
       intervalMinutes: 30,
     });
-    expect(on.status).toBe(200);
-    expect(agentDetailSchema.parse(on.body).heartbeat).toEqual({
+    expect(answered(on, 200, agentDetailSchema).heartbeat).toEqual({
       enabled: true,
       intervalMinutes: 30,
       roleDefaultMinutes: 60,
@@ -148,7 +153,7 @@ describe("heartbeat", () => {
       enabled: false,
       intervalMinutes: 30,
     });
-    expect(agentDetailSchema.parse(off.body).heartbeat).toMatchObject({
+    expect(answered(off, 200, agentDetailSchema).heartbeat).toMatchObject({
       enabled: false,
       nextAt: null,
     });
@@ -172,10 +177,14 @@ describe("heartbeat", () => {
       ...leadReplyScript,
       steps: [{ do: "hold", until: gate.wait }, ...leadReplyScript.steps],
     });
-    await setHeartbeat(org.id, org.lead.id, {
-      enabled: true,
-      intervalMinutes: 30,
-    });
+    answered(
+      await setHeartbeat(org.id, org.lead.id, {
+        enabled: true,
+        intervalMinutes: 30,
+      }),
+      200,
+      agentDetailSchema
+    );
     await say(org.id, "첫 메시지");
     await owner.wait(gate.arrived, "HEARTBEAT_RUN_HELD");
 
@@ -205,10 +214,14 @@ describe("heartbeat", () => {
     });
     const { createOrganization, setHeartbeat } = helpers(t);
     const org = await createOrganization("재시작 heartbeat");
-    await setHeartbeat(org.id, org.lead.id, {
-      enabled: true,
-      intervalMinutes: 10,
-    });
+    answered(
+      await setHeartbeat(org.id, org.lead.id, {
+        enabled: true,
+        intervalMinutes: 10,
+      }),
+      200,
+      agentDetailSchema
+    );
     await t.stopServer();
 
     time.advance(minutes(55));
@@ -243,25 +256,37 @@ describe("heartbeat", () => {
     });
     const { createOrganization, setHeartbeat, runs } = helpers(t);
     const org = await createOrganization("일시정지 heartbeat");
-    await setHeartbeat(org.id, org.lead.id, {
-      enabled: true,
-      intervalMinutes: 10,
-    });
+    answered(
+      await setHeartbeat(org.id, org.lead.id, {
+        enabled: true,
+        intervalMinutes: 10,
+      }),
+      200,
+      agentDetailSchema
+    );
     const control = (path: string) =>
       t.request("POST", `/api/organizations/${org.id}/${path}`, {});
 
-    expect((await control(`agents/${org.lead.id}/pause`)).status).toBe(200);
+    answered(
+      await control(`agents/${org.lead.id}/pause`),
+      200,
+      agentDetailSchema
+    );
     time.advance(minutes(30));
     await t.tickHeartbeats();
     await t.drain();
     expect(await runs(org.id)).toEqual([]);
-    expect((await control(`agents/${org.lead.id}/resume`)).status).toBe(200);
-    expect((await control("pause")).status).toBe(200);
+    answered(
+      await control(`agents/${org.lead.id}/resume`),
+      200,
+      agentDetailSchema
+    );
+    answered(await control("pause"), 200, organizationSchema);
     await t.tickHeartbeats();
     await t.drain();
     expect(await runs(org.id)).toEqual([]);
 
-    expect((await control("resume")).status).toBe(200);
+    answered(await control("resume"), 200, organizationSchema);
     await t.tickHeartbeats();
     await t.drain();
     expect(reasons(agents.of(org.lead.id)).map((r) => r.kind)).toEqual([
@@ -304,20 +329,22 @@ describe("heartbeat", () => {
       kind: "organization",
       organizationId: org.id,
     });
-    expect(
-      (
-        await setHeartbeat(org.id, org.lead.id, {
-          enabled: false,
-          intervalMinutes: 60,
-        })
-      ).status
-    ).toBe(200);
+    answered(
+      await setHeartbeat(org.id, org.lead.id, {
+        enabled: false,
+        intervalMinutes: 60,
+      }),
+      200,
+      agentDetailSchema
+    );
     await stream.expectNoEvents();
     await owner.end(stream);
 
-    expect(
-      (await t.request("POST", `/api/organizations/${org.id}/stop`, {})).status
-    ).toBe(200);
+    answered(
+      await t.request("POST", `/api/organizations/${org.id}/stop`, {}),
+      200,
+      organizationSchema
+    );
     const closed = await setHeartbeat(org.id, org.lead.id, {
       enabled: true,
       intervalMinutes: 30,

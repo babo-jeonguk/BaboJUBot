@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -34,6 +35,8 @@ import {
   type Event,
   type ProviderConnection,
   type RunRequest,
+  networkPolicySchema,
+  organizationSchema,
 } from "@babojubot/contracts";
 import {
   containerToolsOrigin,
@@ -89,22 +92,28 @@ const owner = testFolders({ tier: "process" });
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
   const settings = async () => {
-    const res = await t.request("GET", "/api/providers");
-    expect(res.status).toBe(200);
-    return providerSettingsSchema.parse(res.body);
+    return answered(
+      await t.request("GET", "/api/providers"),
+      200,
+      providerSettingsSchema
+    );
   };
   const createOrganization = async (provider: string) => {
-    const res = await t.request("POST", "/api/organizations", {
-      name: `격리 ${crypto.randomUUID().slice(0, 8)}`,
-      ...goal,
-      lead: { provider, model: null },
-    });
-    expect(res.status).toBe(201);
-    return organizationDetailSchema.parse(res.body);
+    return answered(
+      await t.request("POST", "/api/organizations", {
+        name: `격리 ${crypto.randomUUID().slice(0, 8)}`,
+        ...goal,
+        lead: { provider, model: null },
+      }),
+      201,
+      organizationDetailSchema
+    );
   };
   const runsOf = async (orgId: string) =>
-    runSummaryListSchema.parse(
-      (await t.request("GET", `/api/organizations/${orgId}/runs`)).body
+    answered(
+      await t.request("GET", `/api/organizations/${orgId}/runs`),
+      200,
+      runSummaryListSchema
     );
   const readinessOf = async (id: string) =>
     (await settings()).providers.find((p) => p.id === id)!.readiness;
@@ -118,20 +127,22 @@ describe("isolation switch", () => {
     expect((await settings()).isolated).toBe(false);
 
     const watcher = await t.subscribe({ kind: "all" });
-    const on = await t.request("PUT", "/api/providers/isolation", {
-      isolated: true,
-    });
-    expect(on.status).toBe(200);
-    expect(providerSettingsSchema.parse(on.body).isolated).toBe(true);
+    const on = answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+      200,
+      providerSettingsSchema
+    );
+    expect(on.isolated).toBe(true);
     expect((await settings()).isolated).toBe(true);
     // 다른 탭은 전역 설정 변경 신호로 다시 불러온다.
     expect((await watcher.received()).settingsSignals).toBeGreaterThan(0);
     await owner.end(watcher);
 
-    const off = await t.request("PUT", "/api/providers/isolation", {
-      isolated: false,
-    });
-    expect(off.status).toBe(200);
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: false }),
+      200,
+      providerSettingsSchema
+    );
     expect((await settings()).isolated).toBe(false);
   });
 
@@ -151,14 +162,22 @@ describe("isolation switch", () => {
 
   it("keeps the saved value across a server restart", async () => {
     const t = await serveTest(owner, { providers: createFakeProviders(1) });
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+      200,
+      providerSettingsSchema
+    );
     await t.stopServer();
     const again = await serveTest(owner, {
       db: t.db,
       providers: createFakeProviders(1),
     });
-    const res = await again.request("GET", "/api/providers");
-    expect(providerSettingsSchema.parse(res.body).isolated).toBe(true);
+    const saved = answered(
+      await again.request("GET", "/api/providers"),
+      200,
+      providerSettingsSchema
+    );
+    expect(saved.isolated).toBe(true);
   });
 });
 
@@ -893,7 +912,11 @@ describe("isolated runs", () => {
     expect(new URL(received[0]!.access.toolsBaseUrl).origin).toBe(t.baseUrl);
     expect((await runsOf(before.id))[0]!.status).toBe("completed");
 
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+      200,
+      providerSettingsSchema
+    );
     await readinessResettled(owner, t);
     expect(readinessFields(await readinessOf("real"))).toEqual({
       status: "ready",
@@ -968,7 +991,11 @@ describe("isolated runs", () => {
       isolation: { docker: fake.docker, protectedPorts: [54329] },
     });
     const { createOrganization, readinessOf, runsOf } = helpers(t);
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+      200,
+      providerSettingsSchema
+    );
     await readinessResettled(owner, t);
     expect(readinessFields(await readinessOf("real"))).toEqual({
       status: "not_ready",
@@ -1048,7 +1075,11 @@ describe("isolated runs", () => {
     const { createOrganization } = helpers(t);
     await createOrganization("real");
     await t.drain();
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+      200,
+      providerSettingsSchema
+    );
     await readinessResettled(owner, t);
     await createOrganization("real");
     await t.drain();
@@ -1112,7 +1143,11 @@ describe("isolated runs", () => {
         }),
       });
       const { createOrganization, readinessOf, runsOf } = helpers(t);
-      await t.request("PUT", "/api/providers/isolation", { isolated: true });
+      answered(
+        await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+        200,
+        providerSettingsSchema
+      );
       await readinessResettled(owner, t);
       expect(readinessFields(await readinessOf("real"))).toEqual({
         status: "not_ready",
@@ -1150,14 +1185,22 @@ describe("isolated runs", () => {
       },
     });
     const { createOrganization, readinessOf, runsOf } = helpers(t);
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+      200,
+      providerSettingsSchema
+    );
     await readinessResettled(owner, t);
     expect(readinessFields(await readinessOf("real"))).toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
       checking: false,
     });
-    await t.request("PUT", "/api/providers/isolation", { isolated: false });
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: false }),
+      200,
+      providerSettingsSchema
+    );
     await readinessResettled(owner, t);
     expect(readinessFields(await readinessOf("real"))).toEqual({
       status: "ready",
@@ -1193,9 +1236,12 @@ describe("organization network allow list", () => {
     const t = await serveTest(owner, { runtime: scriptedAgents().runtime });
     const { get, create } = helpers(t);
     const org = await create("허용 목록 조직");
-    expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual({
-      destinations: [],
-    });
+    expect(
+      await get(
+        `/api/organizations/${org.id}/network-policy`,
+        networkPolicySchema
+      )
+    ).toEqual({ destinations: [] });
     const put = (body: unknown) =>
       t.request("PUT", `/api/organizations/${org.id}/network-policy`, body);
     const saved = await put({
@@ -1217,13 +1263,16 @@ describe("organization network allow list", () => {
       ],
     };
     expect(saved.body).toEqual(expected);
-    expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual(
-      expected
-    );
-    expect((await put(expected)).status).toBe(200);
-    const changes = eventListSchema
-      .parse(await get(`/api/organizations/${org.id}/events`))
-      .filter((event) => event.type === "organization.network_policy_changed");
+    expect(
+      await get(
+        `/api/organizations/${org.id}/network-policy`,
+        networkPolicySchema
+      )
+    ).toEqual(expected);
+    answered(await put(expected), 200, networkPolicySchema);
+    const changes = (
+      await get(`/api/organizations/${org.id}/events`, eventListSchema)
+    ).filter((event) => event.type === "organization.network_policy_changed");
     expect(changes).toHaveLength(1);
     expect(changes[0]!.payload).toEqual({
       by: "owner",
@@ -1269,9 +1318,12 @@ describe("organization network allow list", () => {
       status: 401,
       body: { error: { code: "invalid_token" } },
     });
-    expect(await get(`/api/organizations/${org.id}/network-policy`)).toEqual(
-      expected
-    );
+    expect(
+      await get(
+        `/api/organizations/${org.id}/network-policy`,
+        networkPolicySchema
+      )
+    ).toEqual(expected);
   });
 
   it("opens research destinations only after initial research approval, and closes connections the owner removes or the stage no longer allows", async () => {
@@ -1310,9 +1362,17 @@ describe("organization network allow list", () => {
     const destination = `localhost:${target.port}`;
 
     const planning = await create("승인 전 조직");
-    await t.request("PUT", `/api/organizations/${planning.id}/network-policy`, {
-      destinations: [entry],
-    });
+    answered(
+      await t.request(
+        "PUT",
+        `/api/organizations/${planning.id}/network-policy`,
+        {
+          destinations: [entry],
+        }
+      ),
+      200,
+      networkPolicySchema
+    );
     const early = await relayFor(planning.id, planning.agents[0]!.id);
     expect(await answeredOver(early.directory, destination)).toEqual({
       status: 403,
@@ -1321,9 +1381,13 @@ describe("organization network allow list", () => {
     await owner.end(early);
 
     const org = await researching(agents, "연구 조직");
-    await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
-      destinations: [entry],
-    });
+    answered(
+      await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
+        destinations: [entry],
+      }),
+      200,
+      networkPolicySchema
+    );
     const relay = await relayFor(org.id, org.lead.id);
     const openTunnel = connecting(relay.directory, destination);
     const open = await owner.within(openTunnel, "ISOLATION_CONNECT");
@@ -1358,13 +1422,13 @@ describe("organization network allow list", () => {
       open.tunnel.closed,
       "the closing of the connection the owner removed"
     );
-    expect(
-      (
-        await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
-          destinations: [],
-        })
-      ).status
-    ).toBe(200);
+    answered(
+      await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
+        destinations: [],
+      }),
+      200,
+      networkPolicySchema
+    );
     await owner.wait(removedClose, "ISOLATION_TUNNEL_CLOSED");
     // 중계가 닫은 것을 확인한 터널은 바로 놓는다.
     await owner.end(openTunnel);
@@ -1374,9 +1438,13 @@ describe("organization network allow list", () => {
     });
     expect(target.accepted).toHaveLength(1);
 
-    await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
-      destinations: [entry],
-    });
+    answered(
+      await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
+        destinations: [entry],
+      }),
+      200,
+      networkPolicySchema
+    );
     const againTunnel = connecting(relay.directory, destination);
     const again = await owner.within(againTunnel, "ISOLATION_CONNECT");
     expect(again.status).toBe(200);
@@ -1385,9 +1453,11 @@ describe("organization network allow list", () => {
       again.tunnel.closed,
       "the closing of the connection after the stop"
     );
-    expect(
-      (await t.request("POST", `/api/organizations/${org.id}/stop`, {})).status
-    ).toBe(200);
+    answered(
+      await t.request("POST", `/api/organizations/${org.id}/stop`, {}),
+      200,
+      organizationSchema
+    );
     await owner.wait(stoppedClose, "ISOLATION_TUNNEL_CLOSED");
     await owner.end(againTunnel);
     expect(await answeredOver(relay.directory, destination)).toEqual({
@@ -1441,7 +1511,11 @@ describe("organization network allow list", () => {
         ? activity.activity.text
         : undefined;
     };
-    await t.request("PUT", "/api/providers/isolation", { isolated: true });
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+      200,
+      providerSettingsSchema
+    );
     await readinessResettled(owner, t);
     const stream = await t.subscribe({ kind: "all" });
     const org = await createOrganization("real");
@@ -1464,9 +1538,9 @@ describe("organization network allow list", () => {
       { status: 403, refusal: "destination_not_allowed" },
     ]);
     expect(
-      eventListSchema
-        .parse(await get(`/api/organizations/${org.id}/events`))
-        .map(progressOf)
+      (await get(`/api/organizations/${org.id}/events`, eventListSchema)).map(
+        progressOf
+      )
     ).toContainEqual(refusal);
   });
 });

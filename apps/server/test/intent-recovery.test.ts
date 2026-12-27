@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import { createHash } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,7 +17,13 @@ import {
   type RuntimeAdapter,
   type WakeReason,
   attemptAll,
+  conversationMessageSchema,
+  inboxItemStateSchema,
+  organizationDetailSchema,
+  organizationSchema,
+  orgTools,
 } from "@babojubot/contracts";
+import type { z } from "zod";
 import {
   acceptIntent,
   controlAgent,
@@ -189,45 +196,46 @@ const http = (base: () => string, by: TieredOwner = owner) => {
         ...(key ? { "idempotency-key": key } : {}),
       },
     ] as const;
-  const get = async (route: string) => (await request("GET", route)).body;
+  const get = async <S extends z.ZodType>(route: string, schema: S) =>
+    answered(await request("GET", route), 200, schema);
   return {
     request,
     tool: (token: string, route: string, body: unknown, key?: string) =>
       request(...toolRequest(token, route, body, key)),
     sendTool: (token: string, route: string, body: unknown, key?: string) =>
       send(...toolRequest(token, route, body, key)),
-    events: async (orgId: string) =>
-      eventListSchema.parse(await get(`/api/organizations/${orgId}/events`)),
-    runs: async (orgId: string, agentId: string) =>
-      runSummaryListSchema.parse(
-        await get(`/api/organizations/${orgId}/runs?agentId=${agentId}`)
+    events: (orgId: string) =>
+      get(`/api/organizations/${orgId}/events`, eventListSchema),
+    runs: (orgId: string, agentId: string) =>
+      get(
+        `/api/organizations/${orgId}/runs?agentId=${agentId}`,
+        runSummaryListSchema
       ),
-    run: async (orgId: string, runId: string) =>
-      runDetailSchema.parse(
-        await get(`/api/organizations/${orgId}/runs/${runId}`)
-      ),
-    agent: async (orgId: string, agentId: string) =>
-      agentDetailSchema.parse(
-        await get(`/api/organizations/${orgId}/agents/${agentId}`)
-      ),
+    run: (orgId: string, runId: string) =>
+      get(`/api/organizations/${orgId}/runs/${runId}`, runDetailSchema),
+    agent: (orgId: string, agentId: string) =>
+      get(`/api/organizations/${orgId}/agents/${agentId}`, agentDetailSchema),
     /** 본문을 주면 그 답장만 본다: 조직을 준비하며 Lead가 남긴 답장을 뺀다. */
     agentReplies: async (orgId: string, ...bodies: string[]) =>
-      conversationPageSchema
-        .parse(await get(`/api/organizations/${orgId}/messages`))
-        .messages.filter(
-          (m) =>
-            m.author === "agent" && (!bodies.length || bodies.includes(m.body))
-        ),
-    tasks: async (orgId: string) =>
-      taskListSchema.parse(await get(`/api/organizations/${orgId}/tasks`)),
+      (
+        await get(
+          `/api/organizations/${orgId}/messages`,
+          conversationPageSchema
+        )
+      ).messages.filter(
+        (m) =>
+          m.author === "agent" && (!bodies.length || bodies.includes(m.body))
+      ),
+    tasks: (orgId: string) =>
+      get(`/api/organizations/${orgId}/tasks`, taskListSchema),
     say: async (orgId: string, body: string) =>
-      expect(
-        (
-          await request("POST", `/api/organizations/${orgId}/messages`, {
-            body,
-          })
-        ).status
-      ).toBe(201),
+      answered(
+        await request("POST", `/api/organizations/${orgId}/messages`, {
+          body,
+        }),
+        201,
+        conversationMessageSchema
+      ),
   };
 };
 
@@ -412,13 +420,15 @@ async function heldOtherOrganization(
   agents: ReturnType<typeof scriptedAgents>,
   current: () => Pick<OwnedServer, "drain">
 ) {
-  const created = (
+  const created = answered(
     await api.request("POST", "/api/organizations", {
       name: "다른 조직",
       goal: "다른 목표",
       completionCriteria: "다른 기준",
-    })
-  ).body as { id: string; agents: { id: string; role: string }[] };
+    }),
+    201,
+    organizationDetailSchema
+  );
   const lead = created.agents.find((a) => a.role === "lead")!;
   await current().drain();
   const gate = owner.gate();
@@ -435,7 +445,7 @@ async function heldOtherOrganization(
     { body: "다른 조직 답장" },
     "k-shared"
   );
-  expect(reply.status).toBe(201);
+  answered(reply, 201, orgTools.send_message.output);
   gate.open();
   await current().drain();
   return {
@@ -456,7 +466,7 @@ describe("execution intent recovery across a server restart", () => {
       { body: "보낸 답장" },
       "k-c"
     );
-    expect(first.status).toBe(201);
+    answered(first, 201, orgTools.send_message.output);
     const messagesBefore = (await api.events(org.id)).filter(
       (e) => e.type === "message.created" && e.payload.author === "agent"
     ).length;
@@ -625,13 +635,13 @@ describe("execution intent recovery across a server restart", () => {
     const types = (await api.events(org.id)).map((e) => e.type);
     expect(types).toContain("agent.recovery_blocked");
     const taskArtifacts = async () =>
-      taskDetailSchema.parse(
-        (
-          await api.request(
-            "GET",
-            `/api/organizations/${org.id}/tasks/${task.id}`
-          )
-        ).body
+      answered(
+        await api.request(
+          "GET",
+          `/api/organizations/${org.id}/tasks/${task.id}`
+        ),
+        200,
+        taskDetailSchema
       ).artifacts;
     const artifacts = async () => (await taskArtifacts()).map((a) => a.title);
     expect(await artifacts()).toEqual(["보고서"]);
@@ -652,7 +662,7 @@ describe("execution intent recovery across a server restart", () => {
         `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
         {}
       );
-    expect((await retry()).status).toBe(200);
+    answered(await retry(), 200, agentDetailSchema);
     await current().drain();
     expect((await api.agent(org.id, org.lead.id)).recovery).toEqual({
       state: "blocked",
@@ -663,7 +673,7 @@ describe("execution intent recovery across a server restart", () => {
     await owner.step("INTENT_STATE_WRITE", () =>
       setIntentSource(db, lost.intent.id, source)
     );
-    expect((await retry()).status).toBe(200);
+    answered(await retry(), 200, agentDetailSchema);
     await current().drain();
     expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
     const resumed = agents.of(org.lead.id).slice(modelRuns);
@@ -680,13 +690,13 @@ describe("execution intent recovery across a server restart", () => {
     ).toEqual(["멈출 실행", "막힌 동안 보낸 말"]);
     expect(await artifacts()).toEqual(["보고서", "원본 잃음"]);
     for (const summary of await taskArtifacts()) {
-      const artifact = artifactSchema.parse(
-        (
-          await api.request(
-            "GET",
-            `/api/organizations/${org.id}/artifacts/${summary.id}`
-          )
-        ).body
+      const artifact = answered(
+        await api.request(
+          "GET",
+          `/api/organizations/${org.id}/artifacts/${summary.id}`
+        ),
+        200,
+        artifactSchema
       );
       expect(artifact.content).toBe("# 수락 때 원문");
     }
@@ -724,15 +734,15 @@ describe("execution intent recovery across a server restart", () => {
     expect(await api.agentReplies(org.id, "한도 뒤 답장")).toEqual([]);
     const [blockedRun] = await api.runs(org.id, org.lead.id);
     for (const change of [{ read: true }, { archived: true }])
-      expect(
-        (
-          await api.request(
-            "PUT",
-            `/api/organizations/${org.id}/inbox/run_failure/${blockedRun!.id}`,
-            change
-          )
-        ).status
-      ).toBe(200);
+      answered(
+        await api.request(
+          "PUT",
+          `/api/organizations/${org.id}/inbox/run_failure/${blockedRun!.id}`,
+          change
+        ),
+        200,
+        inboxItemStateSchema
+      );
     await restart();
     expect((await api.agent(org.id, org.lead.id)).recovery).toEqual({
       state: "blocked",
@@ -740,15 +750,15 @@ describe("execution intent recovery across a server restart", () => {
       since: expect.any(String),
     });
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     await current().drain();
     expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
     expect(
@@ -766,15 +776,22 @@ describe("execution intent recovery across a server restart", () => {
       )
     );
     expect(same.map((r) => r.status)).toEqual([201, 201, 201, 201]);
-    expect(new Set(same.map((r) => r.body.id)).size).toBe(1);
+    expect(
+      new Set(
+        same.map((r) => answered(r, 201, orgTools.send_message.output).id)
+      ).size
+    ).toBe(1);
     expect(same[0]!.status).toBe(201);
-    expect(
-      (await api.tool(token, "/messages", { body: "같은 의도" }, "k-other"))
-        .status
-    ).toBe(201);
-    expect(
-      (await api.tool(token, "/messages", { body: "같은 의도" })).status
-    ).toBe(201);
+    answered(
+      await api.tool(token, "/messages", { body: "같은 의도" }, "k-other"),
+      201,
+      orgTools.send_message.output
+    );
+    answered(
+      await api.tool(token, "/messages", { body: "같은 의도" }),
+      201,
+      orgTools.send_message.output
+    );
     expect(
       await api.tool(token, "/messages", { body: "다른 입력" }, "k-same")
     ).toEqual({
@@ -803,7 +820,7 @@ describe("execution intent recovery across a server restart", () => {
       { title: "끝난 쓰기", assigneeAgentId },
       "k-done"
     );
-    expect(created.status).toBe(201);
+    answered(created, 201, orgTools.create_task.output);
     await owner.step("INTENT_STATE_WRITE", () =>
       acceptIntent(
         db,
@@ -822,14 +839,15 @@ describe("execution intent recovery across a server restart", () => {
       { taskId: task.id, title: "근거", format: "text", content: "근거" },
       "k-artifact"
     );
-    expect(artifact.body).toMatchObject({ title: "근거" });
+    const recorded = answered(artifact, 201, orgTools.record_artifact.output);
+    expect(recorded).toMatchObject({ title: "근거" });
     const result = await api.tool(
       token,
       "/results",
-      { summary: "결과", artifactIds: [artifact.body.id] },
+      { summary: "결과", artifactIds: [recorded.id] },
       "k-result"
     );
-    expect(result.status).toBe(201);
+    answered(result, 201, orgTools.submit_result.output);
     expect(
       await api.tool(
         token,
@@ -870,7 +888,7 @@ describe("execution intent recovery across a server restart", () => {
         { status: "completed", result: artifact.body },
       ],
       [
-        { summary: "결과", artifactIds: [artifact.body.id] },
+        { summary: "결과", artifactIds: [recorded.id] },
         { status: "completed", result: result.body },
       ],
     ]);
@@ -889,15 +907,15 @@ describe("execution intent recovery across a server restart", () => {
         draft("send_message", { body: "취소된 답장" }, "k-cancel")
       )
     );
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/interrupt`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/interrupt`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     await current().drain();
     const [cancelled] = await api.runs(org.id, org.lead.id);
     expect(cancelled).toMatchObject({ status: "cancelled" });
@@ -950,15 +968,15 @@ describe("execution intent recovery across a server restart", () => {
       next = request;
       return idle;
     });
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/resume`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/resume`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     await current().drain();
     expect(outcomes(recoveries(next.wakeReasons)[0]!.intents)).toEqual([
       ["send_message", "completed"],
@@ -1051,15 +1069,15 @@ describe("recovery delivery and stored records at the edges", () => {
       since: expect.any(String),
     });
     broken = false;
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     await current().drain();
     const resumed = agents.of(org.lead.id).slice(modelRuns);
     expect(resumed).toHaveLength(1);
@@ -1095,15 +1113,15 @@ describe("recovery delivery and stored records at the edges", () => {
     agents.queue(org.lead.id, idle);
     await restart(undefined, { drain: false });
     await owner.wait(assembling.arrived, "INTENT_ASSEMBLY_HELD");
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/interrupt`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/interrupt`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     assembling.open();
     await current().drain();
     const [after, cancelled] = await api.runs(org.id, org.lead.id);
@@ -1158,25 +1176,25 @@ describe("recovery delivery and stored records at the edges", () => {
     mode = "hold";
     armed = true;
     agents.queue(org.lead.id, idle);
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     await owner.wait(assembling.arrived, "INTENT_ASSEMBLY_HELD");
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/interrupt`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/interrupt`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     assembling.open();
     await current().drain();
 
@@ -1223,7 +1241,7 @@ describe("recovery delivery and stored records at the edges", () => {
       { body: "옛 판 답장" },
       "k-legacy"
     );
-    expect(sent.status).toBe(201);
+    answered(sent, 201, orgTools.send_message.output);
     // 이 기능 전 판이 남긴 영수증은 입력을 남기지 않았다(migration 0032 뒤 `request`가 비어 있음).
     await owner.step("INTENT_STATE_WRITE", () =>
       setIntentRequest(db, org.lead.id, "k-legacy", null)
@@ -1253,7 +1271,7 @@ describe("recovery delivery and stored records at the edges", () => {
       { body: "완료된 답장" },
       "k-done"
     );
-    expect(sent.status).toBe(201);
+    answered(sent, 201, orgTools.send_message.output);
     await owner.step("INTENT_STATE_WRITE", () =>
       acceptIntent(
         db,
@@ -1331,15 +1349,15 @@ describe("recovery delivery and stored records at the edges", () => {
     });
     await current().drain();
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     await current().drain();
     expect((await api.agent(org.id, org.lead.id)).recovery).toEqual({
       state: "blocked",
@@ -1392,7 +1410,7 @@ describe("recovery delivery and stored records at the edges", () => {
       unless: secondCall,
     });
     const winner = await owner.within(firstCall, "SERVER_REQUEST");
-    expect(winner.status).toBe(201);
+    answered(winner, 201, orgTools.record_artifact.output);
     await owner.step("INTENT_FILE_REMOVE", () =>
       rm(path.join(folder, "동시.md"))
     );
@@ -1400,13 +1418,10 @@ describe("recovery delivery and stored records at the edges", () => {
     const answers = [winner, await owner.within(secondCall, "SERVER_REQUEST")];
     expect(answers).toEqual([winner, winner]);
     expect(reads).toBe(2);
-    const detail = taskDetailSchema.parse(
-      (
-        await api.request(
-          "GET",
-          `/api/organizations/${org.id}/tasks/${task.id}`
-        )
-      ).body
+    const detail = answered(
+      await api.request("GET", `/api/organizations/${org.id}/tasks/${task.id}`),
+      200,
+      taskDetailSchema
     );
     expect(detail.artifacts.map((a) => a.title)).toEqual(["동시 산출물"]);
   });
@@ -1422,7 +1437,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       { body: "준비 실패 전 답장" },
       "k-provider"
     );
-    expect(sent.status).toBe(201);
+    answered(sent, 201, orgTools.send_message.output);
     const { failed } = failBeforeModel(org.lead.id, 1);
     let next!: RunRequest;
     agents.queue(org.lead.id, (request) => {
@@ -1446,16 +1461,16 @@ describe("recovery delivery confirmed by the provider's session and counted acro
   it("counts recovery delivery attempts in the database even when every intent is already settled, so failures and restarts cannot reset the limit", async () => {
     const { agents, failBeforeModel, org, held, api, restart, current } =
       await heldLead("전달 한도 조직");
-    expect(
-      (
-        await api.tool(
-          held.access.token,
-          "/messages",
-          { body: "한도 전 답장" },
-          "k-delivery"
-        )
-      ).status
-    ).toBe(201);
+    answered(
+      await api.tool(
+        held.access.token,
+        "/messages",
+        { body: "한도 전 답장" },
+        "k-delivery"
+      ),
+      201,
+      orgTools.send_message.output
+    );
     const { failed, stop } = failBeforeModel(org.lead.id, 100);
     const modelRuns = agents.of(org.lead.id).length;
     await restart();
@@ -1474,15 +1489,15 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       next = request;
       return idle;
     });
-    expect(
-      (
-        await api.request(
-          "POST",
-          `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
-          {}
-        )
-      ).status
-    ).toBe(200);
+    answered(
+      await api.request(
+        "POST",
+        `/api/organizations/${org.id}/agents/${org.lead.id}/recover`,
+        {}
+      ),
+      200,
+      agentDetailSchema
+    );
     await current().drain();
     expect(outcomes(recoveries(next.wakeReasons)[0]!.intents)).toEqual([
       ["send_message", "completed"],
@@ -1493,16 +1508,16 @@ describe("recovery delivery confirmed by the provider's session and counted acro
   it("blocks a recovery whose settled intents already used up their attempts before earlier restarts", async () => {
     const { agents, org, held, api, restart, db } =
       await heldLead("정산 끝난 한도 조직");
-    expect(
-      (
-        await api.tool(
-          held.access.token,
-          "/messages",
-          { body: "정산 끝난 답장" },
-          "k-settled"
-        )
-      ).status
-    ).toBe(201);
+    answered(
+      await api.tool(
+        held.access.token,
+        "/messages",
+        { body: "정산 끝난 답장" },
+        "k-settled"
+      ),
+      201,
+      orgTools.send_message.output
+    );
     await owner.step("INTENT_STATE_WRITE", async () => {
       const intent = await findIntentByKey(db, org.lead.id, "k-settled");
       await setIntentSettleAttempts(db, intent!.id, 3);
@@ -1626,9 +1641,10 @@ describe("file artifact preparation outside the locks and its settlement through
     orgId: string,
     taskId: string
   ) =>
-    taskDetailSchema.parse(
-      (await api.request("GET", `/api/organizations/${orgId}/tasks/${taskId}`))
-        .body
+    answered(
+      await api.request("GET", `/api/organizations/${orgId}/tasks/${taskId}`),
+      200,
+      taskDetailSchema
     ).artifacts;
 
   /**
@@ -1822,7 +1838,7 @@ describe("file artifact preparation outside the locks and its settlement through
         input,
         "k-race"
       );
-      expect(winner.status).toBe(201);
+      const recorded = answered(winner, 201, orgTools.record_artifact.output);
       reader.release();
       expect(await owner.within(loser, "SERVER_REQUEST")).toEqual(
         blocked
@@ -1838,8 +1854,8 @@ describe("file artifact preparation outside the locks and its settlement through
         result: winner.body,
       });
       const artifacts = await artifactsOf(api, org.id, task.id);
-      expect(artifacts.map((a) => a.id)).toEqual([winner.body.id]);
-      expect(winner.body.content).toBe("# 승자 내용");
+      expect(artifacts.map((a) => a.id)).toEqual([recorded.id]);
+      expect(recorded.content).toBe("# 승자 내용");
       expect(
         (await artifactEffects(api, org.id)).map((e) => e.type).sort()
       ).toEqual(["artifact.recorded", "run.activity"]);
@@ -1868,7 +1884,7 @@ describe("file artifact preparation outside the locks and its settlement through
     const otherKey = api.sendTool(token, "/artifacts", input, "k-mine");
     await reader.arrived(otherKey);
     const theirs = await api.tool(token, "/artifacts", input, "k-theirs");
-    expect(theirs.status).toBe(201);
+    answered(theirs, 201, orgTools.record_artifact.output);
     reader.release();
     expect(await owner.within(otherKey, "SERVER_REQUEST")).toEqual(internal);
     expect(
@@ -1884,8 +1900,10 @@ describe("file artifact preparation outside the locks and its settlement through
       "k-input"
     );
     await reader.arrived(otherInput);
-    expect((await api.tool(token, "/artifacts", input, "k-input")).status).toBe(
-      201
+    answered(
+      await api.tool(token, "/artifacts", input, "k-input"),
+      201,
+      orgTools.record_artifact.output
     );
     reader.release();
     expect(await owner.within(otherInput, "SERVER_REQUEST")).toEqual({
@@ -1902,10 +1920,12 @@ describe("file artifact preparation outside the locks and its settlement through
       "k-cancelled"
     );
     await reader.arrived(cancelled, cancelledOther);
-    expect(
-      (await api.tool(token, "/artifacts", input, "k-cancelled")).status
-    ).toBe(201);
-    expect((await interrupt(api, org.id, org.lead.id)).status).toBe(200);
+    answered(
+      await api.tool(token, "/artifacts", input, "k-cancelled"),
+      201,
+      orgTools.record_artifact.output
+    );
+    answered(await interrupt(api, org.id, org.lead.id), 200, agentDetailSchema);
     reader.release();
     // 두 답을 모두 받은 뒤 한 번에 견준다: 앞의 답이 틀려도 뒤의 답이 함께 보인다.
     // 두 답의 상한을 함께 시작해 함께 받는다.
@@ -1959,7 +1979,15 @@ describe("file artifact preparation outside the locks and its settlement through
         case "pause":
         case "stop": {
           const done = await controlRequest(api, org.id, org.lead.id, control);
-          expect(done.status).toBe(200);
+          switch (control) {
+            case "interrupt":
+              answered(done, 200, agentDetailSchema);
+              break;
+            case "pause":
+            case "stop":
+              answered(done, 200, organizationSchema);
+              break;
+          }
           break;
         }
       }
@@ -2011,13 +2039,13 @@ describe("file artifact preparation outside the locks and its settlement through
     const artifacts = await artifactsOf(api, org.id, task.id);
     expect(artifacts).toHaveLength(1);
     expect(
-      artifactSchema.parse(
-        (
-          await api.request(
-            "GET",
-            `/api/organizations/${org.id}/artifacts/${artifacts[0]!.id}`
-          )
-        ).body
+      answered(
+        await api.request(
+          "GET",
+          `/api/organizations/${org.id}/artifacts/${artifacts[0]!.id}`
+        ),
+        200,
+        artifactSchema
       ).content
     ).toBe("# 수락 때 내용");
     expect(

@@ -661,6 +661,7 @@ export default defineConfig([
       "@typescript-eslint/await-thenable": "error",
       "tests/no-dropped-handler-errors": "error",
       "tests/no-unmarked-later-await": "error",
+      "tests/no-unread-reply": "error",
     },
   },
   {

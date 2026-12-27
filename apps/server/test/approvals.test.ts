@@ -15,7 +15,11 @@ import {
   type ApprovalStatus,
   type RequestInitialApprovalInput,
   type RunRequest,
+  agentDetailSchema,
+  conversationMessageSchema,
+  organizationSchema,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import {
   createScriptedRuntime,
   leadReplyScript,
@@ -23,6 +27,7 @@ import {
   type ScriptState,
 } from "@babojubot/runtime";
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { allOwned, serveTest, type ServedTest } from "./support.ts";
@@ -138,32 +143,25 @@ function helpers(t: ServedTest) {
       goal: goal.goal,
       ...(completionCriteria === null ? {} : { completionCriteria }),
     });
-    expect(res.status).toBe(201);
+    const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   }
-  const get = async (path: string) => {
-    const res = await t.request("GET", path);
-    expect(res.status, path).toBe(200);
-    return res.body;
-  };
-  const organization = async (orgId: string) =>
-    organizationDetailSchema.parse(await get(`/api/organizations/${orgId}`));
-  const approvals = async (orgId: string) =>
-    approvalSummaryListSchema.parse(
-      await get(`/api/organizations/${orgId}/approvals`)
+  const get = async <S extends z.ZodType>(path: string, schema: S) =>
+    answered(await t.request("GET", path), 200, schema);
+  const organization = (orgId: string) =>
+    get(`/api/organizations/${orgId}`, organizationDetailSchema);
+  const approvals = (orgId: string) =>
+    get(`/api/organizations/${orgId}/approvals`, approvalSummaryListSchema);
+  const approval = (orgId: string, approvalId: string) =>
+    get(`/api/organizations/${orgId}/approvals/${approvalId}`, approvalSchema);
+  const instructions = (orgId: string, agentId: string) =>
+    get(
+      `/api/organizations/${orgId}/agents/${agentId}/instructions`,
+      agentInstructionsSchema
     );
-  const approval = async (orgId: string, approvalId: string) =>
-    approvalSchema.parse(
-      await get(`/api/organizations/${orgId}/approvals/${approvalId}`)
-    );
-  const instructions = async (orgId: string, agentId: string) =>
-    agentInstructionsSchema.parse(
-      await get(`/api/organizations/${orgId}/agents/${agentId}/instructions`)
-    );
-  const events = async (orgId: string) =>
-    eventListSchema.parse(await get(`/api/organizations/${orgId}/events`));
+  const events = (orgId: string) =>
+    get(`/api/organizations/${orgId}/events`, eventListSchema);
   const decide = (
     orgId: string,
     approvalId: string,
@@ -182,7 +180,7 @@ function helpers(t: ServedTest) {
         body,
       }
     );
-    expect(res.status).toBe(201);
+    answered(res, 201, conversationMessageSchema);
   };
 
   async function awaitingApproval(name: string) {
@@ -260,14 +258,13 @@ describe("goal and initial research approval", () => {
       }),
     ]);
     expect(
-      inboxSchema
-        .parse(await get("/api/inbox"))
-        .map((i) => i.kind === "approval" && i.approval.id)
+      (await get("/api/inbox", inboxSchema)).map(
+        (i) => i.kind === "approval" && i.approval.id
+      )
     ).toEqual([summary!.id]);
 
     const res = await decide(org.id, summary!.id, { decision: "approve" });
-    expect(res.status).toBe(200);
-    expect(approvalSchema.parse(res.body)).toMatchObject({
+    expect(answered(res, 200, approvalSchema)).toMatchObject({
       status: "approved",
       decidedAt: expect.any(String),
     });
@@ -308,8 +305,9 @@ describe("goal and initial research approval", () => {
     expect(first!.bundleVersion).toMatch(/^sha256:/);
     expect(first!.bundleVersion).toBe(second!.bundleVersion);
 
-    const template = flowTemplateCopySchema.parse(
-      await get(`/api/organizations/${org.id}/flow-template`)
+    const template = await get(
+      `/api/organizations/${org.id}/flow-template`,
+      flowTemplateCopySchema
     );
     expect(template).toMatchObject({
       organizationId: org.id,
@@ -351,7 +349,7 @@ describe("goal and initial research approval", () => {
         },
       }),
     ]);
-    const [kept] = inboxSchema.parse(await get("/api/inbox"));
+    const [kept] = await get("/api/inbox", inboxSchema);
     expect(kept).toMatchObject({
       kind: "approval",
       read: true,
@@ -384,7 +382,10 @@ describe("goal and initial research approval", () => {
     expect(other.copies.map((c) => c.id)).not.toContain(own.copies[0]!.id);
 
     expect(
-      await get(`/api/organizations/${a.id}/agents/${a.lead.id}`)
+      await get(
+        `/api/organizations/${a.id}/agents/${a.lead.id}`,
+        agentDetailSchema
+      )
     ).toMatchObject({ instructionsBundleVersion: own.bundleVersion });
     await say(a.id, "안녕");
     await t.drain();
@@ -443,13 +444,14 @@ describe("goal and initial research approval", () => {
     const after = await organization(org.id);
     expect(after).toMatchObject({ stage: "planning", ...goal });
     expect(after.agents).toHaveLength(1);
-    const [run] = runSummaryListSchema.parse(
-      await get(`/api/organizations/${org.id}/runs`)
+    const [run] = await get(
+      `/api/organizations/${org.id}/runs`,
+      runSummaryListSchema
     );
     expect(run!.status).toBe("completed");
-    const refusals = runDetailSchema
-      .parse(await get(`/api/organizations/${org.id}/runs/${run!.id}`))
-      .transcript.filter((e) => e.type === "tool.refused");
+    const refusals = (
+      await get(`/api/organizations/${org.id}/runs/${run!.id}`, runDetailSchema)
+    ).transcript.filter((e) => e.type === "tool.refused");
     expect(refusals.map((e) => e.payload)).toEqual([
       {
         runId: run!.id,
@@ -526,8 +528,11 @@ describe("goal and initial research approval", () => {
       },
     });
 
-    const res = await decide(org.id, summary!.id, { decision: "approve" });
-    expect(res.status).toBe(200);
+    answered(
+      await decide(org.id, summary!.id, { decision: "approve" }),
+      200,
+      approvalSchema
+    );
     await t.drain();
     expect(await organization(org.id)).toMatchObject({
       stage: "researching",
@@ -610,8 +615,10 @@ describe("goal and initial research approval", () => {
       const org = await createOrganization("기준 재제안 조직", null);
       const [first] = await approvals(org.id);
 
-      expect((await decide(org.id, first!.id, { decision, note })).status).toBe(
-        200
+      answered(
+        await decide(org.id, first!.id, { decision, note }),
+        200,
+        approvalSchema
       );
       await t.drain();
 
@@ -718,8 +725,11 @@ describe("goal and initial research approval", () => {
       } = helpers(t);
       const { org, approvalId } = await awaitingApproval("재계획 조직");
 
-      const res = await decide(org.id, approvalId, { decision, note });
-      expect(res.status).toBe(200);
+      answered(
+        await decide(org.id, approvalId, { decision, note }),
+        200,
+        approvalSchema
+      );
       await t.drain();
 
       const after = await organization(org.id);
@@ -796,8 +806,10 @@ describe("goal and initial research approval", () => {
       });
     await t.drain();
 
-    const winner = approvalSchema.parse(
-      results.find((r) => r.status === 200)!.body
+    const winner = answered(
+      results.find((r) => r.status === 200)!,
+      200,
+      approvalSchema
     );
     expect(await approval(org.id, approvalId)).toMatchObject({
       status: winner.status,
@@ -827,10 +839,9 @@ describe("goal and initial research approval", () => {
     const { awaitingApproval, decide, get, events, organization } = helpers(t);
     const { org, approvalId } = await awaitingApproval("두 길 동시 결정");
     await t.deliverNotifications();
-    const message = fakeChannelMessageSchema
-      .array()
-      .parse(await get("/api/channels/fake/messages"))
-      .find((m) => m.kind === "approval_request" && m.sourceId === approvalId)!;
+    const message = (
+      await get("/api/channels/fake/messages", fakeChannelMessageSchema.array())
+    ).find((m) => m.kind === "approval_request" && m.sourceId === approvalId)!;
     const reply = (body: Record<string, unknown>) =>
       t.request(
         "POST",
@@ -855,8 +866,10 @@ describe("goal and initial research approval", () => {
       });
     await t.drain();
 
-    const winner = approvalSchema.parse(
-      results.find((r) => r.status === 200)!.body
+    const winner = answered(
+      results.find((r) => r.status === 200)!,
+      200,
+      approvalSchema
     );
     expect(
       (await events(org.id)).filter((e) => e.type === "approval.decided")
@@ -885,19 +898,21 @@ describe("goal and initial research approval", () => {
         res = await decide(org.id, approvalId, { decision: "approve" });
       else {
         await t.deliverNotifications();
-        const message = fakeChannelMessageSchema
-          .array()
-          .parse(await get("/api/channels/fake/messages"))
-          .find(
-            (m) => m.kind === "approval_request" && m.sourceId === approvalId
-          )!;
+        const message = (
+          await get(
+            "/api/channels/fake/messages",
+            fakeChannelMessageSchema.array()
+          )
+        ).find(
+          (m) => m.kind === "approval_request" && m.sourceId === approvalId
+        )!;
         res = await t.request(
           "POST",
           `/api/channels/fake/messages/${message.id}/reply`,
           { decision: "approve" }
         );
       }
-      expect(res.status).toBe(200);
+      answered(res, 200, approvalSchema);
       await t.drain();
       // 환경 점검 결과로 승인을 막지 않는다.
       const decided = await approval(org.id, approvalId);
@@ -955,8 +970,7 @@ describe("goal and initial research approval", () => {
       `/api/organizations/${org.id}/approval-policy`,
       { addWorker: true }
     );
-    expect(changed.status).toBe(200);
-    expect(changed.body.approvalPolicy).toEqual({
+    expect(answered(changed, 200, organizationSchema).approvalPolicy).toEqual({
       addWorker: true,
       publishToGitHub: false,
     });

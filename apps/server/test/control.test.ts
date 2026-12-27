@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   agentDetailSchema,
   conversationMessageSchema,
@@ -12,6 +13,9 @@ import {
   type RunResult,
   type RuntimeAdapter,
   type WakeReason,
+  approvalSchema,
+  approvalSummaryListSchema,
+  inboxSchema,
 } from "@babojubot/contracts";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
@@ -55,26 +59,25 @@ const owner = testFolders({ tier: "process" });
 
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
-  const organization = async (orgId: string) =>
-    organizationDetailSchema.parse(
-      await served.get(`/api/organizations/${orgId}`)
-    );
-  const agentDetail = async (orgId: string, agentId: string) =>
-    agentDetailSchema.parse(
-      await served.get(`/api/organizations/${orgId}/agents/${agentId}`)
+  const organization = (orgId: string) =>
+    served.get(`/api/organizations/${orgId}`, organizationDetailSchema);
+  const agentDetail = (orgId: string, agentId: string) =>
+    served.get(
+      `/api/organizations/${orgId}/agents/${agentId}`,
+      agentDetailSchema
     );
   /**
    * 조직(또는 에이전트 하나)의 실행 시도, 최근 것부터. 생성으로 깨어난 Lead의 첫 실행 시도(조직에서 가장 오래된 실행 시도)는 뺀다.
    */
   const runsOf = async (orgId: string, agentId?: string) => {
-    const all = runSummaryListSchema.parse(
-      await served.get(`/api/organizations/${orgId}/runs`)
+    const all = await served.get(
+      `/api/organizations/${orgId}/runs`,
+      runSummaryListSchema
     );
     const list = agentId
-      ? runSummaryListSchema.parse(
-          await served.get(
-            `/api/organizations/${orgId}/runs?agentId=${agentId}`
-          )
+      ? await served.get(
+          `/api/organizations/${orgId}/runs?agentId=${agentId}`,
+          runSummaryListSchema
         )
       : all;
     return list.filter((r) => r.id !== all.at(-1)?.id);
@@ -89,31 +92,27 @@ function helpers(t: ServedTest) {
       `/api/organizations/${orgId}${agentId ? `/agents/${agentId}` : ""}/${command}`,
       {}
     );
-  const interrupt = async (orgId: string, body: string) => {
-    const res = await t.request(
-      "POST",
-      `/api/organizations/${orgId}/messages`,
-      {
+  const interrupt = async (orgId: string, body: string) =>
+    answered(
+      await t.request("POST", `/api/organizations/${orgId}/messages`, {
         body,
         delivery: "interrupt",
-      }
+      }),
+      201,
+      conversationMessageSchema
     );
-    expect(res.status).toBe(201);
-    return conversationMessageSchema.parse(res.body);
-  };
   const controlEvents = async (orgId: string) =>
     (await served.eventsOf(orgId)).filter(
       (e) => e.type.startsWith("organization.") || e.type.startsWith("agent.")
     );
   /** 사용자가 목표를 적어 만든 조직. 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다린다. */
   async function createOrganization(name: string) {
-    const res = await t.request("POST", "/api/organizations", {
-      name,
-      ...goal,
-    });
-    expect(res.status).toBe(201);
+    const org = answered(
+      await t.request("POST", "/api/organizations", { name, ...goal }),
+      201,
+      organizationDetailSchema
+    );
     await t.drain();
-    const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   }
   return {
@@ -151,9 +150,9 @@ describe("organization pause and resume", () => {
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
     const [running] = await runsOf(org.id);
 
-    const paused = await control(org.id, "pause");
-    expect(paused.status).toBe(200);
-    expect(organizationSchema.parse(paused.body)).toMatchObject({
+    expect(
+      answered(await control(org.id, "pause"), 200, organizationSchema)
+    ).toMatchObject({
       stage: "paused",
       pausedFrom: "planning",
     });
@@ -175,9 +174,9 @@ describe("organization pause and resume", () => {
       "completed",
     ]);
 
-    const resumed = await control(org.id, "resume");
-    expect(resumed.status).toBe(200);
-    expect(organizationSchema.parse(resumed.body)).toMatchObject({
+    expect(
+      answered(await control(org.id, "resume"), 200, organizationSchema)
+    ).toMatchObject({
       stage: "planning",
       pausedFrom: null,
     });
@@ -232,7 +231,7 @@ describe("organization pause and resume", () => {
     });
     const { createOrganization, say, control, runsOf } = helpers(t);
     const org = await createOrganization("재개 뒤 깨우기 복구");
-    await control(org.id, "pause");
+    answered(await control(org.id, "pause"), 200, organizationSchema);
     await say(org.id, "멈춘 동안 보낸 메시지");
     const stream = await t.subscribe({
       kind: "organization",
@@ -241,7 +240,7 @@ describe("organization pause and resume", () => {
     // 재개는 저장되고, 그 뒤 깨울 에이전트를 찾는 조회만 한 번 실패한다.
     armed = true;
 
-    expect((await control(org.id, "resume")).status).toBe(200);
+    answered(await control(org.id, "resume"), 200, organizationSchema);
     // 재개 Event와 idle 실행이 남기는 run.started·run.activity(맥락 읽기)·run.finished 네 개가 상한이다.
     while ((await stream.next()).type !== "run.finished") {
       /* 완료 barrier */
@@ -267,19 +266,23 @@ describe("organization pause and resume", () => {
     } = helpers(t);
     const pauseAndResume = async (orgId: string, stage: string) => {
       expect((await organization(orgId)).stage).toBe(stage);
-      expect((await control(orgId, "pause")).body).toMatchObject({
+      expect(
+        answered(await control(orgId, "pause"), 200, organizationSchema)
+      ).toMatchObject({
         stage: "paused",
         pausedFrom: stage,
       });
       const paused = await eventsOf(orgId);
-      const again = await control(orgId, "pause");
-      expect(again.status).toBe(200);
-      expect(again.body).toMatchObject({
+      expect(
+        answered(await control(orgId, "pause"), 200, organizationSchema)
+      ).toMatchObject({
         stage: "paused",
         pausedFrom: stage,
       });
       expect(await eventsOf(orgId)).toEqual(paused);
-      expect((await control(orgId, "resume")).body).toMatchObject({
+      expect(
+        answered(await control(orgId, "resume"), 200, organizationSchema)
+      ).toMatchObject({
         stage,
         pausedFrom: null,
       });
@@ -292,9 +295,9 @@ describe("organization pause and resume", () => {
         "organization.resumed",
         { by: "owner", stage },
       ]);
-      const unchanged = await control(orgId, "resume");
-      expect(unchanged.status).toBe(200);
-      expect(unchanged.body).toMatchObject({ stage, pausedFrom: null });
+      expect(
+        answered(await control(orgId, "resume"), 200, organizationSchema)
+      ).toMatchObject({ stage, pausedFrom: null });
       expect(await eventsOf(orgId)).toEqual(resumed);
     };
 
@@ -309,12 +312,17 @@ describe("organization pause and resume", () => {
     await pauseAndResume(proposing.id, "awaiting_approval");
     // 수정 요청을 받아 계획 수립으로 돌아간 조직(Lead는 읽기만 한다).
     const [approval] = await get(
-      `/api/organizations/${proposing.id}/approvals`
+      `/api/organizations/${proposing.id}/approvals`,
+      approvalSummaryListSchema
     );
-    await t.request(
-      "POST",
-      `/api/organizations/${proposing.id}/approvals/${approval.id}/decision`,
-      { decision: "request_changes", note: "팀을 줄여 주세요" }
+    answered(
+      await t.request(
+        "POST",
+        `/api/organizations/${proposing.id}/approvals/${approval!.id}/decision`,
+        { decision: "request_changes", note: "팀을 줄여 주세요" }
+      ),
+      200,
+      approvalSchema
     );
     await t.drain();
     await pauseAndResume(proposing.id, "planning");
@@ -356,8 +364,9 @@ describe("running runs", () => {
     expect((await runsOf(org.id)).map((r) => r.id)).not.toContain(held!.id);
 
     expect(
-      runSummaryListSchema.parse(
-        await get(`/api/organizations/${org.id}/runs?status=running`)
+      await get(
+        `/api/organizations/${org.id}/runs?status=running`,
+        runSummaryListSchema
       )
     ).toEqual([
       expect.objectContaining({
@@ -377,9 +386,9 @@ describe("agent pause and resume", () => {
       helpers(t);
     const org = await researching(agents, "에이전트 일시정지 조직");
     const [held, free] = org.workers;
-    const paused = await control(org.id, "pause", held!.id);
-    expect(paused.status).toBe(200);
-    expect(agentDetailSchema.parse(paused.body)).toMatchObject({
+    expect(
+      answered(await control(org.id, "pause", held!.id), 200, agentDetailSchema)
+    ).toMatchObject({
       id: held!.id,
       paused: true,
     });
@@ -404,14 +413,19 @@ describe("agent pause and resume", () => {
     expect(await runsOf(org.id, held!.id)).toEqual([]);
     expect(await runsOf(org.id, free!.id)).toHaveLength(1);
 
-    await control(org.id, "pause");
-    await control(org.id, "resume");
+    answered(await control(org.id, "pause"), 200, organizationSchema);
+    answered(await control(org.id, "resume"), 200, organizationSchema);
     await t.drain();
     expect(await runsOf(org.id, held!.id)).toEqual([]);
     expect((await agentDetail(org.id, held!.id)).paused).toBe(true);
 
-    const resumed = await control(org.id, "resume", held!.id);
-    expect(agentDetailSchema.parse(resumed.body).paused).toBe(false);
+    expect(
+      answered(
+        await control(org.id, "resume", held!.id),
+        200,
+        agentDetailSchema
+      ).paused
+    ).toBe(false);
     await t.drain();
     expect(await runsOf(org.id, held!.id)).toHaveLength(1);
     expect(agents.of(held!.id)[0]!.request.wakeReasons).toMatchObject([
@@ -440,7 +454,11 @@ describe("agent pause and resume", () => {
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
     const [running] = await runsOf(org.id);
 
-    await control(org.id, "pause", org.lead.id);
+    answered(
+      await control(org.id, "pause", org.lead.id),
+      200,
+      agentDetailSchema
+    );
     await t.drain();
     expect(await runsOf(org.id)).toEqual([
       expect.objectContaining({
@@ -494,9 +512,9 @@ describe("organization stop", () => {
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
     const [running] = await runsOf(org.id);
 
-    const stopped = await control(org.id, "stop");
-    expect(stopped.status).toBe(200);
-    expect(stopped.body).toMatchObject({
+    expect(
+      answered(await control(org.id, "stop"), 200, organizationSchema)
+    ).toMatchObject({
       stage: "stopped",
       pausedFrom: null,
     });
@@ -536,7 +554,7 @@ describe("organization stop", () => {
         body: { error: { code: "organization_closed" } },
       });
     }
-    expect((await control(org.id, "stop")).status).toBe(200);
+    answered(await control(org.id, "stop"), 200, organizationSchema);
     expect(
       (await eventsOf(org.id)).filter((e) => e.type === "organization.stopped")
     ).toMatchObject([
@@ -571,8 +589,10 @@ describe("organization stop", () => {
     const t = await serveTest(owner, { runtime: quietCreation() });
     const { createOrganization, control, eventsOf } = helpers(t);
     const org = await createOrganization("일시정지 뒤 중단");
-    await control(org.id, "pause");
-    expect((await control(org.id, "stop")).body).toMatchObject({
+    answered(await control(org.id, "pause"), 200, organizationSchema);
+    expect(
+      answered(await control(org.id, "stop"), 200, organizationSchema)
+    ).toMatchObject({
       stage: "stopped",
       pausedFrom: null,
     });
@@ -641,9 +661,9 @@ describe("interrupt and send", () => {
       "방향을 바꿔 주세요",
     ]);
     const conversation = await chatMessages(t, org.id);
-    expect(
-      conversation.find((m: { id: string }) => m.id === message.id)
-    ).toMatchObject({ deliveredToRunId: next!.id });
+    expect(conversation.find((m) => m.id === message.id)).toMatchObject({
+      deliveredToRunId: next!.id,
+    });
     expect((await organization(org.id)).stage).toBe("planning");
     expect((await agentDetail(org.id, org.lead.id)).paused).toBe(false);
   });
@@ -739,9 +759,13 @@ describe("stop the current run", () => {
       organizationId: org.id,
     });
 
-    const res = await control(org.id, "interrupt", org.lead.id);
-    expect(res.status).toBe(200);
-    expect(agentDetailSchema.parse(res.body)).toMatchObject({
+    expect(
+      answered(
+        await control(org.id, "interrupt", org.lead.id),
+        200,
+        agentDetailSchema
+      )
+    ).toMatchObject({
       id: org.lead.id,
       paused: false,
     });
@@ -798,16 +822,27 @@ describe("stop the current run", () => {
     const t = await serveTest(owner, { runtime: quietCreation(slow) });
     const { createOrganization, say, runsOf, control, eventsOf } = helpers(t);
     const org = await createOrganization("쉬는 Lead의 실행 중단");
-    const idleStop = await control(org.id, "interrupt", org.lead.id);
-    expect(idleStop.status).toBe(200);
+    answered(
+      await control(org.id, "interrupt", org.lead.id),
+      200,
+      agentDetailSchema
+    );
     expect(
       (await eventsOf(org.id)).filter((e) => e.type === "agent.interrupted")
     ).toEqual([]);
 
     await say(org.id, "긴 일을 시작해 주세요");
     await owner.wait(held.arrived, "CONTROL_RUN_HELD");
-    expect((await control(org.id, "interrupt", org.lead.id)).status).toBe(200);
-    expect((await control(org.id, "interrupt", org.lead.id)).status).toBe(200);
+    answered(
+      await control(org.id, "interrupt", org.lead.id),
+      200,
+      agentDetailSchema
+    );
+    answered(
+      await control(org.id, "interrupt", org.lead.id),
+      200,
+      agentDetailSchema
+    );
     expect(
       (await eventsOf(org.id)).filter((e) => e.type === "agent.interrupted")
     ).toHaveLength(1);
@@ -879,7 +914,7 @@ describe("cancellation boundary", () => {
     await say(org.id, "일해 주세요");
     await owner.wait(held.arrived, "CONTROL_RUN_HELD");
 
-    await control(org.id, "pause");
+    answered(await control(org.id, "pause"), 200, organizationSchema);
     held.open();
     await t.drain();
     expect(late).toEqual([
@@ -901,9 +936,7 @@ describe("cancellation boundary", () => {
       }),
     ]);
     const conversation = await chatMessages(t, org.id);
-    expect(conversation.map((m: { author: string }) => m.author)).toEqual([
-      "owner",
-    ]);
+    expect(conversation.map((m) => m.author)).toEqual(["owner"]);
     const finished = (await eventsOf(org.id)).filter(
       (e): e is Extract<Event, { type: "run.finished" }> =>
         e.type === "run.finished"
@@ -924,15 +957,21 @@ describe("decisions while paused", () => {
       helpers(t);
     const org = await createOrganization("멈춘 채 승인");
     agents.queue(org.lead.id, leadReplyScript);
-    const [approval] = await get(`/api/organizations/${org.id}/approvals`);
-    await control(org.id, "pause");
-
-    const decided = await t.request(
-      "POST",
-      `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
-      { decision: "approve" }
+    const [approval] = await get(
+      `/api/organizations/${org.id}/approvals`,
+      approvalSummaryListSchema
     );
-    expect(decided.status).toBe(200);
+    answered(await control(org.id, "pause"), 200, organizationSchema);
+
+    answered(
+      await t.request(
+        "POST",
+        `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
+        { decision: "approve" }
+      ),
+      200,
+      approvalSchema
+    );
     expect(await organization(org.id)).toMatchObject({
       stage: "researching",
       pausedFrom: null,
@@ -955,11 +994,14 @@ describe("decisions while paused", () => {
     ]);
 
     const stopping = await createOrganization("중단 뒤 승인");
-    const [pending] = await get(`/api/organizations/${stopping.id}/approvals`);
-    await control(stopping.id, "stop");
+    const [pending] = await get(
+      `/api/organizations/${stopping.id}/approvals`,
+      approvalSummaryListSchema
+    );
+    answered(await control(stopping.id, "stop"), 200, organizationSchema);
     const refused = await t.request(
       "POST",
-      `/api/organizations/${stopping.id}/approvals/${pending.id}/decision`,
+      `/api/organizations/${stopping.id}/approvals/${pending!.id}/decision`,
       { decision: "approve" }
     );
     expect({ status: refused.status, body: refused.body }).toEqual({
@@ -967,15 +1009,16 @@ describe("decisions while paused", () => {
       body: { error: { code: "organization_closed" } },
     });
     expect(
-      (await get(`/api/organizations/${stopping.id}/approvals/${pending.id}`))
-        .status
+      (
+        await get(
+          `/api/organizations/${stopping.id}/approvals/${pending!.id}`,
+          approvalSchema
+        )
+      ).status
     ).toBe("pending");
-    const inbox = await get("/api/inbox");
+    const inbox = await get("/api/inbox", inboxSchema);
     expect(
-      inbox.filter(
-        (item: { organizationName: string }) =>
-          item.organizationName === "중단 뒤 승인"
-      )
+      inbox.filter((item) => item.organizationName === "중단 뒤 승인")
     ).toEqual([]);
   });
 
@@ -984,12 +1027,15 @@ describe("decisions while paused", () => {
     const t = await serveTest(owner, { runtime: agents.runtime });
     const { createOrganization, get } = helpers(t);
     const org = await createOrganization("최종 완료 뒤 승인");
-    const [approval] = await get(`/api/organizations/${org.id}/approvals`);
+    const [approval] = await get(
+      `/api/organizations/${org.id}/approvals`,
+      approvalSummaryListSchema
+    );
     // 양성 대조: 단계를 바꾸기 전에는 그 조직의 승인 요청이 Inbox에 나온다.
-    const before = await get("/api/inbox");
+    const before = await get("/api/inbox", inboxSchema);
     expect(
       before.filter(
-        (item: { organizationName: string; kind: string }) =>
+        (item) =>
           item.organizationName === "최종 완료 뒤 승인" &&
           item.kind === "approval"
       )
@@ -1002,7 +1048,7 @@ describe("decisions while paused", () => {
 
     const refused = await t.request(
       "POST",
-      `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
+      `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
       { decision: "approve" }
     );
     expect({ status: refused.status, body: refused.body }).toEqual({
@@ -1010,18 +1056,15 @@ describe("decisions while paused", () => {
       body: { error: { code: "organization_closed" } },
     });
 
-    const overview = overviewSchema.parse(await get("/api/overview"));
+    const overview = await get("/api/overview", overviewSchema);
     expect(
       overview.organizations.find((o) => o.organizationId === org.id)!
         .pendingDecisions
     ).toEqual([]);
 
-    const inbox = await get("/api/inbox");
+    const inbox = await get("/api/inbox", inboxSchema);
     expect(
-      inbox.filter(
-        (item: { organizationName: string }) =>
-          item.organizationName === "최종 완료 뒤 승인"
-      )
+      inbox.filter((item) => item.organizationName === "최종 완료 뒤 승인")
     ).toEqual([]);
   });
 });

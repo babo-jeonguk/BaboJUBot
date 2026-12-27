@@ -5,10 +5,16 @@ import {
   orgTools,
   providerCatalogSchema,
   type Approval,
+  approvalSummaryListSchema,
+  organizationSchema,
+  providerSettingsSchema,
 } from "@babojubot/contracts";
+import assert from "node:assert/strict";
+import { answered, type Reply } from "@babojubot/contracts/testing";
 import { createFakeProviders, type Script } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 import {
   idle,
   initialRequest,
@@ -28,26 +34,25 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-const get = async (t: ServedTest, path: string) => {
-  const res = await t.request("GET", path);
-  expect(res.status, path).toBe(200);
-  return res.body;
-};
-const organization = async (t: ServedTest, orgId: string) =>
-  organizationDetailSchema.parse(await get(t, `/api/organizations/${orgId}`));
+const get = async <S extends z.ZodType>(
+  t: ServedTest,
+  path: string,
+  schema: S
+) => answered(await t.request("GET", path), 200, schema);
+const organization = (t: ServedTest, orgId: string) =>
+  get(t, `/api/organizations/${orgId}`, organizationDetailSchema);
 const workersOf = async (t: ServedTest, orgId: string) =>
   (await organization(t, orgId)).agents.filter((a) => a.role === "worker");
 const pendingOf = async (t: ServedTest, orgId: string) => {
-  const list: { id: string; status: string }[] = await get(
+  const list = await get(
     t,
-    `/api/organizations/${orgId}/approvals`
+    `/api/organizations/${orgId}/approvals`,
+    approvalSummaryListSchema
   );
   return list.filter((a) => a.status === "pending");
 };
-const approval = async (t: ServedTest, orgId: string, approvalId: string) =>
-  approvalSchema.parse(
-    await get(t, `/api/organizations/${orgId}/approvals/${approvalId}`)
-  );
+const approval = (t: ServedTest, orgId: string, approvalId: string) =>
+  get(t, `/api/organizations/${orgId}/approvals/${approvalId}`, approvalSchema);
 const decide = (
   t: ServedTest,
   orgId: string,
@@ -73,10 +78,13 @@ const decisionRoute = async (
       path: `/api/organizations/${orgId}/approvals/${approvalId}/decision`,
     };
   await t.deliverNotifications();
-  const message = fakeChannelMessageSchema
-    .array()
-    .parse(await get(t, "/api/channels/fake/messages"))
-    .find((m) => m.kind === "approval_request" && m.sourceId === approvalId);
+  const message = (
+    await get(
+      t,
+      "/api/channels/fake/messages",
+      fakeChannelMessageSchema.array()
+    )
+  ).find((m) => m.kind === "approval_request" && m.sourceId === approvalId);
   if (!message) throw new Error(`no channel message for ${approvalId}`);
   return {
     method: "POST",
@@ -104,6 +112,12 @@ const choiceOf = ({
   provider,
   model,
 });
+/** 승인 정책이 켜진 작업자 추가의 답에서 결정을 기다리는 승인 요청의 ID. */
+function pendingApprovalId(reply: Reply) {
+  const outcome = answered(reply, 202, orgTools.add_worker.output);
+  assert(outcome.status === "pending_approval");
+  return outcome.approval.id;
+}
 const teamOf = (a: Approval) => {
   if (a.kind !== "initial_research") throw new Error(a.kind);
   return a.proposal.team;
@@ -164,9 +178,8 @@ describe("Lead provider proposals in the initial research approval", () => {
     const [run] = agents.createdOf(lead.id);
     const [listed, requested] = run!.state.calls;
     expect(listed).toMatchObject({ tool: "list_providers", ok: true });
-    const catalog = providerCatalogSchema.parse(
-      listed!.ok ? listed!.output : undefined
-    );
+    const output = listed!.ok ? listed!.output : undefined;
+    const catalog = providerCatalogSchema.parse(output);
     expect(catalog).toEqual({
       workerDefault: { provider: "fake", model: null },
       providers: [
@@ -174,7 +187,8 @@ describe("Lead provider proposals in the initial research approval", () => {
         expect.objectContaining({ id: "fake-2", label: "가짜 프로바이더 2" }),
       ],
     });
-    expect(catalog.providers[0]).not.toHaveProperty("maxConcurrentRuns");
+    // 계약 스키마는 모르는 칸을 떼어 내므로 도구가 돌려준 값에서 본다.
+    expect(output).not.toHaveProperty("providers.0.maxConcurrentRuns");
     expect(requested).toMatchObject({ ok: true });
 
     const [pending] = await pendingOf(t, org.id);
@@ -242,7 +256,7 @@ describe("Lead provider proposals in the initial research approval", () => {
       decision: "approve",
       choices: [{ provider: "fake-2", model: "fake-2-max" }, mine],
     });
-    expect(res.status).toBe(200);
+    const approved = answered(res, 200, approvalSchema);
     await t.drain();
 
     const workers = await workersOf(t, org.id);
@@ -255,11 +269,16 @@ describe("Lead provider proposals in the initial research approval", () => {
     expect(after.decidedWorkers).toEqual(
       workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
     );
-    expect(approvalSchema.parse(res.body).decidedWorkers).toEqual(
-      after.decidedWorkers
+    expect(approved.decidedWorkers).toEqual(after.decidedWorkers);
+    const summaries = await t.request(
+      "GET",
+      `/api/organizations/${org.id}/approvals`
     );
-    const [summary] = await get(t, `/api/organizations/${org.id}/approvals`);
-    expect(summary).not.toHaveProperty("decidedWorkers");
+    expect(
+      answered(summaries, 200, approvalSummaryListSchema).length
+    ).toBeGreaterThan(0);
+    // 계약 스키마는 모르는 칸을 떼어 내므로 원본 본문에서 본다.
+    expect(summaries.body).not.toHaveProperty("0.decidedWorkers");
   });
 
   it("checks only the workers the Owner changed, so a Lead proposal that left the model list since the request does not block changing another worker", async () => {
@@ -297,7 +316,7 @@ describe("Lead provider proposals in the initial research approval", () => {
       decision: "approve",
       choices: [unchanged, { provider: "fake", model: "fake-mini" }],
     });
-    expect(res.status).toBe(200);
+    answered(res, 200, approvalSchema);
     await t.drain();
     const workers = await workersOf(t, org.id);
     expect(workers.map(choiceOf)).toEqual([
@@ -325,15 +344,20 @@ describe("Lead provider proposals in the initial research approval", () => {
       model: null,
     });
 
-    const defaults = await t.request("PUT", "/api/providers/defaults", {
-      leadDefault: { provider: "fake", model: null },
-      workerDefault: { provider: "fake-2", model: "fake-2-mini" },
-    });
-    expect(defaults.status).toBe(200);
+    answered(
+      await t.request("PUT", "/api/providers/defaults", {
+        leadDefault: { provider: "fake", model: null },
+        workerDefault: { provider: "fake-2", model: "fake-2-mini" },
+      }),
+      200,
+      providerSettingsSchema
+    );
     agents.queue(lead.id, idle);
-    expect(
-      (await decide(t, org.id, pending!.id, { decision: "approve" })).status
-    ).toBe(200);
+    answered(
+      await decide(t, org.id, pending!.id, { decision: "approve" }),
+      200,
+      approvalSchema
+    );
     await t.drain();
     expect((await workersOf(t, org.id)).map(choiceOf)).toEqual([
       { provider: "fake", model: null },
@@ -379,14 +403,14 @@ describe("Lead provider proposals in the initial research approval", () => {
     const lead = org.agents.find((a) => a.role === "lead")!;
     const [pending] = await pendingOf(t, org.id);
     agents.queue(lead.id, idle);
-    expect(
-      (
-        await decide(t, org.id, pending!.id, {
-          decision: "reject",
-          note: "아니요",
-        })
-      ).status
-    ).toBe(200);
+    answered(
+      await decide(t, org.id, pending!.id, {
+        decision: "reject",
+        note: "아니요",
+      }),
+      200,
+      approvalSchema
+    );
     await t.drain();
     expect((await approval(t, org.id, pending!.id)).decidedWorkers).toBeNull();
   });
@@ -467,8 +491,9 @@ describe("Lead provider proposals when adding a worker", () => {
       provider: "fake-2",
       model: "fake-2-mini",
     });
-    expect(res.status).toBe(201);
-    expect(res.body.agent).toMatchObject({
+    const outcome = answered(res, 201, orgTools.add_worker.output);
+    assert(outcome.status === "added");
+    expect(outcome.agent).toMatchObject({
       provider: "fake-2",
       model: "fake-2-mini",
     });
@@ -493,12 +518,17 @@ describe("Lead provider proposals when adding a worker", () => {
 
   it("with the policy on, keeps the Lead's proposal on the request and hires with the Owner's choice", async () => {
     const s = await leadSession("정책 켜짐 프로바이더 조직");
-    await s.t.request("PUT", `/api/organizations/${s.org.id}/approval-policy`, {
-      addWorker: true,
-    });
+    answered(
+      await s.t.request(
+        "PUT",
+        `/api/organizations/${s.org.id}/approval-policy`,
+        { addWorker: true }
+      ),
+      200,
+      organizationSchema
+    );
     const res = await s.addWorker({ role: "researcher", provider: "fake-2" });
-    expect(res.status).toBe(202);
-    const approvalId = res.body.approval.id as string;
+    const approvalId = pendingApprovalId(res);
     await s.finish();
     const requested = await approval(s.t, s.org.id, approvalId);
     if (requested.kind !== "add_worker") throw new Error(requested.kind);
@@ -507,14 +537,14 @@ describe("Lead provider proposals when adding a worker", () => {
       model: null,
     });
 
-    expect(
-      (
-        await decide(s.t, s.org.id, approvalId, {
-          decision: "approve",
-          choices: [{ provider: "fake", model: "fake-max" }],
-        })
-      ).status
-    ).toBe(200);
+    answered(
+      await decide(s.t, s.org.id, approvalId, {
+        decision: "approve",
+        choices: [{ provider: "fake", model: "fake-max" }],
+      }),
+      200,
+      approvalSchema
+    );
     await s.t.drain();
     const added = (await workersOf(s.t, s.org.id)).at(-1)!;
     expect(choiceOf(added)).toEqual({ provider: "fake", model: "fake-max" });
@@ -537,7 +567,7 @@ describe("Lead provider proposals when adding a worker", () => {
       model: "fake-2-mini",
     };
     const first = await s.addWorker(body, "add-1");
-    expect(first.status).toBe(201);
+    answered(first, 201, orgTools.add_worker.output);
     s.dropFake2Model("fake-2-mini");
     const retried = await s.addWorker(body, "add-1");
     expect([retried.status, retried.body]).toEqual([201, first.body]);
@@ -554,17 +584,28 @@ describe("Lead provider proposals when adding a worker", () => {
 
   it("answers a repeated approval as already decided even after the chosen model left the provider's list", async () => {
     const s = await leadSession("결정 재전송 조직");
-    await s.t.request("PUT", `/api/organizations/${s.org.id}/approval-policy`, {
-      addWorker: true,
-    });
-    const res = await s.addWorker({ role: "researcher" });
-    const approvalId = res.body.approval.id as string;
+    answered(
+      await s.t.request(
+        "PUT",
+        `/api/organizations/${s.org.id}/approval-policy`,
+        { addWorker: true }
+      ),
+      200,
+      organizationSchema
+    );
+    const approvalId = pendingApprovalId(
+      await s.addWorker({ role: "researcher" })
+    );
     await s.finish();
     const body = {
       decision: "approve",
       choices: [{ provider: "fake-2", model: "fake-2-mini" }],
     };
-    expect((await decide(s.t, s.org.id, approvalId, body)).status).toBe(200);
+    answered(
+      await decide(s.t, s.org.id, approvalId, body),
+      200,
+      approvalSchema
+    );
     s.dropFake2Model("fake-2-mini");
     const again = await decide(s.t, s.org.id, approvalId, body);
     expect(again).toEqual({
@@ -578,9 +619,8 @@ describe("Lead provider proposals when adding a worker", () => {
     const s = await leadSession("목록 조회 조직");
     const { eventsOf } = serverHelpers(() => s.t);
     const list = await s.tool("GET", orgTools.list_providers.path);
-    expect(list.status).toBe(200);
     expect(
-      providerCatalogSchema.parse(list.body).providers.map((p) => p.id)
+      answered(list, 200, providerCatalogSchema).providers.map((p) => p.id)
     ).toEqual(["fake", "fake-2"]);
     for (const method of ["PUT", "POST", "PATCH"])
       expect(await s.tool(method, orgTools.list_providers.path, {})).toEqual({
@@ -669,7 +709,7 @@ describe.each<Via>(["dashboard", "channel"])(
         decision: "approve",
         choices: [kept, changed],
       });
-      expect(res.status).toBe(200);
+      answered(res, 200, approvalSchema);
       await t.drain();
       const workers = await workersOf(t, org.id);
       expect(workers.map(choiceOf)).toEqual([kept, changed]);
@@ -697,23 +737,28 @@ describe.each<Via>(["dashboard", "channel"])(
 
     it("adds a worker on a provider the Owner chose instead of the Lead's proposal", async () => {
       const s = await leadSession(`${via} 작업자 추가 선택 조직`);
-      await s.t.request(
-        "PUT",
-        `/api/organizations/${s.org.id}/approval-policy`,
-        { addWorker: true }
+      answered(
+        await s.t.request(
+          "PUT",
+          `/api/organizations/${s.org.id}/approval-policy`,
+          { addWorker: true }
+        ),
+        200,
+        organizationSchema
       );
-      const res = await s.addWorker({ role: "researcher", provider: "fake" });
-      const approvalId = res.body.approval.id as string;
+      const approvalId = pendingApprovalId(
+        await s.addWorker({ role: "researcher", provider: "fake" })
+      );
       await s.finish();
 
-      expect(
-        (
-          await decideVia(s.t, via, s.org.id, approvalId, {
-            decision: "approve",
-            choices: [{ provider: "fake-2", model: "fake-2-max" }],
-          })
-        ).status
-      ).toBe(200);
+      answered(
+        await decideVia(s.t, via, s.org.id, approvalId, {
+          decision: "approve",
+          choices: [{ provider: "fake-2", model: "fake-2-max" }],
+        }),
+        200,
+        approvalSchema
+      );
       await s.t.drain();
       expect(choiceOf((await workersOf(s.t, s.org.id)).at(-1)!)).toEqual({
         provider: "fake-2",
@@ -733,13 +778,18 @@ describe("one worker request decided through the dashboard and the channel at on
     async (heldVia, winnerVia) => {
       const s = await leadSession(`${heldVia} 대기 작업자 결정 조직`);
       const { eventsOf } = serverHelpers(() => s.t);
-      await s.t.request(
-        "PUT",
-        `/api/organizations/${s.org.id}/approval-policy`,
-        { addWorker: true }
+      answered(
+        await s.t.request(
+          "PUT",
+          `/api/organizations/${s.org.id}/approval-policy`,
+          { addWorker: true }
+        ),
+        200,
+        organizationSchema
       );
-      const res = await s.addWorker({ role: "researcher" });
-      const approvalId = res.body.approval.id as string;
+      const approvalId = pendingApprovalId(
+        await s.addWorker({ role: "researcher" })
+      );
       await s.finish();
       const workers = (await workersOf(s.t, s.org.id)).length;
 
@@ -760,7 +810,7 @@ describe("one worker request decided through the dashboard and the channel at on
         note: "지금은 아니요",
       });
       gate.open();
-      expect(won.status).toBe(200);
+      answered(won, 200, approvalSchema);
       const lost = await owner.within(held, "SERVER_REQUEST");
       expect(lost).toEqual({
         status: 409,
