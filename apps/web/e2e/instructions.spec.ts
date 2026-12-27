@@ -4,7 +4,7 @@ import {
   instructionCopySchema,
 } from "@babojubot/contracts";
 import { createdOrganization, readState } from "./support/organization.ts";
-import { answered } from "./support/replies.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
@@ -92,11 +92,7 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
     (route) => {
       if (failed || route.request().method() !== "PUT") return route.fallback();
       failed = true;
-      return route.fulfill({
-        status: 500,
-        contentType: "application/json",
-        body: '{"error":{"code":"internal"}}',
-      });
+      return fulfillFailure(route, 500, "internal");
     }
   );
   const save = section(page).getByRole("button", { name: "저장", exact: true });

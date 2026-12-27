@@ -8,7 +8,7 @@ import {
 import { expect, type Page } from "@playwright/test";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { test } from "./support/owner.ts";
-import { answered, fulfillJson } from "./support/replies.ts";
+import { answered, fulfillJson, fulfillFailure } from "./support/replies.ts";
 
 async function openArtifactsFixture(
   page: Page,
@@ -89,7 +89,7 @@ async function openArtifactsFixture(
     const artifact = actual.find((a) => a.id === id);
     return artifact
       ? fulfillJson(route, artifactSchema, artifact)
-      : route.fulfill({ status: 404, json: { error: { code: "not_found" } } });
+      : fulfillFailure(route, 404, "not_found");
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/orgs/${org.id}/artifacts`);

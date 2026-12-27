@@ -4,6 +4,7 @@ import {
   refused as readRefusal,
   replyOf,
 } from "@babojubot/contracts/testing";
+import { apiFailureSchema } from "@babojubot/contracts";
 import type { z } from "zod";
 
 /** 시험의 요청과 화면이 보낸 요청의 답이 함께 가진 것. */
@@ -40,3 +41,7 @@ export async function fulfillJson<S extends z.ZodType>(
   readReply({ status: 200, body: value }, 200, schema);
   await route.fulfill({ ...options, json: value });
 }
+
+/** 화면에 서버의 실패 답을 대신 준다. */
+export const fulfillFailure = (route: Route, status: number, code: string) =>
+  fulfillJson(route, apiFailureSchema, { error: { code } }, { status });

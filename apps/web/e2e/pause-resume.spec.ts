@@ -20,7 +20,7 @@ import {
   organizationState,
   toldLead,
 } from "./support/organization.ts";
-import { answered, refused } from "./support/replies.ts";
+import { answered, refused, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { routeWork } from "./support/route-work.ts";
@@ -256,7 +256,7 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
     url.pathname === `/api/organizations/${org.id}/messages`;
   await page.route(isMessages, (route) =>
     route.request().method() === "POST"
-      ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+      ? fulfillFailure(route, 500, "internal")
       : route.continue()
   );
   await input.fill("방향을 바꿔 주세요");

@@ -14,7 +14,7 @@ import {
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
-import { answered } from "./support/replies.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 
 // 기록 시각과 대시보드 기준 시각은 모두 멈춘 서버 시계이고, 브라우저 시간대는 서버가 자르는 시간대와 같게 정한다.
 // 날짜·오늘은 서버 응답(`days`)이 정하고 브라우저 시계는 쓰지 않으므로 브라우저 시계는 고정하지 않는다(apps/web/src/dashboard-query.test.ts).
@@ -254,11 +254,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
       url.searchParams.get("timeZone") !== "UTC",
     (route) =>
       route.request().method() === "GET"
-        ? route.fulfill({
-            status: 422,
-            contentType: "application/json",
-            body: JSON.stringify({ error: { code: "invalid_time_zone" } }),
-          })
+        ? fulfillFailure(route, 422, "invalid_time_zone")
         : route.fallback()
   );
   await unknownZone.goto(at(`/orgs/${org.id}/dashboard`));

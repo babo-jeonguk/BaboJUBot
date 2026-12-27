@@ -10,7 +10,7 @@ import {
   initialTasksCompleted,
   toldLead,
 } from "./support/organization.ts";
-import { refused } from "./support/replies.ts";
+import { refused, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { otherPage } from "./support/other-page.ts";
 import { test } from "./support/owner.ts";
@@ -73,7 +73,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
     url.pathname === api(`/results/${submissionId}/decision`);
   await page.route(isDecision, (route) =>
     route.request().method() === "POST"
-      ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+      ? fulfillFailure(route, 500, "internal")
       : route.fallback()
   );
   await requestChanges.click();

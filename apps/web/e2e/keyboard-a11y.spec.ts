@@ -29,7 +29,7 @@ import {
 } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
-import { answered, fulfillJson } from "./support/replies.ts";
+import { answered, fulfillJson, fulfillFailure } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
 // 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
@@ -480,14 +480,17 @@ test("field errors are linked to their field and focused on submit, while server
     })
   );
   let decisions = 0;
-  const replies = [
-    { status: 422, json: { error: { code: "unknown_model" } } },
-    { status: 500, json: { error: { code: "internal" } } },
-    { status: 409, json: { error: { code: "already_decided" } } },
-  ];
+  const refusals = [
+    [422, "unknown_model"],
+    [500, "internal"],
+    [409, "already_decided"],
+  ] as const;
   await page.route(
     `**${org.api(`/approvals/${org.approvalId}/decision`)}`,
-    (route) => route.fulfill(replies[decisions++]!)
+    (route) => {
+      const [status, code] = refusals[decisions++]!;
+      return fulfillFailure(route, status, code);
+    }
   );
   await approve.click();
   await expect(field(1, "model")).toBeFocused();
@@ -545,7 +548,7 @@ test("field errors are linked to their field and focused on submit, while server
   await expect(name).toHaveAccessibleDescription("");
   await page.route(`**${org.api(`/agents/${worker.id}`)}`, (route) =>
     route.request().method() === "PATCH"
-      ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+      ? fulfillFailure(route, 500, "internal")
       : route.fallback()
   );
   await name.press("Enter");
@@ -570,10 +573,7 @@ test("field errors are linked to their field and focused on submit, while server
   );
   await page.route("**/api/providers/defaults", (route) => {
     saves++;
-    return route.fulfill({
-      status: 500,
-      json: { error: { code: "internal" } },
-    });
+    return fulfillFailure(route, 500, "internal");
   });
   await openWithLiveEvents(owner, page, "/settings");
   const defaults = page.getByRole("form", { name: "기본 프로바이더" });
@@ -617,10 +617,7 @@ settingsTest(
     const isPolicy = (url: URL) => url.pathname === org.api("/approval-policy");
     await page.route(isPolicy, (route) =>
       route.request().method() === "PUT"
-        ? route.fulfill({
-            status: 500,
-            json: { error: { code: "internal" } },
-          })
+        ? fulfillFailure(route, 500, "internal")
         : route.fallback()
     );
     await policy.click();

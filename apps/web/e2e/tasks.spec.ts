@@ -4,7 +4,7 @@ import {
   createdOrganization,
   firstApprovalId,
 } from "./support/organization.ts";
-import { refused } from "./support/replies.ts";
+import { refused, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
@@ -69,7 +69,7 @@ test("the owner watches tasks appear and complete live, reads the self-report an
       url.pathname === `/api/organizations/${org.id}/tasks/${taskId}/comments`,
     (route) =>
       route.request().method() === "POST"
-        ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+        ? fulfillFailure(route, 500, "internal")
         : route.fallback()
   );
   await comments.getByLabel("작업 댓글").fill("저장 안 될 댓글");

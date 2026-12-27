@@ -6,7 +6,7 @@ import {
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { readState } from "./support/organization.ts";
-import { answered, fulfillJson } from "./support/replies.ts";
+import { answered, fulfillJson, fulfillFailure } from "./support/replies.ts";
 import { test } from "./support/shared-settings.ts";
 
 // 안내는 서버가 만들어, 이 화면 시험은 설정 응답에 네 종류를 싣는다. 서버가 싣고 내리는 일은 서버 시험이 본다(apps/server/test/cleanup.test.ts).
@@ -47,11 +47,7 @@ async function withNotices(page: Page, notices: CleanupNotice[]) {
     );
   });
   await page.route("**/api/providers/cleanup/recheck", async (route) => {
-    if (shown.fails)
-      return route.fulfill({
-        status: 500,
-        json: { error: { code: "internal" } },
-      });
+    if (shown.fails) return fulfillFailure(route, 500, "internal");
     const settings = await readState(
       page.request,
       "/api/providers",

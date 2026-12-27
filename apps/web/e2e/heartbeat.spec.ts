@@ -4,6 +4,7 @@ import { agentDetailSchema } from "@babojubot/contracts";
 import { createdOrganization, readState } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
+import { fulfillFailure } from "./support/replies.ts";
 
 test("the owner turns an agent's heartbeat on, changes its interval, sees the next heartbeat in another tab, and turns it off", async ({
   page,
@@ -45,11 +46,7 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
   await page.route(`**${heartbeatApi}`, (route) => {
     if (failed || route.request().method() !== "PUT") return route.fallback();
     failed = true;
-    return route.fulfill({
-      status: 500,
-      contentType: "application/json",
-      body: '{"error":{"code":"internal"}}',
-    });
+    return fulfillFailure(route, 500, "internal");
   });
   await save(page).click();
   await expect(section(page).getByRole("alert")).toContainText(

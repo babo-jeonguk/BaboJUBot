@@ -2,7 +2,7 @@ import { eventListSchema, networkPolicySchema } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { createdOrganization, readState } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
-import { answered } from "./support/replies.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
 const allowed = { host: "api.example.com", port: 443 };
@@ -113,9 +113,7 @@ test("a list that could not be read says so, and opens to changes once it is rea
   await page.route(
     `**${org.policy}`,
     routes.handler((route) =>
-      broken.on
-        ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
-        : route.continue()
+      broken.on ? fulfillFailure(route, 500, "internal") : route.continue()
     )
   );
 
@@ -153,7 +151,7 @@ test("a list that could not be read again closes to changes until it is read", a
     `**${org.policy}`,
     routes.handler((route) =>
       broken.on && route.request().method() === "GET"
-        ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+        ? fulfillFailure(route, 500, "internal")
         : route.continue()
     )
   );

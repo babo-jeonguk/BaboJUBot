@@ -5481,7 +5481,8 @@ const contractsTestingFile =
   /[\\/]packages[\\/]contracts[\\/](?:src|dist)[\\/]testing\./;
 
 /**
- * 답은 상태와 계약을 함께 보는 입구(`answered`·`refused`)로 읽는다. 다른 함수에 넘겨 그 안에서 버린 답은 보지 못한다(그 함수의 형이
+ * 답은 상태와 계약을 함께 보는 입구(`answered`·`refused`)로 읽고, 화면에 대신 주는 JSON 답은 계약으로 확인하는 입구(`fulfillJson`·
+ * `fulfillFailure`)로 낸다. 다른 함수에 넘겨 그 안에서 버린 답은 보지 못한다(그 함수의 형이
  * 답을 받지 않으면 넘기는 자리에서 사라진다).
  */
 const noUnreadReply = {
@@ -5490,11 +5491,19 @@ const noUnreadReply = {
     type: "problem",
     docs: {
       description:
-        "read a reply only through the entry that checks its exact status and contract",
+        "read and stand in a reply only through the entries that check its exact status and contract",
       requiresTypeChecking: true,
     },
-    schema: [],
+    schema: [
+      {
+        type: "object",
+        properties: { fulfillsJson: { type: "boolean" } },
+        additionalProperties: false,
+      },
+    ],
     messages: {
+      handwritten:
+        "화면에 JSON 답을 손으로 써서 대신 줍니다. 서버가 내지 않는 모양이어도 시험이 그대로 지나갑니다. 정상 답은 `fulfillJson(route, schema, value)`로, 실패는 `fulfillFailure(route, status, code)`로 주세요.",
       json: "답의 본문을 `json()`으로 바로 읽습니다. 형이 없는 값이라 상태가 다르거나 본문이 계약과 달라도 시험이 그대로 지나갑니다. 상태와 스키마를 주어 `answered(response, status, schema)`로 읽으세요.",
       ok: "답이 2xx인지만 봅니다. 다른 상태와 계약에 어긋난 본문이 지나갑니다. `answered(response, status, schema)`로 정확한 상태와 본문을 확인하고, 거절이면 `refused(response, status, code)`로 확인하세요.",
       asserted:
@@ -5508,6 +5517,7 @@ const noUnreadReply = {
     const services = sourceCode.parserServices;
     if (!services?.program)
       throw new NeedsTypeInformation("tests/no-unread-reply");
+    const types = playwrightTypes(sourceCode, "tests/no-unread-reply");
     const checker = services.program.getTypeChecker();
     const typeOf = (node) =>
       checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node));
@@ -5547,6 +5557,54 @@ const noUnreadReply = {
         ? checker.getTypeArguments(type).some(holdsReply)
         : holdsReply(held);
     };
+    const isBody = (node) => {
+      if (node.type === "MemberExpression")
+        return propertyName(node) === "body" && isReply(typeOf(node.object));
+      if (node.type !== "Identifier") return false;
+      const def = bindingOf(sourceCode, node)?.defs[0];
+      const taken = def?.name.parent;
+      return (
+        taken?.type === "Property" &&
+        keyName(taken) === "body" &&
+        isReply(
+          typeOf(
+            def.type === "Variable" && def.node.id === taken.parent
+              ? def.node.init
+              : taken.parent
+          )
+        )
+      );
+    };
+    const variants = (type) => (type.isUnion() ? type.types : [type]);
+    /** 그 속성이 가질 수 있는 문자열. 정해지지 않은 문자열이면 `undefined`가 섞인다. */
+    const textsOf = (property, at) => {
+      const { valueDeclaration: written } = property;
+      const type =
+        written && ts.isPropertyAssignment(written)
+          ? checker.getTypeAtLocation(written.initializer)
+          : checker.getTypeOfSymbolAtLocation(property, at);
+      return variants(type).map((each) =>
+        each.isStringLiteral() ? each.value : undefined
+      );
+    };
+    const givesJson = (type, at) =>
+      variants(type).some((each) =>
+        checker.getPropertiesOfType(each).some((property) => {
+          const name = property.name.toLowerCase();
+          if (name === "json") return true;
+          if (name === "headers")
+            return givesJson(
+              checker.getTypeOfSymbolAtLocation(property, at),
+              at
+            );
+          return (
+            /^content-?type$/.test(name) &&
+            textsOf(property, at).some(
+              (text) => text === undefined || /json/i.test(text)
+            )
+          );
+        })
+      );
     const judgeIgnored = (node) => {
       if (node.type !== "AssignmentExpression" && holdsReply(typeOf(node)))
         context.report({ node, messageId: "ignored" });
@@ -5566,15 +5624,24 @@ const noUnreadReply = {
       'UnaryExpression[operator="void"]'({ argument }) {
         judgeIgnored(argument);
       },
-      TSAsExpression(node) {
-        const { expression, typeAnnotation } = node;
+      "TSAsExpression, TSTypeAssertion"(node) {
         if (
-          typeAnnotation.type !== "TSUnknownKeyword" &&
-          expression.type === "MemberExpression" &&
-          propertyName(expression) === "body" &&
-          isReply(typeOf(expression.object))
+          node.typeAnnotation.type !== "TSUnknownKeyword" &&
+          isBody(node.expression)
         )
           context.report({ node, messageId: "asserted" });
+      },
+      CallExpression(node) {
+        const [given] = node.arguments;
+        if (
+          context.options[0]?.fulfillsJson ||
+          given === undefined ||
+          calleeName(node) !== "fulfill" ||
+          !declaredIn(types.declarationOf(node), playwrightFile)
+        )
+          return;
+        if (givesJson(typeOf(given), services.esTreeNodeToTSNodeMap.get(given)))
+          context.report({ node, messageId: "handwritten" });
       },
     };
   },

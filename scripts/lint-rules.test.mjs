@@ -5530,7 +5530,7 @@ for (const [shape, [code, expected]] of Object.entries(uiPollShapes))
 // 답은 상태와 계약을 함께 보는 입구로만 읽는다.
 const replyRule = ["tests/no-unread-reply"];
 const repliedWith = (kind) => diagnostic("tests/no-unread-reply", kind);
-const replyHead = `import { expect, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";\nimport type { Reply } from "@babojubot/contracts/testing";\ndeclare const page: Page;\ndeclare const request: APIRequestContext;\ndeclare const answer: APIResponse;\ndeclare const ask: () => Promise<Reply>;\ndeclare const read: (response: Promise<APIResponse>) => Promise<string>;\nexport {};\n`;
+const replyHead = `import { expect, type APIRequestContext, type APIResponse, type Page, type Route } from "@playwright/test";\nimport type { Reply } from "@babojubot/contracts/testing";\ndeclare const page: Page;\ndeclare const route: Route;\ndeclare const request: APIRequestContext;\ndeclare const answer: APIResponse;\ndeclare const ask: () => Promise<Reply>;\ndeclare const read: (response: Promise<APIResponse>) => Promise<string>;\nexport {};\n`;
 /** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
 const replyShapes = {
   "a body read by json()": [
@@ -5584,6 +5584,42 @@ const replyShapes = {
   "a type asserted on a reply's body": [
     `export const { id } = (await ask()).body as { id: string };\nexport const kept = (await ask()).body as unknown;\n`,
     [repliedWith("asserted")],
+  ],
+  "a type asserted on a body taken out of the reply": [
+    `const { body } = await ask();\nexport const { id } = body as { id: string };\nexport const kept = body as unknown;\n`,
+    [repliedWith("asserted")],
+  ],
+  "a type asserted on a renamed body": [
+    `const { body: got } = await ask();\nexport const { id } = <{ id: string }>got;\n`,
+    [repliedWith("asserted")],
+  ],
+  "a type asserted on a parameter's body": [
+    `export const idOf = ({ body }: Reply) => (body as { id: string }).id;\n`,
+    [repliedWith("asserted")],
+  ],
+  "a type asserted on a body that is not a reply's": [
+    `const { body } = { body: 1 as unknown };\nexport const count = body as number;\n`,
+    [],
+  ],
+  "a json reply stood in by hand": [
+    `await route.fulfill({ status: 500, json: { error: { code: "internal" } } });\n`,
+    [repliedWith("handwritten")],
+  ],
+  "json text stood in by hand": [
+    `await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });\nawait route.fulfill({ headers: { "Content-Type": "application/problem+json" }, body: "{}" });\n`,
+    [repliedWith("handwritten"), repliedWith("handwritten")],
+  ],
+  "a stand-in of an unknown type": [
+    `declare const contentType: string;\nawait route.fulfill({ contentType, body: "{}" });\n`,
+    [repliedWith("handwritten")],
+  ],
+  "a stand-in kept in a variable": [
+    `const replies = [{ status: 500, json: {} }, { status: 409, json: {} }];\nawait route.fulfill(replies[0]!);\n`,
+    [repliedWith("handwritten")],
+  ],
+  "a page, a text and a passed-on reply stood in": [
+    `await route.fulfill({ contentType: "text/html", body: "<p></p>" });\nawait route.fulfill({ body: "text" });\nawait route.fulfill({ response: answer });\nawait route.fulfill();\n`,
+    [],
   ],
   "a reply handed to the entry": [
     `await read(request.get("/"));\nexport const text = await answer.text();\nexpect(answer.status()).toBe(404);\n`,

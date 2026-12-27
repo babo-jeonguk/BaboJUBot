@@ -14,7 +14,7 @@ import {
   readState,
   organizationState,
 } from "./support/organization.ts";
-import { answered } from "./support/replies.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
 import { drawnPath, drawnTogether, readCurves } from "./support/map-curves.ts";
@@ -292,11 +292,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
       url.pathname === `/api/organizations/${org.id}/research-nodes/${childId}`,
     (route) =>
       route.request().method() === "PATCH"
-        ? route.fulfill({
-            status: 409,
-            contentType: "application/json",
-            body: JSON.stringify({ error: { code: "node_discarded" } }),
-          })
+        ? fulfillFailure(route, 409, "node_discarded")
         : route.fallback()
   );
   await panel.getByLabel("제목", { exact: true }).fill("저장되지 않을 제목");

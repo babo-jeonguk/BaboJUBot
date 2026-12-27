@@ -12,7 +12,7 @@ import {
   firstRunCompleted,
   toldLead,
 } from "./support/organization.ts";
-import { answered } from "./support/replies.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 import { test } from "./support/shared-settings.ts";
 
 // E2E 서버는 가짜 프로바이더 연결 둘(`fake`, `fake-2`)을 띄운다(global-setup.ts `BABOJUBOT_FAKE_PROVIDERS`).
@@ -53,11 +53,7 @@ test("the owner sets the Lead and worker defaults and each connection's run cap,
   await page.route("**/api/providers/defaults", (route) => {
     if (failed) return route.continue();
     failed = true;
-    return route.fulfill({
-      status: 500,
-      contentType: "application/json",
-      body: '{"error":{"code":"internal"}}',
-    });
+    return fulfillFailure(route, 500, "internal");
   });
   await save.click();
   await expect(providers(page).getByRole("alert")).toContainText(
@@ -193,11 +189,7 @@ test("the owner picks the Lead's provider when creating an organization and late
     providerPath,
     (route) =>
       route.request().method() === "PUT"
-        ? route.fulfill({
-            status: 500,
-            contentType: "application/json",
-            body: '{"error":{"code":"internal"}}',
-          })
+        ? fulfillFailure(route, 500, "internal")
         : route.fallback(),
     { times: 1 }
   );
@@ -265,11 +257,7 @@ test("the owner turns isolated runs on and off with one switch that saves at onc
   await expect(isolation(page)).not.toBeChecked();
 
   await page.route("**/api/providers/isolation", (route) =>
-    route.fulfill({
-      status: 500,
-      contentType: "application/json",
-      body: '{"error":{"code":"internal"}}',
-    })
+    fulfillFailure(route, 500, "internal")
   );
   await isolation(page).click();
   await expect(providers(page).getByRole("alert")).toContainText(

@@ -689,6 +689,12 @@ export default defineConfig([
     },
   },
   {
+    // 화면에 대신 주는 JSON 답을 계약으로 확인하고 내는 유일한 자리다.
+    files: ["apps/web/e2e/support/replies.ts"],
+    plugins: { tests: testRules },
+    rules: { "tests/no-unread-reply": ["error", { fulfillsJson: true }] },
+  },
+  {
     rules: {
       "@typescript-eslint/no-unused-vars": [
         "error",

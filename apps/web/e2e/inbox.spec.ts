@@ -19,7 +19,7 @@ import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { otherPage } from "./support/other-page.ts";
 import { test } from "./support/owner.ts";
-import { answered } from "./support/replies.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
 /** 행 앞 선택 단추의 체크박스 모양. 선택 중이 아니면 조직 아바타가 보이고 이 모양은 숨는다. */
@@ -383,7 +383,7 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
   const isFailure = (url: URL) => url.pathname === failurePath;
   await page.route(isFailure, (route) =>
     route.request().method() === "PUT"
-      ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+      ? fulfillFailure(route, 500, "internal")
       : route.fallback()
   );
   await failure.getByRole("link").click();
