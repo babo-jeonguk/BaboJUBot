@@ -8,7 +8,6 @@ import {
 } from "@babojubot/runtime";
 import { CompactionScheduler } from "./compaction.ts";
 import { Workspaces } from "./workspace.ts";
-import { InFlight, trackHandlers } from "./in-flight.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -152,6 +151,12 @@ import { createProviderRegistry } from "./providers.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
 import { ReadinessMonitor } from "./readiness.ts";
 import { RefusalLog } from "./refusal-log.ts";
+import {
+  createServerWork,
+  track,
+  trackHandlers,
+  workLabel,
+} from "./server-work.ts";
 import { createRunRequestAssembler } from "./run-request.ts";
 import { orgToolsRouter } from "./tools.ts";
 import { createUserActions } from "./user-actions.ts";
@@ -264,8 +269,8 @@ export async function startServer({
   const hub = new EventHub();
   // 조직 도구만 담은 앱. 라우터는 dispatcher·압축을 만든 뒤에 건다. 전용 listener는 처음 필요할 때 연다.
   const toolsApp = express();
-  const inFlight = new InFlight();
-  trackHandlers(toolsApp, inFlight);
+  const work = createServerWork();
+  trackHandlers(toolsApp, work);
   const stopRelayWatch: (() => void)[] = [];
   const connectionOf = (id: string) =>
     connections.find((connection) => connection.id === id);
@@ -297,6 +302,7 @@ export async function startServer({
     hub,
     providers: registry.adapters,
     now,
+    work,
     assemble: createRunRequestAssembler({
       db,
       place: (provider, waiting) => gate.place(connectionOf(provider), waiting),
@@ -312,6 +318,7 @@ export async function startServer({
     providers: registry.adapters,
     dispatcher,
     now,
+    work,
     place: (provider) => gate.place(connectionOf(provider)),
   });
   const heartbeats = new HeartbeatScheduler({
@@ -320,6 +327,7 @@ export async function startServer({
     dispatcher,
     now,
     pollMs: heartbeatPollMs,
+    work,
   });
   const notifications = new NotificationRelay({
     db,
@@ -327,6 +335,7 @@ export async function startServer({
     channel,
     now,
     pollMs: notificationPollMs,
+    work,
   });
   const source = { newId: randomUUID, now };
   const afterCommit = {
@@ -346,7 +355,7 @@ export async function startServer({
   });
 
   const app = express();
-  trackHandlers(app, inFlight);
+  trackHandlers(app, work);
   app.use(express.json({ limit: jsonBodyLimitBytes }));
   const compactionTools = compactions.router();
   const { router: organizationTools, settle: settleIntent } = orgToolsRouter({
@@ -400,7 +409,9 @@ export async function startServer({
             refusals.finished(event.payload.runId);
           return;
         }
-        void inFlight.track(
+        void track(
+          work,
+          { kind: "isolation_relay", step: "policy revalidation" },
           () =>
             relay.revalidate(event.organizationId).catch((error: unknown) =>
               diagnostic(
@@ -412,13 +423,12 @@ export async function startServer({
                   cause: error,
                 }
               )
-            ),
-          "isolation relay policy revalidation"
+            )
         );
       })
     : () => {};
   relay?.attach({
-    research: relayResearch(inFlight, (organizationId) =>
+    research: relayResearch(work, (organizationId) =>
       loadResearchDestinations(db, organizationId)
     ),
     tools: toolsApp,
@@ -434,7 +444,9 @@ export async function startServer({
       const runId = identity.runId;
       if (!runId) return;
       const key = `${target} ${reason}`;
-      void inFlight.track(
+      void track(
+        work,
+        { kind: "isolation_relay", step: "refusal record" },
         () =>
           refusals
             .record(
@@ -449,8 +461,7 @@ export async function startServer({
                 "a relay refusal could not be recorded",
                 { fields: { runId }, cause: error }
               )
-            ),
-        "isolation relay refusal record"
+            )
       );
     },
   });
@@ -1143,18 +1154,16 @@ export async function startServer({
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
-    void inFlight.track(
-      () =>
-        upgrade(req, socket, head).catch((error: unknown) => {
-          diagnostic(
-            "error",
-            "event-stream.open-failed",
-            "a connection could not be opened",
-            { cause: error }
-          );
-          refuse(socket, 500);
-        }),
-      "event stream connection"
+    void track(work, { kind: "event_stream_connection" }, () =>
+      upgrade(req, socket, head).catch((error: unknown) => {
+        diagnostic(
+          "error",
+          "event-stream.open-failed",
+          "a connection could not be opened",
+          { cause: error }
+        );
+        refuse(socket, 500);
+      })
     );
   });
 
@@ -1246,7 +1255,7 @@ export async function startServer({
               resolve();
             })
           );
-          await inFlight.idle();
+          await work.idle();
           stopStep = "connections";
           server.closeAllConnections();
           await closed;
@@ -1318,7 +1327,7 @@ export async function startServer({
         : stopStep === "done"
           ? "stopped"
           : stopStep === "requests"
-            ? `waiting for requests: ${inFlight.pending().join(", ")}`
+            ? `waiting for requests: ${[...new Set(work.pending().map(workLabel))].join(", ")}`
             : `closing ${stopStep}`,
     close: stop,
   };

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CompactionScheduler } from "../src/compaction.ts";
 import type { AfterCommitDeps } from "../src/after-commit.ts";
 import { HeartbeatScheduler } from "../src/heartbeat.ts";
+import { createServerWork } from "../src/server-work.ts";
 import { unused } from "./stand-ins.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { fakeClock, neverAborted } from "./support.ts";
@@ -116,6 +117,7 @@ const schedulers = {
       hub,
       dispatcher,
       now: () => new Date(),
+      work: createServerWork(),
       pollMs,
     }),
   compactions: (db: Db) =>
@@ -135,6 +137,7 @@ const schedulers = {
       dispatcher,
       hub,
       now: () => new Date(),
+      work: createServerWork(),
       place: async () => unused("placement"),
     }),
 } as const;

@@ -9,6 +9,7 @@ import {
 } from "@babojubot/db";
 import type { EventHub } from "./event-hub.ts";
 import { RerunLoop } from "./rerun-loop.ts";
+import type { ServerWork } from "./server-work.ts";
 
 /** 원본은 outbox이고 Event 알림은 빨리 보내라는 신호일 뿐이라, 서버 시작과 주기 확인이 신호를 놓친 항목을 다시 찾는다. 채널 전송은 DB transaction 밖이다. */
 export class NotificationRelay {
@@ -18,7 +19,9 @@ export class NotificationRelay {
   #now: () => Date;
   #pollMs: number;
   #leaseMs: number;
+  readonly #work: ServerWork;
   readonly #loop = new RerunLoop(
+    () => this.#work.begin({ kind: "periodic_check", check: "notifications" }),
     () => this.#pass(),
     (error) => {
       // 남은 항목은 outbox에 그대로 있고 다음 신호·주기 확인이 다시 보낸다.
@@ -30,7 +33,7 @@ export class NotificationRelay {
       );
     }
   );
-  #timer: ReturnType<typeof setInterval> | undefined;
+  #stopChecking: (() => void) | undefined;
   #unsubscribe: (() => void) | undefined;
 
   constructor(options: {
@@ -42,12 +45,14 @@ export class NotificationRelay {
     pollMs: number;
     /** 이 안에 정산하지 못한 전송은 만료 뒤 다시 보낸다. */
     leaseMs?: number;
+    work: ServerWork;
   }) {
     this.#db = options.db;
     this.#hub = options.hub;
     this.#channel = options.channel;
     this.#now = options.now;
     this.#pollMs = options.pollMs;
+    this.#work = options.work;
     this.#leaseMs = options.leaseMs ?? 60_000;
   }
 
@@ -55,8 +60,9 @@ export class NotificationRelay {
     this.#unsubscribe = this.#hub.subscribe({ kind: "all" }, (event) => {
       if (notificationOf(event)) this.#loop.request();
     });
-    this.#timer = setInterval(() => this.#loop.request(), this.#pollMs);
-    this.#timer.unref();
+    this.#stopChecking = this.#work.every("notifications", this.#pollMs, () =>
+      this.#loop.request()
+    );
     this.#loop.request();
   }
 
@@ -66,7 +72,7 @@ export class NotificationRelay {
   }
 
   async close() {
-    clearInterval(this.#timer);
+    this.#stopChecking?.();
     this.#unsubscribe?.();
     await this.#loop.close();
   }

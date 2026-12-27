@@ -1,0 +1,258 @@
+import type { RuntimeAdapter } from "@babojubot/contracts";
+import type { claimCompaction, ClaimedRun, Database } from "@babojubot/db";
+import { testFolders } from "@babojubot/process/testing";
+import { createScriptedRuntime } from "@babojubot/runtime";
+import { describe, expect, it, vi } from "vitest";
+import type { AfterCommitDeps } from "../src/after-commit.ts";
+import { CompactionScheduler } from "../src/compaction.ts";
+import { RunDispatcher } from "../src/dispatcher.ts";
+import { EventHub } from "../src/event-hub.ts";
+import { createServerWork } from "../src/server-work.ts";
+import { unused } from "./stand-ins.ts";
+import { fakeClock, neverAborted, outcomeAfterDrain } from "./support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 대역 DB의 조회나 저장이 시험의 붙잡기(gate)에 닿기까지. */
+    CLOSING_CALL_HELD: Record<string, never>;
+    /** 닫는 대상을 시작하기까지. */
+    CLOSING_STARTED: Record<string, never>;
+    /** 붙잡은 일을 놓은 뒤 닫기가 끝나기까지. */
+    CLOSING_CLOSED: Record<string, never>;
+  }
+}
+
+// 닫기가 "닫혔다"고 답하기 전에 자기가 벌인 DB 일의 끝을 기다리는지 본다. DB 호출은 모두 대역이라 microtask로만 이어지므로,
+// 붙잡은 일을 기다리지 않는 닫기는 `outcomeAfterDrain`에서 이미 끝나 있다.
+const owner = testFolders({ tier: "quick" });
+
+type Gate = ReturnType<typeof owner.gate>;
+/** 한 시험의 대역 DB 상태. 다른 db로 온 호출은 다루지 않는다. */
+type Script = {
+  db: Database;
+  /** 멈춘 에이전트를 찾는 조회(`kickOrganization`)의 몇째 호출인가. */
+  lookups: number;
+  held: Gate;
+  heldCall: "wake_lookup" | "run_activity" | "lease_check";
+  claimed: ClaimedRun | undefined;
+  lease: Lease;
+};
+type Lease = NonNullable<Awaited<ReturnType<typeof claimCompaction>>>;
+const doubles = vi.hoisted(() => ({ script: undefined as Script | undefined }));
+
+vi.mock("@babojubot/db", async (original) => {
+  const real = await original<typeof import("@babojubot/db")>();
+  const own = (script: Script | undefined, db: unknown) => {
+    if (!script || script.db !== db)
+      throw new Error("다른 시험의 db로 온 호출이다");
+    return script;
+  };
+  const passing = async (script: Script, call: Script["heldCall"]) => {
+    if (script.heldCall === call) await script.held.wait(neverAborted);
+  };
+  const ended = async () => real.stored("ended" as const, { events: [] });
+  return {
+    ...real,
+    recoverInterruptedRuns: async () => ({ events: [] }),
+    listAgentsWithPendingWakes: async (
+      ...[db, filter]: Parameters<typeof real.listAgentsWithPendingWakes>
+    ) => {
+      const { script: current } = doubles;
+      const script = own(current, db);
+      if (!filter) return script.claimed ? [script.claimed.run.agentId] : [];
+      if (++script.lookups === 1) throw new Error("the lookup failed once");
+      await passing(script, "wake_lookup");
+      return [];
+    },
+    claimNextRun: async (db: unknown) => {
+      const { script: current } = doubles;
+      const script = own(current, db);
+      const { claimed } = script;
+      script.claimed = undefined;
+      return claimed;
+    },
+    findRunCancelReason: async () => null,
+    findActiveRun: async () => undefined,
+    listIntentsToSettle: async () => ({
+      kind: "ok",
+      intents: [unused("intent")],
+      recovered: [],
+    }),
+    countSettleAttempt: async () => true,
+    finishRun: ended,
+    interruptRun: ended,
+    endRunBeforeModel: ended,
+    appendRunActivity: async (db: unknown) => {
+      const { script } = doubles;
+      await passing(own(script, db), "run_activity");
+      return undefined;
+    },
+    listCompactionCandidates: async () => [
+      { id: "session", organizationId: "org", agentId: "agent" },
+    ],
+    claimCompaction: async (db: unknown) => {
+      const { script } = doubles;
+      return own(script, db).lease;
+    },
+    compactionLeaseActive: async (db: unknown) => {
+      const { script } = doubles;
+      await passing(own(script, db), "lease_check");
+      return true;
+    },
+    finishCompaction: async () => undefined,
+  } satisfies Partial<typeof real>;
+});
+
+const lease: Lease = {
+  id: "00000000-0000-4000-8000-000000000001",
+  sessionId: "session",
+  organizationId: "org",
+  agentId: "agent",
+  taskId: null,
+  provider: "compacting",
+  generation: 0,
+  status: "running",
+  session: { id: "saved-session" },
+  tools: [],
+};
+
+const claimedRun = (wakeReasons: ClaimedRun["wakeReasons"]): ClaimedRun => ({
+  run: {
+    id: "run",
+    organizationId: "org",
+    agentId: "agent",
+    provider: "missing",
+    model: null,
+    instructionsBundleVersion: null,
+    sessionBefore: null,
+    sessionTaskId: null,
+    sessionGeneration: 0,
+    startedAt: "2026-01-01T00:00:00.000Z",
+  },
+  wakeReasons,
+  instructions: [],
+  event: unused("the run's started event"),
+});
+
+function scripted(heldCall: Script["heldCall"], claimed?: ClaimedRun): Script {
+  const script: Script = {
+    db: unused<Database>("db"),
+    lookups: 0,
+    held: owner.gate(),
+    heldCall,
+    claimed,
+    lease,
+  };
+  owner.restore(() => {
+    if (doubles.script === script) doubles.script = undefined;
+  }, "restoring the scripted database");
+  doubles.script = script;
+  return script;
+}
+
+const now = () => new Date("2026-01-01T00:00:00Z");
+
+const dispatcherOver = (script: Script) =>
+  new RunDispatcher({
+    db: script.db,
+    hub: new EventHub(),
+    providers: new Map<string, RuntimeAdapter>(),
+    now,
+    work: createServerWork(),
+    assemble: async (_claimed, _token, progress) => {
+      progress?.("요청을 준비하고 있습니다.");
+      return unused("the run request");
+    },
+    settleIntent: async () => ({ kind: "run_finished" }),
+  });
+
+/** 붙잡은 일이 있는 동안 닫기가 끝나지 않고, 놓으면 끝나는지 본다. */
+async function expectCloseWaits(
+  script: Script,
+  closing: { close(): Promise<void> }
+) {
+  await owner.wait(script.held.arrived, "CLOSING_CALL_HELD");
+  const closed = closing.close();
+  const observed = owner.observe(closed, "the close");
+  expect(await outcomeAfterDrain(closed)).toBe("pending");
+  script.held.open();
+  await owner.wait(observed, "CLOSING_CLOSED");
+}
+
+describe("closing the dispatcher", () => {
+  it("waits for the lookup of waiting agents it is trying again", async () => {
+    // 재시도 사이의 기다림(`node:timers/promises`)은 실제 시계로 지난다.
+    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    const script = scripted("wake_lookup");
+    const dispatcher = dispatcherOver(script);
+    await owner.step("CLOSING_STARTED", () => dispatcher.start());
+    await owner.step("CLOSING_STARTED", () =>
+      dispatcher.kickOrganization("org")
+    );
+    await expectCloseWaits(script, dispatcher);
+    expect(script.lookups).toBe(2);
+  });
+
+  it.each([
+    [
+      "preparing the request reports",
+      claimedRun([{ kind: "heartbeat", wakeId: "wake" }]),
+    ],
+    [
+      "settling the intents of a restart reports",
+      claimedRun([
+        {
+          kind: "intent_recovery",
+          wakeId: "wake",
+          interruptedRunId: "interrupted",
+          taskId: null,
+          intents: [],
+        },
+      ]),
+    ],
+  ])("waits for the progress text %s", async (_name, claimed) => {
+    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    const script = scripted("run_activity", claimed);
+    const dispatcher = dispatcherOver(script);
+    await owner.step("CLOSING_STARTED", () => dispatcher.start());
+    await expectCloseWaits(script, dispatcher);
+  });
+});
+
+describe("closing the compactions", () => {
+  it("waits for the lease check of a compaction it stopped", async () => {
+    fakeClock(owner, {
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const script = scripted("lease_check");
+    const compactions = new CompactionScheduler({
+      db: script.db,
+      hub: unused<AfterCommitDeps["hub"]>("hub"),
+      dispatcher: unused<AfterCommitDeps["dispatcher"]>("dispatcher"),
+      now,
+      work: createServerWork(),
+      place: async () => ({ toolsBaseUrl: "http://127.0.0.1:1" }),
+      providers: new Map<string, RuntimeAdapter>([
+        [
+          "compacting",
+          {
+            ...createScriptedRuntime({
+              settings: { capabilities: { precompact: true } },
+            }),
+            precompact: (_input, signal) =>
+              new Promise((resolve) =>
+                signal.addEventListener("abort", () =>
+                  resolve({ ok: false, nextSession: null })
+                )
+              ),
+          } satisfies RuntimeAdapter,
+        ],
+      ]),
+    });
+    compactions.start();
+    // 정기 확인이 압축을 시작한 뒤, 그 압축의 자격 확인이 한 번 돈다.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(250);
+    await expectCloseWaits(script, compactions);
+  });
+});

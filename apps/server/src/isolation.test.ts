@@ -11,7 +11,7 @@ import {
 } from "@babojubot/runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
-import { InFlight } from "./in-flight.ts";
+import { createServerWork } from "./server-work.ts";
 import {
   containerOwner,
   IsolationError,
@@ -823,14 +823,14 @@ it("answers a failed policy lookup, and tells of it, before the server counts it
   const warned = ownedSpy(owner, () =>
     vi.spyOn(console, "warn")
   ).mockImplementation(() => {});
-  const inFlight = new InFlight();
-  const research = relayResearch(inFlight, async () => {
+  const work = createServerWork();
+  const research = relayResearch(work, async () => {
     throw Object.assign(new Error("db down"), { code: "DB_DOWN" });
   });
   const [answer, toldWhenIdle] = await owner.step("ISOLATION_IDLE", () =>
     Promise.all([
       research({ organizationId: "organization" }),
-      inFlight.idle().then(() => loggedDiagnostics(warned.mock.calls)),
+      work.idle().then(() => loggedDiagnostics(warned.mock.calls)),
     ])
   );
   expect(answer).toBe("unreadable");

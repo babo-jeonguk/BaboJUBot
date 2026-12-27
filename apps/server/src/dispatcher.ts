@@ -40,6 +40,7 @@ import { TreeLaunchRefused } from "@babojubot/process";
 import type { RunRequestAssembler } from "./run-request.ts";
 import { RerunLoops } from "./rerun-loop.ts";
 import { issueRunToken } from "./run-token.ts";
+import { track, type ServerWork, type WorkName } from "./server-work.ts";
 import type { IntentSettler } from "./tools.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { WorkspaceIdentityError } from "./workspace.ts";
@@ -72,6 +73,10 @@ const cancelled: RunResult = {
   error: null,
 };
 
+/** 이 객체가 벌이는 일. 닫기는 이것이 모두 끝나야 끝난다. */
+const dispatcherWork = ({ kind }: WorkName) =>
+  kind === "agent" || kind === "wake_lookup" || kind === "run_activity";
+
 /** 다시 촉진해도 처리되지 않은 깨우기가 남았다(다른 프로세스가 그 에이전트를 실행 중인 경우 등). */
 export class WakesLeft extends Error {
   override readonly name = "WakesLeft";
@@ -90,7 +95,9 @@ export class RunDispatcher {
   readonly #providers: ReadonlyMap<string, RuntimeAdapter>;
   readonly #now: () => Date;
   readonly #assemble: RunRequestAssembler;
+  readonly #work: ServerWork;
   readonly #handling = new RerunLoops(
+    (agentId) => this.#work.begin({ kind: "agent", agentId }),
     (agentId) => this.#dispatch(agentId),
     (agentId, error) =>
       diagnostic(
@@ -122,6 +129,7 @@ export class RunDispatcher {
     providers: ReadonlyMap<string, RuntimeAdapter>;
     now: () => Date;
     assemble: RunRequestAssembler;
+    work: ServerWork;
     /** 종료를 저장한 뒤 부른다. */
     onLoginRequired?: (provider: string) => void;
     /** 없으면 정산할 의도가 있을 때 막는다. */
@@ -133,6 +141,7 @@ export class RunDispatcher {
     this.#providers = options.providers;
     this.#now = options.now;
     this.#assemble = options.assemble;
+    this.#work = options.work;
     this.#onLoginRequired = options.onLoginRequired ?? (() => {});
   }
 
@@ -192,7 +201,7 @@ export class RunDispatcher {
 
   /**
    * 호출자는 응답 전에 첫 조회를 기다려, 응답 뒤의 관찰(`drain` 등)이 이미 시작한 처리를 보게 한다.
-   * 첫 조회가 실패하면 admission과 같은 backoff로 뒤에서 다시 조회한다. 깨우기는 DB에 있어 다시 조회해도 중복 호출이 없다.
+   * 첫 조회가 실패하면 admission과 같은 backoff로 뒤에서 다시 조회하며, 그 끝까지 같은 등록을 쥔다. 깨우기는 DB에 있어 다시 조회해도 중복 호출이 없다.
    */
   kickOrganization(organizationId: string): Promise<void> {
     return this.#kickWaiting({ organizationId });
@@ -217,12 +226,15 @@ export class RunDispatcher {
       for (const agentId of await listAgentsWithPendingWakes(this.#db, filter))
         this.kick(agentId);
     };
+    const end = this.#work.begin({ kind: "wake_lookup" });
     try {
       await kickWaiting();
     } catch (error) {
       failed(error);
-      void this.#retrying(failed, kickWaiting);
+      void this.#retrying(failed, kickWaiting).finally(end);
+      return;
     }
+    end();
   }
 
   /** 테스트 helper: 실행 시도가 시작되지 않았음을 시간이 아니라 처리가 끝났다는 신호 뒤에 확인한다. */
@@ -253,6 +265,7 @@ export class RunDispatcher {
     for (const { controller } of this.#active.values())
       controller.abort(shutdown);
     await this.#handling.close();
+    await this.#work.idle(dispatcherWork);
   }
 
   /** 프로바이더를 다시 부르지 않는다. */
@@ -526,8 +539,15 @@ export class RunDispatcher {
     }
   }
 
+  /** 저장이 끝날 때까지 등록을 쥐므로, 부른 쪽이 기다리지 않아도 닫기가 기다린다. */
+  #emit(runId: string, raw: unknown) {
+    return track(this.#work, { kind: "run_activity", runId }, () =>
+      this.#record(runId, raw)
+    );
+  }
+
   /** 허용한 공개 활동만 남긴다. 비공개·알 수 없는 값과 종료 뒤의 활동은 버린다. */
-  async #emit(runId: string, raw: unknown) {
+  async #record(runId: string, raw: unknown) {
     const activity = runtimeActivitySchema.safeParse(raw);
     if (!activity.success) {
       diagnostic(

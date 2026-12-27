@@ -5,9 +5,11 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
+import { createServerWork } from "./server-work.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -70,6 +72,9 @@ function serverLog() {
   return { lines: () => logged.mock.calls };
 }
 
+/** 등록을 보지 않는 시험의 `begin`. */
+const uncounted = () => () => {};
+
 const coded = (code: string) => Object.assign(new Error(code), { code });
 
 beforeEach(() => {
@@ -79,7 +84,7 @@ beforeEach(() => {
 describe("RerunLoop", () => {
   it("runs one pass at a time and folds the requests made during a pass into one rerun", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError);
+    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
 
     loop.request();
     await checks.entered(1);
@@ -97,7 +102,7 @@ describe("RerunLoop", () => {
 
   it("does not rerun when nothing was requested during the pass", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError);
+    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
 
     loop.request();
     await checks.entered(1);
@@ -109,7 +114,7 @@ describe("RerunLoop", () => {
 
   it("waits through the rerun until no pass is left", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError);
+    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
 
     loop.request();
     await checks.entered(1);
@@ -135,7 +140,7 @@ describe("RerunLoop", () => {
 
   it("resolves at once when no pass is running", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError);
+    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
 
     await owner.step("RERUN_SETTLED", () => loop.settled());
 
@@ -144,7 +149,7 @@ describe("RerunLoop", () => {
 
   it("runs now when idle and waits for that pass", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError);
+    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
 
     const ran = owner.acquire(
       () => loop.runNow().then(() => checks.log.push("ran")),
@@ -161,7 +166,7 @@ describe("RerunLoop", () => {
 
   it("when a pass is running, runs now as the rerun and waits for the rerun, not the pass that was running", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError);
+    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
 
     loop.request();
     await checks.entered(1);
@@ -182,7 +187,7 @@ describe("RerunLoop", () => {
 
   it("folds runNow and requests made during the same pass into one rerun", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError);
+    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
 
     loop.request();
     await checks.entered(1);
@@ -208,7 +213,7 @@ describe("RerunLoop", () => {
   it("hands a failed pass to onError and keeps serving the next request", async () => {
     const checks = heldChecks();
     const { errors, onError } = failures();
-    const loop = new RerunLoop(checks.check, onError);
+    const loop = new RerunLoop(uncounted, checks.check, onError);
     const failure = new Error("check failed");
 
     loop.request();
@@ -236,11 +241,15 @@ describe("RerunLoop", () => {
     const { errors, onError } = failures();
     const failure = new Error("thrown at once");
     let passes = 0;
-    const loop = new RerunLoop(() => {
-      passes++;
-      if (passes === 1) throw failure;
-      return Promise.resolve();
-    }, onError);
+    const loop = new RerunLoop(
+      uncounted,
+      () => {
+        passes++;
+        if (passes === 1) throw failure;
+        return Promise.resolve();
+      },
+      onError
+    );
 
     expect(() => loop.request()).not.toThrow();
     await owner.step("RERUN_SETTLED", () => loop.settled());
@@ -253,7 +262,7 @@ describe("RerunLoop", () => {
 
   it("on close, waits for the running pass, drops the pending rerun and ignores later requests", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError);
+    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
 
     loop.request();
     await checks.entered(1);
@@ -277,13 +286,17 @@ describe("RerunLoop", () => {
   it("folds a request the check makes before its first await into a rerun instead of a second pass alongside", async () => {
     const checks = heldChecks();
     let requestedAgain = false;
-    const loop: RerunLoop = new RerunLoop(async () => {
-      if (!requestedAgain) {
-        requestedAgain = true;
-        loop.request();
-      }
-      await checks.check();
-    }, failures().onError);
+    const loop: RerunLoop = new RerunLoop(
+      uncounted,
+      async () => {
+        if (!requestedAgain) {
+          requestedAgain = true;
+          loop.request();
+        }
+        await checks.check();
+      },
+      failures().onError
+    );
 
     loop.request();
     await checks.entered(1);
@@ -309,8 +322,11 @@ describe("RerunLoop", () => {
 
   it("tells onIdle once the last pass ends, not between a pass and its rerun", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError, () =>
-      checks.log.push("idle")
+    const loop = new RerunLoop(
+      uncounted,
+      checks.check,
+      failures().onError,
+      () => checks.log.push("idle")
     );
 
     loop.request();
@@ -337,10 +353,50 @@ describe("RerunLoop", () => {
     ]);
   });
 
+  it("holds one registration from the first request until the reruns and onIdle end", async () => {
+    const checks = heldChecks();
+    const work = createServerWork();
+    const begun = { count: 0 };
+    const atIdle: number[] = [];
+    const loop = new RerunLoop(
+      () => {
+        begun.count++;
+        return work.begin({ kind: "agent", agentId: "a" });
+      },
+      checks.check,
+      failures().onError,
+      () => {
+        atIdle.push(work.pending().length);
+        // 끝나는 바로 그 순간 같은 요청이 다시 온다.
+        if (atIdle.length === 1) loop.request();
+      }
+    );
+
+    loop.request();
+    expect(work.pending()).toHaveLength(1);
+    await checks.entered(1);
+    loop.request();
+    const idle = awaitedLater(work.idle());
+    checks.finish(1);
+    await checks.entered(2);
+    checks.finish(2);
+    await checks.entered(3);
+    expect(await outcomeAfterDrain(idle)).toBe("pending");
+    checks.finish(3);
+    expect(await outcomeAfterDrain(idle)).toBe("resolved");
+
+    expect(atIdle).toEqual([1, 1]);
+    expect(begun.count).toBe(1);
+    expect(work.pending()).toEqual([]);
+  });
+
   it("tells onIdle after a failed pass and when close drops the pending rerun", async () => {
     const checks = heldChecks();
-    const loop = new RerunLoop(checks.check, failures().onError, () =>
-      checks.log.push("idle")
+    const loop = new RerunLoop(
+      uncounted,
+      checks.check,
+      failures().onError,
+      () => checks.log.push("idle")
     );
 
     loop.request();
@@ -370,6 +426,7 @@ describe("RerunLoop", () => {
     const broken = coded("ON_ERROR_FAILED");
     let passes = 0;
     const loop = new RerunLoop(
+      uncounted,
       async () => {
         passes++;
         if (passes === 1) throw failure;
@@ -405,6 +462,7 @@ describe("RerunLoop", () => {
     const broken = new Error("onIdle failed");
     let passes = 0;
     const loop = new RerunLoop(
+      uncounted,
       async () => {
         passes++;
       },
@@ -437,6 +495,7 @@ describe("RerunLoop", () => {
     const { errors, onError } = failures();
     // 회차는 콜백의 작업을 기다리지 않는다. 비동기 콜백은 회차가 끝났다는 신호를 그 작업보다 먼저 내게 한다.
     const loop = new RerunLoop(
+      uncounted,
       () => Promise.resolve(),
       onError,
       // @ts-expect-error promise를 돌려주는 onIdle은 타입 검사에서 거부된다.
@@ -465,6 +524,7 @@ describe("RerunLoop", () => {
     const idleBroken = new Error("onIdle work failed");
     const reportBroken = coded("ON_ERROR_WORK_FAILED");
     const loop = new RerunLoop(
+      uncounted,
       () => Promise.resolve(),
       onError,
       // @ts-expect-error promise를 돌려주는 onIdle은 타입 검사에서 거부된다.
@@ -475,6 +535,7 @@ describe("RerunLoop", () => {
       await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
     ).toBe("resolved");
     const asyncReport = new RerunLoop(
+      uncounted,
       () => Promise.reject(coded("CHECK_FAILED")),
       // @ts-expect-error promise를 돌려주는 onError는 타입 검사에서 거부된다.
       () => Promise.reject(reportBroken)
@@ -508,6 +569,7 @@ describe("RerunLoop", () => {
     const log = serverLog();
     const failure = coded("CHECK_FAILED");
     const loop = new RerunLoop(
+      uncounted,
       () => Promise.reject(failure),
       // @ts-expect-error promise를 돌려주는 onError는 타입 검사에서 거부된다.
       async () => {}
@@ -533,6 +595,7 @@ describe("RerunLoop", () => {
     const idleBroken = coded("ON_IDLE_FAILED");
     const reportBroken = coded("ON_ERROR_FAILED");
     const loop = new RerunLoop(
+      uncounted,
       () => Promise.resolve(),
       () => {
         throw reportBroken;
@@ -569,7 +632,7 @@ function heldChecksByKey() {
 describe("RerunLoops", () => {
   it("runs each key on its own, one pass at a time per key", async () => {
     const checks = heldChecksByKey();
-    const loops = new RerunLoops(checks.check, failures().onError);
+    const loops = new RerunLoops(uncounted, checks.check, failures().onError);
 
     loops.request("a");
     await checks.of("a").entered(1);
@@ -593,7 +656,7 @@ describe("RerunLoops", () => {
 
   it("forgets a key once its passes end, and runs it again on the next request", async () => {
     const checks = heldChecksByKey();
-    const loops = new RerunLoops(checks.check, failures().onError);
+    const loops = new RerunLoops(uncounted, checks.check, failures().onError);
 
     loops.request("a");
     await checks.of("a").entered(1);
@@ -633,13 +696,17 @@ describe("RerunLoops", () => {
   it("folds a request for the same key that the check makes before its first await into a rerun", async () => {
     const checks = heldChecksByKey();
     let requestedAgain = false;
-    const loops: RerunLoops = new RerunLoops(async (key) => {
-      if (!requestedAgain) {
-        requestedAgain = true;
-        loops.request(key);
-      }
-      await checks.check(key);
-    }, failures().onError);
+    const loops: RerunLoops = new RerunLoops(
+      uncounted,
+      async (key) => {
+        if (!requestedAgain) {
+          requestedAgain = true;
+          loops.request(key);
+        }
+        await checks.check(key);
+      },
+      failures().onError
+    );
 
     loops.request("a");
     await checks.of("a").entered(1);
@@ -669,6 +736,7 @@ describe("RerunLoops", () => {
     const checks = heldChecksByKey();
     const forgotten: string[] = [];
     const loops: RerunLoops = new RerunLoops(
+      uncounted,
       checks.check,
       failures().onError,
       (key) => {
@@ -705,7 +773,7 @@ describe("RerunLoops", () => {
 
   it("resolves at once for a key that is not running", async () => {
     const checks = heldChecksByKey();
-    const loops = new RerunLoops(checks.check, failures().onError);
+    const loops = new RerunLoops(uncounted, checks.check, failures().onError);
 
     await owner.step("RERUN_SETTLED", () => loops.settled("a"));
     await owner.step("RERUN_SETTLED", () => loops.settledAll());
@@ -717,17 +785,21 @@ describe("RerunLoops", () => {
     const order: string[] = [];
     const aDone = owner.gate();
     const bDone = owner.gate();
-    const loops: RerunLoops = new RerunLoops(async (key) => {
-      order.push(`start ${key}`);
-      if (key === "a") {
-        await aDone.wait(neverAborted);
-        // 기다리기를 시작한 뒤에 다른 키가 생긴다(dispatcher의 자리 촉진처럼).
-        loops.request("b");
-      } else {
-        await bDone.wait(neverAborted);
-      }
-      order.push(`end ${key}`);
-    }, failures().onError);
+    const loops: RerunLoops = new RerunLoops(
+      uncounted,
+      async (key) => {
+        order.push(`start ${key}`);
+        if (key === "a") {
+          await aDone.wait(neverAborted);
+          // 기다리기를 시작한 뒤에 다른 키가 생긴다(dispatcher의 자리 촉진처럼).
+          loops.request("b");
+        } else {
+          await bDone.wait(neverAborted);
+        }
+        order.push(`end ${key}`);
+      },
+      failures().onError
+    );
 
     loops.request("a");
     const settled = owner.observe(
@@ -748,7 +820,7 @@ describe("RerunLoops", () => {
   it("hands a failed pass to onError with its key and forgets the key", async () => {
     const checks = heldChecksByKey();
     const errors: [string, unknown][] = [];
-    const loops = new RerunLoops(checks.check, (key, error) =>
+    const loops = new RerunLoops(uncounted, checks.check, (key, error) =>
       errors.push([key, error])
     );
     const failure = new Error("check failed");
@@ -766,7 +838,7 @@ describe("RerunLoops", () => {
 
   it("on close, waits for every running key, drops pending reruns and ignores later requests", async () => {
     const checks = heldChecksByKey();
-    const loops = new RerunLoops(checks.check, failures().onError);
+    const loops = new RerunLoops(uncounted, checks.check, failures().onError);
 
     loops.request("a");
     loops.request("b");
@@ -795,6 +867,7 @@ describe("RerunLoops", () => {
   it("refuses callbacks that return a promise like RerunLoop, handing the error to onError with its key", async () => {
     const errors: [string, unknown][] = [];
     const loops = new RerunLoops(
+      uncounted,
       async () => {},
       (key, error) => errors.push([key, error]),
       // @ts-expect-error promise를 돌려주는 onIdle은 타입 검사에서 거부된다.
@@ -812,6 +885,7 @@ describe("RerunLoops", () => {
     expect(errors[0]?.[1]).toEqual(failureOf(AsyncCallbackError, {}));
     expect(
       new RerunLoops(
+        uncounted,
         async () => {},
         // @ts-expect-error promise를 돌려주는 onError도 거부된다.
         async () => {}
@@ -825,6 +899,7 @@ describe("RerunLoops", () => {
     const broken = coded("ON_ERROR_FAILED");
     const passes = new Map<string, number>();
     const loops = new RerunLoops(
+      uncounted,
       async (key) => {
         const n = (passes.get(key) ?? 0) + 1;
         passes.set(key, n);
@@ -867,6 +942,7 @@ describe("RerunLoops", () => {
     const broken = new Error("onIdle failed");
     const passes = new Map<string, number>();
     const loops = new RerunLoops(
+      uncounted,
       async (key) => {
         passes.set(key, (passes.get(key) ?? 0) + 1);
       },
