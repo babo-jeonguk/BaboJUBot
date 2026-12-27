@@ -250,7 +250,7 @@ describe("a Codex app-server connection", () => {
     expect(await waiting).toBeInstanceOf(ProtocolClosed);
     expect(connection.closed).toBe(true);
     expect(await refused(connection, "after")).toBeInstanceOf(ProtocolClosed);
-    expect(connection.notify("after")).toBe(false);
+    expect(connection.send("after", {})).toBe(false);
     await ended(connection);
   });
 

@@ -1,11 +1,11 @@
 // 제품과 개발 스크립트의 입구에서 닿지 않는 제품 선언을 찾는다. 시험 파일은 프로그램에 넣지 않으므로, 남는 것은 시험만 쓰거나 아무도
-// 쓰지 않는 것이다. 문자열 속 코드, 계산한 속성 이름, `any`를 거친 쓰임, 쓰기만 하는 기록, 제품도 쓰는 함수의 시험용 옵션은 보지 못한다.
+// 쓰지 않는 것이다. 문자열 속 코드, `any`를 거친 쓰임, 쓰기만 하는 기록, 제품도 쓰는 함수의 시험용 옵션은 보지 못한다.
 import { isBuiltin } from "node:module";
 import path from "node:path";
 import ts from "typescript";
 import { codeFormatPattern } from "./test-files.mjs";
 
-/** 파일의 몫. 제품 파일의 선언만 판정하고, 두 몫 모두 맨 바깥에서 도는 코드가 입구다. */
+/** 파일의 몫. 두 몫 모두 불러오면 도는 코드가 입구이고, 닿지 않는 것은 제품 파일의 선언만 알린다. */
 export type Role = "product" | "tool";
 
 export class UnreachedCode extends Error {
@@ -47,7 +47,12 @@ export type UnreachedAnalysis = {
 
 /** 선언은 그 이름 노드로 가린다. */
 type Key = ts.Node;
-type Declared = { name: string; node: ts.Node; inside: Key | undefined };
+type Declared = {
+  name: string;
+  node: ts.Node;
+  inside: Key | undefined;
+  role: Role;
+};
 /** `entry`는 불러오면 도는 코드, `type`은 돌지 않는 형 선언이다. */
 type Owner = Key | "entry" | "type";
 
@@ -56,6 +61,13 @@ const keyOf = (declaration: ts.Declaration): Key =>
 
 const named = (node: ts.NamedDeclaration) =>
   node.name !== undefined && !ts.isComputedPropertyName(node.name);
+
+const nameOf = (node: ts.Node) => {
+  const name = ts.getNameOfDeclaration(node as ts.Declaration);
+  return name && (ts.isIdentifier(name) || ts.isStringLiteralLike(name))
+    ? name.text
+    : "";
+};
 
 const isTypeMember = (node: ts.Node) =>
   ts.isPropertySignature(node) || ts.isMethodSignature(node);
@@ -68,6 +80,21 @@ const isClassMember = (
   (ts.isMethodDeclaration(node) ||
     ts.isAccessor(node) ||
     ts.isPropertyDeclaration(node));
+
+type ObjectMember = ts.ObjectLiteralElementLike & {
+  parent: ts.ObjectLiteralExpression;
+};
+const isObjectMember = (node: ts.Node): node is ObjectMember =>
+  ts.isObjectLiteralElementLike(node) &&
+  ts.isObjectLiteralExpression(node.parent) &&
+  !ts.isSpreadAssignment(node);
+
+/** 그 자리에서 곧바로 부르는 함수(`(() => …)()`). */
+function calledInPlace(node: ts.Node) {
+  let at = node;
+  while (ts.isParenthesizedExpression(at.parent)) at = at.parent;
+  return ts.isCallExpression(at.parent) && at.parent.expression === at;
+}
 
 /** 맨 바깥의 `const a = …`·`const { a } = …`이면 그 변수 선언. */
 function topLevelVariable(node: ts.Node): ts.VariableDeclaration | undefined {
@@ -146,10 +173,38 @@ export function analyzeUnreached(
     };
   };
 
-  function collect(node: ts.Node, inside: { key: Key; name: string }) {
+  const propertiesNamed = (type: ts.Type | undefined, name: string) => {
+    const found: ts.Symbol[] = [];
+    const visit = (at: ts.Type) => {
+      if (at.isUnionOrIntersection()) at.types.forEach(visit);
+      const property = at.getProperty(name);
+      if (property) found.push(property);
+    };
+    if (type) visit(checker.getNonNullableType(type));
+    return found;
+  };
+
+  /** 객체가 받는 형이 그 이름을 정하면 쓰임은 그 형의 속성으로 본다. 무엇이든 받는 자리에 바로 적은 객체도 그 너머를 볼 수 없다. */
+  const typedElsewhere = (member: ObjectMember) => {
+    const contextual = checker.getContextualType(member.parent);
+    return (
+      contextual !== undefined &&
+      ((contextual.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0 ||
+        propertiesNamed(contextual, nameOf(member)).length > 0 ||
+        members(contextual).some(
+          (each) => each.getStringIndexType() !== undefined
+        ))
+    );
+  };
+
+  function collect(
+    node: ts.Node,
+    inside: { key: Key; name: string; role: Role }
+  ) {
+    const { role } = inside;
     const declare = (name: ts.Node, label = name.getText()) => {
-      declared.set(name, { name: label, node: name, inside: inside.key });
-      return { key: name, name: label };
+      declared.set(name, { name: label, node: name, inside: inside.key, role });
+      return { key: name, name: label, role };
     };
     let within = inside;
     if (
@@ -164,9 +219,11 @@ export function analyzeUnreached(
     )
       within = declare(node.name);
     else if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node))
-      within = { key: node, name: node.name.text };
+      within = { key: node, name: node.name.text, role };
     else if (
-      (isClassMember(node) || isTypeMember(node)) &&
+      (isClassMember(node) ||
+        isTypeMember(node) ||
+        (isObjectMember(node) && !typedElsewhere(node))) &&
       named(node as ts.NamedDeclaration) &&
       (ts.isAccessor(node) || callable(checker.getTypeAtLocation(node)))
     ) {
@@ -176,9 +233,9 @@ export function analyzeUnreached(
     ts.forEachChild(node, (child) => collect(child, within));
   }
   for (const { source, role } of sources)
-    if (role === "product") collect(source, { key: source, name: "" });
+    collect(source, { key: source, name: "", role });
 
-  /** 심볼이 가리키는 제품 선언. 가져온 이름과 합친 형의 속성은 원래 선언까지 푼다. */
+  /** 심볼이 가리키는 선언. 가져온 이름과 합친 형의 속성은 원래 선언까지 푼다. */
   const targets = (symbol: ts.Symbol | undefined): Key[] => {
     const found = new Set<Key>();
     const seen = new Set<ts.Symbol>();
@@ -199,19 +256,10 @@ export function analyzeUnreached(
     return [...found];
   };
 
-  const propertiesNamed = (type: ts.Type | undefined, name: string) => {
-    const found: ts.Symbol[] = [];
-    const visit = (at: ts.Type) => {
-      if (at.isUnionOrIntersection()) at.types.forEach(visit);
-      const property = at.getProperty(name);
-      if (property) found.push(property);
-    };
-    if (type) visit(checker.getNonNullableType(type));
-    return found;
-  };
-
   /** `node`가 놓인 자리를 돌리는 선언. */
   function ownersOf(node: ts.Node): Owner[] {
+    // 그것을 품은 식을 셈할 때 도는 호출 안에 있는가. 함수 본문은 그 함수를 부를 때 돈다.
+    let runs: "read" | "called" | "body" = "read";
     for (
       let child = node, parent = node.parent;
       parent !== undefined;
@@ -222,10 +270,20 @@ export function analyzeUnreached(
         ts.isInterfaceDeclaration(parent)
       )
         return ["type"];
+      if (ts.isFunctionLike(parent) && !calledInPlace(parent)) runs = "body";
+      else if (
+        runs === "read" &&
+        (ts.isCallExpression(parent) ||
+          ts.isNewExpression(parent) ||
+          ts.isTaggedTemplateExpression(parent))
+      )
+        runs = "called";
       if (
         isMethodOf(parent, child) &&
         ts.isObjectLiteralExpression(parent.parent)
       ) {
+        const own = keyOf(parent as ts.Declaration);
+        if (declared.has(own)) return [own];
         const contextual = checker.getContextualType(parent.parent);
         const keys = propertiesNamed(contextual, nameOf(parent)).flatMap(
           targets
@@ -235,26 +293,27 @@ export function analyzeUnreached(
       const key = ts.isBindingElement(parent)
         ? undefined
         : ts.isVariableDeclaration(parent)
-          ? variableOwners(parent, child)
+          ? variableOwners(parent, child, runs === "called")
           : declarationOwner(parent, child);
       if (key !== undefined) return key;
     }
     return ["entry"];
   }
-  const nameOf = (node: ts.Node) => {
-    const name = ts.getNameOfDeclaration(node as ts.Declaration);
-    return name && (ts.isIdentifier(name) || ts.isStringLiteralLike(name))
-      ? name.text
-      : "";
-  };
   const isMethodOf = (node: ts.Node, child: ts.Node) =>
-    (ts.isMethodDeclaration(node) && node.name !== child) ||
+    ((ts.isMethodDeclaration(node) || ts.isAccessor(node)) &&
+      node.name !== child) ||
     (ts.isPropertyAssignment(node) &&
       node.initializer === child &&
       ts.isFunctionLike(child));
-  const variableOwners = (node: ts.VariableDeclaration, child: ts.Node) => {
+  /** 불러올 때 도는 호출은 그 변수를 아무도 쓰지 않아도 돈다. */
+  const variableOwners = (
+    node: ts.VariableDeclaration,
+    child: ts.Node,
+    called: boolean
+  ): Owner[] | undefined => {
     if (node.name === child || topLevelVariable(node) === undefined)
       return undefined;
+    if (called) return ["entry"];
     const names: Key[] = [];
     const visit = (at: ts.Node) => {
       if (declared.has(at)) names.push(at);
@@ -313,6 +372,9 @@ export function analyzeUnreached(
       const settled = checker.getAwaitedType(given);
       if (awaited && settled) handOver(awaited, settled, depth + 1);
     }
+    // 아무 이름이나 받는 자리는 넘어온 속성을 이름을 밝히지 않고 쓴다.
+    if (target.getStringIndexType())
+      connect(["entry"], checker.getPropertiesOfType(given).flatMap(targets));
     for (const property of checker.getPropertiesOfType(target)) {
       const same = given.getProperty(property.name);
       if (!same || same === property) continue;
@@ -355,7 +417,7 @@ export function analyzeUnreached(
       ts.isImportSpecifier(parent) ||
       ts.isExportSpecifier(parent) ||
       ts.isImportClause(parent) ||
-      declared.has(node)
+      (declared.has(node) && !ts.isShorthandPropertyAssignment(parent))
     )
       return;
     if (ts.isTypeQueryNode(parent)) {
@@ -396,13 +458,20 @@ export function analyzeUnreached(
       connect(owners, targets(checker.getSymbolAtLocation(node)));
   }
 
+  /** 대괄호로 꺼낼 수 있는 속성: 열쇠의 형이 이름을 정하면 그것들, 아니면 모두. */
+  function chosen(node: ts.ElementAccessExpression) {
+    const object = checker.getTypeAtLocation(node.expression);
+    const key = checker.getTypeAtLocation(node.argumentExpression);
+    const keys = key.isUnion() ? key.types : [key];
+    return keys.every((each) => each.isStringLiteral())
+      ? keys.flatMap((each) => propertiesNamed(object, each.value))
+      : checker.getPropertiesOfType(checker.getNonNullableType(object));
+  }
+
   function visit(node: ts.Node) {
     if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) read(node);
     if (ts.isElementAccessExpression(node))
-      connect(
-        ownersOf(node),
-        targets(checker.getSymbolAtLocation(node.argumentExpression))
-      );
+      connect(ownersOf(node), chosen(node).flatMap(targets));
     if (ts.isClassLike(node)) overrides(node);
     if (ts.isExpression(node) && !ts.isPropertyAccessExpression(node.parent)) {
       const contextual = checker.getContextualType(node);
@@ -424,11 +493,14 @@ export function analyzeUnreached(
   for (const key of reached)
     for (const other of next.get(key) ?? []) reached.add(other);
   return {
-    declarations: declared.size,
+    declarations: [...declared.values()].filter(
+      ({ role }) => role === "product"
+    ).length,
     entered: entered.size,
     unreached: [...declared.values()]
       .filter(
-        ({ node, inside }) =>
+        ({ node, inside, role }) =>
+          role === "product" &&
           !reached.has(node) &&
           // 닿지 않는 class의 메서드는 class 하나로 알린다.
           !(inside && declared.has(inside) && !reached.has(inside))

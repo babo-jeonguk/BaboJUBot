@@ -6025,15 +6025,29 @@ test("the monkey-patch rule judges every package's tests and test helpers", asyn
 
 const consoleOwner = "packages/process/src/diagnostic-watch-support.ts";
 
-test("only the diagnostic watch assigns the console's methods, and it assigns nothing else shared", async () => {
-  const assigned = `declare const level: "log";\nconsole[level] = () => {};\n`;
-  assert.deepEqual(await idsOf(assigned, consoleOwner, patchRules), []);
+test("only the diagnostic watch assigns the console methods diagnostics use, and it assigns nothing else shared", async () => {
   const shared = [diagnostic("tests/no-monkey-patch", "shared")];
-  assert.deepEqual(
-    await idsOf(assigned, "packages/process/src/test-support.ts", patchRules),
-    shared
-  );
   for (const code of [
+    `declare const level: "info" | "warn" | "error";\nconsole[level] = () => {};\n`,
+    `declare const level: "warn";\nconsole[level] = () => {};\n`,
+    `console.info = () => {};\n`,
+    `console["error"] = () => {};\n`,
+  ]) {
+    assert.deepEqual(await idsOf(code, consoleOwner, patchRules), [], code);
+    assert.deepEqual(
+      await idsOf(code, "packages/process/src/test-support.ts", patchRules),
+      shared,
+      code
+    );
+  }
+  for (const code of [
+    `console.log = () => {};\n`,
+    `console.Console = {} as never;\n`,
+    `console["table"] = () => {};\n`,
+    `declare const level: "warn" | "log";\nconsole[level] = () => {};\n`,
+    `declare const level: string;\n(console as unknown as Record<string, unknown>)[level] = 1;\n`,
+    `declare const level: never;\nconsole[level] = 1 as never;\n`,
+    `declare const level: any;\nconsole[level] = 1;\n`,
     `globalThis.fetch = (() => {}) as never;\n`,
     `globalThis.console = {} as never;\n`,
     `delete (console as { log?: unknown }).log;\n`,

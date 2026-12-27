@@ -4927,6 +4927,8 @@ const stubGlobals = new Set(
   [...vitestEntries].map((entry) => `module:vitest:${entry}.stubGlobal`)
 );
 const consoleOwner = "packages/process/src/diagnostic-watch-support.ts";
+/** 제품의 진단이 나가는 메서드. 그 도움도 이것만 갈아 끼운다. */
+const diagnosticMethods = new Set(["info", "warn", "error"]);
 
 const noMonkeyPatch = {
   meta: {
@@ -4963,13 +4965,28 @@ const noMonkeyPatch = {
         origin !== undefined && !origin.path.some((name) => name.endsWith("()"))
       );
     };
-    // console을 갈아 끼우고 되돌리는 도움 하나만 그 메서드에 대입한다.
+    // console을 갈아 끼우고 되돌리는 도움 하나만 진단의 메서드에 대입한다.
     const watchesConsole =
       path.relative(context.cwd, context.filename).split(path.sep).join("/") ===
       consoleOwner;
+    // 계산한 열쇠는 그 형이 가질 수 있는 이름이 모두 진단의 메서드여야 한다.
+    const namesDiagnosticMethod = (member) => {
+      const name = propertyName(member);
+      if (name !== undefined) return diagnosticMethods.has(name);
+      const type = checker.getTypeAtLocation(
+        services.esTreeNodeToTSNodeMap.get(member.property)
+      );
+      return (type.isUnion() ? type.types : [type]).every(
+        (each) => each.isStringLiteral() && diagnosticMethods.has(each.value)
+      );
+    };
     const consoleMethod = (member) => {
       const origin = originAt(member.object);
-      return origin?.global === "console" && origin.path.length === 0;
+      return (
+        origin?.global === "console" &&
+        origin.path.length === 0 &&
+        namesDiagnosticMethod(member)
+      );
     };
     const fromVitest = (node) => {
       const origin = originAt(node);

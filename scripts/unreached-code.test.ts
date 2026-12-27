@@ -126,6 +126,56 @@ test("judges functions, classes, methods, function fields and constants", () => 
       `const n: part.Made = 1;\nconsole.log(n);`,
       ["made"],
     ],
+    "a method of an object without a written type": [
+      `export const parts = { run() {}, drain() {} };`,
+      `part.parts.run();`,
+      ["parts.drain"],
+    ],
+    "a function field of an object without a written type": [
+      `export const keys = { all: () => ["a"], runs: (id: string) => [id] } as const;`,
+      `part.keys.all();`,
+      ["keys.runs"],
+    ],
+    "a getter of an object without a written type": [
+      `export const parts = { get size() { return 1; }, count: 1 };`,
+      `console.log(part.parts.count);`,
+      ["parts.size"],
+    ],
+    "a function field of what a factory returns without a written type": [
+      `export function start() { const drain = () => {}; return { close: () => {}, drain }; }`,
+      `part.start().close();`,
+      ["start.drain"],
+    ],
+    "what only an unread field of an object calls": [
+      `const inner = () => 1;\nexport const parts = { run: () => 2, left: () => inner() };`,
+      `part.parts.run();`,
+      ["inner", "parts.left"],
+    ],
+    "what only an unread getter of an object calls": [
+      `const inner = () => 1;\nexport const parts = { run: () => 2, get left() { return inner(); } };`,
+      `part.parts.run();`,
+      ["inner", "parts.left"],
+    ],
+    "an object nothing uses, once for all its functions": [
+      `export const parts = { run() {}, drain() {} };`,
+      ``,
+      ["parts"],
+    ],
+    "a constant nothing reads, but not what its initial value calls": [
+      `class Log { constructor() { this.open(); } open() {} }\nconst load = () => new Log();\nexport const log = load();`,
+      ``,
+      ["log"],
+    ],
+    "a constant nothing reads, but not what its initial value runs in place": [
+      `const make = () => 1;\nexport const made = (() => make())();`,
+      ``,
+      ["made"],
+    ],
+    "what the body of a function kept in an unread constant calls": [
+      `const inner = () => 1;\nconst once = (run: () => number) => run;\nexport const kept = once(() => inner());`,
+      ``,
+      ["inner", "kept"],
+    ],
   };
   for (const [shape, [part, use, expected]] of Object.entries(unreached))
     assert.deepEqual(names(part, use), expected, shape);
@@ -173,6 +223,28 @@ test("follows a use through every way the repository hands code on", () => {
       `export type Parts = { clean: () => void };\nexport const run = (parts: Parts) => parts.clean();\nexport function clean() {}`,
       `const { clean } = part;\npart.run({ clean });`,
     ],
+    "a field of an object without a written type, through a written one": [
+      `export const parts = { stop() {} };`,
+      `const end = (each: { stop(): void }) => each.stop();\nend(part.parts);`,
+    ],
+    "a field of an object without a written type, through one that takes any name":
+      [
+        `export const parts = { stop() {} };`,
+        `const end = (each: Record<string, () => void>) => Object.values(each);\nend(part.parts);`,
+      ],
+    "a field of an object without a written type, chosen by a key known only to the caller":
+      [
+        `export const parts = { a: () => 1, b: () => 2 };`,
+        `const run = <K extends "a" | "b">(key: K) => part.parts[key]();\nrun("a");`,
+      ],
+    "a field of an object without a written type, spread into another": [
+      `const base = { stop() {} };\nexport const parts = { ...base };`,
+      `part.parts.stop();`,
+    ],
+    "a field of an object without a written type, chosen by a key": [
+      `export const parts = { a: () => 1, b: () => 2 };`,
+      `declare const key: "a" | "b";\npart.parts[key]();`,
+    ],
   };
   for (const [shape, [part, use]] of Object.entries(reached))
     assert.deepEqual(names(part, use), [], shape);
@@ -196,6 +268,15 @@ test("a development script's use keeps product code", () => {
     }),
     []
   );
+});
+
+test("a development script's function that nothing runs keeps no product code", () => {
+  const script = (last: string) => ({
+    [place]: `export const lastLog = () => 1;\n`,
+    "scripts/show-log.ts": `import { lastLog } from "../packages/db/src/part.ts";\nexport function show() { return lastLog(); }\n${last}\n`,
+  });
+  assert.deepEqual(found(script("")), [`UNREACHED_CODE ${place}:1 lastLog`]);
+  assert.deepEqual(found(script("show();")), []);
 });
 
 test("stops at an import it cannot follow", () => {

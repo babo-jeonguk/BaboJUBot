@@ -25,7 +25,6 @@ export function openCodexConnection(
   return {
     request,
     send,
-    notify,
     async initialize(options: RequestOptions) {
       const result = await request(
         "initialize",
