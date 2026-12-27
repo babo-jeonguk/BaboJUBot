@@ -21,7 +21,12 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import { serveTest, serverCalls, type ServedTest } from "./support.ts";
+import {
+  serveTest,
+  serverCalls,
+  wholeBody,
+  type ServedTest,
+} from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -270,15 +275,12 @@ describe("Lead provider proposals in the initial research approval", () => {
       workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
     );
     expect(approved.decidedWorkers).toEqual(after.decidedWorkers);
-    const summaries = await t.request(
-      "GET",
-      `/api/organizations/${org.id}/approvals`
+    const summaries = await wholeBody(
+      t.request("GET", `/api/organizations/${org.id}/approvals`),
+      approvalSummaryListSchema
     );
-    expect(
-      answered(summaries, 200, approvalSummaryListSchema).length
-    ).toBeGreaterThan(0);
-    // 계약 스키마는 모르는 칸을 떼어 내므로 원본 본문에서 본다.
-    expect(summaries.body).not.toHaveProperty("0.decidedWorkers");
+    expect(summaries).toHaveProperty("0.id");
+    expect(summaries).not.toHaveProperty("0.decidedWorkers");
   });
 
   it("checks only the workers the Owner changed, so a Lead proposal that left the model list since the request does not block changing another worker", async () => {

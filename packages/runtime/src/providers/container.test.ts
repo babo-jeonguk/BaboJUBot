@@ -401,7 +401,8 @@ const putFixtureFile = (file: string, contents: string, mode?: number) =>
     await writeFile(file, contents, mode === undefined ? {} : { mode });
   });
 
-const callSchema = z.object({
+/** 권한 값이 어디에도 없음을 기록 전체에서 보므로 모르는 칸도 남긴다. */
+const callSchema = z.looseObject({
   args: z.array(z.string()),
   env: environmentSchema.optional(),
   relayOpen: z.boolean().optional(),
@@ -1824,7 +1825,7 @@ describe(
         request.access = { ...request.access, toolsBaseUrl: network.tools };
         return request;
       };
-      const seenSchema = z.object({
+      const seenSchema = z.looseObject({
         login: z.looseObject({ tokens: z.record(z.string(), z.string()) }),
         args: z.array(z.string()),
         refreshUrl: z.string().nullable(),

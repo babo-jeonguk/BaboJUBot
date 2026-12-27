@@ -4,6 +4,7 @@ import {
   agentInstructionsSchema,
   approvalSchema,
   awaitsDecision,
+  eventListSchema,
   inboxSchema,
   needsAttention,
   orgToolNames,
@@ -26,7 +27,7 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import { allOwned, serveTest, type ServedTest } from "./support.ts";
+import { allOwned, serveTest, wholeBody, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -752,7 +753,11 @@ describe("add_worker approval policy", () => {
       "organization.approval_policy_changed"
     );
     // 다른 조직의 Event는 종류와 상관없이 어디에도 이 승인을 담지 않는다.
-    expect(JSON.stringify(otherEvents)).not.toContain(approvalId);
+    const logged = await wholeBody(
+      t.request("GET", `/api/organizations/${other.id}/events`),
+      eventListSchema
+    );
+    expect(JSON.stringify(logged)).not.toContain(approvalId);
   });
 
   it("lets the demo Lead add a worker when the owner asks, following the policy", async () => {

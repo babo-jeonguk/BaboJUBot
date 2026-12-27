@@ -8,6 +8,8 @@ import {
   type WakeReason,
   agentDetailSchema,
   conversationMessageSchema,
+  conversationMessageListSchema,
+  conversationPageSchema,
   eventListSchema,
   orgTools,
   providerSettingsSchema,
@@ -20,8 +22,9 @@ import {
 } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { z } from "zod";
 import { chatMessages, goal, quietCreation } from "./scenarios.ts";
-import { serveTest, type ServedTest } from "./support.ts";
+import { serveTest, wholeBody, type ServedTest } from "./support.ts";
 import { replacing } from "./stand-ins.ts";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
@@ -752,12 +755,12 @@ describe("organization tools", () => {
       )
     ).toMatchObject({ id: ownA.id });
 
-    const context = await t.tool(tokenA, "GET", "/run-context");
-    expect(
-      answered(context, 200, orgTools.get_run_context.output).identity
-        .organizationId
-    ).toBe(a.id);
-    expect(JSON.stringify(context.body)).not.toContain("B의 비밀 메시지");
+    const context = await wholeBody(
+      t.tool(tokenA, "GET", "/run-context"),
+      orgTools.get_run_context.output
+    );
+    expect(context).toHaveProperty("identity.organizationId", a.id);
+    expect(JSON.stringify(context)).not.toContain("B의 비밀 메시지");
 
     for (const [key, value] of [
       ["organizationId", b.id],
@@ -821,8 +824,7 @@ describe("run activity", () => {
         },
       }),
     });
-    const { createOrganization, say, runs, runDetail, conversation } =
-      helpers(t);
+    const { createOrganization, say, runs, runDetail } = helpers(t);
     const org = await createOrganization("활동 조직");
     await say(org.id, "시작");
     await t.drain();
@@ -871,16 +873,16 @@ describe("run activity", () => {
       "run.activity",
       "run.finished",
     ]);
-    // 계약 스키마는 모르는 칸을 떼어 내므로, 새는지는 원본 본문에서 본다.
-    const logged = await t.request(
-      "GET",
-      `/api/organizations/${org.id}/events`
-    );
-    answered(logged, 200, eventListSchema);
+    const sent = (path: string, schema: z.ZodType) =>
+      wholeBody(
+        t.request("GET", `/api/organizations/${org.id}${path}`),
+        schema
+      );
     const everything = JSON.stringify([
-      detail,
-      logged.body,
-      await conversation(org.id),
+      await sent(`/runs/${run!.id}`, runDetailSchema),
+      await sent("/events", eventListSchema),
+      await sent("/messages", conversationPageSchema),
+      await sent("/queued-messages", conversationMessageListSchema),
     ]);
     expect(everything).not.toContain(tokens[0]!);
     expect(everything).not.toContain("내부 추론");

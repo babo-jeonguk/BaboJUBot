@@ -27,10 +27,10 @@ import {
   type ScriptState,
 } from "@babojubot/runtime";
 import { describe, expect, it } from "vitest";
-import type { z } from "zod";
+import { z } from "zod";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
-import { allOwned, serveTest, type ServedTest } from "./support.ts";
+import { allOwned, serveTest, wholeBody, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -937,8 +937,13 @@ describe("goal and initial research approval", () => {
     const t = await serveTest(owner, { runtime: lead.runtime });
     const { awaitingApproval, organization, say } = helpers(t);
     const { org } = await awaitingApproval("승인 고정");
-    const detail = await organization(org.id);
-    expect(Object.keys(detail).sort()).toEqual([
+    const detail = await wholeBody(
+      t.request("GET", `/api/organizations/${org.id}`),
+      organizationDetailSchema
+    );
+    const keysOf = (value: unknown) =>
+      Object.keys(z.record(z.string(), z.unknown()).parse(value)).sort();
+    expect(keysOf(detail)).toEqual([
       "agents",
       "approvalPolicy",
       "completionCriteria",
@@ -950,10 +955,10 @@ describe("goal and initial research approval", () => {
       "stage",
     ]);
     // 승인 정책의 항목은 선택 행동뿐이고, 초기 연구 승인을 끄는 항목은 없다(ADR-0003).
-    expect(Object.keys(detail.approvalPolicy)).toEqual([
-      "addWorker",
-      "publishToGitHub",
-    ]);
+    expect(detail).toHaveProperty("approvalPolicy", {
+      addWorker: false,
+      publishToGitHub: false,
+    });
     const unknownSetting = await t.request(
       "PUT",
       `/api/organizations/${org.id}/approval-policy`,

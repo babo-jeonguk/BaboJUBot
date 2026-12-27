@@ -9,7 +9,7 @@ import {
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { calls, goal, ok, scriptedAgents, serverHelpers } from "./scenarios.ts";
-import { serveTest, type ServedTest } from "./support.ts";
+import { serveTest, wholeBody, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -55,7 +55,7 @@ describe("organization and agent memory", () => {
   it("keeps agent memory to its writer and shares organization memory within the organization", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { say, researching } = helpers(t);
+    const { say, researching, eventsOf } = helpers(t);
     const org = await researching(agents, "기억 조직");
     const [worker] = org.workers;
 
@@ -101,11 +101,7 @@ describe("organization and agent memory", () => {
     ]);
 
     // 기억 쓰기는 Event로 남고 내용은 담지 않는다.
-    const logged = await t.request(
-      "GET",
-      `/api/organizations/${org.id}/events`
-    );
-    const written = answered(logged, 200, eventListSchema).filter(
+    const written = (await eventsOf(org.id)).filter(
       (e) => e.type === "memory.written"
     );
     expect(written.map((e) => e.payload)).toEqual([
@@ -116,8 +112,11 @@ describe("organization and agent memory", () => {
       }),
       expect.objectContaining({ agentId: worker!.id, scope: "agent" }),
     ]);
-    // 계약 스키마는 모르는 칸을 떼어 내므로, 담지 않는지는 원본 본문에서 본다.
-    expect(JSON.stringify(logged.body)).not.toContain("Lead만 아는 메모");
+    const logged = await wholeBody(
+      t.request("GET", `/api/organizations/${org.id}/events`),
+      eventListSchema
+    );
+    expect(JSON.stringify(logged)).not.toContain("Lead만 아는 메모");
   });
 
   it("cannot recall another organization's memory with this organization's token", async () => {
