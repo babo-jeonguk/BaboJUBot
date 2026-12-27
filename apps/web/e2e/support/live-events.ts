@@ -16,6 +16,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 화면을 열고 Event stream 구독이 성립하기까지. */
     WEB_LIVE_READY: Record<string, never>;
+    /** 붙잡은 Event stream에 그 조직의 다음 Event가 오기까지. */
+    WEB_LIVE_EVENT: Record<string, never>;
   }
 }
 
