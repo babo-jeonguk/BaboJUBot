@@ -19,9 +19,9 @@ import {
   type FakeProviderSettings,
   type Script,
 } from "@babojubot/runtime";
-import { testFolders, ownedSpy } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
-import { describe, expect, it, vi } from "vitest";
+import { testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
+import { describe, expect, it } from "vitest";
 import { chatMessages, goal, idle, scriptedAgents } from "./scenarios.ts";
 import { outsideContract } from "./stand-ins.ts";
 import {
@@ -490,7 +490,7 @@ describe("usage in the run detail", () => {
 describe("usage numbers outside the contract", () => {
   it("keeps a successful result, its next session and the other figures, and leaves only the bad figure unreported", async () => {
     // 관찰 spy다: 출력을 막지 않는다. 서버를 띄우기 전에 만들고 소유자가 되돌린다.
-    const warn = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warn = watchDiagnostics(owner, "warn");
     const previous = new Map<string, unknown[]>();
     const { t } = await serverWith({
       wrap: (adapter) => ({
@@ -533,7 +533,7 @@ describe("usage numbers outside the contract", () => {
       costUsd: null,
     });
     expect((await latest(good.id)).usage).toEqual(defaultFakeUsage);
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual(
+    expect(warn.seen()).toEqual(
       ["outputTokens", "costUsd"].map((field) => ({
         event: "runs.usage-unreported",
         fields: { runId: badRun.id, field, reason: "invalid_value" },
@@ -553,7 +553,7 @@ describe("usage numbers outside the contract", () => {
 
   it("still rejects a result that breaks another part of the contract", async () => {
     // 관찰 spy다: 출력을 막지 않는다. 서버를 띄우기 전에 만들고 소유자가 되돌린다.
-    const error = ownedSpy(owner, () => vi.spyOn(console, "error"));
+    const error = watchDiagnostics(owner, "error");
     const { t } = await serverWith({
       wrap: (adapter) => ({
         ...adapter,
@@ -577,7 +577,7 @@ describe("usage numbers outside the contract", () => {
       "프로바이더가 계약 밖의 종료 결과를 돌려주었습니다."
     );
     // 진단에는 프로바이더가 돌려준 값 대신 원인 코드만 남긴다(CODING_STANDARDS.md#제품-코드).
-    expect(loggedDiagnostics(error.mock.calls)).toEqual([
+    expect(error.seen()).toEqual([
       {
         event: "runs.result-invalid",
         fields: { runId: run!.id },

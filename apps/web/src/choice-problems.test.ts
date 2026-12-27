@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { testFolders } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import {
   choiceProblem,
   firstChoiceProblem,
@@ -75,7 +75,7 @@ const refused = [
 ];
 
 test("after a refusal the fresh list moves focus to the field with the problem", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const warn = watchDiagnostics(owner, "warn");
   const focus = vi.fn();
   const getElementById = vi.fn(() => ({ focus }));
   vi.stubGlobal("document", { getElementById });
@@ -85,12 +85,12 @@ test("after a refusal the fresh list moves focus to the field with the problem",
   );
   expect(getElementById).toHaveBeenCalledWith("lead-provider");
   expect(focus).toHaveBeenCalledOnce();
-  expect(warn).not.toHaveBeenCalled();
+  expect(warn.seen()).toEqual([]);
 });
 
 // 조회 실패는 거부가 아니라 결과의 `error`로 온다.
 test("a list that could not be fetched is reported and leaves focus alone", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const warn = watchDiagnostics(owner, "warn");
   const getElementById = vi.fn();
   vi.stubGlobal("document", { getElementById });
   const failure = Object.assign(new Error("offline"), { code: "OFFLINE" });
@@ -99,13 +99,13 @@ test("a list that could not be fetched is reported and leaves focus alone", asyn
     refused
   );
   expect(getElementById).not.toHaveBeenCalled();
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(warn.seen()).toEqual([
     { event: "settings.provider-list-refresh-failed", cause: "OFFLINE" },
   ]);
 });
 
 test("a failed refresh is reported and the list already held is still used", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const warn = watchDiagnostics(owner, "warn");
   const focus = vi.fn();
   vi.stubGlobal("document", { getElementById: () => ({ focus }) });
   const failure = Object.assign(new Error("offline"), { code: "OFFLINE" });
@@ -114,7 +114,7 @@ test("a failed refresh is reported and the list already held is still used", asy
     refused
   );
   expect(focus).toHaveBeenCalledOnce();
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(warn.seen()).toEqual([
     { event: "settings.provider-list-refresh-failed", cause: "OFFLINE" },
   ]);
 });

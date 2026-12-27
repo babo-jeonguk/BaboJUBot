@@ -1,10 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  neverAborted,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import {
   CleanupList,
   type CleanupSubject,
@@ -62,9 +58,7 @@ describe("the cleanup list", () => {
   });
 
   it("drops only what a check confirmed to be resolved", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const cause = Object.assign(new Error("no answer"), { code: "ENOENT" });
     const { list, changed } = listOf(
       subject("resolved", [{ kind: "resolved" }]),
@@ -84,7 +78,7 @@ describe("the cleanup list", () => {
       container("thrown"),
     ]);
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual(
+    expect(warned.seen()).toEqual(
       ["container", "container"].map((kind) => ({
         event: "cleanup.recheck-unconfirmed",
         fields: { kind },
@@ -137,9 +131,7 @@ describe("the cleanup list", () => {
           subject: subject("quiet"),
         }),
     };
-    ownedSpy(owner, () => vi.spyOn(console, "warn")).mockImplementation(
-      () => {}
-    );
+    watchDiagnostics(owner, "warn");
     const { list, changed } = listOf(quiet);
     expect(await list.recheck()).toEqual({ unconfirmed: [] });
     expect(changed).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { beforeEach, expect, it, vi } from "vitest";
 import { cleanupAntigravityWorkspaces } from "./antigravity.ts";
 import { ownerMark } from "./antigravity-config.ts";
@@ -68,9 +68,7 @@ it("checks at server start only the organizations that have a configuration fold
 });
 
 it("stays quiet at server start when there is no organization folder", async () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
+  const warn = watchDiagnostics(folders, "warn");
   const root = await folders.within(
     folders.make("agy-cleanup-"),
     "AGY_CLEANUP_FOLDER"
@@ -80,14 +78,12 @@ it("stays quiet at server start when there is no organization folder", async () 
     cleanupAntigravityWorkspaces(root)
   );
 
-  expect(warn).not.toHaveBeenCalled();
+  expect(warn.seen()).toEqual([]);
   expect(helper.clears).toBe(0);
 });
 
 it("warns with the failure code and goes on when the organization folders cannot be listed", async () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
+  const warn = watchDiagnostics(folders, "warn");
   const root = await folders.within(
     folders.make("agy-cleanup-"),
     "AGY_CLEANUP_FOLDER"
@@ -101,7 +97,7 @@ it("warns with the failure code and goes on when the organization folders cannot
     cleanupAntigravityWorkspaces(root)
   );
 
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(warn.seen()).toEqual([
     { event: "antigravity.organizations-unlisted", cause: "ENOTDIR" },
   ]);
   expect(helper.clears).toBe(0);

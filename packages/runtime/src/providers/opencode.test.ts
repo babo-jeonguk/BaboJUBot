@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Clock } from "@babojubot/process";
 import {
   acquireListener,
@@ -13,7 +13,7 @@ import {
 import {
   entryState,
   lineMatching,
-  loggedDiagnostics,
+  watchDiagnostics,
   manualClock,
   OutputLines,
   ReadyLineFailure,
@@ -28,7 +28,6 @@ import {
 import {
   failureOf,
   neverAborted,
-  ownedSpy,
   testFolders,
   TestResourceFailure,
 } from "@babojubot/process/testing";
@@ -186,9 +185,7 @@ describe("usage numbers outside the contract", () => {
   }
 
   it("leaves a decreased, fractional or unsafe session total unreported and keeps the success and the other figures", async () => {
-    const warn = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warn = watchDiagnostics(folders, "warn");
     const result = await run({
       before: {
         tokens: { input: 100, output: 50, cache: { read: 10, write: 0 } },
@@ -212,7 +209,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 3,
       costUsd: 0.25,
     });
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    expect(warn.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -241,9 +238,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("reads an unreported starting total as zero but not a bad one", async () => {
-    ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-      () => {}
-    );
+    watchDiagnostics(folders, "warn");
     const result = await run({
       before: { tokens: { input: -1, output: 0 }, cost: null },
       after: {
@@ -612,7 +607,7 @@ describe("plugins still activating", () => {
   };
   async function start(scene: Scene, clock?: Clock) {
     // 경고는 그대로 내보내고 기록만 한다. 엿보기는 그 시험의 첫 획득(폴더)보다 먼저 맡긴다.
-    const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warn = watchDiagnostics(folders, "warn");
     const root = await folders.within(
       folders.make("opencode-activating-"),
       "OPENCODE_FOLDER"
@@ -643,7 +638,7 @@ describe("plugins still activating", () => {
         )
           .split("\n")
           .filter(Boolean).length,
-      warned: () => warn.mock.calls,
+      warned: warn.seen,
     };
   }
   async function run(scene: Scene) {
@@ -656,7 +651,7 @@ describe("plugins still activating", () => {
     const { result, asked, warned } = await run({ busy: 2 });
     expect(result.stopReason).toBe("completed");
     expect(asked).toBe(3);
-    expect(loggedDiagnostics(warned)).toEqual([]);
+    expect(warned).toEqual([]);
   });
 
   it("fails at once on any other unavailable answer, naming its HTTP status", async () => {
@@ -670,7 +665,7 @@ describe("plugins still activating", () => {
     });
     expect(result.stopReason).toBe("failed");
     expect(asked).toBe(1);
-    expect(loggedDiagnostics(warned)).toEqual([
+    expect(warned).toEqual([
       { event: "opencode.run-failed", cause: "HTTP_503" },
     ]);
   });
@@ -691,7 +686,7 @@ describe("plugins still activating", () => {
       const result = await folders.within(started.running, "PROVIDER_EXECUTE");
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
-      expect(loggedDiagnostics(started.warned())).toEqual([
+      expect(started.warned()).toEqual([
         { event: "opencode.run-failed", cause: "plugins_not_activated" },
       ]);
     }
@@ -713,7 +708,7 @@ describe("plugins still activating", () => {
       const result = await folders.within(started.running, "PROVIDER_EXECUTE");
       expect(result).toMatchObject({ stopReason: "failed", error: notReady });
       expect(await started.asked()).toBe(2);
-      expect(loggedDiagnostics(started.warned())).toEqual([
+      expect(started.warned()).toEqual([
         { event: "opencode.run-failed", cause: "plugins_not_activated" },
       ]);
     }
@@ -977,7 +972,7 @@ describe("the model list while OpenCode activates", () => {
   ] as [string, Scene][])(
     "does not list or call ready %s",
     async (_name, body) => {
-      const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warn = watchDiagnostics(folders, "warn");
       const scene = { plugins: 0, ...body };
       const listed = await connect(scene);
       expect(
@@ -985,8 +980,7 @@ describe("the model list while OpenCode activates", () => {
           required(listed.provider, "listModels")(new AbortController().signal)
         )
       ).toMatchObject({ code: "unreadable_answer" });
-      // 준비 확인의 결과는 실패 원인과 관계없이 `check_failed`라, 원인은 그 확인이 남기는 경고의 code로 본다(경고는 그대로 내보낸다).
-      warn.mockClear();
+      // 준비 확인의 결과는 실패 원인과 관계없이 `check_failed`라, 원인은 그 확인이 남기는 경고의 code로 본다.
       const checked = await connect(scene);
       expect(
         await folders.within(
@@ -994,7 +988,7 @@ describe("the model list while OpenCode activates", () => {
           "OPENCODE_READINESS"
         )
       ).toEqual({ status: "not_ready", reason: "check_failed" });
-      expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      expect(warn.seen()).toEqual([
         {
           event: "provider.readiness-check-failed",
           fields: { connectionId: "opencode" },
@@ -1369,7 +1363,7 @@ describe("endings and answers the run cannot read", () => {
 describe("cancelling a run", () => {
   it("closes the connection and leaves the cause when the interrupt request fails", async () => {
     // 경고는 그대로 내보내고 기록만 한다. 엿보기는 이 시험의 첫 획득(폴더)보다 먼저 맡긴다.
-    const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warn = watchDiagnostics(folders, "warn");
     const root = await folders.within(
       folders.make("opencode-interrupt-"),
       "OPENCODE_FOLDER"
@@ -1403,18 +1397,14 @@ describe("cancelling a run", () => {
     expect(await folders.within(running, "PROVIDER_EXECUTE")).toMatchObject({
       stopReason: "cancelled",
     });
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    expect(warn.seen()).toEqual([
       { event: "opencode.interrupt-failed", cause: "HTTP_500" },
     ]);
   });
 });
 
 it("ends without the event that is never handled, and keeps the run's folder and record for the next start", async () => {
-  const spied = (["warn", "error"] as const).map((level) =>
-    ownedSpy(folders, () => vi.spyOn(console, level)).mockImplementation(
-      () => {}
-    )
-  );
+  const logged = watchDiagnostics(folders, "warn", "error");
   const root = await folders.within(
     folders.make("opencode-stuck-"),
     "OPENCODE_FOLDER"
@@ -1474,13 +1464,9 @@ it("ends without the event that is never handled, and keeps the run's folder and
     )
   ) as { path: string };
   expect(entryState(kept)).toBe("present");
-  expect(
-    loggedDiagnostics(spied.flatMap((spy) => spy.mock.calls)).map(
-      ({ event, cause }) => ({ event, cause })
-    )
-  ).toEqual([
-    { event: "provider.attempt-folder-retained", cause: undefined },
+  expect(logged.seen().map(({ event, cause }) => ({ event, cause }))).toEqual([
     { event: "provider.frames-unhandled", cause: "FRAMES_NOT_HANDLED" },
+    { event: "provider.attempt-folder-retained", cause: undefined },
   ]);
 });
 

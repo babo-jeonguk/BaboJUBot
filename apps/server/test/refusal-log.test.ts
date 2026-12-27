@@ -1,5 +1,5 @@
-import { testFolders, ownedSpy } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { RefusalLog } from "../src/refusal-log.ts";
 
@@ -115,8 +115,8 @@ describe("refusals of a run", () => {
         return true;
       },
     });
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
-    const errored = ownedSpy(owner, () => vi.spyOn(console, "error"));
+    const warned = watchDiagnostics(owner, "warn");
+    const errored = watchDiagnostics(owner, "error");
 
     await owner.step("REFUSAL_LOG_RECORD", () =>
       refusals.record("run", "example.invalid:443 not_allowed", "거부")
@@ -127,13 +127,13 @@ describe("refusals of a run", () => {
 
     expect(writes).toHaveBeenCalledTimes(2);
     // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "isolation.refusal-log-failed",
         fields: { runId: "run" },
         cause: "INJECTED_SAVE_FAILED",
       },
     ]);
-    expect(errored.mock.calls).toEqual([]);
+    expect(errored.seen()).toEqual([]);
   });
 });

@@ -1,12 +1,7 @@
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileLinks, loggedDiagnostics } from "@babojubot/process/test-support";
-import {
-  ownedSpy,
-  sameAs,
-  testFolders,
-  needs,
-} from "@babojubot/process/testing";
+import { fileLinks, watchDiagnostics } from "@babojubot/process/test-support";
+import { sameAs, testFolders, needs } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { publishFile } from "./index.ts";
 
@@ -150,9 +145,7 @@ describe("publishing a file in one step", () => {
       owner.make("babojubot-publish-"),
       "PUBLISH_FOLDER"
     );
-    const warn = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn").mockImplementation(() => {})
-    );
+    const warn = watchDiagnostics(owner, "warn");
     const busy = code("EBUSY");
     failing.rename = { in: root, error: busy };
     const removal = { in: root, error: code("EIO"), failedAt: [] as string[] };
@@ -171,7 +164,7 @@ describe("publishing a file in one step", () => {
       remaining.map((name) => path.join(root, name))
     );
     // 지우지 못한 것은 원인과 함께 남긴다.
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    expect(warn.seen()).toEqual([
       { event: "files.temporary-file-kept", cause: "EIO" },
     ]);
   });

@@ -17,16 +17,11 @@ import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import {
   entryState,
   lineMatching,
-  loggedDiagnostics,
+  watchDiagnostics,
   OutputLines,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import {
-  failureOf,
-  needs,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { makeFolder } from "./owned-folder.ts";
 import {
@@ -93,10 +88,8 @@ const collecting = (
   );
 const collect = (root: string) => collecting(root, "confirmed");
 const quietWarnings = () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
-  return () => loggedDiagnostics(warn.mock.calls);
+  const warn = watchDiagnostics(folders, "warn");
+  return () => warn.seen();
 };
 const recordOf = (records: string, record: string) =>
   path.join(records, `${record}.folder`);

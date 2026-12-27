@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -85,21 +85,17 @@ it.each([
 ])(
   "warns and keeps the built-in list when the setting is unusable: %s",
   (value, logged) => {
-    const warn = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warn = watchDiagnostics(folders, "warn");
     vi.stubEnv(additional, value);
     expect(claudeModelsFor("claude")).toEqual(claudeModels);
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    expect(warn.seen()).toEqual([
       { ...logged, fields: { setting: additional } },
     ]);
   }
 );
 
 it("skips only the unusable rows and warns about each", () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
+  const warn = watchDiagnostics(folders, "warn");
   vi.stubEnv(
     additional,
     JSON.stringify([{ id: "kept", label: "Kept" }, { id: "no-label" }, "text"])
@@ -107,7 +103,7 @@ it("skips only the unusable rows and warns about each", () => {
   expect(claudeModelsFor("claude").slice(claudeModels.length)).toEqual([
     { id: "kept", label: "Kept" },
   ]);
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual(
+  expect(warn.seen()).toEqual(
     [1, 2].map((index) => ({
       event: "providers.model-setting-entry-unusable",
       fields: { setting: additional, index },
@@ -117,15 +113,13 @@ it("skips only the unusable rows and warns about each", () => {
 });
 
 it("keeps the built-in name when a rename has nothing to show", () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
+  const warn = watchDiagnostics(folders, "warn");
   vi.stubEnv(
     additional,
     JSON.stringify([{ id: "claude-opus-5-5", label: "   " }])
   );
   expect(claudeModelsFor("claude")).toEqual(claudeModels);
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(warn.seen()).toEqual([
     {
       event: "providers.model-setting-entry-unusable",
       fields: { setting: additional, index: 0 },

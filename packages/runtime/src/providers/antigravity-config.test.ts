@@ -15,12 +15,7 @@ import {
   swapRaceRounds,
   type SwapRacePlan,
 } from "@babojubot/process/swap-race";
-import {
-  failureOf,
-  ownedSpy,
-  testFolders,
-  needs,
-} from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import {
@@ -36,7 +31,7 @@ import {
   type CleanupReason,
 } from "./antigravity-config.ts";
 import {
-  loggedDiagnostics,
+  watchDiagnostics,
   unreadableByMode,
   stageTierMs,
   fileLinks,
@@ -315,7 +310,7 @@ it.each([
 ])(
   "keeps an %s file without our mark, on a run and at server start",
   async (_name, content) => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(folders, "warn");
     const { root, config, execute } = await workspace();
     await folders.step("AGY_CONFIG_READ", () => writeFile(config, content));
     // 실행은 작업 폴더의 설정을 쓰지도 지우지도 않는다(조직 도구는 ACP 세션으로 준다).
@@ -324,7 +319,6 @@ it.each([
     expect(
       await folders.step("AGY_CONFIG_READ", () => readFile(config, "utf8"))
     ).toBe(content);
-    warned.mockClear().mockImplementation(() => {});
     await folders.step(
       "AGY_CONFIG_RUN",
       () => cleanupAntigravityWorkspaces(root),
@@ -334,7 +328,7 @@ it.each([
       await folders.step("AGY_CONFIG_READ", () => readFile(config, "utf8"))
     ).toBe(content);
     // 서버 기록에는 정해진 까닭과 직렬화한 이름만 남고, 스크립트가 쓴 글은 그대로 옮기지 않는다.
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "antigravity.config-kept",
         fields: {

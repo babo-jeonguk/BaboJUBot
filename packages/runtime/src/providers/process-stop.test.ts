@@ -1,4 +1,4 @@
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -7,7 +7,7 @@ import {
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
-import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
@@ -49,10 +49,9 @@ function holder(lifelines: TieredLifelineWatch, label: string, body = keep) {
 
 describe("stopping a tree", () => {
   it("ends an attempt as broken when its stop fails and the leader does not end", async () => {
-    const error = ownedSpy(folders, () => vi.spyOn(console, "error"));
+    const error = watchDiagnostics(folders, "error");
     const lifelines = await acquireLifelines(folders);
     const leader = holder(lifelines, "stuck-attempt");
-    error.mockClear().mockImplementation(() => {});
     // 끄기가 일부러 실패하는 실행 시도라 그 끝은 `broken`이므로 `ownBrokenRun`에 맡긴다.
     const attempt = providers.treeScene(
       { failProductStop: "without-stopping" },
@@ -103,7 +102,7 @@ describe("stopping a tree", () => {
       stderr: "",
     });
     // 트리를 끄지 못해 대표가 끝나지 않으니 출력도 상한 안에 닫히지 않는다.
-    expect(loggedDiagnostics(error.mock.calls)).toEqual([
+    expect(error.seen()).toEqual([
       { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
       { event: "provider.output-close-failed", cause: "output_not_closed" },
     ]);
@@ -114,8 +113,7 @@ describe("stopping a tree", () => {
     "keeps the container of an attempt whose docker client it could not confirm stopped",
     needs("docker-isolation"),
     async () => {
-      const error = ownedSpy(folders, () => vi.spyOn(console, "error"));
-      error.mockImplementation(() => {});
+      watchDiagnostics(folders, "error");
       const root = await folders.within(
         folders.make("babojubot-launch-stop-"),
         "PROCESS_STOP_FOLDER"

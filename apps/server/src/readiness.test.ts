@@ -3,11 +3,11 @@ import type {
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { ReadinessMonitor } from "./readiness.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { fakeClock, neverAborted } from "../test/support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -216,10 +216,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
           code: "ECONNRESET",
         });
       };
-      const written = owner.signal();
-      const warned = ownedSpy(owner, () =>
-        vi.spyOn(console, "warn").mockImplementation(() => written.fire())
-      );
+      const warned = watchDiagnostics(owner, "warn");
       const safety = late.startsWith("safety");
       const { monitor } = safety
         ? monitorWith(fail)
@@ -230,10 +227,11 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       await owner.wait(running.arrived, "READINESS_SAFETY_STARTED");
       if (safety) await owner.step("READINESS_CLOSE", () => monitor.close());
       await check;
-      expect(warned).not.toHaveBeenCalled();
+      expect(warned.seen()).toEqual([]);
+      const written = warned.next();
       failing.open();
-      await owner.wait(written.arrived, "READINESS_LATE_FAILURE_LOGGED");
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      await owner.wait(written, "READINESS_LATE_FAILURE_LOGGED");
+      expect(warned.seen()).toEqual([
         {
           event: "providers.readiness-failed-late",
           fields: { connectionId: "p" },

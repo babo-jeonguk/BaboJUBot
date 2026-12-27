@@ -89,7 +89,7 @@ import {
   python3,
   realPlace,
   stageTierMs,
-  loggedDiagnostics,
+  watchDiagnostics,
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
 import {
@@ -1251,14 +1251,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
   // 진단은 운영자가 찾을 수 있게 연결과 실행 시도 ID를 담고, 파일 내용이나 토큰은 담지 않는다.
   it("keeps a finished Codex run's result and records an attempt folder it cannot remove", async () => {
     // 엿보기를 첫 획득보다 먼저 맡겨, 정리가 실행을 멈춘 뒤에 되돌린다.
-    const logged = [
-      ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-        () => {}
-      ),
-      ownedSpy(folders, () => vi.spyOn(console, "error")).mockImplementation(
-        () => {}
-      ),
-    ];
+    const logged = watchDiagnostics(folders, "warn", "error");
     const env = await setup({
       codex: [
         ...fake("replay.mjs"),
@@ -1290,10 +1283,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     expect(sources.filter((source) => insideFolder(attempt, source))).toEqual([
       path.join(attempt, "auth.json"),
     ]);
-    const lines = logged.flatMap((spy) =>
-      spy.mock.calls.map((call) => call.map(String).join(" "))
-    );
-    expect(loggedDiagnostics(logged.flatMap((spy) => spy.mock.calls))).toEqual([
+    expect(logged.seen()).toEqual([
       {
         event: "provider.attempt-folder-kept",
         fields: {
@@ -1305,7 +1295,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
         cause: "EBUSY",
       },
     ]);
-    expect(lines.join("\n")).not.toContain(input.access.token);
+    expect(logged.text()).not.toContain(input.access.token);
   });
 
   it("controls OpenCode in a container with no network through connections the container offers to its relay", async () => {
@@ -2257,9 +2247,7 @@ describe(
     });
 
     it("fails the run and the connection when the refresh fails, and nothing reaches the model", async () => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const t = await refreshSetup("fail");
 
       const result = await folders.within(
@@ -2276,7 +2264,7 @@ describe(
       );
       expect(again.stopReason).toBe("failed");
       expect(t.network.urls).toHaveLength(0);
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         { event: "codex.login-refresh-failed", cause: "REQUEST_REJECTED" },
         {
           event: "credential-relay.credential-unread",
@@ -2631,7 +2619,7 @@ describe(
     // DB로 옮기고 WAL을 비우면, 사본은 옛 DB와 빈 WAL이 되어 정상적으로 열리면서 행을 0개로 센다.
     // 그런 사본은 원본의 어느 한 때와도 같지 않으므로 남은 로그인이 없다고 볼 근거가 되지 못한다.
     it("does not start a container when the organization's database moved a login from its log into the database while it was being copied", async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const t = await openCodeSetup();
       const store = path.join(t.organization, "data", "opencode");
       await io(() => mkdir(store, { recursive: true }));
@@ -2656,7 +2644,6 @@ describe(
         ran: false,
       };
       opening.beforeWal = beforeWal;
-      warned.mockClear().mockImplementation(() => {});
 
       const result = await folders.within(
         t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
@@ -2665,7 +2652,7 @@ describe(
       expect(beforeWal.ran).toBe(true);
       expect(result.stopReason).toBe("failed");
       expectUnverified(result.error, "changed");
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         { event: "opencode.login-store-changed" },
       ]);
       expect(await t.env.calls()).toEqual([]);
@@ -2693,7 +2680,7 @@ describe(
 
     // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다.
     it("does not start a container when another store with a login took the database's name while it was being copied", async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      watchDiagnostics(folders, "warn");
       const t = await openCodeSetup();
       const data = path.join(t.organization, "data");
       await storeLogins(data, []);
@@ -2711,7 +2698,6 @@ describe(
         ran: false,
       };
       opening.beforeWal = beforeWal;
-      warned.mockClear().mockImplementation(() => {});
 
       const result = await folders.within(
         t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
@@ -2743,7 +2729,7 @@ describe(
     ] as const)(
       "does not start a container when %s while the organization's database was being copied",
       async (_case, withLog, change) => {
-        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+        const warned = watchDiagnostics(folders, "warn");
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
         await io(() => mkdir(store, { recursive: true }));
@@ -2770,7 +2756,6 @@ describe(
           ran: false,
         };
         opening.beforeNameCheck = beforeNameCheck;
-        warned.mockClear().mockImplementation(() => {});
 
         const result = await folders.within(
           t
@@ -2781,7 +2766,7 @@ describe(
         expect(beforeNameCheck.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        expect(warned.seen()).toEqual([
           { event: "opencode.login-store-changed" },
         ]);
         expect(await t.env.calls()).toEqual([]);
@@ -4013,9 +3998,7 @@ describe("docker failures during container cleanup", () => {
 
   it("leaves why a container could not be removed", async () => {
     const failing = failingSettings();
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     expect(
       await folders.within(
         providers.ownCall(
@@ -4026,21 +4009,17 @@ describe("docker failures during container cleanup", () => {
         "CONTAINER_DOCKER"
       )
     ).toBe("unknown");
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "provider.container-kept",
         fields: { container: "babojubot-test", exitCode: 1 },
       },
     ]);
-    expect(JSON.stringify(warned.mock.calls)).not.toContain(
-      "Cannot connect to the Docker daemon"
-    );
+    expect(warned.text()).not.toContain("Cannot connect to the Docker daemon");
   });
 
   it("leaves the cause when docker could not start to remove a container", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const missing = {
       ...failingSettings(),
       docker: ["no-such-docker"] as const,
@@ -4055,7 +4034,7 @@ describe("docker failures during container cleanup", () => {
         "CONTAINER_DOCKER"
       )
     ).toBe("unknown");
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "provider.container-kept",
         fields: {
@@ -4071,9 +4050,7 @@ describe("docker failures during container cleanup", () => {
 
 describe("a leftover container that cannot be removed", () => {
   it("stays listed until docker confirms that it is gone, and only it is asked about", async () => {
-    ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-      () => {}
-    );
+    watchDiagnostics(folders, "warn");
     const kept = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
     const answer = (code: number, stdout: string, stderr = "") => ({
       started: true,
@@ -4567,7 +4544,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
 
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다.
   it("reports the checks it could not complete as unverified and names each failure from the original error's code and name", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(folders, "warn");
     const root = await folders.within(
       folders.make("babojubot-probe-"),
       "CONTAINER_FOLDER"
@@ -4594,7 +4571,6 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         )});\n`
       )
     );
-    warned.mockClear().mockImplementation(() => {});
     const environment = createDockerEnvironment({
       docker: [
         ...fake("fake-docker.mjs"),
@@ -4617,7 +4593,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       toolsReached: false,
       unverified: ["tools", "proxied", "direct"],
     });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "isolation.probe-check-failed",
         fields: { probe: "tools", failure: "ECONNREFUSED" },
@@ -4708,9 +4684,8 @@ describe("the isolation probe", needs("docker-isolation"), () => {
   });
 
   it("fails the check when its container cannot be removed, after closing the relay", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    watchDiagnostics(folders, "warn");
     const { environment, removals } = await cleanProbe({ "rm-fails": "" });
-    warned.mockClear().mockImplementation(() => {});
     const failure = await folders.rejection(
       probe(environment, { blocked: [], forbidden: [] }),
       "CONTAINER_PROBE"
@@ -4734,7 +4709,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
 
   // 정리 실패만 남기면 확인 컨테이너의 끝남 코드와 오류 출력이 사라진다.
   it("keeps the probe container's own failure when removing the container fails too", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    watchDiagnostics(folders, "warn");
     const root = await folders.within(
       folders.make("babojubot-probe-"),
       "CONTAINER_FOLDER"
@@ -4747,7 +4722,6 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         `${actedEndImport}\nprocess.stderr.write("probe broke"); await endActed(3);\n`
       );
     });
-    warned.mockClear().mockImplementation(() => {});
     const environment = createDockerEnvironment({
       docker: [
         ...fake("fake-docker.mjs"),
@@ -5010,9 +4984,7 @@ describe(
     // 중계가 502로 답한 것은 정책이 그 목적지를 열고 연결만 실패한 것이라 막혔다고 세지 않는다.
     it("counts a forbidden destination the relay let through as reached, even when the connection behind it failed", async () => {
       const target = forbiddenTarget();
-      ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-        () => {}
-      );
+      watchDiagnostics(folders, "warn");
       const environment = await probeEnvironmentWith();
       const { dialed, decided, result } = probing(environment, target, () => ({
         allowed: true,
@@ -5032,9 +5004,7 @@ describe(
       "reports the relay check as unverified when the relay refuses for %s instead of the address",
       async (reason) => {
         const target = forbiddenTarget();
-        ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-          () => {}
-        );
+        watchDiagnostics(folders, "warn");
         const environment = await probeEnvironmentWith();
         const { dialed, decided, result } = probing(
           environment,
@@ -5064,9 +5034,7 @@ describe(
       "tells a direct connection that was %s from one it could not check",
       async (_case, outcome, unverified) => {
         const target = { host: "192.0.2.10", port: 5432 };
-        ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-          () => {}
-        );
+        watchDiagnostics(folders, "warn");
         const { environment, answered } = await directProbeEnvironment({
           "192.0.2.10:5432": outcome,
         });
@@ -5088,9 +5056,7 @@ describe(
 
     // 중계의 답은 HTTP 파서가 읽은 머리로만 판정한다. 본문에 거부 머리와 같은 글자가 있어도 주소 거부가 아니다.
     it("does not take refusal words in the body of the relay's answer for its address refusal", async () => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const environment = await probeEnvironmentWith(
         {},
         {
@@ -5113,7 +5079,7 @@ describe(
         toolsReached: true,
         unverified: ["proxied"],
       });
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         {
           event: "isolation.probe-check-failed",
           fields: { probe: "proxied", status: 403 },
@@ -5123,9 +5089,7 @@ describe(
 
     // 상태 줄 하나는 답이 아니다. 머리를 HTTP로 다 읽지 못하면 파서가 알린 원인을 남긴다.
     it("does not count the organization tools as reached when only the status line of their answer reads as HTTP", async () => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const environment = await probeEnvironmentWith(
         {},
         { 39281: "HTTP/1.1 200 OK\r\nnot a header line\r\n\r\n" }
@@ -5142,7 +5106,7 @@ describe(
         toolsReached: false,
         unverified: ["tools"],
       });
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         {
           event: "isolation.probe-check-failed",
           fields: { probe: "tools", failure: "HPE_INVALID_HEADER_TOKEN" },
@@ -5172,9 +5136,7 @@ describe(
       "reports %s check answered by something other than HTTP as unverified, with the cause its HTTP parser gave",
       async (_case, port, probe) => {
         const target = forbiddenTarget();
-        const warned = ownedSpy(folders, () =>
-          vi.spyOn(console, "warn")
-        ).mockImplementation(() => {});
+        const warned = watchDiagnostics(folders, "warn");
         const environment = await probeEnvironmentWith(
           {},
           { [port]: "SSH-2.0-OpenSSH_9.9\r\n\r\n" }
@@ -5184,7 +5146,7 @@ describe(
         expect(result.unverified).toEqual([probe]);
         expect(result.proxied).toEqual([]);
         expect(probed.dialed).toEqual([]);
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        expect(warned.seen()).toEqual([
           {
             event: "isolation.probe-check-failed",
             fields: { probe, failure: "HPE_INVALID_CONSTANT" },

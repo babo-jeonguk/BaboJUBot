@@ -33,7 +33,7 @@ import {
   manualClock,
   stageTierMs,
   testedRoundsOn,
-  loggedDiagnostics,
+  watchDiagnostics,
 } from "@babojubot/process/test-support";
 import {
   answeringNamesDuring,
@@ -780,9 +780,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
 
   // 중계가 정책 변경으로 거둔 연결과 같은 오류 코드(ECONNRESET)여도 목적지 장애는 원인을 남긴다.
   it("answers 502 and leaves why when a plain HTTP destination resets before answering", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const server = await acquireListener(
       folders,
       () => http.createServer((req) => req.socket.resetAndDestroy()),
@@ -807,7 +805,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       `http://localhost:${port}/page`
     );
     expect(status).toBe(502);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.request-not-forwarded", cause: "ECONNRESET" },
     ]);
   });
@@ -819,9 +817,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   ])(
     "cuts the request, leaves why once, and lets go of the connection when a plain HTTP destination %s mid-answer",
     async (_how, breakOff) => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const answering: net.Socket[] = [];
       const server = await acquireListener(
         folders,
@@ -853,7 +849,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
         breakOff(answering[0]!)
       );
       expect({ body, ending }).toEqual({ body: "part", ending: "broken" });
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         { event: "relay.answer-broke-off", cause: "ECONNRESET" },
       ]);
       // 정리한 연결은 정책이 줄어도 다시 거둘 것이 없다.
@@ -865,9 +861,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
 
   // 뒤따르는 연결 끊김(ECONNRESET)이 파서 오류의 원인을 덮지 않게 한다.
   it("leaves the parser's cause once when a plain HTTP destination's answer turns malformed mid-way", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const answering: net.Socket[] = [];
     const server = await acquireListener(
       folders,
@@ -902,7 +896,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       for (const socket of answering) socket.write("zz\r\n");
     });
     expect({ body, ending }).toEqual({ body: "part", ending: "broken" });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.answer-broke-off", cause: "HPE_INVALID_CHUNK_SIZE" },
     ]);
     setResearch([]);
@@ -912,9 +906,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
 
   // 요청하지 않은 101은 넘길 답 없이 닫히는 한 예다. 어떤 이유로 닫혔든 같은 끝이다.
   it("answers 502, leaves why and lets go of the connection when a plain HTTP destination closes the request without an answer", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const server = await acquireListener(
       folders,
       () =>
@@ -944,7 +936,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       `http://localhost:${port}/page`
     );
     expect(status).toBe(502);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.request-not-forwarded", cause: "closed_without_answer" },
     ]);
     // 놓은 연결은 정책이 줄어도 다시 거둘 것이 없다.
@@ -956,9 +948,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   // 연결 단계의 오류 처리가 같은 실패를 따로 한 번 더 남기지 않는지 본다.
   // 연결 끊김이 아닌 오류는 실제 연결에서 결정적으로 만들 수 없어, spy로 얻은 목적지 쪽 소켓에 넣는다.
   it("leaves a socket failure after the answer began once, as the answer's end", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const dialed = watchDials();
     const server = await acquireListener(
       folders,
@@ -998,16 +988,14 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       ending: "broken",
     });
     expect(carrying).toHaveLength(1);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.answer-broke-off", cause: "ETIMEDOUT" },
     ]);
   });
 
   // 요청자가 답 도중에 떠난 것은 장애가 아니므로 원인을 남기지 않는다.
   it("closes the destination side without a warning when the requester leaves mid-answer", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const ended: string[] = [];
     const destinationClosed = folders.signal();
     const server = await acquireListener(
@@ -1046,14 +1034,12 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     setResearch([]);
     await revalidated(() => relays.revalidate(identity.organizationId));
     expect(refused).toEqual([]);
-    expect(warned).not.toHaveBeenCalled();
+    expect(warned.seen()).toEqual([]);
   });
 
   // 요청자가 본문 도중에 떠나도 목적지는 나머지 본문을 기다리므로 중계가 목적지 쪽을 닫아야 한다.
   it("closes the destination side without a warning when the requester leaves while still sending its body", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const ended: string[] = [];
     const bodyArrived = folders.signal();
     const destinationClosed = folders.signal();
@@ -1112,16 +1098,14 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     setResearch([]);
     await revalidated(() => relays.revalidate(identity.organizationId));
     expect(refused).toEqual([]);
-    expect(warned).not.toHaveBeenCalled();
+    expect(warned.seen()).toEqual([]);
   });
 
   // 연결 경계에 오류를 넣어, 이 시스템의 이름 풀이·IPv6 설정과 상관없이 확인한 주소·포트로 붙는지 본다.
   // 실제 연결에서 나오지 않는 코드(EHOSTUNREACH)를 넣어 다른 실패가 끼어들면 드러나게 한다.
   // 이름 풀이의 실패 원인은 egress-policy.test.ts가 본다.
   it("answers 502 and leaves the code the connection failed with, dialing only the checked address and port", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const port = 40_123;
     const { relays } = hub();
     // 아무도 열지 않은 포트는 이 시험만의 자원이 아니므로, 연결 실패를 이 시험이 연 중계(의 처리기)에 묶는다.
@@ -1141,7 +1125,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
     );
     expect(dialed).toEqual([{ host: "127.0.0.1", port }]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.destination-unreachable", cause: "EHOSTUNREACH" },
     ]);
   });
@@ -1373,7 +1357,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   });
   // 서버가 닫혔음을 확인하지 못했으므로 그 소켓 파일이 있는 폴더를 지우지 않는다.
   it("fails its close with the cause when a relay server does not close, and keeps its folder", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(folders, "warn");
     const { relays } = hub();
     const { failedAt, result: relay } = failingRelayCloses(
       folders,
@@ -1393,9 +1377,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     ).toMatchObject(keptFolder(relay, "EBUSY"));
     expect(failedAt).toEqual([socketOf(relay, relaySockets.egress)]);
     expect(entryState(relay.directory)).toBe("present");
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-      keptWarning(relay, "EBUSY"),
-    ]);
+    expect(warned.seen()).toEqual([keptWarning(relay, "EBUSY")]);
     // 닫히지 않은 서버가 남았으니 이 중계를 쓴 쪽이 끝났다고 앞당겨 알리지 않는다.
     expect(
       await folders.wait(
@@ -1451,7 +1433,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       process.off("unhandledRejection", unhandled);
     }, "the unhandled rejection listener");
     process.on("unhandledRejection", unhandled);
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(folders, "warn");
     const { relays } = hub();
     // 중계 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없으므로, 듣기 결함을 이 시험이 부른 열기에 묶는다.
     const opened = failingRelayCloses(
@@ -1486,7 +1468,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       )
     ).toMatchObject(keptFolder(relay, "EBUSY"));
     expect(failedAt).toEqual([socketOf(relay, relaySockets.tools)]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.open-failed", cause: "EACCES" },
       keptWarning(relay, "EBUSY"),
     ]);
@@ -1495,7 +1477,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   });
 
   it("closes every relay when the hub closes and fails with each relay's failure, not only the first", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(folders, "warn");
     const { relays } = hub();
     // hub의 닫기는 남은 중계만 닫으므로, 정리에는 시험이 부른 그 닫기를 넘긴다(부르기 전에 실패했으면 정리가 처음 부른다).
     let hubClosing: Promise<void> | undefined;
@@ -1523,7 +1505,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       errors: [keptFolder(first, "EBUSY"), keptFolder(second, "EBUSY")],
     });
     expect((failure as AggregateError).errors).toHaveLength(2);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       keptWarning(first, "EBUSY"),
       keptWarning(second, "EBUSY"),
     ]);
@@ -1619,8 +1601,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   });
 
   it("stops waiting for a connection from the container when it closes, without calling it missing", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-    warned.mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const real = globalThis.setTimeout;
     const waiting = Promise.withResolvers<unknown>();
     ownedSpy(folders, () =>
@@ -1649,7 +1630,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     );
     await folders.within(closingOf(relay, "the relay's close"), "RELAY_CLOSE");
     expect(cleared.mock.calls.map(([each]) => each)).toContain(timer);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([]);
+    expect(warned.seen()).toEqual([]);
   });
 
   /** 판정은 호출 전에 소유자에 맡긴다: hub 닫기가 끝난 뒤에도 듣는 서버가 있으면 그 서버를 닫고 "중계가 놓친 서버"로 실패한다. */
@@ -1957,9 +1938,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   it.each(kinds)(
     "drops a destination connection still being made when its close begins (%s)",
     async (kind) => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const { port, holding } = await heldDestination();
       const { relays, setResearch } = hub();
       setResearch([
@@ -1977,16 +1956,14 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       expect(socket.destroyed).toBe(true);
       await folders.within(closing, "RELAY_CLOSE");
       expect(held).toEqual([socket]);
-      expect(warned).not.toHaveBeenCalled();
+      expect(warned.seen()).toEqual([]);
     }
   );
 
   // 이름을 주소 셋으로 풀어, 둘째 주소를 붙잡은 사이 닫기가 시작돼도 남은 셋째 주소가 있게 한다.
   // 주소가 둘이면 남은 주소가 없어 "더 시도하지 않음"을 볼 수 없다.
   it("tries no further address of a destination once its close began", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const { port, holding } = await heldDestination();
     const { relays, setResearch } = hub();
     setResearch([
@@ -2031,7 +2008,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     expect(looked).toEqual([
       ["relay-retry.test", { all: true, verbatim: true }],
     ]);
-    expect(warned).not.toHaveBeenCalled();
+    expect(warned.seen()).toEqual([]);
   });
 
   // 조회 뒤 풀이 호출까지는 microtask로 이어져 서버 닫기 콜백보다 먼저 풀이가 시작될 수 있다.
@@ -2172,9 +2149,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
 
   // 보호 포트를 읽지 못하면 연구 목록을 못 읽을 때와 같이 정책을 모르는 것으로 본다.
   it("refuses a connection while the protected ports cannot be read", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const { port, holding } = await heldDestination();
     const { relays, setResearch } = hub({
       protectedPorts: () => {
@@ -2192,16 +2167,14 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       refusal("policy_unavailable")
     );
     expect(held).toEqual([]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.protected-ports-unread", cause: "Error" },
     ]);
   });
 
   // 다시 볼 때 보호 포트를 읽지 못하면 이 컴퓨터의 모든 포트를 보호하는 것으로 본다(모름을 허용으로 바꾸지 않는다).
   it("closes a connection to this computer when the protected ports cannot be read on a revalidation", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const target = await fixture("echo");
     let ports = (): number[] => [];
     const { relays, refused } = hub({ protectedPorts: () => ports() });
@@ -2229,16 +2202,14 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     expect(refused).toEqual([
       { host: "localhost", port: target.port, reason: "policy_unavailable" },
     ]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.protected-ports-unread", cause: "Error" },
     ]);
   });
 
   // 연구 목록을 읽지 못해 필수 목적지만 남긴 다시 보기도 사용자가 목록을 줄인 것(`policy_changed`)으로 알리지 않는다.
   it("tells a connection closed because the policy could not be read on a revalidation as policy_unavailable", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const target = await fixture("echo");
     const allowed = [
       destination({
@@ -2264,7 +2235,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     expect(refused).toEqual([
       { host: "localhost", port: target.port, reason: "policy_unavailable" },
     ]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.destinations-unread", cause: "Error" },
     ]);
   });
@@ -2290,9 +2261,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   it.each(kinds)(
     "refuses a new connection while this computer's addresses cannot be read (%s)",
     async (kind) => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const { port, holding } = await heldDestination();
       const { relays, refused, setResearch } = hub();
       setResearch([
@@ -2321,16 +2290,12 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       expect(refused).toEqual([
         { host: "127.0.0.1", port, reason: "policy_unavailable" },
       ]);
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-        addressesUnreadable,
-      ]);
+      expect(warned.seen()).toEqual([addressesUnreadable]);
     }
   );
 
   it("closes a connection as policy_unavailable when a revalidation cannot read this computer's addresses", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const target = await fixture("echo");
     const { relays, refused, setResearch } = hub();
     setResearch([
@@ -2363,16 +2328,14 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     expect(refused).toEqual([
       { host: "localhost", port: target.port, reason: "policy_unavailable" },
     ]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([addressesUnreadable]);
+    expect(warned.seen()).toEqual([addressesUnreadable]);
   });
 
   // 판정은 앞서 읽은 재료로 허용해 연결하고, 판정 뒤 다시 보기가 주소를 읽지 못해 그 연결을 거부한다.
   it.each(kinds)(
     "refuses a connection whose recheck after its decision cannot read this computer's addresses (%s)",
     async (kind) => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const target = await fixture(kind === "CONNECT" ? "echo" : "http");
       const host = `relay-recheck-${kind.toLowerCase()}.test`;
       const { relays, refused, setResearch } = hub();
@@ -2416,10 +2379,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       ]);
       // 판정 도중의 다시 보기와 판정 뒤 다시 보기가 각각 한 번 읽지 못했다.
       expect(fault.failed).toBe(2);
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-        addressesUnreadable,
-        addressesUnreadable,
-      ]);
+      expect(warned.seen()).toEqual([addressesUnreadable, addressesUnreadable]);
     }
   );
 

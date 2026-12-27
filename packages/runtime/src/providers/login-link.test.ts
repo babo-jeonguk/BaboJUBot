@@ -10,7 +10,7 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
-import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { loginLink } from "./login-link.ts";
@@ -19,7 +19,7 @@ import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import {
   fileLinks,
   insideFolder,
-  loggedDiagnostics,
+  watchDiagnostics,
   realPlace,
   unwritableByMode,
 } from "@babojubot/process/test-support";
@@ -162,7 +162,7 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
   "a machine that refuses links with %s",
   (code) => {
     it("says once for each provider why links are not used", async () => {
-      const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warn = watchDiagnostics(folders, "warn");
       const { root } = await setup();
       refuseLinks(root, code);
       const label = `Synthetic ${code}`;
@@ -183,7 +183,7 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
             "LOGIN_LINK_IO"
           )
         ).toBe(false);
-      expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      expect(warn.seen()).toEqual([
         {
           event: "login.links-unavailable",
           fields: { provider: label },
@@ -544,7 +544,7 @@ it(
   "throws the failure to place the link, not the failure to remove the temporary link",
   needs(fileLinks()),
   async () => {
-    const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warn = watchDiagnostics(folders, "warn");
     const made = await folders.within(
       folders.make("babojubot-login-link-"),
       "LOGIN_LINK_FOLDER"
@@ -561,7 +561,6 @@ it(
       label: "Synthetic",
       setAside: path.join(root, "set-aside"),
     });
-    warn.mockClear().mockImplementation(() => {});
     const busy = Object.assign(new Error("busy"), { code: "EBUSY" });
     const at = path.join(root, "organization", "auth.json");
     const failing = {
@@ -577,7 +576,7 @@ it(
       "LOGIN_LINK_IO"
     );
     expect(reason).toBe(busy);
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    expect(warn.seen()).toEqual([
       { event: "login.temporary-link-kept", cause: "EIO" },
     ]);
     // 옮기기는 그 자리로 옮기는 하나에서 실패했고, 지우기는 그때 옮기려던 임시 링크에서 실패했다.

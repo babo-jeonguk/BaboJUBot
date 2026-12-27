@@ -1,10 +1,9 @@
 import {
   failureOf,
   neverAborted,
-  ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
@@ -63,12 +62,7 @@ function failures() {
 }
 
 /** 진단에는 오류 문구 대신 원인 코드를 남기므로, 어느 오류가 남았는지 가리려고 시험의 오류마다 다른 코드를 둔다(`coded`). */
-function serverLog() {
-  const logged = ownedSpy(owner, () =>
-    vi.spyOn(console, "error").mockImplementation(() => {})
-  );
-  return { lines: () => logged.mock.calls };
-}
+const serverLog = () => watchDiagnostics(owner, "error");
 
 /** 등록을 보지 않는 시험의 `begin`. */
 const uncounted = () => () => {};
@@ -375,7 +369,7 @@ describe("RerunLoop", () => {
     expect(
       await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
     ).toBe("resolved");
-    expect(loggedDiagnostics(log.lines())).toEqual([
+    expect(log.seen()).toEqual([
       {
         event: "rerun-loop.on-error-threw",
         fields: { failure: "CHECK_FAILED" },
@@ -488,7 +482,7 @@ describe("RerunLoop", () => {
     expect(errors).toHaveLength(2);
     expect(errors[0]).toEqual(failureOf(AsyncCallbackError, {}));
     expect(errors[1]).toBe(idleBroken);
-    expect(loggedDiagnostics(log.lines())).toEqual([
+    expect(log.seen()).toEqual([
       {
         event: "rerun-loop.on-error-async",
         fields: { failure: "CHECK_FAILED" },
@@ -515,7 +509,7 @@ describe("RerunLoop", () => {
     expect(
       await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
     ).toBe("resolved");
-    expect(loggedDiagnostics(log.lines())).toEqual([
+    expect(log.seen()).toEqual([
       {
         event: "rerun-loop.on-error-async",
         fields: { failure: "CHECK_FAILED" },
@@ -546,7 +540,7 @@ describe("RerunLoop", () => {
     expect(
       await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
     ).toBe("resolved");
-    expect(loggedDiagnostics(log.lines())).toEqual([
+    expect(log.seen()).toEqual([
       {
         event: "rerun-loop.on-error-threw",
         fields: { failure: "ON_IDLE_FAILED" },
@@ -867,7 +861,7 @@ describe("RerunLoops", () => {
       )
     ).toBe("resolved");
     expect(work.busy("a")).toBe(false);
-    expect(loggedDiagnostics(log.lines())).toEqual([
+    expect(log.seen()).toEqual([
       {
         event: "rerun-loop.on-error-threw",
         fields: { failure: "CHECK_FAILED" },

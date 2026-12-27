@@ -1,12 +1,9 @@
 import type { ModelOption } from "@babojubot/contracts";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createFakeProviders, listProviderModels } from "./providers.ts";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import {
-  loggedDiagnostics,
-  manualClock,
-} from "@babojubot/process/test-support";
+import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -197,7 +194,7 @@ describe("listProviderModels", () => {
   });
 
   it("calls the list unavailable, not empty, when every model it got is unusable", async () => {
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     expect(
       await fetchModels({
         ...base!,
@@ -205,7 +202,7 @@ describe("listProviderModels", () => {
         listModels: async () => unusable,
       })
     ).toEqual({ kind: "unavailable" });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "providers.model-list-unavailable",
         fields: { connectionId: "fake" },
@@ -331,10 +328,7 @@ describe("listProviderModels", () => {
   it("stops a fetch that outlives its limit", async () => {
     const clock = manualClock();
     const aborted = owner.signal();
-    const logged = owner.signal();
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => logged.fire());
+    const warned = watchDiagnostics(owner, "warn");
     let started = false;
     const connection = {
       ...base!,
@@ -364,10 +358,11 @@ describe("listProviderModels", () => {
     );
     clock.advance(100);
     expect(await listing).toEqual(listed(fixed));
+    const logged = warned.next();
     clock.advance(900);
     await owner.wait(aborted.arrived, "PROVIDER_MODELS_ABORTED");
-    await owner.wait(logged.arrived, "PROVIDER_MODELS_LOGGED");
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    await owner.wait(logged, "PROVIDER_MODELS_LOGGED");
+    expect(warned.seen()).toEqual([
       {
         event: "providers.model-list-unavailable",
         fields: { connectionId: "fake" },

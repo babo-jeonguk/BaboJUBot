@@ -31,7 +31,6 @@ export { insideFolder, realPlace } from "./inside-folder.ts";
 export { processStartTicks } from "./proc-stat-support.ts";
 export {
   diagnosticsIn,
-  loggedDiagnostics,
   watchDiagnostics,
   type LoggedDiagnostic,
   type WatchedDiagnostics,

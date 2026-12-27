@@ -22,16 +22,11 @@ import {
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
 import {
-  loggedDiagnostics,
+  watchDiagnostics,
   unreadableByMode,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import {
-  failureOf,
-  ownedSpy,
-  testFolders,
-  needs,
-} from "@babojubot/process/testing";
+import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
@@ -636,9 +631,7 @@ const abortedRequest = (
 describe("the credential relay", () => {
   // 실제 연결에서 나오지 않는 코드(EHOSTUNREACH)를 연결 경계에 넣어 이 시스템의 포트 상태와 상관없이 본다.
   it("answers 502 and leaves why when it cannot reach the upstream", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const port = 40_124;
     // 아무도 열지 않은 포트는 이 시험만의 자원이 아니므로, 연결 실패를 이 시험이 띄운 중계(의 처리기)에 묶는다.
     const { dialed, result: settingUp } = failingConnectsDuring(
@@ -659,29 +652,25 @@ describe("the credential relay", () => {
     const answer = await answered(url, grant.token);
     expect(answer.status).toBe(502);
     expect(dialed).toEqual([{ host: "127.0.0.1", port }]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "credential-relay.upstream-unreachable", cause: "EHOSTUNREACH" },
     ]);
   });
 
   // 중계가 스스로 끊은 것과 같은 오류 코드(ECONNRESET)여도 상류가 끊은 것은 상류 장애로 원인을 남긴다.
   it("answers 502 and leaves why when the upstream resets the connection while the program still waits", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const { relay, url } = await setup();
     const grant = relay.grant(scope());
     const answer = await answered(url, grant.token, "/v1/reset");
     expect(answer.status).toBe(502);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "credential-relay.upstream-unreachable", cause: "ECONNRESET" },
     ]);
   });
 
   it("leaves why when the upstream resets an answer it was streaming", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const { up, relay, url } = await setup();
     const grant = relay.grant(scope());
     const stream = await streamed(url, grant.token, "/v1/stream");
@@ -690,7 +679,7 @@ describe("the credential relay", () => {
     );
     up.streams[0]!.socket!.resetAndDestroy();
     await expect(stream.rest()).rejects.toSatisfy(cutBySocket);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "credential-relay.answer-broke-off", cause: "ECONNRESET" },
     ]);
   });
@@ -713,9 +702,7 @@ describe("the credential relay", () => {
 
   // 뒤따르는 연결 끊김(ECONNRESET)으로 파서 오류를 바꿔 남기지 않는다.
   it("leaves the parser's cause once when the upstream's answer turns malformed mid-way", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const answering: net.Socket[] = [];
     const malformed = await acquireListener(
       owner,
@@ -744,7 +731,7 @@ describe("the credential relay", () => {
     // 첫 조각을 받은 뒤에 상류가 형식에 맞지 않는 조각 길이를 보낸다(받은 연결 모두에서).
     for (const socket of answering) socket.write("zz\r\n");
     await expect(stream.rest()).rejects.toSatisfy(cutBySocket);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "credential-relay.answer-broke-off",
         cause: "HPE_INVALID_CHUNK_SIZE",
@@ -754,9 +741,7 @@ describe("the credential relay", () => {
 
   // 넘길 답 없이 닫힌 요청의 예로 요청하지 않은 101 Switching Protocols를 쓴다. 어떤 이유로 닫혔든 같은 끝이다.
   it("answers 502 and leaves why when the upstream closes the request without an answer", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const switching = await acquireListener(
       owner,
       () =>
@@ -779,7 +764,7 @@ describe("the credential relay", () => {
     expect(JSON.parse(answer.text)).toEqual({
       error: { code: "relay_upstream_failed" },
     });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "credential-relay.upstream-unreachable",
         cause: "closed_without_answer",
@@ -788,9 +773,7 @@ describe("the credential relay", () => {
   });
 
   it("leaves no upstream failure when it cuts the upstream itself, because the program hung up or the run was cancelled", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const { up, relay, url } = await setup();
     const hangingUp = new AbortController();
     const stream = await streamed(
@@ -819,7 +802,7 @@ describe("the credential relay", () => {
     expect(up.closed).toEqual(["/base/v1/stream", "/base/v1/stream"]);
     // 판정 시점: 그 뒤 보낸 요청이 상류의 답까지 받은 다음. 두 끊김의 처리는 그보다 먼저 끝났다.
     expect(await statusOf(url, relay.grant(scope()).token, "after")).toBe(200);
-    expect(warned).not.toHaveBeenCalled();
+    expect(warned.seen()).toEqual([]);
   });
 
   it("closes the upstream stream when the test ends the streamed answer", async () => {
@@ -960,9 +943,7 @@ describe("the credential relay", () => {
   });
 
   it("never returns the injected credential to the program when the upstream echoes it in a header, an error body or across stream chunks", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const { up, relay, url } = await setup();
     const grant = relay.grant(scope());
     const header = await answered(url, grant.token, "/v1/echo-header");
@@ -982,11 +963,11 @@ describe("the credential relay", () => {
     await up.echoStreamEnded();
     expect(stream.text).not.toContain("real-a");
     // 본문에서 찾은 반향마다 거르개가 멈춘 까닭을 한 번 남긴다(머리의 반향은 본문을 넘기기 전에 거부한다).
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "credential-relay.answer-stopped", cause: "credential_echoed" },
       { event: "credential-relay.answer-stopped", cause: "credential_echoed" },
     ]);
-    expect(JSON.stringify(warned.mock.calls)).not.toContain("real-a");
+    expect(warned.text()).not.toContain("real-a");
     // 상류의 반향은 로그인 거부가 아니다. 연결은 그대로 쓴다.
     expect(relay.failed()).toBe(false);
     expect((await answered(url, grant.token)).status).toBe(200);
@@ -1322,9 +1303,7 @@ describe("the credential relay's per-connection differences", () => {
 
   // 고정 값 경로는 거르개 없이 상류 답을 그대로 넘긴다.
   it("leaves why once when the upstream resets an answer it was streaming on a fixed-value route", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const { up, relay, url } = await setup({
       profile: documentProfile,
       credential: async () => document(),
@@ -1339,7 +1318,7 @@ describe("the credential relay's per-connection differences", () => {
     );
     up.streams[0]!.socket!.resetAndDestroy();
     await expect(stream.rest()).rejects.toSatisfy(cutBySocket);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "credential-relay.answer-broke-off", cause: "ECONNRESET" },
     ]);
   });
@@ -1799,9 +1778,7 @@ describe("login residue in an organization's product folder", () => {
     "reports a path it cannot read as unverified, and leaves why",
     needs(unreadableByMode()),
     async () => {
-      const warned = ownedSpy(owner, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(owner, "warn");
       const root = await owner.within(
         owner.make("babojubot-relay-"),
         "CREDENTIAL_RELAY_FOLDER"
@@ -1815,7 +1792,7 @@ describe("login residue in an organization's product folder", () => {
       expect(
         await files(() => credentialResidue(root, ["locked/auth.json"], login))
       ).toEqual({ state: "unverified", reason: "unreadable" });
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         { event: "credential-relay.login-path-unverified", cause: "EACCES" },
       ]);
     }

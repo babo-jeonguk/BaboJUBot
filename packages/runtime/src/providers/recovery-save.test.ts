@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { supervisorBoot } from "@babojubot/process/recovery";
 import { cleanupList } from "./cleanup-list.ts";
 import { runRecord } from "./recovery.ts";
@@ -111,9 +111,7 @@ it("saves everything a restart needs in one write, before it returns", async () 
 });
 
 it("throws the failure to place the record, not the failure to remove its temporary file", async () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
+  const warn = watchDiagnostics(folders, "warn");
   const { home, directory } = await connectionHome();
   const run = told();
   const file = path.join(directory, `${run.lease}.json`);
@@ -135,7 +133,7 @@ it("throws the failure to place the record, not the failure to remove its tempor
   expect(failed).toBe(blocked.error);
   expect(removal.failedAt).toEqual([`${file}.tmp`]);
   expect(blocked.failedAt).toEqual([{ from: `${file}.tmp`, to: file }]);
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(warn.seen()).toEqual([
     { event: "recovery.temporary-record-kept", cause: "EIO" },
   ]);
 });
@@ -168,9 +166,7 @@ it("keeps the records of two runs apart whose supervisors had the same number", 
 });
 
 it("tells of the record of an ended run that could not be removed, until it is removed", async () => {
-  const warn = ownedSpy(folders, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
+  const warn = watchDiagnostics(folders, "warn");
   const { home, directory } = await connectionHome();
   const run = told();
   const file = path.join(directory, `${run.lease}.json`);
@@ -196,7 +192,7 @@ it("tells of the record of an ended run that could not be removed, until it is r
       problem: "inaccessible",
     },
   ]);
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(warn.seen()).toEqual([
     {
       event: "recovery.record-kept",
       fields: { provider: path.basename(home), record: path.basename(file) },

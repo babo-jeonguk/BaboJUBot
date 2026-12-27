@@ -15,12 +15,11 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
-import { fileLinks, loggedDiagnostics } from "@babojubot/process/test-support";
+import { fileLinks, watchDiagnostics } from "@babojubot/process/test-support";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   failureOf,
   neverAborted,
-  ownedSpy,
   testFolders,
   needs,
 } from "@babojubot/process/testing";
@@ -504,7 +503,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     "does not remove a file put in place of the stand-in after it was checked, when a host run links the login",
     needs(fileLinks()),
     async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const root = await folders.within(
         folders.make("babojubot-file-login-"),
         "FILE_LOGIN_FOLDER"
@@ -543,13 +542,12 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       );
 
       hostRun = true;
-      warned.mockClear().mockImplementation(() => {});
       await folders.step("FILE_LOGIN_PREPARE", () =>
         login.prepare(organizationId, false)
       );
       expect(swapped).toBe(true);
       // 확인해 보니 자리 표시가 아니어서 되돌린 것은 지운 것이 아니다. 그 까닭을 남긴다.
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         {
           event: "login.stand-in-replacement-restored",
           fields: { provider: "Nested" },
@@ -581,7 +579,7 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
     "records where it kept an unconfirmed file relative to the organization folder, so it can be found after the folder is let go",
     needs(fileLinks()),
     async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const root = await folders.within(
         folders.make("babojubot-file-login-"),
         "FILE_LOGIN_FOLDER"
@@ -620,11 +618,10 @@ describe("placing the login stand-in in a folder an isolated agent can write", (
       );
 
       hostRun = true;
-      warned.mockClear().mockImplementation(() => {});
       await folders.step("FILE_LOGIN_PREPARE", () =>
         login.prepare(organizationId, false)
       );
-      const keptLines = loggedDiagnostics(warned.mock.calls);
+      const keptLines = warned.seen();
       expect(keptLines).toEqual([
         {
           event: "login.stand-in-replacement-kept",

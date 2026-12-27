@@ -1,12 +1,8 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import {
-  failureOf,
-  ownedSpy,
-  sameAs,
-  testFolders,
-} from "@babojubot/process/testing";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   ContainerLeaseFailure,
@@ -140,8 +136,7 @@ it("removes the container when its creation command throws, since it may have be
 });
 
 it("fails with the container's name when its removal is not confirmed, and gives every caller that failure", async () => {
-  const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
-  warned.mockImplementation(() => {});
+  watchDiagnostics(folders, "warn");
   const { settings } = await fakeEngine({ "rm-fails": "" });
   const lease = reserveContainer(settings);
   lease.launch(

@@ -1,11 +1,11 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, claudeCallLimits } from "./test-support.ts";
 import { testFolders, needs } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -1039,13 +1039,6 @@ it("keeps a login problem when the program exits before a background command rep
 });
 
 describe("usage numbers outside the contract", () => {
-  const diagnostics = () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    return {
-      logged: () => loggedDiagnostics(warn.mock.calls),
-      [Symbol.dispose]: () => warn.mockRestore(),
-    };
-  };
   const result = (usage: Record<string, unknown>, total?: unknown) => ({
     type: "result",
     subtype: "success",
@@ -1054,7 +1047,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("keeps a turn total unreported once a bad turn is in it, and keeps the success, session and other totals", async () => {
-    using warnings = diagnostics();
+    const warnings = watchDiagnostics(folders, "warn");
     const root = await home();
     const outcome = await folders.within(
       (
@@ -1081,7 +1074,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: null,
       costUsd: 0.25,
     });
-    expect(warnings.logged()).toEqual([
+    expect(warnings.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -1094,7 +1087,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("leaves an overflowing turn total, a fractional count and an unsafe count unreported", async () => {
-    using warnings = diagnostics();
+    const warnings = watchDiagnostics(folders, "warn");
     const root = await home();
     const outcome = await folders.within(
       (
@@ -1124,7 +1117,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 9,
       costUsd: 0.1,
     });
-    expect(warnings.logged()).toEqual([
+    expect(warnings.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -1153,7 +1146,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("does not turn a session cost that went down into zero", async () => {
-    using _ = diagnostics();
+    watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, costState(0.5, [100, 50, 0, 0]));
     const outcome = await folders.within(
@@ -1174,7 +1167,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("isolates bad figures in the cost Claude saved for a cancelled run, field by field", async () => {
-    using warnings = diagnostics();
+    const warnings = watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, {
       totalCostUSD: 0.5,
@@ -1228,7 +1221,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: null,
       costUsd: expect.closeTo(0.1, 6),
     });
-    expect(warnings.logged()).toEqual([
+    expect(warnings.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -1265,7 +1258,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("isolates a decreased saved total when the run ends without a result frame, keeping the other figures", async () => {
-    using warnings = diagnostics();
+    const warnings = watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, costState(0.5, [100, 50, 10, 0]));
     const outcome = await folders.within(
@@ -1289,7 +1282,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 5,
       costUsd: expect.closeTo(0.1, 6),
     });
-    expect(warnings.logged()).toEqual([
+    expect(warnings.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -1302,7 +1295,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("does not take an infinite saved cost as a figure", async () => {
-    using _ = diagnostics();
+    watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, costState(0.5, [100, 50, 0, 0]));
     // JSON has no Infinity; a huge literal parses to it.
@@ -1340,7 +1333,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("keeps the turns already reported when a cancelled run leaves no new saved cost", async () => {
-    using _ = diagnostics();
+    watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, costState(0.5, [100, 50, 0, 0]));
     const controller = new AbortController();

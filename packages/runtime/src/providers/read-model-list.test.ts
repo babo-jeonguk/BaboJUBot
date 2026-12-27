@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { readModelList } from "./read-model-list.ts";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -131,7 +131,7 @@ describe("reading a model list", () => {
   });
 
   it("fails when the end of the program is not confirmed, and only logs it after another failure", async () => {
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     const read = (ask: () => Promise<() => typeof models>) =>
       outcomeOf(() =>
         readModelList(
@@ -147,14 +147,14 @@ describe("reading a model list", () => {
         causes: ["TREE_LEFT"],
       }),
     });
-    expect(warned).not.toHaveBeenCalled();
+    expect(warned.seen()).toEqual([]);
     const shape = new ModelListFailure({ code: "SESSION_LIST_SHAPE" }, "shape");
     expect(
       await read(async () => () => {
         throw shape;
       })
     ).toEqual({ error: shape });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "provider.model-probe-not-ended",
         fields: { provider: "Test", causes: ["TREE_LEFT"] },

@@ -17,7 +17,7 @@ import {
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { folderHolds } from "@babojubot/process";
-import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -26,7 +26,7 @@ import type { ContainerSettings } from "./container.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {
   insideFolder,
-  loggedDiagnostics,
+  watchDiagnostics,
   unwritableByMode,
   realPlace,
 } from "@babojubot/process/test-support";
@@ -804,7 +804,7 @@ describe("Antigravity", () => {
   // 격리를 끈 실행은 조직 자리의 자리 표시를 확인해 지운다.
   // 옮긴 자리 표시를 다시 읽지 못해(EIO) 확인이 실패하면 실행은 실패하고, 기록에는 감싼 오류의 이름이 아니라 원인 코드가 남는다.
   it("leaves the code of a failed stand-in confirmation in the run's record", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(folders, "warn");
     const env = await setup();
     const organizationId = crypto.randomUUID();
     const place = tokenAt(
@@ -834,7 +834,6 @@ describe("Antigravity", () => {
       reading = undefined;
     }, "restoring the reading fault");
     reading = failing;
-    warned.mockClear().mockImplementation(() => {});
     const result = await folders.within(
       simulator(env.root).adapter.execute(
         await env.requestFor(organizationId),
@@ -843,7 +842,7 @@ describe("Antigravity", () => {
       "PROVIDER_EXECUTE"
     );
     expect(result.stopReason).toBe("failed");
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "provider.run-failed",
         fields: { provider: "Antigravity" },

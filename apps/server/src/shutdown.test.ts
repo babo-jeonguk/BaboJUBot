@@ -1,10 +1,6 @@
-import {
-  neverAborted,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
-import { describe, expect, it, vi } from "vitest";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
+import { describe, expect, it } from "vitest";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import {
   closeStarted,
   reportFailedStep,
@@ -201,9 +197,7 @@ describe("closeStarted", () => {
 // 진입점이 운영자에게 남기는 줄이다: 실패한 단계를 사건과 필드로 가린다.
 describe("reportFailedStep", () => {
   it("names the step that failed in the line an operator reads", () => {
-    const logged = ownedSpy(owner, () =>
-      vi.spyOn(console, "error").mockImplementation(() => {})
-    );
+    const logged = watchDiagnostics(owner, "error");
     const steps: FailedStep[] = [
       { stage: "start" },
       { stage: "close", resource: "server" },
@@ -214,7 +208,7 @@ describe("reportFailedStep", () => {
         step,
         Object.assign(new Error("step failed"), { code: "STEP_FAILED" })
       );
-    expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+    expect(logged.seen()).toEqual([
       { event: "server.start-failed", cause: "STEP_FAILED" },
       {
         event: "server.close-failed",

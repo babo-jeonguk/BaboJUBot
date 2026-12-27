@@ -47,14 +47,13 @@ import {
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   entryState,
-  loggedDiagnostics,
+  watchDiagnostics,
   stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
 import {
   failureOf,
   neverAborted,
-  ownedSpy,
   sameAs,
   testFolders,
   needs,
@@ -297,7 +296,7 @@ describe("embedded Postgres lifetime", () => {
       dataDir,
       persistent: false,
     });
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "error"));
+    const warned = watchDiagnostics(owner, "error");
     await status(cluster.stopNow);
     await status(cluster.ended);
     // 스스로 죽은 Postgres는 잠금 파일을 지우지 못한다.
@@ -307,9 +306,7 @@ describe("embedded Postgres lifetime", () => {
     expect(await fixture(() => entryState(dataDir))).toBe("absent");
     // 도는 중에 끝난 것은 한 번만 알린다. 다시 켜지 않는다.
     expect(
-      loggedDiagnostics(warned.mock.calls).filter(
-        ({ event }) => event === "db.postgres-ended"
-      )
+      warned.seen().filter(({ event }) => event === "db.postgres-ended")
     ).toEqual([
       {
         event: "db.postgres-ended",
@@ -420,19 +417,7 @@ describe("embedded Postgres lifetime", () => {
         dataDir,
         persistent: true,
       });
-      const logged = ownedSpy(owner, () => {
-        const calls: unknown[][] = [];
-        const keep = (...args: unknown[]) => void calls.push(args);
-        const error = vi.spyOn(console, "error").mockImplementation(keep);
-        const warn = vi.spyOn(console, "warn").mockImplementation(keep);
-        return {
-          mockRestore: () => {
-            error.mockRestore();
-            warn.mockRestore();
-          },
-          calls,
-        };
-      });
+      const logged = watchDiagnostics(owner, "error", "warn");
       const lose = async () => {
         gone.open();
         await holds.lost!.gone;
@@ -446,7 +431,7 @@ describe("embedded Postgres lifetime", () => {
       }
       stop.release();
       await closed;
-      expect(loggedDiagnostics(logged.calls)).toEqual([
+      expect(logged.seen()).toEqual([
         { event: "db.postgres-end-unknown", fields: { dataDir } },
       ]);
     }
@@ -489,11 +474,11 @@ describe("embedded Postgres lifetime", () => {
       client.query("create table kept (value int); insert into kept values (7)")
     );
     await holdFastStop(owner, handle.url);
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     await owner.end(handle);
-    expect(
-      loggedDiagnostics(warned.mock.calls).map(({ event }) => event)
-    ).toEqual(["db.postgres-stop-forced"]);
+    expect(warned.seen().map(({ event }) => event)).toEqual([
+      "db.postgres-stop-forced",
+    ]);
 
     const again = await acquireEmbeddedDatabase(owner, options);
     const { rows } = await askServer(again.url, (client) =>
@@ -532,7 +517,7 @@ describe("embedded Postgres lifetime", () => {
       owner.atClose(() => {
         holds.given = undefined;
       });
-      const warned = ownedSpy(owner, () => vi.spyOn(console, "error"));
+      const warned = watchDiagnostics(owner, "error");
       owner.restore(() => {
         vi.unstubAllEnvs();
       }, "restoring the environment");
@@ -557,7 +542,7 @@ describe("embedded Postgres lifetime", () => {
           entryState(`${dataDir}.owner`),
         ])
       ).toEqual(["present", "present"]);
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         {
           event: "db.cluster-end-unwatched",
           fields: { dataDir },
@@ -878,9 +863,9 @@ describe("a Postgres left by a killed process", () => {
     await fixture(() =>
       fs.writeFileSync(path.join(dataDir, "PG_VERSION"), "0\n")
     );
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     await nextTemporaryCluster();
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "db.temporary-cluster-kept",
         fields: { dataDir },

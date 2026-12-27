@@ -4,14 +4,13 @@ import { acquireLifelines } from "@babojubot/process/lifelines";
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import {
   entryState,
-  loggedDiagnostics,
+  watchDiagnostics,
   manualClock,
 } from "@babojubot/process/test-support";
 import {
   failureOf,
   needs,
   neverAborted,
-  ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
@@ -71,10 +70,8 @@ const place = () =>
 const recordsIn = (home: string) =>
   folders.step("RUN_LIMITS_IO", () => readdir(path.join(home, "processes")));
 const quietErrors = () => {
-  const error = ownedSpy(folders, () =>
-    vi.spyOn(console, "error")
-  ).mockImplementation(() => {});
-  return () => loggedDiagnostics(error.mock.calls);
+  const error = watchDiagnostics(folders, "error");
+  return () => error.seen();
 };
 
 /** 빌린 hub가 연 중계를 `opened`에 넘긴다. */

@@ -34,8 +34,7 @@ export class NotOneDiagnosticLine extends Error {
   }
 }
 
-/** 로그 호출마다의 진단. `diagnostic`이 남긴 줄이 아닌 호출이 섞여 있으면 던진다. */
-export function loggedDiagnostics(
+function loggedDiagnostics(
   calls: readonly (readonly unknown[])[]
 ): LoggedDiagnostic[] {
   return calls.map((call) => {

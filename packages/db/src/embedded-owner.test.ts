@@ -15,12 +15,11 @@ import {
   OutputLines,
   entryState,
   lineMatching,
-  loggedDiagnostics,
+  watchDiagnostics,
   unreadableByMode,
 } from "@babojubot/process/test-support";
 import {
   failureOf,
-  ownedSpy,
   sameAs,
   testFolders,
   needs,
@@ -539,11 +538,11 @@ describe(
         failedAt: [] as string[],
       };
       const closeFailsInjection = injectUntilCleanup("closeFails", closeFails);
-      const logged = ownedSpy(owner, () => vi.spyOn(console, "error"));
+      const logged = watchDiagnostics(owner, "error");
       // 실패를 기대하는 시작도 시작하기 전에 그 멈춤을 맡긴다(잘못 켜지면 정리가 멈춘다).
       const refused = await startRefusedOwned({ dataDir, persistent: true });
       expect(refused).toEqual(sameAs(failure));
-      expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+      expect(logged.seen()).toEqual([
         {
           event: "db.owner-connection-close-failed",
           fields: { dataDir },

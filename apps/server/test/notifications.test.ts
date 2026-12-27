@@ -46,9 +46,8 @@ import {
   failureOf,
   sameAs,
   testFolders,
-  ownedSpy,
 } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -289,21 +288,19 @@ describe("notification outbox and fake channel", () => {
       notificationChannels: [flaky],
     });
     const { awaitingApproval, outboxOf } = helpers(t);
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn").mockImplementation(() => {})
-    );
+    const warned = watchDiagnostics(owner, "warn");
     const org = await awaitingApproval(agents, "재시도 조직");
     await t.deliverNotifications();
     // 채널이 낸 글은 로그에도 남기지 않는다.
     const [entry] = await outboxOf(org.id);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "notifications.delivery-failed",
         fields: { notificationId: entry!.id },
         cause: "ECONNRESET",
       },
     ]);
-    expect(JSON.stringify(warned.mock.calls)).not.toContain("채널 연결 끊김");
+    expect(warned.text()).not.toContain("채널 연결 끊김");
     expect(entry).toMatchObject({
       kind: "approval_request",
       sourceId: org.approvalId,
@@ -938,7 +935,7 @@ describe("channel replies", () => {
       requested.push(`${req.method} ${req.url}`)
     );
     // 기록만 보는 엿보기다(출력을 바꾸지 않는다).
-    const logged = ownedSpy(owner, () => vi.spyOn(console, "info"));
+    const logged = watchDiagnostics(owner, "info");
     expect(
       await owner.step("NOTIFICATIONS_INLET_REPLY", () =>
         inlet!({
@@ -976,7 +973,7 @@ describe("channel replies", () => {
         })
       )
     ).toMatchObject({ kind: "ok", value: { body: "비밀스러운 답장" } });
-    expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+    expect(logged.seen()).toEqual([
       {
         event: "channel.reply-handled",
         fields: {
@@ -1016,8 +1013,7 @@ describe("channel replies", () => {
         },
       },
     ]);
-    expect(JSON.stringify(logged.mock.calls)).not.toContain("비밀스러운");
-    logged.mockRestore();
+    expect(logged.text()).not.toContain("비밀스러운");
     await t.drain();
     const isTool = (request: string) => request.includes(" /api/tools/");
     expect(requested.some(isTool)).toBe(true);

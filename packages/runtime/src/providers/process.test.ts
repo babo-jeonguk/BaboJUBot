@@ -13,14 +13,13 @@ import {
 import { lifelineHolder, neverAborted } from "@babojubot/process/test-cleanup";
 import {
   endsItselfBy,
-  loggedDiagnostics,
+  watchDiagnostics,
   manualClock,
   python3,
 } from "@babojubot/process/test-support";
 import { callArming } from "@babojubot/process/call-arming";
 import {
   failureOf,
-  ownedSpy,
   sameAs,
   testFolders,
   needs,
@@ -117,7 +116,7 @@ it("skips lines that are not JSON and keeps reading", async () => {
 });
 
 it("logs only the exit code of a failed run, never its error output", async () => {
-  const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+  const warned = watchDiagnostics(folders, "warn");
   // 32자보다 짧은 계정 식별자·토큰도 서버 로그에 남지 않아야 한다.
   const { exit } = await run(
     `process.stderr.write("account acct-7f3a token sk-short-secret\\n"); process.exitCode = 3;`
@@ -130,11 +129,11 @@ it("logs only the exit code of a failed run, never its error output", async () =
     causes: [],
     stderr: "account acct-7f3a token sk-short-secret\n",
   });
-  expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+  expect(warned.seen()).toEqual([
     { event: "provider.program-exited", fields: { exitCode: 3 } },
   ]);
   // 위의 비교는 글을 보지 않는다. 콘솔에 준 인자 전체에 출력이 없어야 한다.
-  const passed = JSON.stringify(warned.mock.calls);
+  const passed = warned.text();
   expect(passed).not.toContain("acct-7f3a");
   expect(passed).not.toContain("sk-short-secret");
 });
@@ -384,9 +383,7 @@ describe("runProbe", () => {
   });
 
   it("leaves why a run's program could not be started", async () => {
-    const logged = ownedSpy(folders, () =>
-      vi.spyOn(console, "error")
-    ).mockImplementation(() => {});
+    const logged = watchDiagnostics(folders, "error");
     // 띄우지 못하는 실행 시도라 그 끝은 `broken`이므로 `ownBrokenRun`에 맡긴다.
     // Linux·macOS에서는 감독 실행기가 실제로 떠서 시작 실패를 알린다(못 찾은 프로그램을 띄우지 않는 것은 Windows뿐).
     const child = providers.ownBrokenRun(
@@ -413,7 +410,7 @@ describe("runProbe", () => {
       startProblem: { code: "NOT_STARTED", errno: "ENOENT" },
       stderr: "",
     });
-    expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+    expect(logged.seen()).toEqual([
       {
         event: "provider.program-not-started",
         fields: { failure: { code: "NOT_STARTED", errno: "ENOENT" } },
