@@ -595,8 +595,13 @@ const feedsHandler = new Set([
   "every",
   "some",
 ]);
+/** 처리기가 돌려준 값들을 배열에 모아 돌려주는 메서드. */
+const collectsHandled = new Set(["map", "flatMap"]);
 /** 처리기가 돌려준 값이 부른 결과에 담기는 메서드. */
-const returnsHandled = new Set(["then", "map", "flatMap", "step"]);
+const returnsHandled = new Set(["then", "step", ...collectsHandled]);
+/** 처리기가 돌려준 값의 `path`가 부른 결과에서는 어디인지. 모은 배열의 몇째인지는 모른다. */
+const handledPath = (call, path) =>
+  collectsHandled.has(methodOf(call)) ? [] : path;
 
 /**
  * 읽은 값이 담긴 자리(`path`, 바깥 껍질이 뒤)에서 `key`를 꺼낸 뒤의 자리. 다른 칸을 꺼냈으면 undefined다. 자리를 모르면(`[]`) 어느 칸이든 그
@@ -801,8 +806,7 @@ const noOneShotUiRead = {
             !returnsHandled.has(methodOf(call))
           )
             return callsReach(fn, seen, path);
-          // 배열 메서드는 돌려준 값을 배열에 담는다.
-          if (methodOf(call).endsWith("ap")) path = [];
+          path = handledPath(call, path);
           child = call;
           continue;
         }
@@ -863,7 +867,12 @@ const noOneShotUiRead = {
           (call.callee === identifier ||
             (call.arguments[0] === identifier &&
               returnsHandled.has(methodOf(call)))) &&
-          reachesSubject(call, seen, call, path)
+          reachesSubject(
+            call,
+            seen,
+            call,
+            call.callee === identifier ? path : handledPath(call, path)
+          )
         );
       });
     }

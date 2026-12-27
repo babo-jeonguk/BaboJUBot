@@ -3078,6 +3078,10 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
       `const order = async () => {\n  const ids = await box.evaluateAll((all) => all.map((e) => e.id));\n  return ["a", "b"].map((id) => ids.indexOf(id));\n};\nconst [a, b] = await order();\nexpect(a).toBeLessThan(b!);\n`,
       "box.evaluateAll((all) => all.map((e) => e.id))",
     ],
+    "an object of reads from a mapping callback handed over by name": [
+      `const readOf = async (l: Locator) => ({ n: await l.count() });\nconst [only] = await Promise.all([box].map(readOf));\nexpect(only!.n).toBe(1);\n`,
+      "l.count()",
+    ],
     "each of the reads in a loop": [
       `for (const text of await box.allTextContents()) expect(text).toBe("a");\n`,
       "box.allTextContents()",
