@@ -4,6 +4,7 @@ import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { openEphemeralDatabase } from "@babojubot/db";
 import { createFakeProviders } from "@babojubot/runtime";
 import { startServer } from "../src/app.ts";
+import { createServerWork } from "../src/server-work.ts";
 import { closeStarted, reportFailedStep } from "../src/shutdown.ts";
 import { onStopRequest } from "../src/stop-request.ts";
 
@@ -73,6 +74,7 @@ const startup = (async () => {
   try {
     const server = await startServer({
       db: handle.db,
+      work: createServerWork(),
       port: Number(env.PORT ?? 0),
       host: env.HOST ?? "127.0.0.1",
       providers: createFakeProviders(

@@ -9,6 +9,7 @@ export type LiveCheckFailureDetail =
     }
   | { code: "ANSWER_UNREADABLE"; request: string; status: number }
   | { code: "NO_RUN" }
+  | { code: "WAKES_LEFT"; agents: number }
   | { code: "NO_USABLE_RECORDING"; provider: string; needed: string };
 
 function failureText(detail: LiveCheckFailureDetail): string {
@@ -19,6 +20,8 @@ function failureText(detail: LiveCheckFailureDetail): string {
       return `the server answered the ${detail.request} request with ${detail.status} and text that is not JSON`;
     case "NO_RUN":
       return "the organization has no run";
+    case "WAKES_LEFT":
+      return `the server left wakes of ${detail.agents} agent(s) unhandled`;
     case "NO_USABLE_RECORDING":
       return `no recorded ${detail.provider} run ${detail.needed}`;
   }

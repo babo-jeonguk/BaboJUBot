@@ -152,7 +152,7 @@ import { ServerStartRefused } from "./server-start-refused.ts";
 import { ReadinessMonitor } from "./readiness.ts";
 import { RefusalLog } from "./refusal-log.ts";
 import {
-  createServerWork,
+  type ServerWork,
   track,
   trackHandlers,
   workLabel,
@@ -167,6 +167,8 @@ export const jsonBodyLimitBytes =
 
 export type ServerOptions = {
   db: Database;
+  /** 서버가 스스로 벌이는 일의 장부. 부른 쪽도 이것으로 남은 일을 보고 기다린다. */
+  work: ServerWork;
   port: number;
   host?: string;
   webDistDir?: string;
@@ -176,11 +178,8 @@ export type ServerOptions = {
   now?: () => Date;
   harnessDir?: string;
   dataDir?: string;
-  /** heartbeat 간격은 분 단위라 그보다 충분히 짧게 둔다. */
-  heartbeatPollMs?: number;
   /** 지금은 하나만 허용하며 둘 이상이면 시작 오류다. */
   notificationChannels?: NotificationChannel[];
-  notificationPollMs?: number;
   /** 없으면 격리를 켜도 실제 연결은 준비안됨이다. */
   isolation?: { docker: DockerEnvironment; protectedPorts: number[] };
   /** 시작은 이 호출 뒤 남은 실행 시도의 복구까지 기다렸다가 돌아온다. */
@@ -202,11 +201,6 @@ export class FailedStartCleanup extends Error {
 
 export type RunningServer = {
   url: string;
-  drain: () => Promise<void>;
-  kickHandled: (agentId: string) => Promise<void>;
-  tickHeartbeats: () => Promise<void>;
-  tickCompactions: () => Promise<void>;
-  deliverNotifications: () => Promise<void>;
   /** 정리 시한을 넘긴 진입점이 어디서 멈췄는지 알리는 데 쓴다. */
   progress: () => string;
   /** DB는 닫지 않는다. */
@@ -235,6 +229,7 @@ const serverErrors: ErrorRequestHandler = (error, _req, res, _next) => {
 
 export async function startServer({
   db,
+  work,
   port,
   host = "127.0.0.1",
   webDistDir,
@@ -243,7 +238,6 @@ export async function startServer({
   now = () => new Date(),
   harnessDir = defaultHarnessDir,
   dataDir = path.resolve(process.env.BABOJUBOT_HOME ?? ".babojubot"),
-  heartbeatPollMs = 5_000,
   notificationChannels = [
     createFakeChannel({
       record: (n) => recordFakeChannelMessage(db, n),
@@ -251,7 +245,6 @@ export async function startServer({
       respond: fakeChannelResponse,
     }),
   ],
-  notificationPollMs = 5_000,
   isolation,
   onListening,
 }: ServerOptions): Promise<RunningServer> {
@@ -269,7 +262,6 @@ export async function startServer({
   const hub = new EventHub();
   // 조직 도구만 담은 앱. 라우터는 dispatcher·압축을 만든 뒤에 건다. 전용 listener는 처음 필요할 때 연다.
   const toolsApp = express();
-  const work = createServerWork();
   trackHandlers(toolsApp, work);
   const stopRelayWatch: (() => void)[] = [];
   const connectionOf = (id: string) =>
@@ -326,7 +318,6 @@ export async function startServer({
     hub,
     dispatcher,
     now,
-    pollMs: heartbeatPollMs,
     work,
   });
   const notifications = new NotificationRelay({
@@ -334,7 +325,6 @@ export async function startServer({
     hub,
     channel,
     now,
-    pollMs: notificationPollMs,
     work,
   });
   const source = { newId: randomUUID, now };
@@ -1316,11 +1306,6 @@ export async function startServer({
 
   return {
     url,
-    drain: () => dispatcher.drain(),
-    kickHandled: (agentId) => dispatcher.handled(agentId),
-    tickHeartbeats: () => heartbeats.tick(),
-    tickCompactions: () => compactions.tick(),
-    deliverNotifications: () => notifications.flush(),
     progress: () =>
       stopStep === undefined
         ? "running"

@@ -11,13 +11,15 @@ import type { EventHub } from "./event-hub.ts";
 import { RerunLoop } from "./rerun-loop.ts";
 import type { ServerWork } from "./server-work.ts";
 
+/** 재시도 예정이 지난 항목도 이때 보낸다. */
+const pollMs = 5_000;
+
 /** 원본은 outbox이고 Event 알림은 빨리 보내라는 신호일 뿐이라, 서버 시작과 주기 확인이 신호를 놓친 항목을 다시 찾는다. 채널 전송은 DB transaction 밖이다. */
 export class NotificationRelay {
   #db: Database;
   #hub: EventHub;
   #channel: NotificationChannel;
   #now: () => Date;
-  #pollMs: number;
   #leaseMs: number;
   readonly #work: ServerWork;
   readonly #loop = new RerunLoop(
@@ -41,8 +43,6 @@ export class NotificationRelay {
     hub: EventHub;
     channel: NotificationChannel;
     now: () => Date;
-    /** 재시도 예정이 지난 항목도 이때 보낸다. */
-    pollMs: number;
     /** 이 안에 정산하지 못한 전송은 만료 뒤 다시 보낸다. */
     leaseMs?: number;
     work: ServerWork;
@@ -51,7 +51,6 @@ export class NotificationRelay {
     this.#hub = options.hub;
     this.#channel = options.channel;
     this.#now = options.now;
-    this.#pollMs = options.pollMs;
     this.#work = options.work;
     this.#leaseMs = options.leaseMs ?? 60_000;
   }
@@ -60,15 +59,10 @@ export class NotificationRelay {
     this.#unsubscribe = this.#hub.subscribe({ kind: "all" }, (event) => {
       if (notificationOf(event)) this.#loop.request();
     });
-    this.#stopChecking = this.#work.every("notifications", this.#pollMs, () =>
+    this.#stopChecking = this.#work.every("notifications", pollMs, () =>
       this.#loop.request()
     );
     this.#loop.request();
-  }
-
-  async flush() {
-    this.#loop.request();
-    await this.#loop.settled();
   }
 
   async close() {

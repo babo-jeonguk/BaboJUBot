@@ -109,11 +109,6 @@ export class CompactionScheduler {
       this.loop.request()
     );
   }
-  async tick() {
-    await this.loop.runNow();
-    await this.options.work.idle(compactionWork);
-    await this.settle();
-  }
   private async sweep() {
     const { db, providers, now } = this.options;
     const supported = [...providers]

@@ -13,12 +13,17 @@ import {
 import { openEphemeralDatabase } from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
-import { compactionTimeLimitMs, startServer } from "@babojubot/server";
+import {
+  compactionTimeLimitMs,
+  createServerWork,
+  startServer,
+} from "@babojubot/server";
 import { attemptAll, combinedFailure } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import { ownedUntil, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
 import { acceptedBody, readAnswer } from "./live/live-check-failure.ts";
+import { runsSettled } from "./live/runs-settled.ts";
 import { organizationState } from "./live/organization-state.ts";
 import {
   busyScript,
@@ -143,6 +148,7 @@ const idleScene = {
 };
 let scene = idleScene;
 let clockShiftMs = 0;
+const serverWork = createServerWork();
 const startLiveServer = ({ database, workspace }) => {
   const sceneSignalWith = (signal) =>
     AbortSignal.any([
@@ -156,6 +162,7 @@ const startLiveServer = ({ database, workspace }) => {
   });
   return startServer({
     db: database.db,
+    work: serverWork,
     dataDir: workspace,
     port: 0,
     now: () => new Date(Date.now() + clockShiftMs),
@@ -238,7 +245,8 @@ async function scenes({ database, server, commands }) {
             .where(eq(agentSessions.organizationId, org))
         )[0]
     );
-  const drain = (signal) => local(signal, () => server.drain());
+  const drain = (signal) =>
+    local(signal, () => runsSettled(serverWork, database.db));
   const created = await api(
     "POST",
     "/api/organizations",

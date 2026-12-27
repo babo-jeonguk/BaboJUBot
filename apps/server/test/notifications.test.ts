@@ -1118,8 +1118,6 @@ describe("channel replies", () => {
           dataDir: first.dataDir,
           now: () => new Date(base + tick++ * 10_000),
           notificationChannels: [broken],
-          notificationPollMs: 10,
-          heartbeatPollMs: 10,
         },
         { what: "the server whose start should fail", startMayFail: true }
       ),
@@ -1129,7 +1127,7 @@ describe("channel replies", () => {
     // 주기 확인이 남았다면 시간을 옮길 때 재시도 예정이 지난 알림을 다시 보낸다.
     expect(vi.getTimerCount()).toBe(0);
     const seen = attempts;
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(60_000);
     expect(attempts).toBe(seen);
     vi.useRealTimers();
     expect(closed).toBe(1);

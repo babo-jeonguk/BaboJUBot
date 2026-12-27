@@ -9,17 +9,15 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeClock, outcomeAfterDrain } from "../test/support.ts";
 import { AsyncCallbackError, RerunLoop, RerunLoops } from "./rerun-loop.ts";
-import { createServerWork } from "./server-work.ts";
+import { createServerWork, type WorkName } from "./server-work.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 확인 회차 하나가 붙잡은 gate에 닿기까지. */
     RERUN_PASS_ENTERED: Record<string, never>;
-    /** `runNow`가 시작한 회차를 기다리기까지. */
-    RERUN_RUN_NOW: Record<string, never>;
     /** `close`가 도는 회차들의 끝을 기다리기까지. */
     RERUN_CLOSE: Record<string, never>;
-    /** `settled`·`settledAll`이 도는 회차들의 끝을 기다리기까지. */
+    /** 도는 회차들의 끝을 기다리기까지. */
     RERUN_SETTLED: Record<string, never>;
   }
 }
@@ -147,69 +145,6 @@ describe("RerunLoop", () => {
     expect(checks.passes()).toBe(0);
   });
 
-  it("runs now when idle and waits for that pass", async () => {
-    const checks = heldChecks();
-    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
-
-    const ran = owner.acquire(
-      () => loop.runNow().then(() => checks.log.push("ran")),
-      "ends by itself",
-      "runNow"
-    );
-    await checks.entered(1);
-    await vi.runAllTimersAsync();
-    checks.finish(1);
-    await owner.within(ran, "RERUN_RUN_NOW");
-
-    expect(checks.log).toEqual(["start 1", "end 1", "ran"]);
-  });
-
-  it("when a pass is running, runs now as the rerun and waits for the rerun, not the pass that was running", async () => {
-    const checks = heldChecks();
-    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
-
-    loop.request();
-    await checks.entered(1);
-    // 이미 도는 회차는 이 호출 전에 읽은 상태로 돌 수 있으므로, 호출 뒤에 시작한 회차를 기다린다.
-    const ran = owner.acquire(
-      () => loop.runNow().then(() => checks.log.push("ran")),
-      "ends by itself",
-      "runNow"
-    );
-    checks.finish(1);
-    await checks.entered(2);
-    await vi.runAllTimersAsync();
-    checks.finish(2);
-    await owner.within(ran, "RERUN_RUN_NOW");
-
-    expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2", "ran"]);
-  });
-
-  it("folds runNow and requests made during the same pass into one rerun", async () => {
-    const checks = heldChecks();
-    const loop = new RerunLoop(uncounted, checks.check, failures().onError);
-
-    loop.request();
-    await checks.entered(1);
-    const ran = owner.acquire(() => loop.runNow(), "ends by itself", "runNow");
-    loop.request();
-    const ranToo = owner.acquire(
-      () => loop.runNow(),
-      "ends by itself",
-      "runNow"
-    );
-    checks.finish(1);
-    await checks.entered(2);
-    checks.finish(2);
-    await Promise.all([
-      owner.within(ran, "RERUN_RUN_NOW"),
-      owner.within(ranToo, "RERUN_RUN_NOW"),
-    ]);
-    await owner.step("RERUN_SETTLED", () => loop.settled());
-
-    expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
-  });
-
   it("hands a failed pass to onError and keeps serving the next request", async () => {
     const checks = heldChecks();
     const { errors, onError } = failures();
@@ -228,10 +163,10 @@ describe("RerunLoop", () => {
     expect(errors[0]).toBe(failure);
     expect(checks.log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
 
-    const ran = owner.acquire(() => loop.runNow(), "ends by itself", "runNow");
+    loop.request();
     await checks.entered(3);
     checks.fail(3, failure);
-    await expect(owner.within(ran, "RERUN_RUN_NOW")).resolves.toBeUndefined();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
     expect(errors).toHaveLength(2);
     expect(errors[0]).toBe(failure);
     expect(errors[1]).toBe(failure);
@@ -253,7 +188,8 @@ describe("RerunLoop", () => {
 
     expect(() => loop.request()).not.toThrow();
     await owner.step("RERUN_SETTLED", () => loop.settled());
-    await owner.step("RERUN_RUN_NOW", () => loop.runNow());
+    loop.request();
+    await owner.step("RERUN_SETTLED", () => loop.settled());
 
     expect(errors).toHaveLength(1);
     expect(errors[0]).toBe(failure);
@@ -277,7 +213,6 @@ describe("RerunLoop", () => {
     await owner.within(closed, "RERUN_CLOSE");
 
     loop.request();
-    await owner.step("RERUN_RUN_NOW", () => loop.runNow());
     await owner.step("RERUN_SETTLED", () => loop.settled());
 
     expect(checks.log).toEqual(["start 1", "end 1", "closed"]);
@@ -448,8 +383,9 @@ describe("RerunLoop", () => {
       },
     ]);
 
+    loop.request();
     expect(
-      await outcomeAfterDrain(owner.step("RERUN_RUN_NOW", () => loop.runNow()))
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
     ).toBe("resolved");
     expect(passes).toBe(2);
     expect(
@@ -479,8 +415,9 @@ describe("RerunLoop", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toBe(broken);
 
+    loop.request();
     expect(
-      await outcomeAfterDrain(owner.step("RERUN_RUN_NOW", () => loop.runNow()))
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
     ).toBe("resolved");
     expect(passes).toBe(2);
     expect(errors).toHaveLength(2);
@@ -619,6 +556,20 @@ describe("RerunLoop", () => {
   });
 });
 
+/** 키마다 등록을 적는 장부. 도는 키와 그 끝을 이것으로 본다. */
+function workByKey() {
+  const work = createServerWork();
+  const of = (key: string) => (name: WorkName) =>
+    name.kind === "agent" && name.agentId === key;
+  return {
+    begin: (key: string) => work.begin({ kind: "agent", agentId: key }),
+    busy: (key: string) => work.pending().some(of(key)),
+    /** 키가 없으면 모든 키. */
+    settled: (key?: string) =>
+      work.idle(key === undefined ? undefined : of(key)),
+  };
+}
+
 function heldChecksByKey() {
   const byKey = new Map<string, ReturnType<typeof heldChecks>>();
   const of = (key: string) => {
@@ -631,8 +582,9 @@ function heldChecksByKey() {
 
 describe("RerunLoops", () => {
   it("runs each key on its own, one pass at a time per key", async () => {
+    const work = workByKey();
     const checks = heldChecksByKey();
-    const loops = new RerunLoops(uncounted, checks.check, failures().onError);
+    const loops = new RerunLoops(work.begin, checks.check, failures().onError);
 
     loops.request("a");
     await checks.of("a").entered(1);
@@ -643,7 +595,7 @@ describe("RerunLoops", () => {
     await checks.of("a").entered(2);
     checks.of("a").finish(2);
     checks.of("b").finish(1);
-    await owner.step("RERUN_SETTLED", () => loops.settledAll());
+    await owner.step("RERUN_SETTLED", () => work.settled());
 
     expect(checks.of("a").log).toEqual([
       "start 1",
@@ -655,33 +607,34 @@ describe("RerunLoops", () => {
   });
 
   it("forgets a key once its passes end, and runs it again on the next request", async () => {
+    const work = workByKey();
     const checks = heldChecksByKey();
-    const loops = new RerunLoops(uncounted, checks.check, failures().onError);
+    const loops = new RerunLoops(work.begin, checks.check, failures().onError);
 
     loops.request("a");
     await checks.of("a").entered(1);
-    expect(loops.busy("a")).toBe(true);
+    expect(work.busy("a")).toBe(true);
     loops.request("a");
     checks.of("a").finish(1);
     await checks.of("a").entered(2);
     // 재실행 사이에는 쉬지 않으므로 잊지 않는다.
-    expect(loops.busy("a")).toBe(true);
+    expect(work.busy("a")).toBe(true);
     checks.of("a").finish(2);
-    await owner.step("RERUN_SETTLED", () => loops.settled("a"));
-    expect(loops.busy("a")).toBe(false);
+    await owner.step("RERUN_SETTLED", () => work.settled("a"));
+    expect(work.busy("a")).toBe(false);
 
     loops.request("a");
-    expect(loops.busy("a")).toBe(true);
+    expect(work.busy("a")).toBe(true);
     await checks.of("a").entered(3);
     const settled = owner.observe(
-      loops.settled("a").then(() => checks.of("a").log.push("settled")),
+      work.settled("a").then(() => checks.of("a").log.push("settled")),
       "the loop for a to settle"
     );
     await vi.runAllTimersAsync();
     checks.of("a").finish(3);
     await owner.wait(settled, "RERUN_SETTLED");
 
-    expect(loops.busy("a")).toBe(false);
+    expect(work.busy("a")).toBe(false);
     expect(checks.of("a").log).toEqual([
       "start 1",
       "end 1",
@@ -694,10 +647,11 @@ describe("RerunLoops", () => {
   });
 
   it("folds a request for the same key that the check makes before its first await into a rerun", async () => {
+    const work = workByKey();
     const checks = heldChecksByKey();
     let requestedAgain = false;
     const loops: RerunLoops = new RerunLoops(
-      uncounted,
+      work.begin,
       async (key) => {
         if (!requestedAgain) {
           requestedAgain = true;
@@ -712,17 +666,17 @@ describe("RerunLoops", () => {
     await checks.of("a").entered(1);
     expect(checks.of("a").passes()).toBe(1);
     const settled = owner.observe(
-      loops.settled("a").then(() => checks.of("a").log.push("settled")),
+      work.settled("a").then(() => checks.of("a").log.push("settled")),
       "the loop for a to settle"
     );
     checks.of("a").finish(1);
     await checks.of("a").entered(2);
-    expect(loops.busy("a")).toBe(true);
+    expect(work.busy("a")).toBe(true);
     await vi.runAllTimersAsync();
     checks.of("a").finish(2);
     await owner.wait(settled, "RERUN_SETTLED");
 
-    expect(loops.busy("a")).toBe(false);
+    expect(work.busy("a")).toBe(false);
     expect(checks.of("a").log).toEqual([
       "start 1",
       "end 1",
@@ -733,10 +687,11 @@ describe("RerunLoops", () => {
   });
 
   it("keeps waiting for a key that starts again right after it was forgotten", async () => {
+    const work = workByKey();
     const checks = heldChecksByKey();
     const forgotten: string[] = [];
     const loops: RerunLoops = new RerunLoops(
-      uncounted,
+      work.begin,
       checks.check,
       failures().onError,
       (key) => {
@@ -749,19 +704,19 @@ describe("RerunLoops", () => {
     loops.request("a");
     await checks.of("a").entered(1);
     const settled = owner.observe(
-      loops.settled("a").then(() => checks.of("a").log.push("settled")),
+      work.settled("a").then(() => checks.of("a").log.push("settled")),
       "the loop for a to settle"
     );
     checks.of("a").finish(1);
     await checks.of("a").entered(2);
     expect(forgotten).toEqual(["a"]);
-    expect(loops.busy("a")).toBe(true);
+    expect(work.busy("a")).toBe(true);
     await vi.runAllTimersAsync();
     checks.of("a").finish(2);
     await owner.wait(settled, "RERUN_SETTLED");
 
     expect(forgotten).toEqual(["a", "a"]);
-    expect(loops.busy("a")).toBe(false);
+    expect(work.busy("a")).toBe(false);
     expect(checks.of("a").log).toEqual([
       "start 1",
       "end 1",
@@ -771,22 +726,13 @@ describe("RerunLoops", () => {
     ]);
   });
 
-  it("resolves at once for a key that is not running", async () => {
-    const checks = heldChecksByKey();
-    const loops = new RerunLoops(uncounted, checks.check, failures().onError);
-
-    await owner.step("RERUN_SETTLED", () => loops.settled("a"));
-    await owner.step("RERUN_SETTLED", () => loops.settledAll());
-
-    expect(checks.of("a").passes()).toBe(0);
-  });
-
   it("waits for every key, including one requested by another key's pass", async () => {
+    const work = workByKey();
     const order: string[] = [];
     const aDone = owner.gate();
     const bDone = owner.gate();
     const loops: RerunLoops = new RerunLoops(
-      uncounted,
+      work.begin,
       async (key) => {
         order.push(`start ${key}`);
         if (key === "a") {
@@ -803,7 +749,7 @@ describe("RerunLoops", () => {
 
     loops.request("a");
     const settled = owner.observe(
-      loops.settledAll().then(() => order.push("settled")),
+      work.settled().then(() => order.push("settled")),
       "the loops to settle"
     );
     aDone.open();
@@ -813,14 +759,15 @@ describe("RerunLoops", () => {
     await owner.wait(settled, "RERUN_SETTLED");
 
     expect(order).toEqual(["start a", "start b", "end a", "end b", "settled"]);
-    expect(loops.busy("a")).toBe(false);
-    expect(loops.busy("b")).toBe(false);
+    expect(work.busy("a")).toBe(false);
+    expect(work.busy("b")).toBe(false);
   });
 
   it("hands a failed pass to onError with its key and forgets the key", async () => {
+    const work = workByKey();
     const checks = heldChecksByKey();
     const errors: [string, unknown][] = [];
-    const loops = new RerunLoops(uncounted, checks.check, (key, error) =>
+    const loops = new RerunLoops(work.begin, checks.check, (key, error) =>
       errors.push([key, error])
     );
     const failure = new Error("check failed");
@@ -828,17 +775,18 @@ describe("RerunLoops", () => {
     loops.request("a");
     await checks.of("a").entered(1);
     checks.of("a").fail(1, failure);
-    await owner.step("RERUN_SETTLED", () => loops.settled("a"));
+    await owner.step("RERUN_SETTLED", () => work.settled("a"));
 
     expect(errors).toHaveLength(1);
     expect(errors[0]?.[0]).toBe("a");
     expect(errors[0]?.[1]).toBe(failure);
-    expect(loops.busy("a")).toBe(false);
+    expect(work.busy("a")).toBe(false);
   });
 
   it("on close, waits for every running key, drops pending reruns and ignores later requests", async () => {
+    const work = workByKey();
     const checks = heldChecksByKey();
-    const loops = new RerunLoops(uncounted, checks.check, failures().onError);
+    const loops = new RerunLoops(work.begin, checks.check, failures().onError);
 
     loops.request("a");
     loops.request("b");
@@ -860,14 +808,15 @@ describe("RerunLoops", () => {
     expect(checks.of("a").log).toEqual(["start 1", "end 1", "closed"]);
     expect(checks.of("b").log).toEqual(["start 1", "end 1"]);
     expect(checks.of("c").passes()).toBe(0);
-    expect(loops.busy("a")).toBe(false);
-    expect(loops.busy("c")).toBe(false);
+    expect(work.busy("a")).toBe(false);
+    expect(work.busy("c")).toBe(false);
   });
 
   it("refuses callbacks that return a promise like RerunLoop, handing the error to onError with its key", async () => {
+    const work = workByKey();
     const errors: [string, unknown][] = [];
     const loops = new RerunLoops(
-      uncounted,
+      work.begin,
       async () => {},
       (key, error) => errors.push([key, error]),
       // @ts-expect-error promise를 돌려주는 onIdle은 타입 검사에서 거부된다.
@@ -876,10 +825,10 @@ describe("RerunLoops", () => {
     loops.request("a");
     expect(
       await outcomeAfterDrain(
-        owner.step("RERUN_SETTLED", () => loops.settled("a"))
+        owner.step("RERUN_SETTLED", () => work.settled("a"))
       )
     ).toBe("resolved");
-    expect(loops.busy("a")).toBe(false);
+    expect(work.busy("a")).toBe(false);
     expect(errors).toHaveLength(1);
     expect(errors[0]?.[0]).toBe("a");
     expect(errors[0]?.[1]).toEqual(failureOf(AsyncCallbackError, {}));
@@ -894,12 +843,13 @@ describe("RerunLoops", () => {
   });
 
   it("forgets the key and serves it again when onError throws", async () => {
+    const work = workByKey();
     const log = serverLog();
     const failure = coded("CHECK_FAILED");
     const broken = coded("ON_ERROR_FAILED");
     const passes = new Map<string, number>();
     const loops = new RerunLoops(
-      uncounted,
+      work.begin,
       async (key) => {
         const n = (passes.get(key) ?? 0) + 1;
         passes.set(key, n);
@@ -913,10 +863,10 @@ describe("RerunLoops", () => {
     loops.request("a");
     expect(
       await outcomeAfterDrain(
-        owner.step("RERUN_SETTLED", () => loops.settled("a"))
+        owner.step("RERUN_SETTLED", () => work.settled("a"))
       )
     ).toBe("resolved");
-    expect(loops.busy("a")).toBe(false);
+    expect(work.busy("a")).toBe(false);
     expect(loggedDiagnostics(log.lines())).toEqual([
       {
         event: "rerun-loop.on-error-threw",
@@ -927,9 +877,7 @@ describe("RerunLoops", () => {
 
     loops.request("a");
     expect(
-      await outcomeAfterDrain(
-        owner.step("RERUN_SETTLED", () => loops.settledAll())
-      )
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => work.settled()))
     ).toBe("resolved");
     expect(passes.get("a")).toBe(2);
     expect(
@@ -938,11 +886,12 @@ describe("RerunLoops", () => {
   });
 
   it("forgets the key, hands the error to onError with its key and serves it again when onIdle throws", async () => {
+    const work = workByKey();
     const errors: [string, unknown][] = [];
     const broken = new Error("onIdle failed");
     const passes = new Map<string, number>();
     const loops = new RerunLoops(
-      uncounted,
+      work.begin,
       async (key) => {
         passes.set(key, (passes.get(key) ?? 0) + 1);
       },
@@ -955,19 +904,17 @@ describe("RerunLoops", () => {
     loops.request("a");
     expect(
       await outcomeAfterDrain(
-        owner.step("RERUN_SETTLED", () => loops.settled("a"))
+        owner.step("RERUN_SETTLED", () => work.settled("a"))
       )
     ).toBe("resolved");
-    expect(loops.busy("a")).toBe(false);
+    expect(work.busy("a")).toBe(false);
     expect(errors).toHaveLength(1);
     expect(errors[0]?.[0]).toBe("a");
     expect(errors[0]?.[1]).toBe(broken);
 
     loops.request("a");
     expect(
-      await outcomeAfterDrain(
-        owner.step("RERUN_SETTLED", () => loops.settledAll())
-      )
+      await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => work.settled()))
     ).toBe("resolved");
     expect(passes.get("a")).toBe(2);
     expect(

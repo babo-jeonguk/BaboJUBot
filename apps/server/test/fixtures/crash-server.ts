@@ -9,7 +9,7 @@ import {
   defaultScriptSelector,
 } from "@babojubot/runtime";
 import { holdAfter, writes } from "@babojubot/runtime/testing";
-import { startServer } from "../../src/index.ts";
+import { createServerWork, startServer } from "../../src/index.ts";
 
 const [url, stopAfter = "send_message"] = process.argv.slice(2);
 if (!url)
@@ -20,6 +20,7 @@ if (!url)
 const handle = await openDatabase({ url });
 const server = await startServer({
   db: handle.db,
+  work: createServerWork(),
   port: 0,
   runtime: createScriptedRuntime({
     select: (request) =>

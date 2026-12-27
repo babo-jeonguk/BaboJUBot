@@ -342,17 +342,18 @@ describe("running runs", () => {
         input: { title: "긴 작업", assigneeAgentId: worker.id },
       })
     );
-    // Lead 실행 시도 하나의 끝은 그 촉진의 처리 끝으로 본다(`kickHandled`: 요청 뒤에 부르면 그 요청이 시작한 실행 시도의 끝까지
-    // 기다린다). 작업자는 멈춰 있으므로 drain은 쓰지 않는다. Lead 실행 시도는 모두 51번(처음 1 + 반복 50)이다.
+    // Lead 실행 시도 하나의 끝은 메시지를 보내기 전부터 지켜본 처리의 끝으로 본다. 작업자는 멈춰 있으므로 drain은 쓰지 않는다. Lead 실행 시도는 모두 51번(처음 1 + 반복 50)이다.
+    const lead = t.watchAgent(org.lead.id);
     await say(org.id, "긴 작업을 맡겨 주세요");
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
-    await t.kickHandled(org.lead.id);
+    await lead.handled();
     const [held] = await runsOf(org.id, worker.id);
     // 그 뒤 Lead 실행 시도 50개로 최근 목록에서 작업자의 실행 시도를 밀어낸다. 실행 시도마다 앞의 것이 끝난 뒤에 보내야 하나로
     // 합쳐지지 않는다.
     for (let i = 0; i < 50; i++) {
+      const lead = t.watchAgent(org.lead.id);
       await say(org.id, `메시지 ${i}`);
-      await t.kickHandled(org.lead.id);
+      await lead.handled();
     }
     expect((await runsOf(org.id)).map((r) => r.id)).not.toContain(held!.id);
 

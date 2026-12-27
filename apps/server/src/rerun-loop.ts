@@ -126,16 +126,6 @@ export class RerunLoop<E = void, I = void> {
     );
   }
 
-  /** 이 호출 뒤에 시작한 회차가 끝날 때까지 기다린다. 그 재실행 뒤에 또 요청된 회차는 기다리지 않는다. */
-  async runNow(): Promise<void> {
-    if (this.#closed) return;
-    if (this.#running) {
-      this.#again = true;
-      await this.#running; // 이 회차가 끝나며 재실행을 이미 시작했다.
-    } else this.request();
-    await this.#running;
-  }
-
   /** 지금 도는 회차와 그 뒤로 이어지는 재실행까지 기다린다. */
   async settled(): Promise<void> {
     while (this.#running) await this.#running;
@@ -185,35 +175,6 @@ export class RerunLoops<E = void, I = void> {
       this.#loops.set(key, loop);
     }
     loop.request();
-  }
-
-  /** 재실행을 기다리는 중도 포함한다. */
-  busy(key: string): boolean {
-    return this.#loops.has(key);
-  }
-
-  /** 기다리는 사이 그 키를 다시 요청해 새로 시작했으면 그것도 기다린다. */
-  async settled(key: string): Promise<void> {
-    // 기다린 루프가 아직 있으면 그것은 쉬고 있으므로 다시 기다리지 않는다. 그사이 새로 시작한 루프만 이어서 기다린다.
-    let waited: RerunLoop | undefined;
-    for (let loop; (loop = this.#loops.get(key)) && loop !== waited;) {
-      await loop.settled();
-      waited = loop;
-    }
-  }
-
-  /** 기다리는 사이 시작한 키(다른 키의 회차가 요청한 것 포함)도 기다린다. */
-  async settledAll(): Promise<void> {
-    // settled와 같이, 기다린 루프는 다시 기다리지 않고 그사이 시작한 루프만 이어서 기다린다.
-    const waited = new Set<RerunLoop>();
-    for (;;) {
-      const loops = [...this.#loops.values()].filter(
-        (loop) => !waited.has(loop)
-      );
-      if (!loops.length) return;
-      await Promise.all(loops.map((loop) => loop.settled()));
-      for (const loop of loops) waited.add(loop);
-    }
   }
 
   async close(): Promise<void> {

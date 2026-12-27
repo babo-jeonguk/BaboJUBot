@@ -6,3 +6,4 @@ export {
 } from "./app.ts";
 export { ServerStartRefused } from "./server-start-refused.ts";
 export { compactionTimeLimitMs } from "./compaction.ts";
+export { createServerWork, type ServerWork } from "./server-work.ts";

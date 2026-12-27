@@ -12,7 +12,6 @@ import {
   runSummaryListSchema,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
-import { planOrganizationCreation } from "@babojubot/core";
 import {
   claimNextRun,
   insertOrganizationCreation,
@@ -26,7 +25,6 @@ import {
   lockWaiting,
 } from "@babojubot/db/testing";
 import {
-  createFakeProviders,
   createScriptedRuntime,
   defaultScriptSelector,
   leadReplyScript,
@@ -41,7 +39,7 @@ import {
   TestResourceFailure,
 } from "@babojubot/process/testing";
 import { describe, expect, it, onTestFailed } from "vitest";
-import { WakesLeft } from "../src/dispatcher.ts";
+import { WatchedWorkFailure } from "./watched-work.ts";
 import {
   calls,
   goal,
@@ -49,6 +47,7 @@ import {
   quietCreation,
   scriptedAgents,
   serverHelpers,
+  unkickedCreation,
 } from "./scenarios.ts";
 import {
   acquireServer,
@@ -728,9 +727,8 @@ it("fails a drain with the agents whose wakes this server cannot handle", async 
   const http = api(() => t.baseUrl);
   const [left] = await statement(() => leftRunning(t.db, 1));
   await http.say(left!.organizationId, "실행 중에 보낸 메시지");
-  const undrained = failureOf(WakesLeft, {
-    code: "WAKES_LEFT",
-    detail: { agentIds: [left!.leadId] },
+  const undrained = failureOf(WatchedWorkFailure, {
+    detail: { code: "WAKES_LEFT", agentIds: [left!.leadId] },
   });
   await expect(t.drain()).rejects.toEqual(undrained);
   await expect(round.cleanup("failed")()).rejects.toEqual(
@@ -739,33 +737,6 @@ it("fails a drain with the agents whose wakes this server cannot handle", async 
       cause: undrained,
     })
   );
-});
-
-it("drains the wakes another agent's run saved while the drain was handling the first ones", async () => {
-  const runtime = countingRuntime();
-  // 만들기를 DB에 바로 저장해, 촉진된 적 없는 깨우기를 남긴다. 실행이 끝나면 제품이 같은 프로바이더의 깨우기를 촉진하므로 둘은 프로바이더가 다르다.
-  const first = unkickedCreation(1, "fake");
-  const later = unkickedCreation(2, "fake-2");
-  const adapter: RuntimeAdapter = {
-    ...runtime.adapter,
-    execute: async (request, control) => {
-      if (request.identity.agentId === first.agents[0]!.id)
-        await insertOrganizationCreation(t.db, later);
-      return runtime.adapter.execute(request, control);
-    },
-  };
-  const t = await serveTest(owner, {
-    providers: createFakeProviders(2).map((provider) => ({
-      ...provider,
-      adapter,
-    })),
-  });
-  await statement(() => insertOrganizationCreation(t.db, first));
-  await t.drain();
-  expect(runtime.executions()).toEqual([
-    first.agents[0]!.id,
-    later.agents[0]!.id,
-  ]);
 });
 
 describe("server start recovery barrier", () => {
@@ -908,17 +879,6 @@ describe("server start recovery barrier", () => {
 });
 
 const source = { newId: randomUUID, now: () => new Date() };
-
-const unkickedCreation = (index: number, provider = "fake") =>
-  planOrganizationCreation(
-    {
-      name: `복구 장벽 ${index}`,
-      goal: "목표",
-      lead: { provider, model: null },
-    },
-    { files: [] },
-    source
-  );
 
 /** 조직 `count`개를 만들고 각 Lead의 생성 깨우기를 실행 중인 실행 시도로 남긴다. 서버가 멈춰 남긴 실행 시도와 같다. */
 async function leftRunning(db: Database, count: number) {

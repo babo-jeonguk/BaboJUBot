@@ -607,7 +607,7 @@ async function runChild(configFile) {
   const { home, files } = config;
   const runtime = await import("@babojubot/runtime");
   const db = await import("@babojubot/db");
-  const { startServer } = await import("@babojubot/server");
+  const { createServerWork, startServer } = await import("@babojubot/server");
   const handle =
     config.database === "persistent"
       ? await db.openDatabase({
@@ -641,6 +641,7 @@ async function runChild(configFile) {
   try {
     server = await startServer({
       db: handle.db,
+      work: createServerWork(),
       dataDir: home,
       port: 0,
       host: "127.0.0.1",
