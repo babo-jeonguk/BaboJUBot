@@ -544,21 +544,16 @@ describe("an attempt whose programs were not confirmed ended", () => {
     diagnostics();
     // 서버마다 자기에게 준 설정 폴더와, 그 실행의 기록 이름.
     const given: { run: string; folder: string }[] = [];
-    const execute = () =>
-      folders.within(
+    // 실행 하나가 자기 서버와 로그인을 옮겨 올 서버를 띄운다.
+    await folders.within(
+      providers.treeScene({ failProductStop: "after-stopping" }, () =>
         launches.run(
           (run, env) => given.push({ run, folder: env.OPENCODE_CONFIG_DIR! }),
           () => provider.adapter.execute(request(), control()),
           folders
-        ),
-        "PROVIDER_EXECUTE"
-      );
-    await providers.treeScene(
-      { failProductStop: "after-stopping" },
-      async () => {
-        await execute();
-        await execute();
-      }
+        )
+      ),
+      "PROVIDER_EXECUTE"
     );
     expect(given).toHaveLength(2);
     expect(new Set(given.map(({ folder }) => folder)).size).toBe(2);
