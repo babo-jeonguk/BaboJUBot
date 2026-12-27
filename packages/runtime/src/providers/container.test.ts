@@ -57,6 +57,7 @@ import {
   DockerEngineRefusal,
   IsolationProbeUnreadable,
   createDockerEnvironment,
+  relayPorts,
   removeContainer,
   runDocker,
   type ContainerSettings,
@@ -129,6 +130,7 @@ import {
 } from "./fixture-points-support.ts";
 import { grantsOf } from "./issued-grants-support.ts";
 import { slowPoint, stoodFor } from "./slow-program-support.ts";
+import type { NetworkScene } from "../../test-fixtures/container-network/scene.ts";
 import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
 import {
   sharedRelayHub,
@@ -4752,64 +4754,23 @@ describe("the isolation probe", needs("docker-isolation"), () => {
 
 /**
  * 실제 확인 스크립트를 이 컴퓨터에서 돌린다: 가짜 docker가 `node`를 이 프로그램으로 바꾸고, 먼저 읽히는 모듈이 컨테이너 네트워크를 대신한다.
- * 장치는 loopback뿐이고, 중계 포트(127.0.0.1:39280·39281)는 이 확인이 연 실제 중계의 파일 소켓으로 잇는다.
- * 직접 연결은 `direct.json`에 적은 주소만 정한 결과를 내어 `direct-answered.log`에 남기고, 그 밖은 실제로 연결한다.
+ * 장면은 `network.json`에 적는다(`test-fixtures/container-network/scene.ts`).
  */
-const containerNetwork = `
-import { appendFileSync, readFileSync } from "node:fs";
-import net from "node:net";
-import os from "node:os";
-import path from "node:path";
-// --network none의 컨테이너에는 loopback만 있다.
-os.networkInterfaces = () => ({
-  lo: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" }],
-});
-const mounts = JSON.parse(process.env.FAKE_DOCKER_MOUNTS);
-const relay = mounts.find((mount) => mount.target === "/run/babojubot").source;
-const outcomes = JSON.parse(readFileSync(new URL("./direct.json", import.meta.url), "utf8"));
-const answers = JSON.parse(readFileSync(new URL("./answers.json", import.meta.url), "utf8"));
-const relayed = { 39280: "egress.sock", 39281: "tools.sock" };
-process.env.HTTPS_PROXY = "http://127.0.0.1:39280";
-const real = net.connect;
-/** 연결되자마자 정한 글자를 답하고, 닫지 않는 상대. 열린 연결처럼 프로세스를 붙들고, 시한은 실제 타이머로 지난다. */
-const answering = (text) => {
-  const socket = new net.Socket();
-  let timer;
-  socket.write = () => true;
-  socket.setTimeout = (ms, callback) => {
-    if (callback) socket.once("timeout", callback);
-    timer = setTimeout(() => socket.emit("timeout"), ms);
-    return socket;
-  };
-  socket.destroy = () => {
-    clearTimeout(timer);
-    return socket;
-  };
-  setImmediate(() => {
-    socket.emit("connect");
-    socket.emit("data", Buffer.from(text));
-  });
-  return socket;
+const insideContainer = (scene: string) => {
+  const preload = new URL(
+    "../../test-fixtures/container-network/preload.ts",
+    import.meta.url
+  );
+  preload.searchParams.set("scene", scene);
+  // 실행기 이미지는 프로그램에 중계의 주소를 환경으로 준다.
+  return [
+    "env",
+    `HTTPS_PROXY=http://127.0.0.1:${relayPorts.proxy}`,
+    process.execPath,
+    "--import",
+    preload.href,
+  ];
 };
-const connect = (options, ...rest) => {
-  if (typeof options === "object" && options.host === "127.0.0.1" && answers[options.port] !== undefined)
-    return answering(answers[options.port]);
-  if (typeof options === "object" && options.host === "127.0.0.1" && relayed[options.port])
-    return real({ path: path.join(relay, relayed[options.port]) }, ...rest);
-  const outcome = typeof options === "object" ? outcomes[options.host + ":" + options.port] : undefined;
-  if (outcome === undefined) return real(options, ...rest);
-  appendFileSync(new URL("./direct-answered.log", import.meta.url), options.host + ":" + options.port + " " + outcome + "\\n");
-  const socket = new net.Socket();
-  setImmediate(() => {
-    if (outcome === "connected") socket.emit("connect");
-    else if (outcome === "silent") socket.emit("timeout");
-    else socket.emit("error", Object.assign(new Error(outcome), { code: outcome }));
-  });
-  return socket;
-};
-net.connect = connect;
-net.createConnection = connect;
-`;
 
 describe(
   "the isolation probe script against its relay",
@@ -4854,20 +4815,17 @@ describe(
         folders.make("babojubot-probe-"),
         "CONTAINER_FOLDER"
       );
-      const network = path.join(root, "container-network.mjs");
-      await folders.step("CONTAINER_IO", async () => {
-        await writeFile(network, containerNetwork);
-        await writeFile(path.join(root, "direct.json"), JSON.stringify(direct));
-        await writeFile(
-          path.join(root, "answers.json"),
-          JSON.stringify(answers)
-        );
-      });
+      const network = { direct, answers } satisfies NetworkScene;
+      await folders.step("CONTAINER_IO", () =>
+        writeFile(path.join(root, "network.json"), JSON.stringify(network))
+      );
       const environment = createDockerEnvironment({
         docker: [
           ...fake("fake-docker.mjs"),
           root,
-          JSON.stringify({ node: [process.execPath, "--import", network] }),
+          JSON.stringify({
+            node: insideContainer(root),
+          }),
         ],
         image,
         owner: "owner-test",

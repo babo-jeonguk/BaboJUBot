@@ -11,8 +11,11 @@ import {
 import path from "node:path";
 import { isDisconnect } from "@babojubot/contracts/failure";
 import {
+  plannedStepsPreload,
   swapRacePreload,
   swapRaceRounds,
+  type PlannedAction,
+  type PlannedStep,
   type SwapRacePlan,
 } from "@babojubot/process/swap-race";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
@@ -132,12 +135,10 @@ async function workspace(created?: string) {
   };
 }
 
-// 스크립트의 파일 작업(작업 폴더 옮기기와 node:fs/promises의 확인·열기·지우기) 앞마다 끼어든다.
-const interrupt = `import ${JSON.stringify(swapRacePreload)};`;
 const script = (
   cwd: string,
-  plan: Record<string, unknown> = {},
-  preload = ""
+  /** 스크립트보다 먼저 도는 module의 주소와, 그 module이 읽을 계획. */
+  interrupting?: { preload: string; plan: SwapRacePlan | PlannedStep[] }
 ) =>
   folders.step(
     "AGY_CONFIG_RUN",
@@ -148,12 +149,7 @@ const script = (
         execFile(
           process.execPath,
           [
-            ...(preload === ""
-              ? []
-              : [
-                  "--import",
-                  `data:text/javascript,${encodeURIComponent(preload)}`,
-                ]),
+            ...(interrupting ? ["--import", interrupting.preload] : []),
             configScriptFile,
             JSON.stringify([ownerMark]),
           ],
@@ -163,7 +159,7 @@ const script = (
               ...(process.env.SystemRoot
                 ? { SystemRoot: process.env.SystemRoot }
                 : {}),
-              PLAN: JSON.stringify(plan),
+              PLAN: JSON.stringify(interrupting?.plan),
             },
           },
           (error, _stdout, stderr) => {
@@ -189,6 +185,9 @@ const script = (
     },
     { cap: stageTierMs.boot }
   );
+/** 스크립트의 정한 파일 작업에 `steps`를 끼운다. */
+const interrupted = (cwd: string, steps: PlannedStep[]) =>
+  script(cwd, { preload: plannedStepsPreload, plan: steps });
 const moments = (last: number) => {
   const plans: { swapAt: number; restoreAt: number }[] = [];
   for (let swapAt = 1; swapAt <= last; swapAt++)
@@ -225,10 +224,13 @@ it(
         from: agents,
         to: otherAgents,
         kind: "dir",
-        watched: ["lstat", "stat", "open", "readdir", "unlink"],
+        watched: ["chdir", "lstat", "stat", "open", "readdir", "unlink"],
         record,
       };
-      const { status } = await script(cwd, race, interrupt);
+      const { status } = await script(cwd, {
+        preload: swapRacePreload,
+        plan: race,
+      });
       expect(
         await folders.step("AGY_CONFIG_READ", () =>
           readFile(otherConfig, "utf8")
@@ -242,28 +244,6 @@ it(
   }
 );
 
-// 사용자(이 컴퓨터의 Antigravity 실행)가 편집기처럼 다 쓴 임시 파일을 같은 이름으로 옮겨 새 설정을 저장하는 장면을 끼운다.
-// `plan.at`이 "removal"이면 처음 지우는 작업 앞, "name"이면 설정 이름을 옮기거나 지우는 처음 작업 앞이다.
-const userSave = `{
-  const fs = process.getBuiltinModule("node:fs");
-  const plan = JSON.parse(process.env.PLAN);
-  let saved = false;
-  for (const name of ["rename", "unlink"]) {
-    const real = fs.promises[name];
-    fs.promises[name] = (...args) => {
-      const due = plan.at === "removal" ? name === "unlink" : String(args[0]) === "mcp_config.json";
-      if (!saved && due) {
-        saved = true;
-        fs.writeFileSync(".user-save", plan.content);
-        fs.renameSync(".user-save", "mcp_config.json");
-      }
-      return real(...args);
-    };
-  }
-  process.getBuiltinModule("node:module").syncBuiltinESMExports();
-}
-`;
-
 /** 정리 스크립트가 지우지 못한 까닭을 남긴 줄(한 줄에 JSON 하나). 서버는 이 구조만 기록한다. */
 const reasons = (stderr: string) =>
   stderr
@@ -274,11 +254,18 @@ const reasons = (stderr: string) =>
 // 정리는 우리 표시를 확인한 파일만 지우므로 확인한 뒤 같은 이름에 저장된 새 설정은 지우지 않는다.
 // 지우기 전에 저장됐으면 옛 설정은 이미 사라졌고 지울 것은 옮긴 이름의 우리 파일이라 정리가 끝난 것(0)이다.
 // 옮기기 전에 저장됐으면 옮긴 것이 사용자 설정이라 되돌리고, 옛 설정을 정리하지 못했으므로 3과 그 까닭을 남긴다.
-it.each([
-  ["right before the removal", "removal", 0, []],
+it.each<
+  [
+    string,
+    Pick<PlannedStep, "on" | "name">,
+    number,
+    { reason: string; name: string }[],
+  ]
+>([
+  ["right before the removal", { on: ["unlink"] }, 0, []],
   [
     "right before the name is first moved or removed",
-    "name",
+    { on: ["rename", "unlink"], name: "mcp_config.json" },
     3,
     [{ reason: "restored", name: "mcp_config.json" }],
   ],
@@ -290,7 +277,17 @@ it.each([
       writeFile(config, ownedLeftover)
     );
     const saved = '{"mcpServers":{"mine":{}}}';
-    const ended = await script(cwd, { at, content: saved }, userSave);
+    // 사용자(이 컴퓨터의 Antigravity 실행)가 편집기처럼 다 쓴 임시 파일을 같은 이름으로 옮겨 저장한다.
+    const ended = await interrupted(cwd, [
+      {
+        ...at,
+        when: "before",
+        actions: [
+          ["writeFileSync", ".user-save", saved],
+          ["renameSync", ".user-save", "mcp_config.json"],
+        ],
+      },
+    ]);
     expect(ended.status).toBe(status);
     expect(reasons(ended.stderr)).toEqual(why);
     const [configContent, names] = await folders.step(
@@ -482,30 +479,26 @@ it("keeps a configuration place that is not a regular file and says so", async (
   ]);
 });
 
-// `plan.miss`(정규식)에 맞는 이름을 처음 열 때 한 번 ENOENT로 실패하고 바로 뒤 lstat은 그대로인 파일을 봐, 확인 사이 바뀐 장면이 된다.
-// `plan.code`가 있으면 ENOENT 대신 그 코드로 실패하고(읽기 실패), `plan.take`가 있으면 그 실패 전에 그 경로에 새 파일을 둔다.
-// `plan.linkFails`가 있으면 hard link 만들기가 모두 그 오류 코드로 실패한다(되돌리기의 예상 밖 실패).
-const missOnce = `{
-  const fs = process.getBuiltinModule("node:fs");
-  const plan = JSON.parse(process.env.PLAN);
-  const pattern = new RegExp(plan.miss);
-  let missed = false;
-  const real = fs.promises.open;
-  fs.promises.open = (...args) => {
-    if (!missed && pattern.test(String(args[0]))) {
-      missed = true;
-      if (plan.take) fs.writeFileSync(plan.take, "saved meanwhile");
-      const code = plan.code ?? "ENOENT";
-      return Promise.reject(Object.assign(new Error(code), { code }));
-    }
-    return real(...args);
-  };
-  if (plan.linkFails)
-    fs.promises.link = () =>
-      Promise.reject(Object.assign(new Error(plan.linkFails), { code: plan.linkFails }));
-  process.getBuiltinModule("node:module").syncBuiltinESMExports();
-}
-`;
+/** 이 정규식에 맞는 이름을 처음 열 때 한 번 그 코드로 실패한다. 파일은 그대로라, 바로 뒤의 확인은 그 사이 바뀐 장면을 본다. */
+const missOnce = (
+  matching: string,
+  {
+    code = "ENOENT",
+    actions,
+  }: { code?: string; actions?: PlannedAction[] } = {}
+): PlannedStep => ({
+  on: ["open"],
+  when: "before",
+  matching,
+  actions,
+  fails: code,
+});
+/** 스크립트가 지우려고 옮긴 설정의 이름. */
+const movedConfig = "\\.mcp_config\\.json\\.[0-9a-f-]+\\.removing$";
+/** 그 사이 이 자리에 새 파일이 저장됐다. */
+const savedAt = (file: string): PlannedAction[] => [
+  ["writeFileSync", file, "saved meanwhile"],
+];
 
 // 우리 임시 파일 이름인데 확인하는 사이 바뀌었거나 일반 파일이 아니면 우리 것인지 확인하지 못한 것이다.
 // 건너뛰어 정리 성공(0)으로 접지 않고, 지우지 않은 채 그 까닭과 함께 3으로 끝난다.
@@ -515,11 +508,7 @@ it("keeps a temporary file that changed while it was checked and says so", async
   await folders.step("AGY_CONFIG_READ", () =>
     writeFile(temporary, ownedLeftover)
   );
-  const ended = await script(
-    cwd,
-    { miss: "\\.babojubot-left\\.tmp$" },
-    missOnce
-  );
+  const ended = await interrupted(cwd, [missOnce("\\.babojubot-left\\.tmp$")]);
   expect(ended.status).toBe(3);
   expect(reasons(ended.stderr)).toEqual([
     { reason: "changed", name: ".babojubot-left.tmp" },
@@ -549,11 +538,7 @@ it("keeps a temporary file place that is not a regular file and says so", async 
 it("puts the configuration back and says it changed when the moved file changes while it is confirmed", async () => {
   const { cwd, agents, config } = await workspace();
   await folders.step("AGY_CONFIG_READ", () => writeFile(config, ownedLeftover));
-  const ended = await script(
-    cwd,
-    { miss: "\\.mcp_config\\.json\\.[0-9a-f-]+\\.removing$" },
-    missOnce
-  );
+  const ended = await interrupted(cwd, [missOnce(movedConfig)]);
   expect(ended.status).toBe(3);
   expect(reasons(ended.stderr)).toEqual([
     { reason: "changed", name: "mcp_config.json" },
@@ -570,11 +555,9 @@ it("puts the configuration back and says it changed when the moved file changes 
 it("names where it kept the configuration when it could neither confirm it nor put it back, up to the server's reading", async () => {
   const { cwd, agents, config } = await workspace();
   await folders.step("AGY_CONFIG_READ", () => writeFile(config, ownedLeftover));
-  const ended = await script(
-    cwd,
-    { miss: "\\.mcp_config\\.json\\.[0-9a-f-]+\\.removing$", take: config },
-    missOnce
-  );
+  const ended = await interrupted(cwd, [
+    missOnce(movedConfig, { actions: savedAt(config) }),
+  ]);
   expect(ended.status).toBe(3);
   const read = readCleanupReasons(ended.stderr, false);
   expect(read).toEqual([
@@ -602,15 +585,9 @@ it("names where it kept the configuration when it could neither confirm it nor p
 it("names the read failure and where it kept the configuration when confirming it failed, up to the server's reading", async () => {
   const { cwd, agents, config } = await workspace();
   await folders.step("AGY_CONFIG_READ", () => writeFile(config, ownedLeftover));
-  const ended = await script(
-    cwd,
-    {
-      miss: "\\.mcp_config\\.json\\.[0-9a-f-]+\\.removing$",
-      take: config,
-      code: "EIO",
-    },
-    missOnce
-  );
+  const ended = await interrupted(cwd, [
+    missOnce(movedConfig, { code: "EIO", actions: savedAt(config) }),
+  ]);
   expect(ended.status).toBe(3);
   const read = readCleanupReasons(ended.stderr, false);
   expect(read).toEqual([
@@ -638,15 +615,11 @@ it("names the read failure and where it kept the configuration when confirming i
 it("keeps the confirmation failure and the unexpected put-back failure apart", async () => {
   const { cwd, agents, config } = await workspace();
   await folders.step("AGY_CONFIG_READ", () => writeFile(config, ownedLeftover));
-  const ended = await script(
-    cwd,
-    {
-      miss: "\\.mcp_config\\.json\\.[0-9a-f-]+\\.removing$",
-      code: "EIO",
-      linkFails: "ENOSPC",
-    },
-    missOnce
-  );
+  const ended = await interrupted(cwd, [
+    missOnce(movedConfig, { code: "EIO" }),
+    // 되돌리기의 예상 밖 실패: hard link 만들기가 모두 실패한다.
+    { on: ["link"], when: "before", every: true, fails: "ENOSPC" },
+  ]);
   expect(ended.status).toBe(3);
   const read = readCleanupReasons(ended.stderr, false);
   expect(read).toEqual([
@@ -680,14 +653,11 @@ it(
       await writeFile(config, ownedLeftover);
       await chmod(config, 0o000);
     });
-    const ended = await script(
-      cwd,
-      {
-        miss: "\\.babojubot-left\\.tmp\\.[0-9a-f-]+\\.removing$",
-        take: temporary,
-      },
-      missOnce
-    );
+    const ended = await interrupted(cwd, [
+      missOnce("\\.babojubot-left\\.tmp\\.[0-9a-f-]+\\.removing$", {
+        actions: savedAt(temporary),
+      }),
+    ]);
     expect(ended.status).toBe(1);
     const early = readCleanupReasons(ended.stderr, false);
     const keptAs = early[0]?.keptAs;

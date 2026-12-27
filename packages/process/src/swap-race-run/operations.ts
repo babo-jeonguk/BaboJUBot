@@ -1,0 +1,50 @@
+/** 대역이 알리는 파일 작업. `handle.stat`은 연 파일의 stat이고, `chdir` 말고 나머지는 `node:fs/promises`의 함수다. */
+export type FileOperation =
+  | "chdir"
+  | "handle.stat"
+  | "link"
+  | "lstat"
+  | "open"
+  | "readdir"
+  | "readlink"
+  | "rename"
+  | "stat"
+  | "unlink";
+
+/** 작업 앞과 뒤에 부르는 것. `before`가 던지면 진짜 작업은 돌지 않고 그 오류로 실패한다. */
+type OperationWatch = {
+  before?(on: FileOperation, target: unknown): void;
+  after?(on: FileOperation, target: unknown): void;
+};
+
+let watch: OperationWatch = {};
+
+/** 이 프로세스의 파일 작업을 지켜본다. 대역(`hooks.ts`)으로 가져온 것만 온다. */
+export function watchOperations(given: OperationWatch) {
+  watch = given;
+}
+
+/** 진짜 함수를 받은 인수 그대로 부르고, 그 앞과 뒤를 알린다. */
+export function reported<F extends (...args: never[]) => Promise<unknown>>(
+  on: FileOperation,
+  real: F
+): F {
+  const double = async (...args: Parameters<F>) => {
+    const { before, after } = watch;
+    before?.(on, args[0]);
+    const result = await real(...args);
+    after?.(on, args[0]);
+    return result;
+  };
+  return double as F;
+}
+
+/** 곧바로 끝나는 함수의 `reported`. */
+export const reportedSync =
+  <A extends unknown[]>(on: FileOperation, real: (...args: A) => void) =>
+  (...args: A) => {
+    const { before, after } = watch;
+    before?.(on, args[0]);
+    real(...args);
+    after?.(on, args[0]);
+  };
