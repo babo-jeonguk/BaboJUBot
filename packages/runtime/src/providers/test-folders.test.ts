@@ -348,16 +348,16 @@ it("refuses before it starts a call that may open a second attempt when two atte
   const made = plannedProvider("possible");
   const provider = owned.ownProvider(made.provider, {
     ...plannedLimits,
-    execute: 160_000,
+    execute: 200_000,
   });
   expect(() => provider.adapter.execute(request(), runOptions())).toThrow(
     failureOf(TestResourceMisuse, {
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "provider run",
-        wMs: 2 * 160_000 + nestedReserveMs,
+        wMs: 2 * 200_000 + nestedReserveMs,
         chain: [
-          { what: "provider run", term: "end confirmation", ms: 320_000 },
+          { what: "provider run", term: "end confirmation", ms: 400_000 },
           {
             what: "the owner around this round",
             term: "outer cleanup",

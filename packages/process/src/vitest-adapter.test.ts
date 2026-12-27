@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { testFolders } from "./test-folders.ts";
 import { missingOn, testSystem } from "./test-needs-support.ts";
-import { cleanupLimitMs, stageTierMs } from "./test-tiers.ts";
+import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
 import { bodyEndedLine, readyLine } from "./vitest-adapter-run/stage-lines.ts";
 
 declare module "./within-support.ts" {
@@ -79,7 +79,7 @@ async function childRun(file: string) {
   await owner.wait(ready, "VITEST_CHILD_READY", { cap: stageTierMs.boot });
   await owner.wait(bodyEnded, "VITEST_CHILD_BODY", { cap: stageTierMs.boot });
   const [code] = await owner.wait(closed, "VITEST_CHILD_EXIT", {
-    cap: cleanupLimitMs,
+    cap: bodyTierMs.process,
   });
   const { testResults } = JSON.parse(
     await owner.step("VITEST_CHILD_REPORT", () => readFile(report, "utf8"))

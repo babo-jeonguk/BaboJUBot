@@ -137,28 +137,28 @@ it("counts a staged call by its users' end before the releases and its whole end
   const { call, users, whole } = heldCall(owner);
   // 쓰는 쪽의 끝 뒤 놓기 둘(79,000 + 60,000)보다 호출 전체의 끝(200,000)이 길다.
   expect(cleanupMs()).toBe(200_000);
-  const big = (what: string) =>
+  const big = (what: string, releaseCap: number) =>
     owner.acquire(
       () => "big",
       async () => undefined,
       what,
       {
-        releaseCap: 120_000,
+        releaseCap,
       }
     );
   // 놓기가 더 길어지면 쓰는 쪽의 끝 뒤 갈래가 가장 긴 길이 된다.
-  big("a first big release");
-  expect(cleanupMs()).toBe(79_000 + 120_000 + 60_000);
-  expect(() => big("a second big release")).toThrow(
+  big("a first big release", 210_000);
+  expect(cleanupMs()).toBe(79_000 + 210_000 + 60_000);
+  expect(() => big("a second big release", 120_000)).toThrow(
     failureOf(TestResourceMisuse, {
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a second big release",
-        wMs: 79_000 + 240_000 + 60_000 + aroundOpened.ms,
+        wMs: 79_000 + 330_000 + 60_000 + aroundOpened.ms,
         chain: [
           { what: "a provider run", term: "users' end", ms: 79_000 },
           { what: "a second big release", term: "release", ms: 120_000 },
-          { what: "a first big release", term: "release", ms: 120_000 },
+          { what: "a first big release", term: "release", ms: 210_000 },
           { what: "an upstream", term: "release", ms: 30_000 },
           { what: "a listener", term: "release", ms: 30_000 },
           aroundOpened,
@@ -450,14 +450,14 @@ it("keeps counting a staged call's users' end once the call itself ended, until 
   whole.open();
   await owner.within(call, "STAGED_CALL_END");
   expect(cleanupMs()).toBe(79_000 + 60_000);
-  // 170,000은 놓기 둘만 세면 한도 안이고, 쓰는 쪽의 끝을 더하면 한도를 넘는 값이다.
+  // 260,000은 놓기 둘만 세면 한도 안이고, 쓰는 쪽의 끝을 더하면 한도를 넘는 값이다.
   expect(() =>
     owner.acquire(
       () => "near",
       async () => undefined,
       "a near-limit release",
       {
-        releaseCap: 170_000,
+        releaseCap: 260_000,
       }
     )
   ).toThrow(
@@ -465,10 +465,10 @@ it("keeps counting a staged call's users' end once the call itself ended, until 
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a near-limit release",
-        wMs: 79_000 + 170_000 + 60_000 + aroundOpened.ms,
+        wMs: 79_000 + 260_000 + 60_000 + aroundOpened.ms,
         chain: [
           { what: "a provider run", term: "users' end", ms: 79_000 },
-          { what: "a near-limit release", term: "release", ms: 170_000 },
+          { what: "a near-limit release", term: "release", ms: 260_000 },
           { what: "an upstream", term: "release", ms: 30_000 },
           { what: "a listener", term: "release", ms: 30_000 },
           aroundOpened,

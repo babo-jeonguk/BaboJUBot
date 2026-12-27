@@ -28,7 +28,7 @@ it("holds the chosen tier values", () => {
     system: 900_000,
   });
   expect(stageTierMs).toEqual({ step: 30_000, boot: 120_000 });
-  expect(cleanupLimitMs).toBe(300_000);
+  expect(cleanupLimitMs).toBe(390_000);
   expect(reportAfter(0)).toBe(5_000);
   expect(diagnosticLimits).toEqual({ items: 20, chars: 200 });
 });
@@ -53,13 +53,13 @@ it("gives a test runner timeout a margin after the body tier", () => {
 
 // node:test는 정리가 시험 함수 안에서 돌아 러너 시한이 정리 상한까지 덮는다.
 it("gives a node:test timeout the cleanup limit and a margin after the body tier", () => {
-  expect(everyTier().map(nodeTestMs)).toEqual([365_000, 605_000, 1_205_000]);
+  expect(everyTier().map(nodeTestMs)).toEqual([455_000, 695_000, 1_295_000]);
   for (const tier of everyTier())
     expect(bodyTierMs[tier] + cleanupLimitMs).toBeLessThan(nodeTestMs(tier));
 });
 
 it("gives the owner's cleanup its own runner slot of the cleanup limit and a margin", () => {
-  expect(ownerCleanupMs).toBe(305_000);
+  expect(ownerCleanupMs).toBe(395_000);
   expect(cleanupLimitMs).toBeLessThan(ownerCleanupMs);
 });
 
@@ -72,29 +72,29 @@ it("covers one stuck test, its cleanup and the suite cleanup in each runner's CI
       [{ runner: "vitest", tier: "process", owner: bothOwners }],
       120_000
     )
-  ).toBe(1_030_000);
+  ).toBe(1_210_000);
   expect(
     ciStepMs([{ runner: "node", tier: "process", owner: testOwner }], 60_000)
-  ).toBe(665_000);
+  ).toBe(755_000);
   expect(
     ciStepMs(
       [{ runner: "playwright", tier: "process", owner: bothOwners }],
       240_000
     )
-  ).toBe(1_150_000);
+  ).toBe(1_330_000);
 });
 
 // 스위트 범위 소유자가 없는 Vitest 스위트의 정리 몫은 설정이 받는 닫기 시한(`step`)이다.
 it("covers the runner's own closing as the cleanup share of a Vitest suite without a suite owner", () => {
   expect(
     ciStepMs([{ runner: "vitest", tier: "process", owner: testOwner }], 120_000)
-  ).toBe(755_000);
+  ).toBe(845_000);
 });
 
 // Vitest 설정의 닫기 시한과 CI 식의 정리 몫이 같은 값이다: 스위트 소유자가 있으면 그 정리 칸, 없으면 러너 자신의 닫기 한 번.
 it("gives a Vitest suite the closing limit its config and the CI step limit share", () => {
   expect(vitestTeardownMs(testOwner)).toBe(30_000);
-  expect(vitestTeardownMs(bothOwners)).toBe(305_000);
+  expect(vitestTeardownMs(bothOwners)).toBe(395_000);
 });
 
 // 한 step이 여러 스위트를 돌아도 멈춤 하나만 덮는다: 가장 큰 티어, 소유자가 있는 스위트의 정리, 가장 긴 스위트 정리 몫.
@@ -111,7 +111,7 @@ it("covers one stuck test across the suites one step runs", () => {
       ],
       300_000
     )
-  ).toBe(1_810_000);
+  ).toBe(1_990_000);
   expect(
     ciStepMs(
       [
@@ -120,7 +120,7 @@ it("covers one stuck test across the suites one step runs", () => {
       ],
       120_000
     )
-  ).toBe(755_000);
+  ).toBe(845_000);
 });
 
 it("refuses a CI step limit for a step whose suites have no runner in common, or no suites", () => {

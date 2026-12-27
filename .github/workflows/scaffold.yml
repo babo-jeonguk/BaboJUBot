@@ -67,7 +67,7 @@ jobs:
     name: ci / check
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 20
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -91,7 +91,7 @@ jobs:
       - name: Check mock factory loads
         run: pnpm run check:mock-loads
       - name: Run check tests
-        timeout-minutes: 13
+        timeout-minutes: 15
         env:
           BABOJUBOT_REQUIRE_CURL: "1"
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
@@ -148,7 +148,7 @@ jobs:
     name: ci / test:e2e
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 41
+    timeout-minutes: 44
     env:
       RUN: ${{ needs.changes.outputs.code == 'true' }}
       BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
@@ -187,7 +187,7 @@ jobs:
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 510 s는 run 51376932639의 505 s에 그 뒤 더한 시험 몫을 얹은 값이다.
       - name: Run E2E
         if: env.RUN == 'true'
-        timeout-minutes: 24
+        timeout-minutes: 27
         run: pnpm --filter @babojubot/web run test:e2e
       - name: Check E2E report
         if: ${{ !cancelled() && env.RUN == 'true' }}
@@ -205,7 +205,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 21
+    timeout-minutes: 23
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -224,7 +224,7 @@ jobs:
         run: pnpm --filter @babojubot/contracts --filter @babojubot/core run test
       # 프로세스를 띄우는 시험이 있어 티어 식으로 센다. 평소 몫 14 s는 main 최근 CI 3회의 최댓값이다.
       - name: Run web tests
-        timeout-minutes: 11
+        timeout-minutes: 13
         run: pnpm --filter @babojubot/web run test
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -234,7 +234,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 70
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_DOCKER: "1"
@@ -270,7 +270,7 @@ jobs:
           [ "$(findmnt -n -o FSTYPE -T "$dir")" = vfat ] || { echo "::error::$dir is not on vfat"; exit 1; }
           echo "BABOJUBOT_TEST_NO_LINK_DIR=$dir" >> "$GITHUB_ENV"
       - name: Run process tests
-        timeout-minutes: 12
+        timeout-minutes: 14
         run: pnpm --filter @babojubot/process run test
       - name: Prepare the runtime Docker fixture
         timeout-minutes: 14
@@ -281,7 +281,7 @@ jobs:
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 217 s는 8b8585f1의 main run 1046 attempt 1·2·3
       # (217·196·212 s)의 최댓값이다.
       - name: Run runtime tests
-        timeout-minutes: 29
+        timeout-minutes: 32
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime run test
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -295,7 +295,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 36
+    timeout-minutes: 41
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
@@ -313,13 +313,13 @@ jobs:
       - name: Build the supervisor
         run: pnpm --filter @babojubot/process run build
       - name: Run DB tests
-        timeout-minutes: 17
+        timeout-minutes: 20
         run: pnpm --filter @babojubot/db run test
       - name: Check test exit codes
         timeout-minutes: 3
         run: node scripts/check-test-exit-code.mjs
       - name: Check boot script isolation
-        timeout-minutes: 11
+        timeout-minutes: 13
         run: node scripts/run-node-tests.mjs boot-check
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -330,7 +330,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     # 단계 시한 합에 보고 단계 몫 5분과 준비·빌드 몫(평소 2분 안쪽)을 더한다.
-    timeout-minutes: 55
+    timeout-minutes: 61
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -349,7 +349,7 @@ jobs:
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 290 s는 main run 51205130838·51205064481·51145003843
       # (290·274·287 s)의 최댓값이다.
       - name: Run server tests
-        timeout-minutes: 20
+        timeout-minutes: 23
         env:
           BABOJUBOT_REQUIRE_PERMISSION_DENIAL: "1"
           BABOJUBOT_REQUIRE_FILE_LINKS: "1"
@@ -360,7 +360,7 @@ jobs:
       # (114·113·115 s)의 최댓값이다.
       - name: Run chaos harness tests
         if: ${{ !cancelled() }}
-        timeout-minutes: 28
+        timeout-minutes: 31
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.chaos.config.ts
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -371,7 +371,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 41
+    timeout-minutes: 44
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_OPENCODE: "1"
@@ -404,7 +404,7 @@ jobs:
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫은 main run 51205130838·51205064481·51145003843의
       # 판별 최댓값이다(opencode 42 s, newest 50 s).
       - name: Run real OpenCode CLI tests
-        timeout-minutes: 26
+        timeout-minutes: 29
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.opencode.config.ts
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -414,7 +414,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 41
+    timeout-minutes: 44
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_OPENCODE: "1"
@@ -484,7 +484,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
-    timeout-minutes: 107
+    timeout-minutes: 120
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
       BABOJUBOT_REQUIRE_PYTHON: "1"
@@ -508,31 +508,31 @@ jobs:
         working-directory: packages/process/supervisor
         run: cargo test --locked
       - name: Check CI gate portability
-        timeout-minutes: 8
+        timeout-minutes: 9
         run: node scripts/run-node-tests.mjs ci-gate
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
       - name: Run process tests
-        timeout-minutes: 13
+        timeout-minutes: 14
         run: pnpm --filter @babojubot/process run test
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 284 s는 main run 1025(281 s), 1046(253 s),
       # 1046 attempt 4(284 s)의 최댓값이다.
       - name: Run files and runtime tests
-        timeout-minutes: 30
+        timeout-minutes: 33
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
       - name: Run server file tests
         if: needs.changes.outputs.files != 'true'
-        timeout-minutes: 13
+        timeout-minutes: 15
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts
       - name: Check boot script on this system
-        timeout-minutes: 11
+        timeout-minutes: 13
         run: node scripts/run-node-tests.mjs boot-check
       # DB 패키지 시험은 Linux job만 돈다. 서버가 갑자기 끝난 뒤의 Postgres는 운영체제마다 다른 길이라 여기서도 본다.
       - name: Check the database after a sudden server end
-        timeout-minutes: 16
+        timeout-minutes: 19
         run: pnpm --filter @babojubot/db exec vitest run --config vitest.sudden-end.config.ts
       - name: Check worker runner on this system
-        timeout-minutes: 11
+        timeout-minutes: 12
         run: node scripts/run-node-tests.mjs worker-runner
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -542,7 +542,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 100
     # Python과 권한 비트는 필요조건 표(test-needs)가 Windows에 없다고 적어 필수로 둘 수 없다. 이 계정은 관리자라 파일 링크를 만들 수 있다.
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
@@ -565,29 +565,29 @@ jobs:
         working-directory: packages/process/supervisor
         run: cargo test --locked
       - name: Check CI gate portability
-        timeout-minutes: 8
+        timeout-minutes: 9
         run: node scripts/run-node-tests.mjs ci-gate
       - run: pnpm --filter @babojubot/process --filter @babojubot/files --filter @babojubot/runtime run typecheck
       - name: Run process tests
-        timeout-minutes: 12
+        timeout-minutes: 14
         run: pnpm --filter @babojubot/process run test
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 171 s는 main run 1025(171 s), 1046(168 s),
       # 1046 attempt 5(167 s)의 최댓값이다.
       - name: Run files and runtime tests
-        timeout-minutes: 29
+        timeout-minutes: 32
         run: pnpm --filter @babojubot/files --filter @babojubot/runtime test
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
       - name: Run server file tests
         if: needs.changes.outputs.files != 'true'
-        timeout-minutes: 14
+        timeout-minutes: 16
         env:
           BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES: "1"
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.files.config.ts
       - name: Check boot script on this system
-        timeout-minutes: 11
+        timeout-minutes: 12
         run: node scripts/run-node-tests.mjs boot-check
       - name: Check worker runner on this system
-        timeout-minutes: 11
+        timeout-minutes: 12
         run: node scripts/run-node-tests.mjs worker-runner
       - name: Check test counts
         if: ${{ !cancelled() }}
@@ -597,7 +597,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 46
+    timeout-minutes: 52
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -616,7 +616,7 @@ jobs:
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 56 s는 main run 51205130838·51205064481·51145003843
       # (56·52·54 s)의 최댓값이다.
       - name: Check server stop on this system
-        timeout-minutes: 17
+        timeout-minutes: 20
         run: pnpm --filter @babojubot/server exec vitest run --config vitest.stop.config.ts
       - name: Check server stop test counts
         if: ${{ !cancelled() }}
@@ -629,7 +629,7 @@ jobs:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install chromium
       - name: Run E2E
-        timeout-minutes: 19
+        timeout-minutes: 22
         run: pnpm --filter @babojubot/web exec playwright test --shard=1/2
       - name: Keep E2E report
         if: ${{ !cancelled() }}
@@ -653,7 +653,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 31
+    timeout-minutes: 34
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -676,7 +676,7 @@ jobs:
         run: pnpm --filter @babojubot/web exec playwright install chromium
       # 평소 몫 340 s는 run 51376932639의 336 s에 그 뒤 더한 시험 몫을 얹은 값이다.
       - name: Run E2E
-        timeout-minutes: 21
+        timeout-minutes: 24
         run: pnpm --filter @babojubot/web exec playwright test --shard=2/2
       - name: Keep E2E report
         if: ${{ !cancelled() }}
@@ -731,7 +731,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.files == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 19
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -759,7 +759,7 @@ jobs:
       # 단계·job 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
       - name: Check ext4
         if: ${{ !cancelled() }}
-        timeout-minutes: 13
+        timeout-minutes: 14
         run: node scripts/file-boundary-run.mjs --volume ext4 --fs ext4 --dir "$FILES_EXT4" --case sensitive --nfd sensitive
       - name: Report
         if: ${{ !cancelled() }}
@@ -777,7 +777,7 @@ jobs:
     if: needs.changes.outputs.files == 'true'
     runs-on: windows-latest
     # 단계·job 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
-    timeout-minutes: 52
+    timeout-minutes: 56
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -796,15 +796,15 @@ jobs:
         run: ./scripts/files/prepare-windows.ps1
       - name: Check NTFS
         if: ${{ !cancelled() }}
-        timeout-minutes: 14
+        timeout-minutes: 16
         run: node scripts/file-boundary-run.mjs --volume NTFS --fs NTFS --dir "$env:FILES_NTFS" --case insensitive --nfd sensitive
       - name: Check FAT32
         if: ${{ !cancelled() }}
-        timeout-minutes: 12
+        timeout-minutes: 13
         run: node scripts/file-boundary-run.mjs --volume FAT32 --fs FAT32 --dir "$env:FILES_FAT32" --case insensitive --nfd sensitive
       - name: Check SMB loopback
         if: ${{ !cancelled() }}
-        timeout-minutes: 16
+        timeout-minutes: 17
         run: node scripts/file-boundary-run.mjs --volume SMB --fs "SMB $env:FILES_SMB_DIALECT loopback to NTFS" --dir "$env:FILES_SMB" --case insensitive --nfd sensitive
       - name: Report
         if: ${{ !cancelled() }}
@@ -826,7 +826,7 @@ jobs:
     if: needs.changes.outputs.files == 'true'
     runs-on: macos-latest
     # 단계·job 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표).
-    timeout-minutes: 63
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -845,19 +845,19 @@ jobs:
         run: ./scripts/files/prepare-macos.sh
       - name: Check APFS
         if: ${{ !cancelled() }}
-        timeout-minutes: 14
+        timeout-minutes: 15
         run: node scripts/file-boundary-run.mjs --volume APFS --fs APFS --dir "$FILES_APFS" --case insensitive --nfd insensitive
       - name: Check case-sensitive APFS
         if: ${{ !cancelled() }}
-        timeout-minutes: 13
+        timeout-minutes: 15
         run: node scripts/file-boundary-run.mjs --volume APFS-CS --fs "Case-sensitive APFS" --dir "$FILES_APFSX" --case sensitive --nfd insensitive
       - name: Check HFS+
         if: ${{ !cancelled() }}
-        timeout-minutes: 13
+        timeout-minutes: 15
         run: node scripts/file-boundary-run.mjs --volume HFS --fs "HFS+" --dir "$FILES_HFS" --case insensitive --nfd insensitive
       - name: Check case-sensitive HFS+
         if: ${{ !cancelled() }}
-        timeout-minutes: 13
+        timeout-minutes: 15
         run: node scripts/file-boundary-run.mjs --volume HFSX --fs "Case-sensitive HFS+" --dir "$FILES_HFSX" --case sensitive --nfd insensitive
       - name: Report
         if: ${{ !cancelled() }}

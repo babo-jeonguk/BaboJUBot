@@ -55,7 +55,7 @@ const release = async () => undefined;
 it("counts separate chains by the longest one and the resources outside them after it", async () => {
   const { owner, finish, cleanupMs } = opened("process");
   owner.acquire(() => "shared", release, "a shared resource", {
-    releaseCap: 60_000,
+    releaseCap: 150_000,
   });
   const servedBy = (run: string) => {
     owner.acquire(() => "server", release, `${run}'s server`, {
@@ -68,7 +68,7 @@ it("counts separate chains by the longest one and the resources outside them aft
   separateCleanup(owner, "the first run", () => servedBy("the first run"));
   separateCleanup(owner, "the second run", () => {
     servedBy("the second run");
-    expect(cleanupMs()).toBe(250_000);
+    expect(cleanupMs()).toBe(340_000);
     expect(() =>
       owner.acquire(() => "watcher", release, "the second run's watcher", {
         releaseCap: 20_000,
@@ -78,7 +78,7 @@ it("counts separate chains by the longest one and the resources outside them aft
         detail: {
           code: "CLEANUP_OVER_LIMIT",
           what: "the second run's watcher",
-          wMs: 310_000,
+          wMs: 400_000,
           chain: [
             {
               what: "the second run's watcher",
@@ -88,7 +88,7 @@ it("counts separate chains by the longest one and the resources outside them aft
             { what: "the second run's watcher", term: "release", ms: 20_000 },
             { what: "the second run's program", term: "release", ms: 90_000 },
             { what: "the second run's server", term: "release", ms: 100_000 },
-            { what: "a shared resource", term: "release", ms: 60_000 },
+            { what: "a shared resource", term: "release", ms: 150_000 },
             aroundOpened,
           ],
         },

@@ -120,7 +120,7 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
   };
   const record = (waiting: { code: string; progress: string }[]) => ({
     tier: "quick",
-    runnerMs: 365_000,
+    runnerMs: 455_000,
     budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
     failures: [],
   });

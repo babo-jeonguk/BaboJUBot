@@ -52,17 +52,21 @@ const fakeCluster = (): EmbeddedCluster => ({
   stopping: () => "stopping",
 });
 
-// 끝나지 않은 임시 cluster 시작은 끝 확인과, 얻으면 정지·거절되면 판정 중 하나로 센다. 둘째 시작은 그 위에 더해져 상한을 넘는다.
-it("admits one pending temporary cluster start with its folder and refuses a second before starting it", async () => {
+// 끝나지 않은 임시 cluster 시작은 끝 확인과, 얻으면 정지·거절되면 판정 중 하나로 센다. 셋째 시작은 그 위에 더해져 상한을 넘는다.
+it("admits two pending temporary cluster starts with their folder and refuses a third before starting it", async () => {
   const dataDir = await acquireClusterFolder(owner);
-  const cluster = fakeCluster();
   const held = owner.gate();
-  const first = acquireEmbeddedCluster(
-    owner,
-    { dataDir, persistent: false },
-    {
-      start: () => held.wait(neverAborted).then(() => cluster),
-      what: "a held start",
+  const pending = ["the first held start", "the second held start"].map(
+    (what) => {
+      const cluster = fakeCluster();
+      return {
+        cluster,
+        started: acquireEmbeddedCluster(
+          owner,
+          { dataDir, persistent: false },
+          { start: () => held.wait(neverAborted).then(() => cluster), what }
+        ),
+      };
     }
   );
   const start = vi.fn(() => Promise.resolve(fakeCluster()));
@@ -74,23 +78,23 @@ it("admits one pending temporary cluster start with its folder and refuses a sec
     )
   );
   held.open();
-  expect(await first).toEqual({
-    port: cluster.port,
-    stopping: cluster.stopping,
-  });
+  for (const { cluster, started } of pending)
+    expect(await started).toEqual({
+      port: cluster.port,
+      stopping: cluster.stopping,
+    });
   expect(start).not.toHaveBeenCalled();
+  const eitherEnd = (what: string) =>
+    ({ what, term: "release or judgement", ms: embeddedReleaseMs }) as const;
   const chain = [
-    { what: "a held start", term: "end confirmation", ms: stageTierMs.boot },
     {
-      what: "a start over the limit",
-      term: "release or judgement",
-      ms: embeddedReleaseMs,
+      what: "the first held start",
+      term: "end confirmation",
+      ms: stageTierMs.boot,
     },
-    {
-      what: "a held start",
-      term: "release or judgement",
-      ms: embeddedReleaseMs,
-    },
+    eitherEnd("a start over the limit"),
+    eitherEnd("the second held start"),
+    eitherEnd("the first held start"),
     { what: "a cluster folder", term: "folder removal", ms: folderRemoveMs },
   ] as const;
   await expect(refused).rejects.toEqual(
@@ -237,7 +241,7 @@ it("counts the judgement left by a refused start as one step, not as its stop", 
   );
   const chain = [
     { what: "a long release", term: "end confirmation", ms: stageTierMs.step },
-    { what: "a long release", term: "release", ms: 270_000 },
+    { what: "a long release", term: "release", ms: 360_000 },
     {
       what: "an embedded cluster",
       term: "judgement",
@@ -256,7 +260,7 @@ it("counts the judgement left by a refused start as one step, not as its stop", 
       async () => undefined,
       "a long release",
       {
-        releaseCap: 270_000,
+        releaseCap: 360_000,
       }
     )
   ).toThrow(

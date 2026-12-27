@@ -13,8 +13,11 @@ export type TierName = keyof typeof bodyTierMs;
 /** 제품 상한이 없는 단계 하나의 상한(`step`)과 준비 신호까지 띄우기 한 번의 상한(`boot`). */
 export const stageTierMs = { step: 30_000, boot: 120_000 } as const;
 
-/** 소유자 하나의 정리가 걸릴 수 있는 가장 긴 시간의 상한. 하한은 서버 시험이 서버·DB 상수로 단언한다. */
-export const cleanupLimitMs = 300_000;
+/**
+ * 소유자 하나의 정리가 걸릴 수 있는 가장 긴 시간의 상한. 컨테이너 실행의 끝(373.5초)에 폴더 지우기 한 번과 여유를 더해 올림했다.
+ * 하한은 서버 시험이 서버·DB 상수로 단언한다.
+ */
+export const cleanupLimitMs = 390_000;
 
 /** 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다(느린 실행기). */
 const outerMarginMs = 5_000;

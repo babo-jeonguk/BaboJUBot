@@ -1465,7 +1465,7 @@ const dbSteps = () => [
   { run: "pnpm install --frozen-lockfile" },
   {
     name: "Run DB tests",
-    "timeout-minutes": 18,
+    "timeout-minutes": 21,
     run: "pnpm --filter @babojubot/db run test",
   },
   {
@@ -1475,7 +1475,7 @@ const dbSteps = () => [
   },
   {
     name: "Check boot script isolation",
-    "timeout-minutes": 12,
+    "timeout-minutes": 13,
     run: "node scripts/run-node-tests.mjs boot-check",
   },
   countCheck("db,boot-check"),
@@ -1489,7 +1489,7 @@ const dbPackages = new Map([
  * @returns {Workflow}
  */
 const dbFlow = (changes) => ({
-  jobs: { "test-db": { "timeout-minutes": 38, steps: dbSteps(), ...changes } },
+  jobs: { "test-db": { "timeout-minutes": 42, steps: dbSteps(), ...changes } },
 });
 const recorded = [dbSuite, bootCheckSuite];
 
@@ -1506,10 +1506,10 @@ test("finds the step and job limits that no longer follow a changed tier", () =>
       code: "STEP_LIMIT",
       job: "test-db",
       step: "Run DB tests",
-      expected: 28,
-      actual: 18,
+      expected: 31,
+      actual: 21,
     },
-    { code: "JOB_LIMIT", job: "test-db", expected: 48, actual: 38 },
+    { code: "JOB_LIMIT", job: "test-db", expected: 52, actual: 42 },
   ]);
 });
 
@@ -1639,8 +1639,8 @@ const e2eStep = { name: "Run E2E", suites: ["e2e"], usualMs: 290_000 };
 const e2eFlow = (run) => ({
   jobs: {
     "test-e2e": {
-      "timeout-minutes": 25,
-      steps: [{ name: "Run E2E", "timeout-minutes": 20, run }],
+      "timeout-minutes": 28,
+      steps: [{ name: "Run E2E", "timeout-minutes": 23, run }],
     },
   },
 });
