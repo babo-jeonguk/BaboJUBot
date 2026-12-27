@@ -11,9 +11,9 @@ import { ownedSpy, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { cleanupList } from "./cleanup-list.ts";
 import { outputCloseLimitMs, runEndMs } from "./process.ts";
-import { recoveryMs } from "./recovery.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { recoveryMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

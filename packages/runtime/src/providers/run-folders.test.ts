@@ -33,10 +33,10 @@ import {
   collectRunFolders,
   runsLeft,
   recoverProviderProcesses,
-  recoveryMs,
   runRecord,
 } from "./recovery.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
+import { recoveryMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

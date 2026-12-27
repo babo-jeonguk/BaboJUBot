@@ -5,11 +5,11 @@ import {
   type ChannelInlet,
   type NotificationChannel,
   approvalSummaryListSchema,
-  fakeChannelMessagesSchema,
+  fakeChannelMessageSchema,
   inboxSchema,
   needsAttention,
   organizationDetailSchema,
-  outboxSchema,
+  outboxEntrySchema,
   resultSubmissionSummaryListSchema,
   runSummaryListSchema,
   type Notification,
@@ -64,11 +64,13 @@ function helpers(t: ServedTest) {
   const { get } = served;
 
   const outboxOf = async (orgId: string) =>
-    outboxSchema
+    outboxEntrySchema
+      .array()
       .parse(await get("/api/notifications"))
       .filter((e) => e.organizationId === orgId);
   const channelOf = async (orgId: string) =>
-    fakeChannelMessagesSchema
+    fakeChannelMessageSchema
+      .array()
       .parse(await get("/api/channels/fake/messages"))
       .filter((m) => m.organizationId === orgId);
   const inboxOf = async (orgId: string) =>
@@ -362,7 +364,8 @@ describe("notification outbox and fake channel", () => {
       "GET",
       "/api/channels/fake/messages"
     );
-    const records = fakeChannelMessagesSchema
+    const records = fakeChannelMessageSchema
+      .array()
       .parse(body)
       .filter((m) => m.organizationId === org.id);
     expect(records.map((m) => [m.kind, m.sourceId])).toEqual([

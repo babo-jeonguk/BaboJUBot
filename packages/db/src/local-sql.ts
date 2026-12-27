@@ -16,12 +16,6 @@ export const databaseLimits = {
   create: 60_000,
   end: 5_000,
 } as const;
-/** 한 번의 DB 준비가 쓰는 시간의 상한(단계 상한의 합). */
-export const ensureDatabaseMs =
-  databaseLimits.connect +
-  databaseLimits.catalog +
-  databaseLimits.create +
-  databaseLimits.end;
 
 /** 앱이 쓰는 DB 이름. */
 export const applicationDatabase = "babojubot";

@@ -12,16 +12,10 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
 import { makeFolder } from "./owned-folder.ts";
-import {
-  runsLeft,
-  runRecord,
-  recoverProviderProcesses,
-  recoveryMs,
-} from "./recovery.ts";
+import { runsLeft, runRecord, recoverProviderProcesses } from "./recovery.ts";
 import {
   cleanThroughSupervisor,
   leaseVariable,
-  processStartTicks,
   supervisorBoot,
 } from "@babojubot/process/recovery";
 import {
@@ -41,7 +35,9 @@ import {
   loggedDiagnostics,
   OutputLines,
   stageTierMs,
+  processStartTicks,
 } from "@babojubot/process/test-support";
+import { recoveryMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

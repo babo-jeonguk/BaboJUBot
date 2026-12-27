@@ -8,12 +8,7 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import {
-  openedPipeWriters,
-  openPipeReader,
-  pipeWriters,
-  type PipeWriters,
-} from "@babojubot/files";
+import { pipeWriters, type PipeWriters } from "@babojubot/files";
 import { runCommand } from "@babojubot/process";
 import {
   EmbeddedPostgresFailure,
@@ -40,7 +35,8 @@ const lookAgainMs = 10;
 const makeLimitMs = 5_000;
 
 const windows = process.platform === "win32";
-const pipeOf = (dataDir: string) => path.join(ownerDir(dataDir), "alive");
+export const pipeOf = (dataDir: string) =>
+  path.join(ownerDir(dataDir), "alive");
 const ended: ClusterEnd = { end: "ended" };
 
 /** 보기만 한다. 끝났으면 바로, 아니면 `limitMs`까지 다시 본 마지막 답을 돌려준다. 0이면 한 번만 본다. */
@@ -68,26 +64,7 @@ export async function awaitClusterEnd(
 const lookAtPipe = (dataDir: string) =>
   endSeen(pipeWriters(pipeOf(dataDir)), dataDir);
 
-/** 폴더가 지워져도 보는 끝. `close`로 놓는다. */
-export type OpenClusterEnd = { look: () => ClusterEnd; close: () => void };
-
-/**
- * cluster가 있는 동안 그 증거를 연다. 없으면 던진다. Windows는 로그를 열어 두면 폴더를 지우지 못하게 되므로 볼 때마다 보며, 쥔 로그는
- * 지워지지 않으므로 지워진 폴더는 끝난 것이다.
- */
-export function openClusterEnd(dataDir: string): OpenClusterEnd {
-  if (windows) {
-    fs.statSync(path.join(dataDir, logName));
-    return { look: () => lookAtLog(dataDir), close: () => {} };
-  }
-  const opened = openPipeReader(pipeOf(dataDir));
-  return {
-    look: () => endSeen(openedPipeWriters(opened), dataDir),
-    close: () => fs.closeSync(opened),
-  };
-}
-
-function endSeen(seen: PipeWriters, dataDir: string): ClusterEnd {
+export function endSeen(seen: PipeWriters, dataDir: string): ClusterEnd {
   switch (seen.state) {
     case "released":
       return ended;
@@ -116,7 +93,7 @@ function lookWithoutEvidence(dataDir: string): ClusterEnd {
 }
 
 /** 이 로그는 감독 실행기가 삭제를 공유하지 않고 연 것(`protocol.rs`의 `open_output`)이라, 쥔 프로그램이 있으면 Windows가 이름을 바꾸지 않는다. */
-function lookAtLog(dataDir: string): ClusterEnd {
+export function lookAtLog(dataDir: string): ClusterEnd {
   const log = path.join(dataDir, logName);
   const aside = `${log}.looked`;
   try {

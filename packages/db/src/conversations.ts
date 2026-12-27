@@ -586,19 +586,6 @@ export async function listQueuedMessages(
   );
 }
 
-export async function listConversationMessages(
-  db: Database,
-  organizationId: string,
-  conversationId: string,
-  { limit = conversationPageSize }: { limit?: number } = {}
-): Promise<ConversationMessage[]> {
-  const [page, queued] = await Promise.all([
-    listConversationPage(db, organizationId, conversationId, { limit }),
-    listQueuedMessages(db, organizationId, conversationId),
-  ]);
-  return [...(page === "invalid_cursor" ? [] : page.messages), ...queued];
-}
-
 export async function findMessage(
   db: Database,
   organizationId: string,

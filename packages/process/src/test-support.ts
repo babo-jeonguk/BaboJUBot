@@ -28,6 +28,7 @@ import {
 
 export { entryState } from "./entry-state-support.ts";
 export { insideFolder, realPlace } from "./inside-folder.ts";
+export { processStartTicks } from "./proc-stat-support.ts";
 
 export type { StageCodes } from "./within-support.ts";
 

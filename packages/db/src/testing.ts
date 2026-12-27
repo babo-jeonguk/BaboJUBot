@@ -5,6 +5,8 @@ import type {
 import { randomUUID } from "node:crypto";
 import {
   attemptAll,
+  conversationPageSize,
+  type ConversationMessage,
   attemptEach,
   combinedFailure,
   hasErrorCode,
@@ -26,7 +28,12 @@ import {
 } from "@babojubot/process/run-folder";
 import { ownedSpy, runSuiteSetup } from "@babojubot/process/testing";
 import { pollFor } from "@babojubot/process/test-cleanup";
-import { realClock, reportAfter, runCommand } from "@babojubot/process";
+import {
+  realClock,
+  reportAfter,
+  runCommand,
+  treeStopLimitMs,
+} from "@babojubot/process";
 import { inject, vi } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
@@ -36,7 +43,6 @@ import {
 import {
   awaitClusterEnd,
   logName,
-  openClusterEnd,
   ownerDir,
   ownerSuffix,
   type ClusterEnd,
@@ -52,7 +58,7 @@ import {
 } from "./client.ts";
 import {
   clusterEndMs,
-  embeddedReleaseMs,
+  fastStopGraceMs,
   EmbeddedPostgresFailure,
   temporaryPrefix,
   type EmbeddedCluster,
@@ -62,7 +68,11 @@ import {
 import type { EndUnconfirmedReason } from "./embedded-failure.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { databaseLimits } from "./local-sql.ts";
-import { conversationRow } from "./conversations.ts";
+import {
+  conversationRow,
+  listConversationPage,
+  listQueuedMessages,
+} from "./conversations.ts";
 import {
   agentRow,
   insertEvent,
@@ -79,6 +89,7 @@ import {
 } from "./schema.ts";
 import { failureCode } from "@babojubot/contracts";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
+import { openClusterEnd } from "./cluster-end-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -114,6 +125,11 @@ declare module "@babojubot/process/test-support" {
 /** 시험이 조회 하나를 고르는 표. 이름으로 고르지 않고 쓰인 열이 이 표의 것인지로 가린다. */
 export { wakes } from "./schema.ts";
 
+/** 시험이 내장 Postgres를 놓는 상한: 정지 한 번에 보고 여유를 더한다. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
+export const embeddedReleaseMs = reportAfter(
+  treeStopLimitMs(fastStopGraceMs) + clusterEndMs
+);
+
 export type TestDatabase = DatabaseHandle;
 /** 닫기(`close`)가 없다: 연결은 그 소유자의 정리만 닫고, 시험 중간에 닫으려면 소유자의 `end`를 부른다. */
 export type OwnedTestDatabase = Omit<DatabaseHandle, "close">;
@@ -134,6 +150,20 @@ function ownedOpening(open: () => Promise<DatabaseHandle>) {
             new TypeError("the database to close was never opened")
           ),
   };
+}
+
+/** 대화 쪽(최근 `limit`개)과, 쪽과 따로 오는 줄 세운 메시지 모두. */
+export async function listConversationMessages(
+  db: Database,
+  organizationId: string,
+  conversationId: string,
+  { limit = conversationPageSize }: { limit?: number } = {}
+): Promise<ConversationMessage[]> {
+  const [page, queued] = await Promise.all([
+    listConversationPage(db, organizationId, conversationId, { limit }),
+    listQueuedMessages(db, organizationId, conversationId),
+  ]);
+  return [...(page === "invalid_cursor" ? [] : page.messages), ...queued];
 }
 
 /** 시작이나 놓기가 실패한 뒤 `dataDir`를 쓰던 Postgres가 모두 끝났는지 확인하지 못했다. 정리는 폴더를 남긴다. */

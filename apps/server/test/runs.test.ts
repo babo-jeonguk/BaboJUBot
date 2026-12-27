@@ -942,12 +942,9 @@ describe("run activity", () => {
 
     await t.stopServer();
 
-    const {
-      findDefaultConversation,
-      listAgentsWithPendingWakes,
-      listRuns,
-      listConversationMessages,
-    } = await import("@babojubot/db");
+    const { findDefaultConversation, listAgentsWithPendingWakes, listRuns } =
+      await import("@babojubot/db");
+    const { listConversationMessages } = await import("@babojubot/db/testing");
     const state = await owner.step("RUNS_STATE_READ", async () => {
       const chat = await findDefaultConversation(t.db, org.id);
       return {

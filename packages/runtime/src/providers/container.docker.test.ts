@@ -21,21 +21,14 @@ import {
 import {
   ContainerRefusal,
   createDockerEnvironment,
-  daemonCheckMs,
   dockerCommandLimitMs,
-  isolationProbeMs,
   isolationProbeUsersMs,
   placeAttempt,
   runDocker,
   type AttemptContainer,
   type ContainerSettings,
 } from "./container.ts";
-import {
-  containerRunEndMs,
-  containerRunUsersMs,
-  dockerCommandEndMs,
-  probeEndMs,
-} from "./process.ts";
+import { containerRunUsersMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { RelayHub } from "./relay.ts";
 import { reportAfter } from "@babojubot/process";
@@ -55,6 +48,13 @@ import { leftoverContainers } from "./leftover-container-support.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { fixedPolicyRelayHub, type FixedRelayPolicy } from "./test-support.ts";
+import {
+  daemonCheckMs,
+  isolationProbeMs,
+  containerRunEndMs,
+  dockerCommandEndMs,
+  probeEndMs,
+} from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

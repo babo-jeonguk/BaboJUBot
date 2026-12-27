@@ -58,11 +58,6 @@ import {
   Page,
 } from "./ui.tsx";
 
-export const approvalKindHint: Record<ApprovalKind, string> = {
-  initial_research: "계획·팀·연구 환경 명세를 검토하고 결정하세요.",
-  add_worker: "추가할 작업자의 Role과 받을 사본을 검토하고 결정하세요.",
-};
-
 function decisionOutcome(approval: Approval, orgId: string): ReactNode {
   switch (approval.status) {
     case "approved":

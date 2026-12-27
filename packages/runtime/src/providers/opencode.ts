@@ -33,15 +33,9 @@ import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import type { UsageUnit } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
-import {
-  realClock,
-  reportAfter,
-  TreeLaunchRefused,
-  type Clock,
-} from "@babojubot/process";
+import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
-  runEndMs,
   startupLimitMs,
   commandFor,
   providerEnvironment,
@@ -324,8 +318,6 @@ const pluginsActivating = (body: unknown) => {
 export const pluginActivationMs = 60_000;
 /** 답을 기다리지 않고 그 뒤 서버를 끈다. */
 export const interruptRequestMs = 1500;
-/** OpenCode 실행이 멈춘 뒤 돌아오기까지: 서버에 보내는 중단 요청(`interruptRequestMs`)과 서버 실행 시도의 끝. */
-export const openCodeRunEndMs = interruptRequestMs + runEndMs;
 /** 서버가 답하기 전에 이미 5초 기다리므로, 곧바로 답한 경우에도 연달아 묻지 않게만 한다. */
 export const activationPauseMs = 1_000;
 /** 목록이 바뀌었다는 알림이 오지 않아도 활성화 시한보다 이만큼 앞서 한 번 더 묻는다. */
@@ -347,7 +339,6 @@ function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
 /** 모델 목록은 실제로 몇 초씩 걸린다. */
 export const requestTimeoutMs = 60_000;
 export const steerTimeoutMs = 10_000;
-export const openCodeSteerMs = reportAfter(steerTimeoutMs);
 export const opencodeRelayProfile: RelayProfile = {
   upstream: "https://opencode.ai/inference",
   routes: [

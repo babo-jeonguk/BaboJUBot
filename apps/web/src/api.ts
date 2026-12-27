@@ -104,7 +104,6 @@ export const queryKeys = {
     ["organizations", id, "events", agentId ?? "all"] as const,
   dashboard: (id: string, timeZone: string) =>
     ["organizations", id, "dashboard", timeZone] as const,
-  runs: (id: string) => ["organizations", id, "runs"] as const,
   runningRuns: (id: string) =>
     ["organizations", id, "runs", { status: "running" }] as const,
   run: (id: string, runId: string) =>
@@ -478,13 +477,6 @@ export function useOverview() {
   return useQuery({
     queryKey: queryKeys.overview,
     queryFn: () => request(overviewSchema, "/api/overview"),
-  });
-}
-
-export function useRuns(orgId: string) {
-  return useQuery({
-    queryKey: queryKeys.runs(orgId),
-    queryFn: () => request(runSummaryListSchema, orgPath(orgId, "/runs")),
   });
 }
 

@@ -9,14 +9,18 @@ import { reportAfter } from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { acpRunEndMs } from "./acp-connection.ts";
-import { withContainerRemoval } from "./container.ts";
-import { codexSteerMs } from "./codex.ts";
-import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
-import { probeEndMs, runEndMs } from "./process.ts";
+import { runEndMs } from "./process.ts";
 import { relayCloseLimitMs } from "./run-limits.ts";
 import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub, type RelayHooks, type RelayHub } from "./relay.ts";
+import {
+  withContainerRemoval,
+  codexSteerMs,
+  openCodeRunEndMs,
+  openCodeSteerMs,
+  probeEndMs,
+  acpRunEndMs,
+} from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

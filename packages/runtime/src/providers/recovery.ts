@@ -9,9 +9,6 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
-  cleanupAnswerMs,
-  endLimitMs,
-  reportAfter,
   stopProblemOf,
   TreeStopFailure,
   type LeftRun,
@@ -76,9 +73,6 @@ function closeRecord(file: string): CleanupSubject[] {
     return [keptRecord(file, cause, async () => closeRecord(file))];
   }
 }
-/** 복구의 가장 긴 길: 기록들은 나란히 다루므로 실행기 정리의 답 하나와 그 실행기의 끝이다. */
-const recoveryEndMs = cleanupAnswerMs + endLimitMs;
-export const recoveryMs = reportAfter(recoveryEndMs);
 const connectionFolders = (dataDir: string) => path.join(dataDir, "providers");
 /** `providers`가 없으면 빈 목록이고, 그 밖의 읽기 실패는 던진다. */
 function recordFolders(dataDir: string) {

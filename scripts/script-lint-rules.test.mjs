@@ -800,7 +800,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       ".agents/scripts/run-worker.ts",
-      `import { processStartTicks } from "@babojubot/process/recovery";\nvoid processStartTicks;\n`,
+      `import { leaseVariable } from "@babojubot/process/recovery";\nvoid leaseVariable;\n`,
       "outside",
     ],
     [
@@ -860,7 +860,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/process.ts",
-      `import { processStartTicks } from "@babojubot/process/recovery";\nvoid processStartTicks;\n`,
+      `import { leaseVariable } from "@babojubot/process/recovery";\nvoid leaseVariable;\n`,
       "outside",
     ],
     [
@@ -970,7 +970,7 @@ test("other modules reach runtime and the process package only through their lis
       "apps/web/e2e/home.spec.ts",
     ].map((place) => [
       place,
-      `import { openClusterEnd } from "@babojubot/db/admin";\nimport { entryState } from "@babojubot/process/test-support";\nvoid [openClusterEnd, entryState];\n`,
+      `import { awaitClusterEnd } from "@babojubot/db/admin";\nimport { openClusterEnd } from "@babojubot/db/cluster-end";\nimport { entryState } from "@babojubot/process/test-support";\nvoid [awaitClusterEnd, openClusterEnd, entryState];\n`,
     ]),
     [
       "packages/db/src/embedded.ts",
@@ -1010,7 +1010,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/runtime/src/providers/recovery.ts",
-      `import { processStartTicks, supervisorBoot } from "@babojubot/process/recovery";\nvoid [processStartTicks, supervisorBoot];\n`,
+      `import { leaseVariable, supervisorBoot } from "@babojubot/process/recovery";\nvoid [leaseVariable, supervisorBoot];\n`,
     ],
     [
       "packages/process/src/index.ts",
@@ -1018,7 +1018,7 @@ test("other modules reach runtime and the process package only through their lis
     ],
     [
       "packages/process/src/clock.ts",
-      `import { processStartTicks } from "./lease.ts";\nimport { statFields } from "./proc-stat.ts";\nvoid [processStartTicks, statFields];\n`,
+      `import { leaseVariable } from "./lease.ts";\nimport { recordFile } from "./supervised.ts";\nvoid [leaseVariable, recordFile];\n`,
     ],
     [
       "packages/process/src/clock.ts",
@@ -1081,7 +1081,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/runtime/src/providers/process.ts",
-      `import { processStartTicks } from "../../../process/src/lease.ts";\nvoid processStartTicks;\n`,
+      `import { leaseVariable } from "../../../process/src/lease.ts";\nvoid leaseVariable;\n`,
       "relative",
     ],
     [
@@ -1146,7 +1146,7 @@ test("other workspace packages are imported only through their exported entries"
     ],
     [
       "packages/process/src/lease.ts",
-      `import { statFields } from "@babojubot/process/src/proc-stat.ts";\nvoid statFields;\n`,
+      `import { recordFile } from "@babojubot/process/src/supervised.ts";\nvoid recordFile;\n`,
       "unexported",
     ],
   ];

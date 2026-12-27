@@ -3,16 +3,6 @@
  * transform은 등록 순서대로 다시 적용되므로, 나중에 등록된 MCP 도구를 보지 못했으면 다시 등록해 뒤로 보낸다.
  * 제품이 실행 시도마다 `plugins/`에 써 넣는 글이며 Bun이 그대로 읽는 ESM JavaScript다.
  */
-export class CallIdentityMissing extends Error {
-  override readonly name = "CallIdentityMissing";
-  readonly code = "NO_CALL_IDENTITY";
-  constructor() {
-    super(
-      "BaboJUBot organization tool call has no call identity; it was not sent"
-    );
-  }
-}
-
 export const organizationKeysPluginSource = String.raw`// BaboJUBot이 실행 시도마다 써 넣는 파일이다. 고치지 않는다.
 import { createHash } from "node:crypto";
 

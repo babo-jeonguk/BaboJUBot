@@ -6,7 +6,6 @@ import { describe, expect, it } from "vitest";
 import { combinedFailure } from "@babojubot/contracts";
 import {
   prepareSupervisor,
-  preparingProcessMs,
   reportAfter,
   TreeLaunchRefused,
 } from "@babojubot/process";
@@ -14,7 +13,10 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
-import { lifelineClosed } from "@babojubot/process/test-cleanup";
+import {
+  lifelineClosed,
+  preparingProcessMs,
+} from "@babojubot/process/test-cleanup";
 import {
   OutputLines,
   entryState,

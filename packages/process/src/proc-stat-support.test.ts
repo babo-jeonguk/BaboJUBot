@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { statFields } from "./proc-stat.ts";
+import { statFields } from "./proc-stat-support.ts";
 
 /** 그룹 100의 프로세스 200의 `/proc/<pid>/stat` 줄. 명령 이름에 구분자(`) `)가 들어 있다. */
 const stat = (state: string, threads: number) =>

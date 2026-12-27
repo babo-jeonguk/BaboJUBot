@@ -1,7 +1,7 @@
 import {
   conversationMessageListSchema,
   conversationMessageSchema,
-  fakeChannelMessagesSchema,
+  fakeChannelMessageSchema,
   organizationDetailSchema,
   providerCatalogSchema,
   providerSettingsSchema,
@@ -214,7 +214,8 @@ describe("steering into the running run", () => {
       await send(t, org.id, "안녕하세요");
       await t.drain();
       await t.deliverNotifications();
-      const message = fakeChannelMessagesSchema
+      const message = fakeChannelMessageSchema
+        .array()
         .parse(await get(t, "/api/channels/fake/messages"))
         .find((m) => m.organizationId === org.id && m.kind === "lead_message")!;
       const gate = owner.gate();

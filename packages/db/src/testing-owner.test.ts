@@ -21,12 +21,13 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import { expect, it, vi } from "vitest";
-import { EmbeddedPostgresFailure, embeddedReleaseMs } from "./embedded.ts";
+import { EmbeddedPostgresFailure } from "./embedded.ts";
 import type { EmbeddedCluster } from "./embedded.ts";
 import {
   acquireClusterFolder,
   acquireEmbeddedCluster,
   StartEndUnconfirmed,
+  embeddedReleaseMs,
 } from "./testing.ts";
 import { initdbLimitMs, stagePrefix } from "./initdb.ts";
 

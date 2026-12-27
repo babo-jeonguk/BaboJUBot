@@ -15,12 +15,16 @@ import {
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { supervisorProtocol, type SupervisorProblem } from "./supervisor.ts";
-import { acquireRun, awaitedLater, lifelineHolder } from "./test-cleanup.ts";
+import {
+  acquireRun,
+  awaitedLater,
+  lifelineHolder,
+  preparingProcessMs,
+} from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs, reportAfter } from "./test-tiers.ts";
 import {
   SpawnStartFailure,
-  preparingProcessMs,
   treeRunEndMs,
   treeStopMs,
   trialLimitMs,

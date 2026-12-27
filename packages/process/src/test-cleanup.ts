@@ -15,7 +15,13 @@ import { runTree } from "./launch.ts";
 import { realWithin, type StageDeadline } from "./within-support.ts";
 import { folderRemoveTimeout } from "./stage-timeout.ts";
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
-import { treeRunEndMs, type TreeLaunch } from "./supervised.ts";
+import { drainMs, killGraceMs } from "./bounded-command.ts";
+import {
+  treeRunEndMs,
+  treeStopMs,
+  trialLimitMs,
+  type TreeLaunch,
+} from "./supervised.ts";
 import { reportAfter } from "./test-tiers.ts";
 
 export { neverAborted } from "./resource-owner-support.ts";
@@ -31,12 +37,17 @@ export {
   readOnEvent,
 } from "./organization-events-support.ts";
 export { withinOn as observeWithin } from "./within.ts";
-export { commandEndMs } from "./bounded-command.ts";
 export { endLimitMs, supervisorStartLimitMs } from "./supervised.ts";
 // 소유자의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
 export { TestResourceFailure } from "./resource-owner-failure.ts";
 
 export const folderRemoveMs = 10_000;
+
+/** `runCommand`·`readCommand`가 신호나 상한 뒤 끝나기까지 걸릴 수 있는 최대: SIGKILL 유예와 출력이 닫히기를 기다리는 여유를 더한 시간이다. */
+export const commandEndMs = killGraceMs + drainMs;
+
+/** 준비는 시험 실행 시한 뒤 실행기를 강제로 끝내고 답하지만, 시험 실행의 트리 끄기는 그 뒤에도 돌아 프로세스는 그것이 끝날 때 끝난다. */
+export const preparingProcessMs = trialLimitMs + treeStopMs;
 
 /**
  * 지우기 하나의 보고(`reported`, 상한에서 시한 실패)와 진짜 끝(`ended`, 멈출 수 없는 `fs.rm`이 실제로 끝날 때). 진짜 끝은 보고가 알리지 못한

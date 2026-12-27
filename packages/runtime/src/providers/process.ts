@@ -4,13 +4,11 @@ import {
   reportAfter,
   OutputOpenAfterEnd,
   runForAnswer,
-  treeRunEndMs,
   treeStopMs,
   TreeLaunchRefused,
   type Clock,
   type TreeRun,
 } from "@babojubot/process";
-import { dockerCommandLimitMs, withContainerRemoval } from "./container.ts";
 import { acceptQueryLeft } from "./left-runs.ts";
 import { frameHandlingLimitMs, relayCloseLimitMs } from "./run-limits.ts";
 import { ProbeFailure, type ProbeEnd } from "./probe-failure.ts";
@@ -28,11 +26,6 @@ export const inputCloseGraceMs = 2000;
 export const runEndMs = reportAfter(
   inputCloseGraceMs + treeStopMs + outputCloseLimitMs + frameHandlingLimitMs
 );
-/** 짧은 확인 명령 하나(`runProbe`·`runForAnswer`)가 멈춘 뒤 돌아오기까지. */
-export const probeEndMs = reportAfter(treeRunEndMs);
-export const dockerCommandEndMs = (limitMs: number = dockerCommandLimitMs) =>
-  limitMs + probeEndMs;
-export const containerRunEndMs = withContainerRemoval(runEndMs);
 /** 컨테이너로 도는 실행이 설비를 더 쓰지 않게 되기까지. 컨테이너 지우기는 들지 않는다. */
 export const containerRunUsersMs = runEndMs + relayCloseLimitMs;
 

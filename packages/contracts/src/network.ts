@@ -28,7 +28,6 @@ export const networkPolicySchema = z.strictObject({
   destinations: z.array(destinationSchema).max(200),
 });
 export type NetworkPolicy = z.infer<typeof networkPolicySchema>;
-export const defaultNetworkPolicy: NetworkPolicy = { destinations: [] };
 
 export const updateNetworkPolicyInputSchema = networkPolicySchema;
 export type UpdateNetworkPolicyInput = z.infer<

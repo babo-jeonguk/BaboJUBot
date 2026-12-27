@@ -1,6 +1,6 @@
 import { inspect, isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
-import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
+import { probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
 import { probeExitCode, ProbeFailure } from "./probe-failure.ts";
 import { startProcess } from "./start-process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -26,6 +26,7 @@ import {
   needs,
 } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";
+import { probeEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

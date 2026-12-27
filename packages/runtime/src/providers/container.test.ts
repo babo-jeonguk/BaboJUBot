@@ -63,11 +63,7 @@ import {
   DockerCommandFailure,
   DockerEngineRefusal,
   IsolationProbeUnreadable,
-  containerRemoveMs,
   createDockerEnvironment,
-  daemonCheckMs,
-  isolationProbeMs,
-  orphansRemoveMs,
   removeContainer,
   runDocker,
   type ContainerSettings,
@@ -112,10 +108,14 @@ import {
   failingRelayClosesDuring,
 } from "./connect-failure-support.ts";
 import {
+  containerRemoveMs,
+  daemonCheckMs,
+  isolationProbeMs,
+  orphansRemoveMs,
   containerRunEndMs,
-  containerRunUsersMs,
   dockerCommandEndMs,
-} from "./process.ts";
+} from "./end-limits-support.ts";
+import { containerRunUsersMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import type { RelayHub } from "./relay.ts";

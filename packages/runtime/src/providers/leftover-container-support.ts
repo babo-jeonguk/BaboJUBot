@@ -2,15 +2,18 @@ import { separateCleanup } from "@babojubot/process/separate-cleanup";
 import type { Acquiring, TieredOwner } from "@babojubot/process/test-cleanup";
 import { reportAfter } from "@babojubot/process";
 import {
-  containerRemoveMs,
   createDockerEnvironment,
   dockerCommandLimitMs,
-  orphansRemoveMs,
   removeContainer,
   runDocker,
   type ContainerSettings,
 } from "./container.ts";
-import { dockerCommandEndMs, probeEndMs } from "./process.ts";
+import {
+  containerRemoveMs,
+  orphansRemoveMs,
+  dockerCommandEndMs,
+  probeEndMs,
+} from "./end-limits-support.ts";
 
 /** 지우기가 실패 한계까지 가는 길을 기다리는 보고 시한. */
 const containerRemovalReportMs = reportAfter(containerRemoveMs);

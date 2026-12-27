@@ -8,7 +8,7 @@ import {
   describeRuntimeContract,
   type RuntimeContractScene,
 } from "./runtime-contract.ts";
-import { createScriptedRuntime, expiredFakeSession } from "./scripted.ts";
+import { createScriptedRuntime } from "./scripted.ts";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { type CallLimits } from "./providers/test-folders.ts";
@@ -105,7 +105,7 @@ describeRuntimeContract(resources, "scripted runtime", {
   callLimits: scriptedCallLimits,
   provider: () => createScriptedRuntime(),
   ...scenes,
-  unusableSession: expiredFakeSession,
+  unusableSession: { turns: 1, expired: true },
   // 맡긴 말을 세션 메모에 담고, 다음 실행 시도가 받은 세션의 메모를 답장으로 알린다.
   resumes: {
     plant: (note) => saying(`메모해 주세요: ${note}`),

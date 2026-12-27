@@ -8,10 +8,7 @@ import {
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  insertOwnerMessage,
-  listConversationMessages,
-} from "./conversations.ts";
+import { insertOwnerMessage } from "./conversations.ts";
 import { insertOrganizationCreation } from "./organizations.ts";
 import { updateAgentProvider, updateProviderLimit } from "./providers.ts";
 import {
@@ -40,6 +37,7 @@ import {
   type OwnedTestDatabase,
   databaseRefusal,
   settledSteps,
+  listConversationMessages,
 } from "./testing.ts";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";

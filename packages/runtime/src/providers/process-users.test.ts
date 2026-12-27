@@ -4,7 +4,6 @@ import { expect, it } from "vitest";
 import { neverAborted } from "@babojubot/process/test-cleanup";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
-import { containerRunEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { usersEnded } from "./users-ended.ts";
 import type { RelayHub } from "./relay.ts";
@@ -14,6 +13,7 @@ import {
   sharedRelayHubWithHeldTools,
   sharedRelayHubWithoutToolsEnd,
 } from "./shared-relay-hub-support.ts";
+import { containerRunEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

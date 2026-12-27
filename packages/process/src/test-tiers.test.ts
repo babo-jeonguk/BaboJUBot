@@ -17,7 +17,7 @@ import {
 } from "./test-tiers.ts";
 import * as tierEntry from "./test-tiers-entry.ts";
 import { failureOf } from "./failure-of-support.ts";
-import { preparingProcessMs } from "./supervised.ts";
+import { preparingProcessMs } from "./test-cleanup.ts";
 
 const everyTier = (): TierName[] => ["quick", "process", "system"];
 

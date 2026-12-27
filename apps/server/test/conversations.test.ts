@@ -3,7 +3,7 @@ import {
   conversationPageSchema,
   conversationSummaryListSchema,
   organizationDetailSchema,
-  outboxSchema,
+  outboxEntrySchema,
   startConversationResultSchema,
 } from "@babojubot/contracts";
 import { createScriptedRuntime, leadReplyScript } from "@babojubot/runtime";
@@ -180,7 +180,8 @@ describe("Lead conversations", () => {
       false,
     ]);
 
-    const outbox = outboxSchema
+    const outbox = outboxEntrySchema
+      .array()
       .parse((await t.request("GET", "/api/notifications")).body)
       .filter((n) => n.organizationId === org.id);
     expect(

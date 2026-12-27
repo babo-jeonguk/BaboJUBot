@@ -502,9 +502,6 @@ export const treeStopMs = treeStopLimitMs(stopGraceMs);
 
 export const treeRunEndMs = treeStopMs + endLimitMs;
 
-/** 준비는 시험 실행 시한 뒤 실행기를 강제로 끝내고 답하지만, 시험 실행의 트리 끄기는 그 뒤에도 돌아 프로세스는 그것이 끝날 때 끝난다. */
-export const preparingProcessMs = trialLimitMs + treeStopMs;
-
 const windows = () => process.platform === "win32";
 
 /** 프로그램이 시작하지 못한 오류. Node.js의 spawn 시작 오류와 같은 필드(`code`·`syscall`·`path`)를 갖는다. */

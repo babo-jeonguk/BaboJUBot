@@ -31,7 +31,7 @@ export function windowsSupervisorHelpers(
   options: {
     folderStage: WindowsFolderStage;
     prepareSupervisor: typeof processModule.prepareSupervisor;
-    preparingProcessMs: typeof processModule.preparingProcessMs;
+    preparingProcessMs: number;
   }
 ) {
   let supervisorRestoreUnconfirmed = false;

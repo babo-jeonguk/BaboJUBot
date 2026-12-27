@@ -7,11 +7,11 @@ import type {
 } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { actedEndImport, ownedFakes } from "./fake-programs-support.ts";
-import { acpRunEndMs } from "./acp-connection.ts";
 import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
 import { record } from "./record.ts";
 import { closedOrigin, request } from "./test-support.ts";
 import type { OwnedProvider } from "./test-folders.ts";
+import { acpRunEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

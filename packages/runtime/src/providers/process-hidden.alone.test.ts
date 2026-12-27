@@ -15,9 +15,10 @@ import {
 } from "@babojubot/process/testing";
 import { loggedDiagnostics } from "@babojubot/process/test-support";
 import { cleanupList } from "./cleanup-list.ts";
-import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
+import { probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership, type LaunchedLeader } from "./test-folders.ts";
+import { probeEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

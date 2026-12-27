@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { leaseVariable, processStartTicks } from "./lease.ts";
+import { leaseVariable } from "./lease.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
 import { lineMatching, OutputLines } from "./ready-line-support.ts";
 import { failureOf } from "./failure-of-support.ts";
@@ -11,6 +11,7 @@ import { commandFailure, probeEnvironment } from "./test-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import { needs } from "./vitest-needs-support.ts";
+import { processStartTicks } from "./proc-stat-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {

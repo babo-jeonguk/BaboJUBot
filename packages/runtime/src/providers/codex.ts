@@ -41,7 +41,7 @@ import {
 import { ModelListFailure } from "./model-list-failure.ts";
 import { readModelList, refuseCancelled } from "./read-model-list.ts";
 import { readRegularFile } from "./regular-file.ts";
-import { realClock, reportAfter, type Clock } from "@babojubot/process";
+import { realClock, type Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
   saysLoginProblem,
@@ -243,11 +243,6 @@ export const defaultTimeouts = {
   modelList: 60_000,
   refresh: 60_000,
 };
-/** Codex의 끼워 넣기: 응답 제한(`steer`)과 응답이 없을 때 대화 기록 한 번 읽기(`steerRecord`), 여유. */
-export const codexSteerMs = reportAfter(
-  defaultTimeouts.steer + defaultTimeouts.steerRecord
-);
-
 export function createCodexProvider(options: CodexOptions): ProviderConnection {
   const id = options.id ?? "codex";
   const login = fileLogin(options.dataDir, id, {

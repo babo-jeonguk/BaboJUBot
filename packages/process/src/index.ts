@@ -21,7 +21,6 @@ export {
 export {
   endLimitMs,
   onlyOutsideLeft,
-  preparingProcessMs,
   stopProblemOf,
   supervisorEndMs,
   TreeStopFailure,
@@ -38,7 +37,6 @@ export { reportAfter } from "./test-tiers.ts";
 export {
   BoundChildFailure,
   boundChild,
-  commandEndMs,
   CommandOutputOpen,
   readCommand,
   runCommand,

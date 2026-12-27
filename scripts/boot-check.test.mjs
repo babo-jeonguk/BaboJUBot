@@ -8,7 +8,6 @@ import path from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import { openClusterEnd } from "@babojubot/db/admin";
 import { launchTree, listenAttempt } from "@babojubot/process";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import { entryState, StageTimeout } from "@babojubot/process/test-support";
@@ -19,6 +18,7 @@ import {
   overviewSchema,
 } from "@babojubot/contracts";
 import { render } from "./boot-check-output.ts";
+import { openClusterEnd } from "@babojubot/db/cluster-end";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const bootCheck = fileURLToPath(new URL("./boot-check.mjs", import.meta.url));
@@ -211,7 +211,7 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
   const { stdout, stderr } = tree;
   assert.ok(stdout && stderr, "the boot check tree has no output pipes");
   const outputs = { stdout: "", stderr: "" };
-  /** @type {import("@babojubot/db/admin").OpenClusterEnd[]} */
+  /** @type {import("@babojubot/db/cluster-end").OpenClusterEnd[]} */
   const postgres = [];
   stdout.setEncoding("utf8");
   stderr.setEncoding("utf8");
@@ -263,7 +263,7 @@ async function exitOf(owner, tree, outputs) {
 /**
  * boot-check가 만든 홈마다 그 Postgres의 끝을 볼 것을 연다. 첫 출력 줄(서버가 떴거나, 뜨기 전에 멈춤) 때 부른다: 그 뒤에는 boot-check가
  * 폴더를 지운다.
- * @type {(owner: TieredOwner, scope: string) => import("@babojubot/db/admin").OpenClusterEnd[]}
+ * @type {(owner: TieredOwner, scope: string) => import("@babojubot/db/cluster-end").OpenClusterEnd[]}
  */
 function bootedPostgres(owner, scope) {
   return readdirSync(scope).flatMap((home) => {

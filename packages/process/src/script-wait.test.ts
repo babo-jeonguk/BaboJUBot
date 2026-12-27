@@ -6,13 +6,11 @@ import { manualClock } from "./test-support.ts";
 import {
   awaitedLater,
   boundedBy as entryBoundedBy,
-  commandEndMs as entryCommandEndMs,
   endLimitMs as entryEndLimitMs,
   observeWithin as entryObserveWithin,
   pollFor as entryPollFor,
 } from "./test-cleanup.ts";
 import { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
-import { commandEndMs } from "./bounded-command.ts";
 import { endLimitMs, treeStopMs } from "./supervised.ts";
 import { treeStopMs as entryTreeStopMs } from "./index.ts";
 import { withinOn } from "./within.ts";
@@ -614,7 +612,6 @@ it("exports the script wait helpers and source limits from test-cleanup", () => 
   expect(entryPollFor).toBe(pollFor);
   expect(entryBoundedBy).toBe(boundedBy);
   expect(entryObserveWithin).toBe(withinOn);
-  expect(entryCommandEndMs).toBe(commandEndMs);
   expect(entryEndLimitMs).toBe(endLimitMs);
 });
 
