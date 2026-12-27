@@ -4,6 +4,7 @@
     "src/**/*.test.*",
     "src/**/*.spec.*",
     "src/**/*-support.*",
+    "src/testing.*",
     "vitest.config.*",
     "vitest.*.config.*"
   ]

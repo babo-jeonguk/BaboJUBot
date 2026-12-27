@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./failure": "./src/failure.ts",
-    "./diagnostic": "./src/diagnostic.ts"
+    "./diagnostic": "./src/diagnostic.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
     "test": "vitest run",

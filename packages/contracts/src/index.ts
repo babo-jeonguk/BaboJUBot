@@ -1,4 +1,5 @@
 export * from "./agent-profile.ts";
+export * from "./api.ts";
 export * from "./cleanup.ts";
 export * from "./provider.ts";
 export * from "./organization.ts";

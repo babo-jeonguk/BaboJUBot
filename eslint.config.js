@@ -233,6 +233,12 @@ function launchBoundary(files, owners, options, syntax) {
 // `@babojubot/process/recovery`는 어느 목록에도 없다: runtime의 재시작 복구(providers/recovery.ts)만 쓰고 그 파일은 이 규칙 밖이다.
 const dbScopeWhy =
   "db(Control Plane)가 프로바이더 adapter 패키지(runtime)에 기대면 저장소가 실행 계층에 묶입니다.";
+/** 시험이 응답을 읽는 입구(`testing`)는 제품이 가져오지 않는다. */
+const contractsProductEntries = [
+  "@babojubot/contracts",
+  "@babojubot/contracts/failure",
+  "@babojubot/contracts/diagnostic",
+];
 const processEntries = {
   product: ["@babojubot/process", "@babojubot/process/remove-folder"],
   // `test-cleanup`은 사고 재현 스크립트가 쓰는 프로세스 확인·정리다.
@@ -917,6 +923,7 @@ export default defineConfig([
             "@babojubot/process": processEntries.product,
             "@babojubot/db": ["@babojubot/db"],
             "@babojubot/files": ["@babojubot/files"],
+            "@babojubot/contracts": contractsProductEntries,
           },
           why: "runtime·프로세스 바탕·파일 열기의 안쪽 파일이나 시험 도움에 기대면 그 패키지 안을 바꿀 때 함께 깨지고, 그 모양이 다른 영역으로 퍼집니다.",
         },
@@ -953,6 +960,7 @@ export default defineConfig([
             "@babojubot/process": processEntries.product,
             // 다른 제품 코드처럼 db 자신의 시험·개발 도구 입구(testing·test-cluster·admin)도 가져오지 않는다(입구 파일로 판정).
             "@babojubot/db": ["@babojubot/db"],
+            "@babojubot/contracts": contractsProductEntries,
           },
           why: dbScopeWhy,
         },
@@ -988,6 +996,7 @@ export default defineConfig([
             "@babojubot/process": [],
             "@babojubot/db": [],
             "@babojubot/files": [],
+            "@babojubot/contracts": contractsProductEntries,
           },
           why: "화면은 브라우저에서 돌아 서버 쪽 패키지를 쓸 수 없습니다.",
         },

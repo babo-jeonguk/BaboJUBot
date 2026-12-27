@@ -22,6 +22,7 @@ export const testFiles = [
   "apps/web/bench/**",
   "apps/web/test/**",
   "apps/server/test/**",
+  `packages/contracts/src/testing.${codeFormats}`,
   `packages/runtime/src/{testing,runtime-contract}.${codeFormats}`,
   `packages/*/src/**/*-support.${codeFormats}`,
   `packages/runtime/src/providers/test-folders.${codeFormats}`,

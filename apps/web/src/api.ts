@@ -1,4 +1,5 @@
 import {
+  apiFailureSchema,
   agentDetailSchema,
   agentInstructionsSchema,
   approvalSchema,
@@ -169,8 +170,6 @@ export class ApiError extends Error {
     this.code = code;
   }
 }
-
-const apiFailureSchema = z.object({ error: z.object({ code: z.string() }) });
 
 export async function request<T extends z.ZodType>(
   schema: T,

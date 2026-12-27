@@ -918,6 +918,22 @@ test("other modules reach runtime and the process package only through their lis
       `import { separateCleanup } from "@babojubot/process/separate-cleanup";\nvoid separateCleanup;\n`,
       "outside",
     ],
+    // 시험이 응답을 읽는 입구는 어느 제품 코드도 가져오지 않는다.
+    ...[
+      "apps/server/src/app.ts",
+      "apps/web/src/api.ts",
+      "packages/db/src/approvals.ts",
+      "packages/runtime/src/providers/claude.ts",
+    ].map((place) => [
+      place,
+      `import { answered } from "@babojubot/contracts/testing";\nvoid answered;\n`,
+      "outside",
+    ]),
+    [
+      "packages/contracts/src/organization.ts",
+      `import { answered } from "./testing.ts";\nvoid answered;\n`,
+      "outside",
+    ],
     // 화면 제품 코드는 DB·runtime·프로세스 바탕의 타입도 가져오지 않는다. 화면 시험은 DB 패키지에서 끝 확인의 입구만 쓴다.
     ...[
       `import type { Database } from "@babojubot/db";\nexport type Shown = Database;\n`,
