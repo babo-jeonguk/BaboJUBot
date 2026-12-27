@@ -761,6 +761,7 @@ export const processNonLaunchers = [
   "insideFolder",
   "realPlace",
   "loggedDiagnostics",
+  "watchDiagnostics",
   "diagnosticsIn",
   "failureOf",
   "sameAs",
