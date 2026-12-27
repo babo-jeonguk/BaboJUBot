@@ -100,7 +100,7 @@ apps/server ──> @babojubot/db ─────────┐
 | `/swap-race` | Swapping a path at a chosen file operation of a child program: `swapRacePreload` (loaded before the program), `swapRaceRounds` (fails when a planned swap did not happen), `plannedStepsPreload` (runs planned steps before or after one chosen file operation) | Tests |
 | `/test-needs` | The closed table of behaviours a test may need, the record a skipped test leaves (`absenceOf`, `skipText`), and the verdict on a reported skip (`skipProblems`) | Runner entries (`needs` of `/testing` and `/owned-test`, the web `requires`), the report checkers, tests |
 | `/run-folder` | The test run folder for folders a test keeps on purpose (`acquireRunFolder`, `testRunFolder`, `refuseRealUserInRunFolder`) and the Vitest globalSetup `setup` that creates and removes it | Tests |
-| `/separate-cleanup`, `/staged-call` | A cleanup chain kept apart from the round's other resources (`separateCleanup`), and a stoppable call whose cleanup releases other resources once the call stops using them and then confirms the call's end (`stagedCall`) | Test helper files that own one run's resources (test files outside `db` and `process` cannot import them) |
+| `/separate-cleanup` | A cleanup chain kept apart from the round's other resources (`separateCleanup`) | Test helper files that own one run's resources (test files outside `db` and `process` cannot import them) |
 | `/recovery` | Supervisor cleanup of what an ended Run left (`cleanThroughSupervisor`, by the Run's marker and recorded Supervisor), and this boot's ID | Runtime restart recovery (`providers/recovery.ts`) and tests only |
 
 All other callers terminate spawned process trees solely through the `stop()` handle returned at launch.

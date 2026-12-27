@@ -6,7 +6,6 @@ import {
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
 import { neverAborted } from "./resource-owner-support.ts";
-import { stagedCall } from "./staged-call-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
@@ -320,7 +319,7 @@ it("refuses a separate chain that uses another chain's acquisition or folder", a
   await finish("passed");
 });
 
-it("refuses resources outside the chains once a chain started, and a restore, a staged call or a chain inside a chain", async () => {
+it("refuses resources outside the chains once a chain started, and a restore or a chain inside a chain", async () => {
   const { owner, finish } = opened();
   separateCleanup(owner, "a run", () => {
     expect(() =>
@@ -330,19 +329,6 @@ it("refuses resources outside the chains once a chain started, and a restore, a 
         detail: { code: "RESTORE_IN_SEPARATE", what: "an environment value" },
       })
     );
-    // 호출의 쓰는 쪽 끝은 같은 묶음의 놓기만 기다리므로, 사슬 밖에서 쓰는 것은 그 호출 아래에서 놓이게 된다.
-    const start = vi.fn(async () => "result");
-    expect(() =>
-      stagedCall(owner, start, "a provider run", {
-        endMs: 60_000,
-        usersMs: 30_000,
-      })
-    ).toThrow(
-      failureOf(TestResourceMisuse, {
-        detail: { code: "STAGED_IN_SEPARATE", what: "a provider run" },
-      })
-    );
-    expect(start).not.toHaveBeenCalled();
     expect(() =>
       separateCleanup(owner, "a run inside", () => undefined)
     ).toThrow(

@@ -918,16 +918,6 @@ test("other modules reach runtime and the process package only through their lis
       `import { separateCleanup } from "@babojubot/process/separate-cleanup";\nvoid separateCleanup;\n`,
       "outside",
     ],
-    [
-      "packages/runtime/src/providers/codex.test.ts",
-      `import { stagedCall } from "@babojubot/process/staged-call";\nvoid stagedCall;\n`,
-      "outside",
-    ],
-    [
-      "packages/db/src/client.test.ts",
-      `const { stagedCall } = await import("@babojubot/process/staged-call");\nvoid stagedCall;\n`,
-      "outside",
-    ],
     // 화면 제품 코드는 DB·runtime·프로세스 바탕의 타입도 가져오지 않는다. 화면 시험은 DB 패키지에서 끝 확인의 입구만 쓴다.
     ...[
       `import type { Database } from "@babojubot/db";\nexport type Shown = Database;\n`,
@@ -999,10 +989,6 @@ test("other modules reach runtime and the process package only through their lis
     [
       "packages/runtime/src/providers/process-leftovers-support.ts",
       `import { separateCleanup } from "@babojubot/process/separate-cleanup";\nvoid separateCleanup;\n`,
-    ],
-    [
-      "packages/runtime/src/providers/test-folders.ts",
-      `import { stagedCall } from "@babojubot/process/staged-call";\nvoid stagedCall;\n`,
     ],
     [
       "packages/runtime/src/providers/container.test.ts",
