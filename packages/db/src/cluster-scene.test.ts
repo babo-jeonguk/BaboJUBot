@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { realClock } from "@babojubot/process";
-import { entryState, testedRoundsOn } from "@babojubot/process/test-support";
+import {
+  entryState,
+  stageTierMs,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
@@ -18,6 +22,7 @@ import {
   acquireClusterFolder,
   ownCluster,
   ownTemporaryClusters,
+  type TestCluster,
 } from "./testing.ts";
 import { unrelatedProgram } from "./unrelated-program-support.ts";
 
@@ -36,12 +41,22 @@ const ran = vi.hoisted(() => ({
   commands: [] as (readonly string[])[],
   /** 있으면 제품과 도움이 준 상한 대신 끝을 기다릴 짧은 상한. */
   endLimitMs: undefined as number | undefined,
+  /** 있으면 폴더를 본 답마다 부른다. */
+  onLook: undefined as ((seen: ClusterEnd) => void) | undefined,
 }));
 vi.mock("./cluster-end.ts", async (original) => {
   const real = await original<typeof import("./cluster-end.ts")>();
-  const awaitClusterEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
-    const { endLimitMs = limitMs } = ran;
-    return real.awaitClusterEnd(dataDir, Math.min(limitMs, endLimitMs));
+  const awaitClusterEnd: typeof real.awaitClusterEnd = async (
+    dataDir,
+    limitMs
+  ) => {
+    const { endLimitMs = limitMs, onLook } = ran;
+    const seen = await real.awaitClusterEnd(
+      dataDir,
+      Math.min(limitMs, endLimitMs)
+    );
+    onLook?.(seen);
+    return seen;
   };
   return { ...real, awaitClusterEnd };
 });
@@ -226,6 +241,54 @@ it(
         ],
       }),
     ]);
+  }
+);
+
+/** `held`의 기다림. 상한이나 정리가 멈춘다. */
+const holderOf = ({ held }: TestCluster) =>
+  owner.acquire(held, "ends by itself", "the wait for a holder", {
+    cancel: { endMs: stageTierMs.step },
+  });
+
+it(
+  "waits past a folder nobody holds until someone does",
+  needs("fifo"),
+  async () => {
+    const dataDir = path.join(await folder(), "data");
+    const cluster = ownCluster(owner, dataDir);
+    await quietCluster(dataDir);
+    const free = owner.signal();
+    owner.atClose(() => {
+      ran.onLook = undefined;
+    });
+    const looks: ClusterEnd[] = [];
+    ran.onLook = (seen) => {
+      looks.push(seen);
+      if (seen.end === "ended") free.fire();
+    };
+    const holder = holderOf(cluster);
+    await owner.wait(free.arrived, "CLUSTER_SCENE_FIXTURE", { unless: holder });
+    await holding(dataDir);
+    await owner.within(holder, "CLUSTER_SCENE_FIXTURE");
+    expect(looks.at(-1)).toEqual({ end: "unconfirmed", why: "held" });
+  }
+);
+
+it(
+  "does not take a folder it cannot look at as one nobody holds yet",
+  needs("fifo"),
+  async () => {
+    const dataDir = path.join(await folder(), "data");
+    const rounds = testedRoundsOn(owner, realClock, "process");
+    const cluster = ownCluster(rounds.owner, dataDir);
+    await lookLikeCluster(dataDir);
+    await fixture(() =>
+      fs.symlinkSync("elsewhere", path.join(ownerDir(dataDir), "alive"))
+    );
+    expect(
+      await owner.rejection(holderOf(cluster), "CLUSTER_SCENE_FIXTURE")
+    ).toEqual(unconfirmed(dataDir, "unreadable"));
+    expect(await rounds.settle()).toEqual([unconfirmed(dataDir, "unreadable")]);
   }
 );
 

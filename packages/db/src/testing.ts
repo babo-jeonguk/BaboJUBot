@@ -344,6 +344,8 @@ export type TestCluster = {
   readonly dataDir: string;
   /** 지금 그 폴더를 쥔 프로세스가 있는지 한 번 본다. */
   look: () => Promise<ClusterEnd>;
+  /** 그 폴더를 쥔 프로세스가 생기기를 `signal`이 멈출 때까지 기다린다. 볼 수 없으면 `ClusterEndUnconfirmed`다. */
+  held: (signal: AbortSignal) => Promise<void>;
   /** 모두 끝나기를 기다린다. 확인하지 못하면 `ClusterEndUnconfirmed`다. */
   ended: () => Promise<void>;
   /** 즉시 정지하고 postmaster가 끝났음을 본다. 그것이 띄운 프로그램은 남을 수 있다(`look`). */
@@ -421,6 +423,25 @@ async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
     );
 }
 
+/** 새 cluster에는 아직 볼 통로나 로그가 없을 수 있어(`no-evidence`) 더 본다. 쥔 것이 생겼다고 알리는 사건은 없다. */
+async function untilHeld(dataDir: string, signal: AbortSignal) {
+  await pollFor(
+    async () => {
+      const seen = await awaitClusterEnd(dataDir, 0);
+      if (seen.end === "ended") return undefined;
+      switch (seen.why) {
+        case "held":
+          return true;
+        case "no-evidence":
+          return undefined;
+        case "unreadable":
+          throw new ClusterEndUnconfirmed(dataDir, seen);
+      }
+    },
+    { intervalMs: 20, signal, timers: realClock }
+  );
+}
+
 function clusterAt(place: ClusterPlace): TestCluster {
   const { dataDir } = place;
   const lockFile = path.join(dataDir, "postmaster.pid");
@@ -431,6 +452,7 @@ function clusterAt(place: ClusterPlace): TestCluster {
   return {
     dataDir,
     look: () => awaitClusterEnd(dataDir, 0),
+    held: (signal) => untilHeld(dataDir, signal),
     ended: () => requireClusterEnd(dataDir, clusterEndMs),
     stopNow: async () => {
       if (place.lockReplaced)
