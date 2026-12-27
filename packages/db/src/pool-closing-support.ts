@@ -9,6 +9,7 @@ const closings = new WeakMap<object, (() => void)[]>();
 /** 받은 DB의 연결 풀이 대역이 만든 것이 아니라 닫기를 알리지 않는다. */
 export class PoolNotWatched extends Error {
   override readonly name = "PoolNotWatched";
+  readonly code = "POOL_NOT_WATCHED";
   constructor() {
     super("the database's connection pool does not report its close");
   }

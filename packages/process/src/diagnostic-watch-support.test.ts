@@ -182,7 +182,10 @@ describe("watchDiagnostics", () => {
     const rounds = opened();
     const watched = watchDiagnostics(rounds.owner, "warn");
     expect(() => watchDiagnostics(rounds.owner, "error", "warn")).toThrow(
-      failureOf(DiagnosticsAlreadyWatched, { level: "warn" })
+      failureOf(DiagnosticsAlreadyWatched, {
+        code: "DIAGNOSTICS_ALREADY_WATCHED",
+        level: "warn",
+      })
     );
     diagnostic("warn", "a.b", "it failed");
     expect(watched.seen()).toEqual([{ event: "a.b" }]);
@@ -196,6 +199,46 @@ describe("watchDiagnostics", () => {
     expect(watched.seen()).toEqual([{ event: "a.b" }]);
     await next.finish("passed");
   });
+
+  it.each([
+    ["a level the test already watches", ["error", "warn"], "warn"],
+    ["a level named twice in one call", ["error", "info", "error"], "error"],
+  ] as const)(
+    "takes no level when it refuses %s",
+    async (_name, [first, ...rest], level) => {
+      const rounds = opened();
+      watchDiagnostics(rounds.owner, "warn");
+      const before = consoleNow();
+      const restores: string[] = [];
+      expect(() =>
+        watchDiagnostics(
+          {
+            signal: rounds.owner.signal,
+            restore: (undo, what = "a restore") => {
+              restores.push(what);
+              return rounds.owner.restore(undo, what);
+            },
+          },
+          first,
+          ...rest
+        )
+      ).toThrow(
+        failureOf(DiagnosticsAlreadyWatched, {
+          code: "DIAGNOSTICS_ALREADY_WATCHED",
+          level,
+        })
+      );
+      expect(consoleNow()).toEqual(before.map(sameAs));
+      expect(restores).toEqual([]);
+      // 거절된 부름이 고른 단계의 진단은 그 전의 `console`이 그대로 받는다.
+      const later = opened();
+      const received = watchDiagnostics(later.owner, "error");
+      diagnostic("error", "a.b", "it failed");
+      expect(received.seen()).toEqual([{ event: "a.b" }]);
+      await later.finish("passed");
+      await rounds.finish("passed");
+    }
+  );
 
   it("tells when the next diagnostic came, and not for one that came before", async () => {
     let fired = 0;
@@ -237,17 +280,39 @@ describe("watchDiagnostics", () => {
     [["[a.b] it failed\r[a.c] so did this"]],
     [["it failed"]],
     [[]],
+    [["[a.b] it failed", "[a.c] so did this"]],
   ])(
     "refuses to read once a call was not one diagnostic line: %j",
     (call: unknown[]) => {
       const watched = watchDiagnostics(outer, "warn");
       diagnostic("warn", "a.b", "it failed");
       console.warn(...call);
-      const refused = failureOf(NotOneDiagnosticLine, { call });
+      const refused = failureOf(NotOneDiagnosticLine, {
+        code: "NOT_ONE_DIAGNOSTIC_LINE",
+        given: call,
+      });
       expect(() => watched.seen()).toThrow(refused);
       expect(() => watched.text()).toThrow(refused);
     }
   );
+});
+
+const brokenFields = '[a.b] it failed {"broken":}';
+const unreadable = failureOf(NotOneDiagnosticLine, {
+  code: "NOT_ONE_DIAGNOSTIC_LINE",
+  given: [brokenFields],
+  cause: expect.any(SyntaxError),
+});
+
+it("refuses a watched diagnostic whose fields are not JSON, and says why", () => {
+  const watched = watchDiagnostics(outer, "warn");
+  console.warn(brokenFields);
+  expect(() => watched.seen()).toThrow(unreadable);
+  expect(() => watched.text()).toThrow(unreadable);
+});
+
+it("refuses a printed diagnostic whose fields are not JSON, and says why", () => {
+  expect(() => diagnosticsIn(`ready\n${brokenFields}\n`)).toThrow(unreadable);
 });
 
 it("finds the diagnostics among the other lines a program printed", () => {
@@ -257,12 +322,16 @@ it("finds the diagnostics among the other lines a program printed", () => {
 
 it.each([
   "[a.b] it failed (two causes) (E1) (E2) {",
-  '[a.b] it failed {"broken":}',
   "[a.b]",
   "[a.b.c] it failed",
 ])(
   "refuses a printed line that starts like a diagnostic but is not one: %j",
   (line) => {
-    expect(() => diagnosticsIn(["ready", line].join("\n"))).toThrow();
+    expect(() => diagnosticsIn(["ready", line].join("\n"))).toThrow(
+      failureOf(NotOneDiagnosticLine, {
+        code: "NOT_ONE_DIAGNOSTIC_LINE",
+        given: [line],
+      })
+    );
   }
 );

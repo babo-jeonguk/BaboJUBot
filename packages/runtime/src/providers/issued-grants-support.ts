@@ -7,6 +7,7 @@ const issued = new WeakMap<object, string[]>();
 /** 받은 중계가 대역으로 만든 것이 아니라 발급을 적지 않았다. */
 export class GrantsNotRecorded extends Error {
   override readonly name = "GrantsNotRecorded";
+  readonly code = "GRANTS_NOT_RECORDED";
   constructor() {
     super("the relay was not made by the double that records its grants");
   }

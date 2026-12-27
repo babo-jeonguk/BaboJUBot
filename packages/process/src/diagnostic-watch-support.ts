@@ -7,55 +7,45 @@ export type LoggedDiagnostic = {
   cause?: string;
 };
 
-function readDiagnostic(line: string): LoggedDiagnostic | undefined {
-  const [, event, fields, cause] =
-    /^\[([^\s[\].]+\.[^\s[\].]+)\] [^{}\r\n]+?(?: (\{.*\}))?(?: \(([^()\s]+)\))?$/.exec(
-      line
-    ) ?? [];
-  if (event === undefined) return undefined;
-  return {
-    event,
-    ...(fields !== undefined && {
-      fields: JSON.parse(fields) as Record<string, unknown>,
-    }),
-    ...(cause !== undefined && { cause }),
-  };
-}
-
-/** console 호출 하나가 `diagnostic`이 남긴 줄 하나가 아니다. */
+/** 진단 한 줄로 읽을 수 없다. `given`은 console 호출의 인자 전부나 출력의 한 줄, `cause`는 칸(JSON)을 읽지 못한 까닭이다. */
 export class NotOneDiagnosticLine extends Error {
   override readonly name = "NotOneDiagnosticLine";
-  readonly call: readonly unknown[];
-  constructor(call: readonly unknown[]) {
-    super(
-      `a log call did not pass one diagnostic line: ${call.map(String).join(", ")}`
-    );
-    this.call = call;
+  readonly code = "NOT_ONE_DIAGNOSTIC_LINE";
+  readonly given: readonly unknown[];
+  constructor(given: readonly unknown[], options?: ErrorOptions) {
+    super(`not one diagnostic line: ${given.map(String).join(", ")}`, options);
+    this.given = given;
   }
 }
 
-function loggedDiagnostics(
-  calls: readonly (readonly unknown[])[]
-): LoggedDiagnostic[] {
-  return calls.map((call) => {
-    const [line, ...rest] = call;
-    const read =
-      typeof line === "string" && rest.length === 0
-        ? readDiagnostic(line)
-        : undefined;
-    if (!read) throw new NotOneDiagnosticLine(call);
-    return read;
-  });
+function readDiagnostic(given: readonly unknown[]): LoggedDiagnostic {
+  const [line, ...rest] = given;
+  const [, event, fields, cause] =
+    typeof line === "string" && rest.length === 0
+      ? (/^\[([^\s[\].]+\.[^\s[\].]+)\] [^{}\r\n]+?(?: (\{.*\}))?(?: \(([^()\s]+)\))?$/.exec(
+          line
+        ) ?? [])
+      : [];
+  if (event === undefined) throw new NotOneDiagnosticLine(given);
+  try {
+    return {
+      event,
+      ...(fields !== undefined && {
+        fields: JSON.parse(fields) as Record<string, unknown>,
+      }),
+      ...(cause !== undefined && { cause }),
+    };
+  } catch (error) {
+    throw new NotOneDiagnosticLine(given, { cause: error });
+  }
 }
 
 /** 다른 프로그램의 출력에 든 진단. `[묶음.사건]`으로 시작하지 않는 줄(준비 줄, 다른 프로그램의 글)은 건너뛰고, 그렇게 시작하면서 진단 모양이 아닌 줄은 던진다. */
 export const diagnosticsIn = (output: string): LoggedDiagnostic[] =>
-  output.split(/\r?\n/).flatMap((line) => {
-    const read = readDiagnostic(line);
-    if (!read && /^\[[^\s[\]]+\.[^\s[\]]+\]/.test(line))
-      throw new Error(`a printed line is not one diagnostic line: ${line}`);
-    return read ?? [];
-  });
+  output
+    .split(/\r?\n/)
+    .filter((line) => /^\[[^\s[\]]+\.[^\s[\]]+\]/.test(line))
+    .map((line) => readDiagnostic([line]));
 
 type Level = "info" | "warn" | "error";
 
@@ -68,9 +58,10 @@ export type WatchedDiagnostics = {
   next: () => ReturnType<TieredOwner["signal"]>["arrived"];
 };
 
-/** 이 시험이 이미 지켜보는 단계다: 겹치면 먼저 것이 아무것도 받지 못한 채 "진단이 없었다"로 통과한다. */
+/** 이 시험이 이미 지켜보거나 한 부름에 두 번 적은 단계다: 겹치면 먼저 것이 아무것도 받지 못한 채 "진단이 없었다"로 통과한다. */
 export class DiagnosticsAlreadyWatched extends Error {
   override readonly name = "DiagnosticsAlreadyWatched";
+  readonly code = "DIAGNOSTICS_ALREADY_WATCHED";
   readonly level: Level;
   constructor(level: Level) {
     super(`console.${level} is already watched by this test`);
@@ -92,9 +83,12 @@ export function watchDiagnostics(
     calls.push(call);
     for (const fire of awaited.splice(0)) fire();
   };
+  // 하나라도 거절할 것이면 아무 단계도 바꾸지 않는다: 부른 쪽은 받은 것이 없어 바뀐 단계의 진단을 볼 수 없다.
+  for (const [index, level] of levels.entries())
+    if (watching.has(console[level]) || levels.indexOf(level) !== index)
+      throw new DiagnosticsAlreadyWatched(level);
   for (const level of levels) {
     const before = console[level];
-    if (watching.has(before)) throw new DiagnosticsAlreadyWatched(level);
     owner.restore(() => {
       console[level] = before;
     }, `watching console.${level}`);
@@ -103,9 +97,9 @@ export function watchDiagnostics(
     console[level] = watch;
   }
   return {
-    seen: () => loggedDiagnostics(calls),
+    seen: () => calls.map(readDiagnostic),
     text: () => {
-      loggedDiagnostics(calls);
+      calls.map(readDiagnostic);
       return calls.flat().join("\n");
     },
     next: () => {

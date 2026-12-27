@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { invariantBroken } from "@babojubot/contracts/failure";
 import { createServerWork, type WorkName } from "@babojubot/server";
 import { LiveCheckFailure } from "./live-check-failure.ts";
 import { runsSettled } from "./runs-settled.ts";
@@ -9,8 +10,9 @@ function scriptedReads(...reads: (() => string[])[]) {
   return {
     read: async () => {
       const next = reads.shift();
-      if (!next) throw new Error("시험이 정한 것보다 많이 읽었다");
-      return next();
+      return next
+        ? next()
+        : invariantBroken("the test scripted every read it causes");
     },
     left: () => reads.length,
   };
