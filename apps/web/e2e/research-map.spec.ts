@@ -265,18 +265,21 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(history).toContainText(
     "주 부모: “연구 문제 정리 1” → “연구 문제 정리 2”"
   );
-  // 편집 기록은 노드 질의로, 배치는 지도 질의로 따로 온다. 새 부모로 이어진 경로가 그려진 뒤에 위치를 잰다.
+  // 편집 기록은 노드 질의로, 배치는 지도 질의로 따로 온다. 새 부모로 이어진 경로가 좌표를 가지고 그려지고, 노드가 새 부모 옆에 놓인
+  // 뒤에 위치를 잰다. 곧은 경로는 상자의 폭이 0이라 보이는 신호로 쓰지 못한다.
+  await expect(childPath).toHaveAttribute(
+    "d",
+    new RegExp(`^(?!${pathBefore.replaceAll(".", "\\.")}$).*\\d`)
+  );
   const [before] = await settledBoxes({
-    shown: [
-      {
-        at: childPath,
-        attribute: [
-          "d",
-          new RegExp(`^(?!${pathBefore.replaceAll(".", "\\.")}$)`),
-        ],
-      },
+    shown: [{ at: history, text: /→ “연구 문제 정리 2”/ }],
+    of: [
+      first,
+      cards.filter({ hasText: "연구 문제 정리 2" }),
+      page.locator(`[data-testid="map-node"][data-node-id="${childId}"]`),
     ],
-    of: [first],
+    holds: ([, parent, child]) =>
+      child.x > parent.x + parent.width && Math.abs(child.y - parent.y) < 1,
   });
   await panel.getByRole("button", { name: "보조 연결" }).click();
   await panel.getByLabel("연결할 노드 검색").fill("정리 1");

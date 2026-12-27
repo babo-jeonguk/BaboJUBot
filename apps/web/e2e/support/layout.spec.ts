@@ -8,6 +8,7 @@ import {
   settled,
   settledBoxes,
   type LayoutFailureDetail,
+  type Shown,
 } from "./layout.ts";
 import { test } from "./owner.ts";
 import { routeWork } from "./route-work.ts";
@@ -50,7 +51,7 @@ test("a value read while the action's response is held is never given back", asy
       body: `${box(10)}<script>
         fetch("/change").then(() => {
           document.querySelector("#box").style.top = "50px";
-          document.body.insertAdjacentHTML("beforeend", '<p id="applied"></p>');
+          document.body.insertAdjacentHTML("beforeend", '<p id="applied">changed</p>');
         });
       </script>`,
     })
@@ -143,13 +144,41 @@ test("each way a layout wait ends without a value has its own code", async ({
   });
 });
 
+test("a signal that is in the page but hidden is not on screen", async ({
+  page,
+}) => {
+  await page.setContent(
+    `${box(10)}<p id="applied" data-state="done" style="display: none">applied</p>`
+  );
+  const applied = page.locator("#applied");
+  const of = [page.locator("#box")] as const;
+  const signals: Shown[] = [
+    { at: applied, count: 1 },
+    { at: applied, text: "applied" },
+    { at: applied, attribute: ["data-state", "done"] },
+  ];
+  const hidden = await Promise.all(
+    signals.map((signal) =>
+      failure(settledBoxes({ shown: [signal], of }, briefExpect), "NOT_SHOWN")
+    )
+  );
+  expect(hidden.map(({ at }) => at)).toEqual(
+    signals.map(() => String(applied))
+  );
+  await settledBoxes({ shown: [{ at: applied, count: 0 }], of });
+
+  await applied.evaluate((el) => (el.style.display = "block"));
+  for (const signal of signals)
+    expect(await settledBoxes({ shown: [signal], of })).toEqual([boxAt(10)]);
+});
+
 test("a finite effect on the element or its ancestor holds the reading until it ends, and an endless, paused or unrelated one does not", async ({
   page,
 }) => {
   await page.setContent(
-    `<div id="parent">${box(10)}</div><div id="elsewhere"></div>`
+    `<div id="parent">${box(10)}</div><div id="elsewhere">shown</div>`
   );
-  const shown = [{ at: page.locator("#parent"), count: 1 }] as const;
+  const shown = [{ at: page.locator("#elsewhere"), count: 1 }] as const;
   const of = [page.locator("#box")] as const;
   // 시험이 끝낼 때까지 도는 효과다. 도는 동안에는 자리가 100px 아래에 있다.
   await page.evaluate(() => {

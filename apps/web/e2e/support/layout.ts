@@ -12,7 +12,7 @@ import {
 
 export type Box = { x: number; y: number; width: number; height: number };
 
-/** 이번 동작이 끝났을 때만 참인 화면의 사실. */
+/** 이번 동작이 끝났을 때만 참인 화면의 사실. 숨은 요소는 없는 것으로 친다. */
 export type Shown = { at: Locator } & (
   | { count: number }
   | { text: string | RegExp }
@@ -56,7 +56,7 @@ const unmet = (error: unknown) =>
   error instanceof Error && "matcherResult" in error;
 
 function seen(expect: Expect, fact: Shown): Promise<void> {
-  const it = expect(fact.at);
+  const it = expect(fact.at.filter({ visible: true }));
   if ("count" in fact) return it.toHaveCount(fact.count);
   if ("text" in fact) return it.toHaveText(fact.text);
   return it.toHaveAttribute(...fact.attribute);
