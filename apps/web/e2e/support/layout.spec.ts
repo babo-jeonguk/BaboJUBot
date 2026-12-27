@@ -1,4 +1,3 @@
-import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { expect, type Locator } from "@playwright/test";
 import { briefExpect } from "./brief-expect.ts";
 import { detailOf } from "./failure-of.ts";
@@ -69,10 +68,15 @@ test("a value read while the action's response is held is never given back", asy
 
   const at = page.locator("#box");
   const shown = [{ at: page.locator("#applied"), count: 1 }] as const;
-  // 신호보다 먼저 시작한 읽기는 붙잡은 응답을 놓기 전에 화면에 닿아 옛 자리를 읽는다.
-  const reading = awaitedLater(settled({ shown, read: () => still(at) }));
+  let reads = 0;
+  const read = () => {
+    reads++;
+    return still(at);
+  };
+  await failure(settled({ shown, read }, briefExpect), "NOT_SHOWN");
+  expect(reads).toBe(0);
   held.release();
-  expect(await reading).toEqual({ top: 50, applied: true });
+  expect(await settled({ shown, read })).toEqual({ top: 50, applied: true });
   expect(await settledBoxes({ shown, of: [at] })).toEqual([boxAt(50)]);
 });
 
