@@ -6,10 +6,11 @@ import {
   initdbLimitMs,
   startLimitMs,
 } from "@babojubot/db/admin";
-import { treeStopLimitMs, treeStopMs } from "@babojubot/process";
 import {
   folderRemoveMs,
   supervisorStartLimitMs,
+  treeStopLimitMs,
+  treeStopMs,
 } from "@babojubot/process/test-cleanup";
 import { serveSteps } from "./boot-check-flow.mjs";
 

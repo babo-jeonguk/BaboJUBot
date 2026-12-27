@@ -1,3 +1,4 @@
+import { runEndMs } from "./end-limits-support.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -9,7 +10,6 @@ import {
   lifelineHolder,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import {
   providerOwnership,

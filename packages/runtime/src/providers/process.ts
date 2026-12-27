@@ -1,16 +1,13 @@
 import path from "node:path";
 import { hasErrorCode } from "@babojubot/contracts";
 import {
-  reportAfter,
   OutputOpenAfterEnd,
   runForAnswer,
-  treeStopMs,
   TreeLaunchRefused,
   type Clock,
   type TreeRun,
 } from "@babojubot/process";
 import { acceptQueryLeft } from "./left-runs.ts";
-import { frameHandlingLimitMs } from "./run-limits.ts";
 import { ProbeFailure, type ProbeEnd } from "./probe-failure.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
@@ -22,10 +19,6 @@ export const startupLimitMs = 5 * 60 * 1000;
 export const outputCloseLimitMs = 10_000;
 export const inputCloseGraceMs = 2000;
 
-/** 멈춤을 받은 실행 시도가 돌아오기까지: 입력 닫기 유예, 트리 끄기, 출력 닫힘, 프레임 처리. */
-export const runEndMs = reportAfter(
-  inputCloseGraceMs + treeStopMs + outputCloseLimitMs + frameHandlingLimitMs
-);
 /** 공개 기록에 옮기지 않고 판단에만 쓴다. */
 export const saysLoginProblem = (text: unknown) =>
   typeof text === "string" &&

@@ -1,10 +1,11 @@
 // 멈춤 신호 뒤 제품 호출이 돌아오기까지의 상한. 단계마다의 제품 상수를 그 길대로 더한다.
+import { inputCloseGraceMs, outputCloseLimitMs } from "./process.ts";
 import {
-  cleanupAnswerMs,
-  endLimitMs,
   reportAfter,
   treeRunEndMs,
-} from "@babojubot/process";
+  treeStopMs,
+} from "@babojubot/process/test-cleanup";
+import { cleanupAnswerMs, endLimitMs } from "@babojubot/process";
 import { cancelGraceMs } from "./acp-connection.ts";
 import { defaultTimeouts } from "./codex.ts";
 import {
@@ -15,8 +16,12 @@ import {
   removeContainerPauseMs,
 } from "./container.ts";
 import { interruptRequestMs, steerTimeoutMs } from "./opencode.ts";
-import { runEndMs } from "./process.ts";
 import { frameHandlingLimitMs, relayCloseLimitMs } from "./run-limits.ts";
+
+/** 멈춤을 받은 실행 시도가 돌아오기까지: 입력 닫기 유예, 트리 끄기, 출력 닫힘, 프레임 처리. */
+export const runEndMs = reportAfter(
+  inputCloseGraceMs + treeStopMs + outputCloseLimitMs + frameHandlingLimitMs
+);
 
 /** 시도마다 docker 명령 둘과 쉼을 시도 수만큼 더한다. `--rm` 자동 지우기와 겹치면 지운 뒤에도 잠시 보여 다시 시도가 그것을 성공으로 끝내므로 정상 길이다. */
 export const containerRemoveMs =

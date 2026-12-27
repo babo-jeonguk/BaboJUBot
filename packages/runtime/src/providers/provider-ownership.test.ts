@@ -1,4 +1,5 @@
 import type { RunResult, RuntimeAdapter } from "@babojubot/contracts";
+import { runEndMs } from "./end-limits-support.ts";
 import {
   TestResourceFailure,
   failureOf,
@@ -13,7 +14,6 @@ import {
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { expect, it } from "vitest";
 import { fakeDeclarations } from "../testing.ts";
-import { runEndMs } from "./process.ts";
 import {
   ProviderOwnershipFailure,
   providerOwnership,

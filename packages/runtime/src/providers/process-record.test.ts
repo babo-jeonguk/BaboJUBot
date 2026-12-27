@@ -1,16 +1,17 @@
+import { reportAfter } from "@babojubot/process/test-cleanup";
 import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
 import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { reportAfter, TreeStopFailure, type Clock } from "@babojubot/process";
+import { TreeStopFailure, type Clock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { cleanupList } from "./cleanup-list.ts";
-import { outputCloseLimitMs, runEndMs } from "./process.ts";
+import { outputCloseLimitMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { recoveryMs } from "./end-limits-support.ts";
+import { recoveryMs, runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

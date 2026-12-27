@@ -1,3 +1,4 @@
+import { runEndMs } from "./end-limits-support.ts";
 import { PassThrough, Writable } from "node:stream";
 import { inspect } from "node:util";
 import { describe, expect, it, vi } from "vitest";
@@ -12,7 +13,6 @@ import {
   ProtocolViolation,
   type PeerMessage,
 } from "./json-rpc-connection.ts";
-import { runEndMs } from "./process.ts";
 import { record } from "./record.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { watchDiagnostics } from "@babojubot/process/test-support";

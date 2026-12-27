@@ -1,14 +1,11 @@
+import { runEndMs } from "./end-limits-support.ts";
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import crossSpawn from "cross-spawn";
 import { describe, expect, it } from "vitest";
 import { combinedFailure } from "@babojubot/contracts";
-import {
-  prepareSupervisor,
-  reportAfter,
-  TreeLaunchRefused,
-} from "@babojubot/process";
+import { prepareSupervisor, TreeLaunchRefused } from "@babojubot/process";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
@@ -16,6 +13,7 @@ import {
 import {
   lifelineClosed,
   preparingProcessMs,
+  reportAfter,
 } from "@babojubot/process/test-cleanup";
 import {
   OutputLines,
@@ -24,7 +22,6 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
-import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {

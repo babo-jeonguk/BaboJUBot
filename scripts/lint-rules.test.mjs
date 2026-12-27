@@ -5296,7 +5296,7 @@ for (const [shape, [code, expected]] of Object.entries(fetchShapes))
 const timeoutRule = ["tests/no-playwright-timeout-override"];
 const timeoutOf = (messageId) =>
   diagnostic("tests/no-playwright-timeout-override", messageId);
-const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter } from "@babojubot/process";\nimport { stageTierMs } from "@babojubot/process/test-support";\nimport type { StageDeadline } from "@babojubot/process/test-cleanup";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
+const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter, type StageDeadline } from "@babojubot/process/test-cleanup";\nimport { stageTierMs } from "@babojubot/process/test-support";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
 const timeoutTests = [
   "apps/web/e2e/home.spec.ts",
   "apps/web/e2e/support/tiered-owner-run/in-stage.check.ts",

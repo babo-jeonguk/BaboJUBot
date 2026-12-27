@@ -1,9 +1,10 @@
+import { treeStopMs } from "./test-cleanup.ts";
 import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import { launchTree, type TreeIdentity } from "./launch.ts";
-import { recordFile, StartWithheldFailure, treeStopMs } from "./supervised.ts";
+import { recordFile, StartWithheldFailure } from "./supervised.ts";
 import { testFolders } from "./test-folders.ts";
 import { entryState } from "./test-support.ts";
 import { reportAfter } from "./test-tiers.ts";

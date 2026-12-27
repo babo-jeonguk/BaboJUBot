@@ -1,3 +1,4 @@
+import { runEndMs } from "./end-limits-support.ts";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +10,6 @@ import {
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
-import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { providerOwnership } from "./test-folders.ts";

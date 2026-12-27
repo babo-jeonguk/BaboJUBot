@@ -1,3 +1,4 @@
+import { runEndMs } from "./end-limits-support.ts";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -16,7 +17,6 @@ import {
 import { expect, it, vi } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { AskAgain, EventFeed, EventStreamEnded } from "./opencode-events.ts";
-import { runEndMs } from "./process.ts";
 import type { OpenRelay, RelayHub } from "./relay.ts";
 import { frameHandlingLimitMs, relayCloseLimitMs } from "./run-limits.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";

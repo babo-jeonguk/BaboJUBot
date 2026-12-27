@@ -1,3 +1,4 @@
+import { runEndMs } from "./end-limits-support.ts";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -14,7 +15,6 @@ import { testFolders, needs } from "@babojubot/process/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { awaitedLater, lifelineHolder } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
-import { runEndMs } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {

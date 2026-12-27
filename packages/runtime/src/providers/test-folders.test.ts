@@ -17,10 +17,15 @@ import type {
   RuntimeAdapter,
   SteerOutcome,
 } from "@babojubot/contracts";
-import { TreeStopFailure, reportAfter, treeStopMs } from "@babojubot/process";
+import { TreeStopFailure } from "@babojubot/process";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
-import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  neverAborted,
+  reportAfter,
+  treeStopMs,
+} from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
   entryState,
@@ -633,8 +638,6 @@ const boundaryReal = {
     stop: async (..._received: unknown[]) => {},
     killLeader() {},
   }),
-  treeStopMs,
-  reportAfter,
   TreeStopFailure,
 };
 // 대역과 그 트리 주인은 파일에 하나라(제품이 부르는 모듈 갈음) 설치 전·주인 없음·붙이기·두 번째 붙이기 거절·두 장면의 판정을 한 시험에서 차례로 본다.

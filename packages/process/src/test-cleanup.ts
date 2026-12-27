@@ -17,13 +17,16 @@ import { folderRemoveTimeout } from "./stage-timeout.ts";
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { drainMs, killGraceMs } from "./bounded-command.ts";
 import {
-  treeRunEndMs,
-  treeStopMs,
+  endLimitMs,
+  stopGraceMs,
+  supervisorStartLimitMs,
+  supervisorStopLimitMs,
   trialLimitMs,
   type TreeLaunch,
 } from "./supervised.ts";
 import { reportAfter } from "./test-tiers.ts";
 
+export { reportAfter };
 export { neverAborted } from "./resource-owner-support.ts";
 export type { Acquiring, Observation } from "./acquire-types.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
@@ -45,6 +48,13 @@ export const folderRemoveMs = 10_000;
 
 /** `runCommand`·`readCommand`가 신호나 상한 뒤 끝나기까지 걸릴 수 있는 최대: SIGKILL 유예와 출력이 닫히기를 기다리는 여유를 더한 시간이다. */
 export const commandEndMs = killGraceMs + drainMs;
+
+/** 가장 긴 길: 시작 응답 → 끄기의 답(유예 + `supervisorStopLimitMs`) → 실행기의 끝(스스로 끝나지 않으면 강제로 끝낸 뒤 다시 `endLimitMs`) → 대표의 끝. */
+export const treeStopLimitMs = (graceMs: number) =>
+  supervisorStartLimitMs + graceMs + supervisorStopLimitMs + 3 * endLimitMs;
+export const treeStopMs = treeStopLimitMs(stopGraceMs);
+
+export const treeRunEndMs = treeStopMs + endLimitMs;
 
 /** 준비는 시험 실행 시한 뒤 실행기를 강제로 끝내고 답하지만, 시험 실행의 트리 끄기는 그 뒤에도 돌아 프로세스는 그것이 끝날 때 끝난다. */
 export const preparingProcessMs = trialLimitMs + treeStopMs;

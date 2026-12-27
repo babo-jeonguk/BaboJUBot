@@ -1,4 +1,5 @@
 import path from "node:path";
+import { treeRunEndMs, reportAfter } from "@babojubot/process/test-cleanup";
 import {
   failureCode,
   orIfUnreadable,
@@ -6,9 +7,7 @@ import {
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import {
-  reportAfter,
   TreeLaunchRefused,
-  treeRunEndMs,
   type runTree,
   type TreeRun,
 } from "@babojubot/process";

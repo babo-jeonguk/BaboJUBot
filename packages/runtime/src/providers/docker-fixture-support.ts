@@ -5,12 +5,11 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   CommandOutputOpen,
-  reportAfter,
   readCommand,
   type BoundedRun,
 } from "@babojubot/process";
 import { dockerCommandLimitMs, runnerVersion } from "./container.ts";
-import { commandEndMs } from "@babojubot/process/test-cleanup";
+import { commandEndMs, reportAfter } from "@babojubot/process/test-cleanup";
 
 /**
  * Docker 시험 이미지 한 곳: 준비 스크립트(scripts/prepare-runtime-docker-fixture.ts)가 만들고 인계물을 쓰며, 시험은 인계물을

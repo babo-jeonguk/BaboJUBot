@@ -29,7 +29,6 @@ import {
 } from "./container.ts";
 import { startProcess } from "./start-process.ts";
 import type { RelayHub } from "./relay.ts";
-import { reportAfter } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   commandFailure,
@@ -37,7 +36,11 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
-import { acquireListener, neverAborted } from "@babojubot/process/test-cleanup";
+import {
+  acquireListener,
+  neverAborted,
+  reportAfter,
+} from "@babojubot/process/test-cleanup";
 import {
   fixtureCheckMs,
   verifyDockerFixture,

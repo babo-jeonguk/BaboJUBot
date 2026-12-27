@@ -27,13 +27,12 @@ import {
   refuseRealUserInRunFolder,
 } from "@babojubot/process/run-folder";
 import { runSuiteSetup } from "@babojubot/process/testing";
-import { pollFor } from "@babojubot/process/test-cleanup";
 import {
-  realClock,
-  reportAfter,
-  runCommand,
+  pollFor,
   treeStopLimitMs,
-} from "@babojubot/process";
+  reportAfter,
+} from "@babojubot/process/test-cleanup";
+import { realClock, runCommand } from "@babojubot/process";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import {

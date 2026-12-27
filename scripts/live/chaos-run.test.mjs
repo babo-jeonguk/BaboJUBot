@@ -4,7 +4,11 @@ import { attemptAll, combinedFailure } from "@babojubot/contracts";
 import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { awaitedLater, folderRemoveMs } from "@babojubot/process/test-cleanup";
+import {
+  awaitedLater,
+  folderRemoveMs,
+  reportAfter,
+} from "@babojubot/process/test-cleanup";
 import {
   entryState,
   lineMatching,
@@ -12,7 +16,7 @@ import {
   OutputLines,
   StageTimeout,
 } from "@babojubot/process/test-support";
-import { realClock, reportAfter } from "@babojubot/process";
+import { realClock } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   cleanupScene,

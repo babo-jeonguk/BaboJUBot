@@ -22,7 +22,6 @@ import {
   OutputOpenAfterEnd,
   TreeLaunchRefused,
   realClock,
-  reportAfter,
   type Clock,
 } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
@@ -76,6 +75,7 @@ import {
   lifelineHolder,
   neverAborted,
   ownedTreeRun,
+  reportAfter,
 } from "@babojubot/process/test-cleanup";
 import {
   endsItselfBy,

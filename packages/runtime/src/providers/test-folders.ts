@@ -9,6 +9,8 @@ import {
   type Acquiring,
   type StageDeadline,
   type TieredOwner,
+  reportAfter,
+  treeStopMs,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -43,8 +45,6 @@ let boundary = false;
 export function owningLaunchTree<
   P extends {
     launchTree: (...args: never[]) => StoppableTree;
-    treeStopMs: number;
-    reportAfter: (innerMs: number) => number;
     TreeStopFailure: typeof TreeStopFailure;
   },
 >(real: P): P {
@@ -53,7 +53,7 @@ export function owningLaunchTree<
     if (!treeOwner)
       throw new ProviderOwnershipFailure({ code: "NO_TREE_OWNER" });
     return treeOwner(() => real.launchTree(...args), {
-      stopMs: real.reportAfter(real.treeStopMs),
+      stopMs: reportAfter(treeStopMs),
       TreeStopFailure: real.TreeStopFailure,
     });
   }) as P["launchTree"];

@@ -20,13 +20,13 @@ import {
   awaitedLater,
   lifelineHolder,
   preparingProcessMs,
+  treeRunEndMs,
+  treeStopMs,
 } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs, reportAfter } from "./test-tiers.ts";
 import {
   SpawnStartFailure,
-  treeRunEndMs,
-  treeStopMs,
   trialLimitMs,
   type StartUnknown,
 } from "./supervised.ts";

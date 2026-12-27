@@ -10,10 +10,10 @@ import { endLifeline, lifelineHolder } from "@babojubot/process/test-cleanup";
 import { neverAborted, testFolders, needs } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { cleanupList } from "./cleanup-list.ts";
-import { probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
+import { probeTimeoutMs, runProbe } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership, type LaunchedLeader } from "./test-folders.ts";
-import { probeEndMs } from "./end-limits-support.ts";
+import { probeEndMs, runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

@@ -1,5 +1,5 @@
+import { runEndMs } from "./end-limits-support.ts";
 import { expect, it, vi } from "vitest";
-import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { providerOwnership } from "./test-folders.ts";

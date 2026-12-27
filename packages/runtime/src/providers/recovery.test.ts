@@ -3,7 +3,6 @@ import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  reportAfter,
   TreeStopFailure,
   unconfirmedEnd,
   type stopProblemOf,
@@ -23,7 +22,7 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
-import { lifelineHolder } from "@babojubot/process/test-cleanup";
+import { lifelineHolder, reportAfter } from "@babojubot/process/test-cleanup";
 import {
   entryState,
   lineMatching,

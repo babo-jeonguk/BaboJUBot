@@ -1,15 +1,14 @@
 import type http from "node:http";
 import path from "node:path";
+import { reportAfter } from "@babojubot/process/test-cleanup";
 import {
   defaultApprovalPolicy,
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
-import { reportAfter } from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { runEndMs } from "./process.ts";
 import { relayCloseLimitMs } from "./run-limits.ts";
 import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub, type RelayHooks, type RelayHub } from "./relay.ts";
@@ -20,6 +19,7 @@ import {
   openCodeSteerMs,
   probeEndMs,
   acpRunEndMs,
+  runEndMs,
 } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {

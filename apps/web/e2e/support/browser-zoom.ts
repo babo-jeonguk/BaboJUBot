@@ -1,8 +1,8 @@
+import { reportAfter } from "@babojubot/process/test-cleanup";
 import { chromium, type BrowserContext } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { reportAfter } from "@babojubot/process";
 import { stageTierMs } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
