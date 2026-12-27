@@ -501,13 +501,9 @@ export default defineConfig([
     rules: { "tests/call-context-through-arming": "error" },
   },
   {
-    // process 시험은 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다.
     files: [`packages/process/src/**/*.{test,check}.${codeFormats}`],
     plugins: { tests: testRules },
-    rules: {
-      "tests/no-monkey-patch": "error",
-      "tests/owned-test-shape": "error",
-    },
+    rules: { "tests/owned-test-shape": "error" },
   },
   {
     files: [
@@ -585,17 +581,19 @@ export default defineConfig([
     rules: { "tests/launch-through-own-child": "off" },
   },
   {
-    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 공유 객체를 바꾸지 않는다.
+    // 시험과 그 도움은 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다. 가짜 프로그램은 아래 블록이 형 정보와 함께 건다.
+    files: [...testFiles, ...webSupport],
+    plugins: { tests: testRules },
+    rules: { "tests/no-monkey-patch": "error" },
+  },
+  {
     // 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
     files: [
       `scripts/**/*.test.${codeFormats}`,
       `.agents/**/*.test.${codeFormats}`,
     ],
     plugins: { tests: testRules },
-    rules: {
-      "tests/launch-through-own-child": "error",
-      "tests/no-monkey-patch": "error",
-    },
+    rules: { "tests/launch-through-own-child": "error" },
   },
   {
     // web의 시험은 Playwright에 시한을 넘기지 않고, 지원 모듈과 설정은 티어 모듈이 준 값만 넘긴다.
