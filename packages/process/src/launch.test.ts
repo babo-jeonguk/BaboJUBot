@@ -864,6 +864,27 @@ describe("launchTree without a supervisor", () => {
     }
   );
 
+  // 시한 뒤 실행기를 끝내는 일이 기다리던 것을 바꾸므로, 시한 때 기다리던 끄기와 그 전에 본 것이 남는지 본다.
+  it(
+    "gives up a trial at its time limit while it waits for the answer to its stop",
+    needs("posix-shell"),
+    async () => {
+      const file = await answeringSupervisor("unstoppable-supervisor", {
+        answers: ["ok PID", "exit 7"],
+        ending: { kind: "stop-unanswered" },
+      });
+      const [prepared] = tryPrepare(file);
+      expect(JSON.parse(prepared!)).toEqual(
+        notPrepared({
+          code: "TRIAL_TIMEOUT",
+          limitMs: trialLimitMs,
+          endConfirmed: true,
+          waiting: { for: "STOP", after: { stage: "PASSED" } },
+        })
+      );
+    }
+  );
+
   // 실행기의 끝을 확인하지 못하면 "시한 초과"와 "끝 확인 실패"를 둘 다 알려야 한다.
   it(
     "confirms the supervisor's end after the trial's time limit, and says when it cannot",
