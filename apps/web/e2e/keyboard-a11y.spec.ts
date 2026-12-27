@@ -17,6 +17,7 @@ import {
 import { test } from "./support/owner.ts";
 import { launchZoomed } from "./support/browser-zoom.ts";
 import { lowContrastTexts } from "./support/contrast.ts";
+import { effectsRan } from "./support/focus.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   approved,
@@ -730,6 +731,8 @@ test("a policy switch's saving or saved state stays with its organization when h
   await expect(policy).toHaveAccessibleDescription("");
   held.release();
   await answered(await saved, 200, organizationSchema);
+  // 답이 온 것까지만 확실하다. 화면이 처리한 뒤임은 이 화면에 드러나는 것이 없어 증명하지 못한다.
+  await effectsRan(page);
   await expect(policy).not.toBeChecked();
   await expect(policy).toHaveAccessibleDescription("");
 
