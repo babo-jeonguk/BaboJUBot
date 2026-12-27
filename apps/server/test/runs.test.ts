@@ -24,7 +24,7 @@ import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import { chatMessages, goal, quietCreation } from "./scenarios.ts";
-import { serveTest, wholeBody, type ServedTest } from "./support.ts";
+import { serveTest, type ServedTest } from "./support.ts";
 import { replacing } from "./stand-ins.ts";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
@@ -755,8 +755,9 @@ describe("organization tools", () => {
       )
     ).toMatchObject({ id: ownA.id });
 
-    const context = await wholeBody(
-      t.tool(tokenA, "GET", "/run-context"),
+    const context = answered(
+      await t.tool(tokenA, "GET", "/run-context"),
+      200,
       orgTools.get_run_context.output
     );
     expect(context).toHaveProperty("identity.organizationId", a.id);
@@ -873,9 +874,10 @@ describe("run activity", () => {
       "run.activity",
       "run.finished",
     ]);
-    const sent = (path: string, schema: z.ZodType) =>
-      wholeBody(
-        t.request("GET", `/api/organizations/${org.id}${path}`),
+    const sent = async (path: string, schema: z.ZodType) =>
+      answered(
+        await t.request("GET", `/api/organizations/${org.id}${path}`),
+        200,
         schema
       );
     const everything = JSON.stringify([

@@ -9,7 +9,7 @@ import {
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { calls, goal, ok, scriptedAgents, serverHelpers } from "./scenarios.ts";
-import { serveTest, wholeBody, type ServedTest } from "./support.ts";
+import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -112,8 +112,9 @@ describe("organization and agent memory", () => {
       }),
       expect.objectContaining({ agentId: worker!.id, scope: "agent" }),
     ]);
-    const logged = await wholeBody(
-      t.request("GET", `/api/organizations/${org.id}/events`),
+    const logged = answered(
+      await t.request("GET", `/api/organizations/${org.id}/events`),
+      200,
       eventListSchema
     );
     expect(JSON.stringify(logged)).not.toContain("Lead만 아는 메모");

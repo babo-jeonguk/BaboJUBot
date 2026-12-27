@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import type { z } from "zod";
 import { apiFailureSchema } from "./http-api.ts";
 
-/** 서버가 준 답 하나. `body`는 JSON을 읽은 값이고, 본문이 비었으면 `undefined`다. */
+/** 서버가 준 답 하나. `body`는 JSON을 읽은 값이다. */
 export type Reply = { status: number; body: unknown };
 
 type ReplyFailureDetail =
@@ -12,6 +13,7 @@ type ReplyFailureDetail =
       status: number;
       issues: { code: string; path: PropertyKey[] }[];
     }
+  | { code: "NOT_IN_CONTRACT"; status: number; paths: PropertyKey[][] }
   | { code: "ERROR_CODE"; status: number; expected: string; errorCode: string };
 
 function replyMessage(detail: ReplyFailureDetail) {
@@ -24,6 +26,8 @@ function replyMessage(detail: ReplyFailureDetail) {
       return `answered ${detail.status} with a body its contract refuses: ${detail.issues
         .map(({ code, path }) => `${path.map(String).join(".")} ${code}`)
         .join(", ")}`;
+    case "NOT_IN_CONTRACT":
+      return `answered ${detail.status} with values its contract does not describe: ${detail.paths.map((path) => path.map(String).join(".")).join(", ")}`;
     case "ERROR_CODE":
       return `refused with ${detail.errorCode} instead of ${detail.expected}`;
   }
@@ -43,7 +47,6 @@ export class ReplyFailure extends Error {
 
 /** 답의 본문 글을 읽는다. */
 export function replyOf(status: number, text: string): Reply {
-  if (text === "") return { status, body: undefined };
   try {
     return { status, body: JSON.parse(text) as unknown };
   } catch (error) {
@@ -51,7 +54,24 @@ export function replyOf(status: number, text: string): Reply {
   }
 }
 
-/** 상태를 확인하고 본문을 계약으로 읽는다. */
+const isObject = (value: unknown): value is object =>
+  typeof value === "object" && value !== null;
+
+/** 보낸 값과 계약으로 읽은 값이 다른 자리. 값은 싣지 않는다. */
+function differing(
+  sent: unknown,
+  read: unknown,
+  path: PropertyKey[] = []
+): PropertyKey[][] {
+  if (isDeepStrictEqual(sent, read)) return [];
+  if (!isObject(sent) || !isObject(read)) return [path];
+  const [from, to] = [sent, read].map((v) => new Map(Object.entries(v)));
+  return [...new Set([...from!.keys(), ...to!.keys()])].flatMap((key) =>
+    differing(from!.get(key), to!.get(key), [...path, key])
+  );
+}
+
+/** 상태를 확인하고 본문을 계약으로 읽는다. 계약이 모르는 칸이 있으면 받지 않는다. */
 export function answered<S extends z.ZodType>(
   { status, body }: Reply,
   expected: number,
@@ -76,6 +96,9 @@ export function answered<S extends z.ZodType>(
       },
       { cause: read.error }
     );
+  const paths = differing(body, read.data);
+  if (paths.length > 0)
+    throw new ReplyFailure({ code: "NOT_IN_CONTRACT", status, paths });
   return read.data;
 }
 

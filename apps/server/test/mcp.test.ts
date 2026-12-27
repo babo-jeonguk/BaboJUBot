@@ -253,9 +253,10 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
     { authorization: `Bearer ${workerToken}`, "idempotency-key": "mcp-first" }
   );
   const replayed = answered(replay, 201, artifactSchema);
-  answered(recorded, 200, toolReplySchema(orgTools.record_artifact.output));
-  // 두 길의 답이 같은지는 스키마가 모르는 칸까지 원본 본문으로 본다.
-  expect(recorded.body).toHaveProperty("result.structuredContent", replay.body);
+  expect(
+    answered(recorded, 200, toolReplySchema(orgTools.record_artifact.output))
+      .result.structuredContent
+  ).toEqual(replayed);
   workerGate.open();
   await t.drain();
   const leadGate = owner.gate();
@@ -314,8 +315,7 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
     { role: "researcher" },
     { authorization: `Bearer ${leadToken}`, "idempotency-key": "policy-one" }
   );
-  expect(same.status).toBe(202);
-  expect(pending.body).toHaveProperty("result.structuredContent", same.body);
+  expect(answered(same, 202, orgTools.add_worker.output)).toEqual(requested);
   answered(
     await t.request("PUT", `/api/organizations/${other.id}/approval-policy`, {
       addWorker: false,

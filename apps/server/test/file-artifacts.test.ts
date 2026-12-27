@@ -6,6 +6,7 @@ import {
   runSummaryListSchema,
   type RunRequest,
   conversationMessageSchema,
+  orgToolErrorSchema,
   orgTools,
 } from "@babojubot/contracts";
 import { toolRefusalReplySchema, toolReplySchema } from "./mcp-replies.ts";
@@ -102,12 +103,9 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     status: 422,
     body: { error: { code: "invalid_input" } },
   });
-  answered(malformedMcp, 200, toolRefusalReplySchema);
-  // 두 길의 답이 같은지는 스키마가 모르는 칸까지 원본 본문으로 본다.
-  expect(malformedMcp.body).toHaveProperty(
-    "result.structuredContent",
-    malformedHttp.body
-  );
+  expect(
+    answered(malformedMcp, 200, toolRefusalReplySchema).result.structuredContent
+  ).toEqual(answered(malformedHttp, 422, orgToolErrorSchema));
   const registered = await t.request(
     "POST",
     "/api/tools/artifacts",
@@ -147,11 +145,10 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     },
     headers
   );
-  answered(replay, 200, toolReplySchema(orgTools.record_artifact.output));
-  expect(replay.body).toHaveProperty(
-    "result.structuredContent",
-    registered.body
-  );
+  expect(
+    answered(replay, 200, toolReplySchema(orgTools.record_artifact.output))
+      .result.structuredContent
+  ).toEqual(artifact);
   // 반대 방향: MCP로 등록하고 원본을 지운 뒤 HTTP로 다시 부르면 같은 최초 결과다.
   await owner.step("FILE_ARTIFACTS_PREPARE", () =>
     writeFile(path.join(workspace.cwd, "mcp.md"), "# MCP 원문")
@@ -187,8 +184,7 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     mcpInput,
     mcpHeaders
   );
-  expect(viaHttp.status).toBe(201);
-  expect(viaMcp.body).toHaveProperty("result.structuredContent", viaHttp.body);
+  expect(answered(viaHttp, 201, artifactSchema)).toEqual(recordedViaMcp);
   const other = await t.request(
     "POST",
     "/api/tools/artifacts",
@@ -255,11 +251,9 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     ...input,
     path: "missing.txt",
   });
-  answered(refusedMcp, 200, toolRefusalReplySchema);
-  expect(refusedMcp.body).toHaveProperty(
-    "result.structuredContent",
-    refusedHttp.body
-  );
+  expect(
+    answered(refusedMcp, 200, toolRefusalReplySchema).result.structuredContent
+  ).toEqual(answered(refusedHttp, 422, orgToolErrorSchema));
   expect(refusedHttp).toEqual({
     status: 422,
     body: { error: { code: "file_not_found", message: expect.any(String) } },

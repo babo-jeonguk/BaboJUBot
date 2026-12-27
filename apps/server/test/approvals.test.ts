@@ -30,7 +30,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
-import { allOwned, serveTest, wholeBody, type ServedTest } from "./support.ts";
+import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -937,8 +937,9 @@ describe("goal and initial research approval", () => {
     const t = await serveTest(owner, { runtime: lead.runtime });
     const { awaitingApproval, organization, say } = helpers(t);
     const { org } = await awaitingApproval("승인 고정");
-    const detail = await wholeBody(
-      t.request("GET", `/api/organizations/${org.id}`),
+    const detail = answered(
+      await t.request("GET", `/api/organizations/${org.id}`),
+      200,
       organizationDetailSchema
     );
     const keysOf = (value: unknown) =>

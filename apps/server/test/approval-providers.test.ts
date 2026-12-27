@@ -21,12 +21,7 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import {
-  serveTest,
-  serverCalls,
-  wholeBody,
-  type ServedTest,
-} from "./support.ts";
+import { serveTest, serverCalls, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -275,8 +270,9 @@ describe("Lead provider proposals in the initial research approval", () => {
       workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
     );
     expect(approved.decidedWorkers).toEqual(after.decidedWorkers);
-    const summaries = await wholeBody(
-      t.request("GET", `/api/organizations/${org.id}/approvals`),
+    const summaries = answered(
+      await t.request("GET", `/api/organizations/${org.id}/approvals`),
+      200,
       approvalSummaryListSchema
     );
     expect(summaries).toHaveProperty("0.id");

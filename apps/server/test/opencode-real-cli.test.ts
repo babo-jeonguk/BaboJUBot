@@ -30,7 +30,7 @@ import {
   wakeText,
   type ModelRequest,
 } from "./local-model.ts";
-import { allOwned, serveTest, wholeBody } from "./support.ts";
+import { allOwned, serveTest } from "./support.ts";
 import { readCommand } from "@babojubot/process";
 import { probeEnvironment, stageTierMs } from "@babojubot/process/test-support";
 import { fakePrograms } from "@babojubot/process/fake-program";
@@ -420,8 +420,8 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     });
 
     // 원문 오류(합성 비밀값·되돌려 준 연구 입력)는 실행 시도 상세·목록·Event 어디에도 없다.
-    const sent = (path: string, schema: z.ZodType) =>
-      wholeBody(t.request("GET", path), schema);
+    const sent = async (path: string, schema: z.ZodType) =>
+      answered(await t.request("GET", path), 200, schema);
     const published = JSON.stringify([
       await sent(`/api/organizations/${org.id}/runs`, runSummaryListSchema),
       await sent(

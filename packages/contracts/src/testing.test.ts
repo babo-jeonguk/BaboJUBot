@@ -19,10 +19,16 @@ const failureOf = (read: () => unknown) => {
 };
 
 describe("replyOf", () => {
-  it("reads JSON, and an empty body as no value", () => {
+  it("reads JSON", () => {
     expect(replyOf(200, JSON.stringify(body))).toEqual({ status: 200, body });
     expect(replyOf(200, "null")).toEqual({ status: 200, body: null });
-    expect(replyOf(204, "")).toEqual({ status: 204, body: undefined });
+  });
+
+  it("refuses an empty body as one that is not JSON", () => {
+    expect(failureOf(() => replyOf(200, "")).detail).toEqual({
+      code: "NOT_JSON",
+      status: 200,
+    });
   });
 
   it("refuses a body that is not JSON with its cause, without quoting it", () => {
@@ -35,9 +41,54 @@ describe("replyOf", () => {
 
 describe("answered", () => {
   it("returns what the contract read", () => {
+    expect(answered({ status: 201, body }, 201, schema)).toEqual(body);
+  });
+
+  it("refuses fields the contract does not describe and values it changes, naming where and not what", () => {
+    const failure = failureOf(() =>
+      answered(
+        {
+          status: 200,
+          body: {
+            id: "a",
+            token: "secret-token",
+            runs: [{ n: 1 }, { n: 2, note: "secret-note" }],
+          },
+        },
+        200,
+        schema
+      )
+    );
+    expect(failure.detail).toEqual({
+      code: "NOT_IN_CONTRACT",
+      status: 200,
+      paths: [["token"], ["runs", "1", "note"]],
+    });
+    expect(failure.message).not.toContain("secret");
     expect(
-      answered({ status: 201, body: { ...body, added: true } }, 201, schema)
-    ).toEqual(body);
+      failureOf(() =>
+        answered(
+          { status: 200, body: { name: " a " } },
+          200,
+          z.object({ name: z.string().trim(), kind: z.string().default("b") })
+        )
+      ).detail
+    ).toEqual({
+      code: "NOT_IN_CONTRACT",
+      status: 200,
+      paths: [["name"], ["kind"]],
+    });
+  });
+
+  it("gives back the fields a loose contract leaves open", () => {
+    const open = { id: "a", extra: { n: 1 } };
+    expect(
+      answered(
+        { status: 200, body: open },
+        200,
+        z.looseObject({ id: z.string() })
+      )
+    ).toEqual(open);
   });
 
   it("refuses another status before reading the body, naming the failure the server gave", () => {
@@ -87,6 +138,15 @@ describe("refused", () => {
 
   it("accepts the expected status and failure code", () => {
     refused(reply, 409, "already_decided");
+  });
+
+  it("accepts where the input was wrong beside the code", () => {
+    const issues = [{ code: "too_small", path: ["runs", 0], minimum: 1 }];
+    refused(
+      { status: 422, body: { error: { code: "invalid_input", issues } } },
+      422,
+      "invalid_input"
+    );
   });
 
   it("refuses another status, another code, and a body that names no code", () => {

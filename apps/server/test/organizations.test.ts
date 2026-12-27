@@ -4,7 +4,7 @@ import {
   organizationListSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import { answered, refused } from "@babojubot/contracts/testing";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { EventStreamFailure, serveTest, type ServedTest } from "./support.ts";
@@ -140,11 +140,11 @@ describe("creating an organization", () => {
       { name: "x", goal, id: crypto.randomUUID() },
       {},
     ]) {
-      const res = await t.request("POST", "/api/organizations", body);
-      expect(res, JSON.stringify(body)).toMatchObject({
-        status: 422,
-        body: { error: { code: "invalid_input" } },
-      });
+      refused(
+        await t.request("POST", "/api/organizations", body),
+        422,
+        "invalid_input"
+      );
     }
     expect(await organizations()).toHaveLength(before);
     await all.expectNoEvents();

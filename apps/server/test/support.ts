@@ -13,7 +13,6 @@ import {
   type StreamScope,
 } from "@babojubot/contracts";
 import { answered, replyOf, type Reply } from "@babojubot/contracts/testing";
-import type { z } from "zod";
 import { acquireTestDatabase, type TestDatabase } from "@babojubot/db/testing";
 import {
   refuseRealUserInRunFolder,
@@ -211,19 +210,6 @@ function answer(
 /** 받은 HTTP 답을 끝까지 읽는다. */
 export const answerOf = async (res: Response): Promise<Reply> =>
   replyOf(res.status, await res.text());
-
-/**
- * 200 답을 계약으로 확인하고 본문은 받은 그대로 준다. 계약 스키마는 모르는 칸을 떼어 내므로, 답에 무엇이 없음은 이 본문에서
- * 본다.
- */
-export async function wholeBody(
-  reply: Promise<Reply>,
-  schema: z.ZodType
-): Promise<unknown> {
-  const res = await reply;
-  answered(res, 200, schema);
-  return res.body;
-}
 
 /**
  * 시험 서버(`base`는 지금 주소를 준다: 다시 띄운 서버는 주소가 바뀐다)에 보내는 HTTP 요청. 파일마다 HTTP 몸과 시한을 따로 두지 않는다.

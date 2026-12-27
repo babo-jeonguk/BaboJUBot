@@ -12,7 +12,7 @@ import {
   organizationSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import { answered, refused } from "@babojubot/contracts/testing";
 import { createScriptedRuntime, leadReplyScript } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -479,11 +479,11 @@ describe("Lead conversations", () => {
       `?before=${first.after}&after=${first.after}`,
       "?cursor=1",
     ]) {
-      const res = await t.request("GET", `${base}/messages${query}`);
-      expect(res).toMatchObject({
-        status: 422,
-        body: { error: { code: "invalid_input" } },
-      });
+      refused(
+        await t.request("GET", `${base}/messages${query}`),
+        422,
+        "invalid_input"
+      );
     }
     expect(
       answered(

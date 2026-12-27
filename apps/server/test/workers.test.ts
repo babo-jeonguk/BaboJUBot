@@ -27,7 +27,7 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import { allOwned, serveTest, wholeBody, type ServedTest } from "./support.ts";
+import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -753,8 +753,9 @@ describe("add_worker approval policy", () => {
       "organization.approval_policy_changed"
     );
     // 다른 조직의 Event는 종류와 상관없이 어디에도 이 승인을 담지 않는다.
-    const logged = await wholeBody(
-      t.request("GET", `/api/organizations/${other.id}/events`),
+    const logged = answered(
+      await t.request("GET", `/api/organizations/${other.id}/events`),
+      200,
       eventListSchema
     );
     expect(JSON.stringify(logged)).not.toContain(approvalId);
