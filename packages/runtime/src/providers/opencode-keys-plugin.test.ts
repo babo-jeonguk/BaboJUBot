@@ -264,7 +264,10 @@ describe("OpenCode organization call key plugin", () => {
       ),
       "OPENCODE_KEYS_SEND"
     );
-    expect(missingIdentity).toMatchObject({ code: "NO_CALL_IDENTITY" });
+    expect(missingIdentity).toMatchObject({
+      name: "CallIdentityMissing",
+      code: "NO_CALL_IDENTITY",
+    });
     expect(server.captured).toHaveLength(0);
     const failedResult = await folders.rejection(
       folders.acquire(

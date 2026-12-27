@@ -1,8 +1,7 @@
 // `node:os`의 대역: --network none의 컨테이너에는 loopback만 있다.
-import type * as real from "node:os";
+import * as real from "node:os";
 
 export * from "node:os";
-export { default } from "node:os";
 
 export const networkInterfaces: typeof real.networkInterfaces = () => ({
   lo: [
@@ -16,3 +15,5 @@ export const networkInterfaces: typeof real.networkInterfaces = () => ({
     },
   ],
 });
+
+export default { ...real, networkInterfaces };
