@@ -1,6 +1,15 @@
+import {
+  organizationDetailSchema,
+  providerSettingsSchema,
+} from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
-import { firstApprovalId, goalInput } from "./support/organization.ts";
+import {
+  createdOrganization,
+  firstApprovalId,
+  readState,
+} from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { answered } from "./support/replies.ts";
 import { test } from "./support/shared-settings.ts";
 
 // E2E 서버는 같은 가짜 adapter의 연결 둘(`fake` 가짜 프로바이더, `fake-2` 가짜 프로바이더 2)을 쓴다.
@@ -10,17 +19,19 @@ test("the owner changes one worker's model on the approval detail, reverts and c
   owner,
 }) => {
   // 가짜 Lead는 프로바이더를 비워 제안하므로 요청 때의 작업자 기본값이 Lead 제안이 된다.
-  const defaults = await page.request.put("/api/providers/defaults", {
-    data: {
-      leadDefault: { provider: "fake", model: null },
-      workerDefault: { provider: "fake", model: null },
-    },
+  await answered(
+    page.request.put("/api/providers/defaults", {
+      data: {
+        leadDefault: { provider: "fake", model: null },
+        workerDefault: { provider: "fake", model: null },
+      },
+    }),
+    200,
+    providerSettingsSchema
+  );
+  const org = await createdOrganization(page.request, {
+    name: "작업자 프로바이더 E2E 조직",
   });
-  expect(defaults.status()).toBe(200);
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "작업자 프로바이더 E2E 조직", ...goalInput },
-  });
-  const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
 
@@ -85,9 +96,11 @@ test("the owner changes one worker's model on the approval detail, reverts and c
   await expect(firstChanged).toHaveCount(1);
   await expect(firstChanged).toContainText("가짜 프로바이더 2");
 
-  const detail = (await (await page.request.get(api(""))).json()) as {
-    agents: { role: string; name: string; provider: string; model: string }[];
-  };
+  const detail = await readState(
+    page.request,
+    api(""),
+    organizationDetailSchema
+  );
   expect(
     detail.agents
       .filter((a) => a.role === "worker")
@@ -107,10 +120,9 @@ test("the owner turns the GitHub publishing policy on and off in settings, and a
   context,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "GitHub 정책 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "GitHub 정책 E2E 조직",
   });
-  const org = (await created.json()) as { id: string };
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);
   const other = await context.newPage();
   await other.setViewportSize({ width: 390, height: 844 });

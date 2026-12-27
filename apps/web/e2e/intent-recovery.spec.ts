@@ -1,21 +1,18 @@
 import { expect, type Page } from "@playwright/test";
+import { agentDetailSchema, type AgentRecovery } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   createSettledOrganization,
   readState,
+  toldLead,
 } from "./support/organization.ts";
+import { fulfillJson } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { routeWork } from "./support/route-work.ts";
 
 // 서버 재시작 뒤 실행 의도 정산이 막힌 상태는 서버를 멈춰야만 생기므로(실제 상태 전이는 apps/server/test/intent-recovery.test.ts),
 // 이 시험은 에이전트 상세 응답의 복구 상태만 바꾸고, 나머지 응답과 실시간 Event는 실제 E2E 서버의 것을 쓴다.
-
-type Recovery = {
-  state: "blocked" | "retrying";
-  reason: "missing_source" | "inconsistent_record" | "retry_exhausted";
-  since: string;
-} | null;
 
 async function createOrganization(
   owner: Pick<TieredOwner, "step">,
@@ -33,13 +30,13 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
 }) => {
   const org = await createOrganization(owner, page, "복구 멈춤 E2E 조직");
   const agentPath = `/api/organizations/${org.id}/agents/${org.leadId}`;
-  let recovery: Recovery = {
+  let recovery: AgentRecovery | null = {
     state: "blocked",
     reason: "missing_source",
     since: new Date().toISOString(),
   };
   const detail = async () => ({
-    ...(await readState<object>(page.request, agentPath)),
+    ...(await readState(page.request, agentPath, agentDetailSchema)),
     recovery,
   });
   let recoverRequests = 0;
@@ -50,7 +47,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
     (url) => url.pathname === agentPath,
     routes.handler(async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      await route.fulfill({ status: 200, json: await detail() });
+      await fulfillJson(route, agentDetailSchema, await detail());
     })
   );
   await page.route(
@@ -60,7 +57,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
       recoverRequests++;
       await held.released();
       recovery = { ...recovery!, state: "retrying" };
-      await route.fulfill({ status: 200, json: await detail() });
+      await fulfillJson(route, agentDetailSchema, await detail());
     })
   );
 
@@ -84,13 +81,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
 
   // 막힘이 풀린 상태는 메시지로 생긴 다음 Event가 상세를 다시 불러와야 화면에 닿는다.
   recovery = null;
-  expect(
-    (
-      await page.request.post(`/api/organizations/${org.id}/messages`, {
-        data: { body: "복구 뒤 메시지" },
-      })
-    ).status()
-  ).toBe(201);
+  await toldLead(page.request, org.id, "복구 뒤 메시지");
   await expect(notice).toHaveCount(0);
   await expect(
     control.getByRole("button", { name: /에이전트 일시정지/ })

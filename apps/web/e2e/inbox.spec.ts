@@ -1,15 +1,25 @@
+import {
+  inboxItemStateSchema,
+  inboxSchema,
+  organizationDetailSchema,
+  runSummaryListSchema,
+  updateInboxItemInputSchema,
+} from "@babojubot/contracts";
 import { expect, type Locator } from "@playwright/test";
 import {
+  approved,
+  createdOrganization,
   createSettledOrganization,
-  goalInput,
   inboxOrganizationItems,
   readState,
   firstApprovalId,
+  toldLead,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { otherPage } from "./support/other-page.ts";
 import { test } from "./support/owner.ts";
+import { answered } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
 /** 행 앞 선택 단추의 체크박스 모양. 선택 중이 아니면 조직 아바타가 보이고 이 모양은 숨는다. */
@@ -21,14 +31,8 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   owner,
 }) => {
   const name = "Inbox E2E 조직";
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const org = (await created.json()) as { id: string };
-  const say = (body: string) =>
-    page.request.post(`/api/organizations/${org.id}/messages`, {
-      data: { body },
-    });
+  const org = await createdOrganization(page.request, { name });
+  const say = (body: string) => toldLead(page.request, org.id, body);
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
   const card = page.getByRole("navigation", { name: "조직 화면" });
@@ -159,9 +163,10 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   );
 
   // 읽음·보관 같은 Inbox 정리는 승인 요청의 결정이나 조직 단계를 바꾸지 않는다.
-  const detail = await readState<{ stage: string }>(
+  const detail = await readState(
     page.request,
-    `/api/organizations/${org.id}`
+    `/api/organizations/${org.id}`,
+    organizationDetailSchema
   );
   expect(detail.stage).toBe("awaiting_approval");
 });
@@ -173,9 +178,7 @@ test("on a phone the top bar opens the Inbox as a drawer that closes when an ite
   await page.setViewportSize({ width: 390, height: 800 });
   const name = "Inbox 모바일 조직";
   const org = await createSettledOrganization(owner, page, name);
-  await page.request.post(`/api/organizations/${org.id}/messages`, {
-    data: { body: "실패 연습" },
-  });
+  await toldLead(page.request, org.id, "실패 연습");
   await openWithLiveEvents(owner, page, "/");
 
   await page
@@ -205,10 +208,7 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
     goal: "Inbox 상세 확인",
     completionCriteria: "요약에서 결정한다",
   });
-  const say = (body: string) =>
-    page.request.post(`/api/organizations/${org.id}/messages`, {
-      data: { body },
-    });
+  const say = (body: string) => toldLead(page.request, org.id, body);
   await openWithLiveEvents(owner, page, "/");
   await say("실패 연습");
   await page
@@ -233,27 +233,22 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
   const main = page.getByRole("main");
   await expect(main.getByRole("region", { name: "실패 사유" })).toBeVisible();
   await expect(failure).toHaveCount(0);
-  const failureWrites: boolean[] = [];
+  const failureWrites: (boolean | undefined)[] = [];
   page.on("request", (sent) => {
     if (
       sent.method() === "PUT" &&
       sent.url().includes(`/api/organizations/${org.id}/inbox/run_failure/`)
     )
-      failureWrites.push((sent.postDataJSON() as { read: boolean }).read);
+      failureWrites.push(
+        updateInboxItemInputSchema.parse(sent.postDataJSON()).read
+      );
   });
   await main.getByRole("button", { name: "읽지 않음" }).click();
   await expect(failure).toContainText("읽지 않음");
   const failureRead = async () =>
-    (
-      await readState<
-        {
-          kind: string;
-          read: boolean;
-          run?: { organizationId: string };
-        }[]
-      >(page.request, "/api/inbox")
-    ).find((i) => i.kind === "run_failure" && i.run?.organizationId === org.id)
-      ?.read;
+    (await readState(page.request, "/api/inbox", inboxSchema)).find(
+      (i) => i.kind === "run_failure" && i.run.organizationId === org.id
+    )?.read;
   await expect(main.getByRole("button", { name: "읽지 않음" })).toHaveCount(0);
 
   const selection = panel.getByRole("group", { name: "선택한 항목" });
@@ -272,15 +267,11 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
   expect(await failureRead()).toBe(true);
 
   const otherName = "Inbox 상세 다른 조직";
-  const other = (await (
-    await page.request.post("/api/organizations", {
-      data: {
-        name: otherName,
-        goal: "다른 조직 확인",
-        completionCriteria: "사유가 섞이지 않는다",
-      },
-    })
-  ).json()) as { id: string };
+  const other = await createdOrganization(page.request, {
+    name: otherName,
+    goal: "다른 조직 확인",
+    completionCriteria: "사유가 섞이지 않는다",
+  });
   const otherRequest = inboxOrganizationItems(attention, other.id).filter({
     hasText: "초기 연구 승인 요청",
   });
@@ -356,9 +347,11 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
   const approvalId = new URL(decidedUrl).pathname.split("/").pop();
   await page.goto(`/inbox/${other.id}/approval/${approvalId}`);
   await expect(main.getByText("찾을 수 없는 승인 요청")).toBeVisible();
-  const orgRuns = (await (
-    await page.request.get(`/api/organizations/${org.id}/runs`)
-  ).json()) as { id: string; status: string }[];
+  const orgRuns = await readState(
+    page.request,
+    `/api/organizations/${org.id}/runs`,
+    runSummaryListSchema
+  );
   const completed = orgRuns.find((r) => r.status === "completed")!;
   await page.goto(`/inbox/${org.id}/run_failure/${completed.id}`);
   await expect(main.getByText("찾을 수 없는 실패한 실행 시도")).toBeVisible();
@@ -372,9 +365,7 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
 }) => {
   const name = "Inbox 읽음 실패 조직";
   const org = await createSettledOrganization(owner, page, name);
-  await page.request.post(`/api/organizations/${org.id}/messages`, {
-    data: { body: "실패 연습" },
-  });
+  await toldLead(page.request, org.id, "실패 연습");
   await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
   await page
     .getByRole("navigation", { name: "조직 화면" })
@@ -392,7 +383,7 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
   const isFailure = (url: URL) => url.pathname === failurePath;
   await page.route(isFailure, (route) =>
     route.request().method() === "PUT"
-      ? route.fulfill({ status: 500, body: "{}" })
+      ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
       : route.fallback()
   );
   await failure.getByRole("link").click();
@@ -413,9 +404,7 @@ test("when the read-on-open reply is lost after the server marked the item read,
 }) => {
   const name = "Inbox 읽음 응답 유실 조직";
   const org = await createSettledOrganization(owner, page, name);
-  await page.request.post(`/api/organizations/${org.id}/messages`, {
-    data: { body: "실패 연습" },
-  });
+  await toldLead(page.request, org.id, "실패 연습");
   await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
   await page
     .getByRole("navigation", { name: "조직 화면" })
@@ -438,7 +427,7 @@ test("when the read-on-open reply is lost after the server marked the item read,
       if (route.request().method() !== "PUT" || taken) return route.fallback();
       taken = true;
       const response = await route.fetch();
-      expect(response.status()).toBe(200);
+      await answered(response, 200, inboxItemStateSchema);
       await route.abort("failed");
       lost.fire();
     })
@@ -466,15 +455,14 @@ test("deciding from the Inbox detail after another surface decided first shows t
   page,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "Inbox 상세 경합 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "Inbox 상세 경합 조직",
   });
-  const org = (await created.json()) as { id: string };
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  const inbox = await readState<
-    { approval?: { id: string; organizationId: string } }[]
-  >(page.request, "/api/inbox");
-  expect(inbox.map((i) => i.approval)).toContainEqual(
+  const inbox = await readState(page.request, "/api/inbox", inboxSchema);
+  expect(
+    inbox.map((i) => (i.kind === "approval" ? i.approval : undefined))
+  ).toContainEqual(
     expect.objectContaining({ id: approvalId, organizationId: org.id })
   );
 
@@ -483,11 +471,7 @@ test("deciding from the Inbox detail after another surface decided first shows t
   await page.goto(`/inbox/${org.id}/approval/${approvalId}`);
   const decision = page.getByRole("region", { name: "결정" });
   await expect(decision.getByRole("button", { name: "승인" })).toBeEnabled();
-  const approved = await page.request.post(
-    `/api/organizations/${org.id}/approvals/${approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
-  expect(approved.ok()).toBe(true);
+  await approved(page.request, org.id, approvalId);
 
   await decision.getByLabel(/결정 사유/).fill("늦게 보낸 반려");
   await decision.getByRole("button", { name: "반려" }).click();

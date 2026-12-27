@@ -1,12 +1,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
-import type { JSONReport } from "@playwright/test/reporter";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { entryState } from "@babojubot/process/test-support";
 import { test } from "./owner.ts";
-import { resultsOf, runPlaywright } from "./playwright-run.ts";
-import { readState, type SharedRunState } from "./shared-server-run/state.ts";
+import { resultsOf, runPlaywright, type RunReport } from "./playwright-run.ts";
+import type { SharedRunState } from "./shared-server-run/state-shape.ts";
+import { readState } from "./shared-server-run/state.ts";
 
 const config = fileURLToPath(
   new URL("./shared-server-run/playwright.config.ts", import.meta.url)
@@ -34,7 +34,7 @@ async function runShared(
 }
 
 /** 안쪽 실행의 결과별 시험 수(JSON 보고서 `stats`). */
-function testCounts({ stats }: JSONReport) {
+function testCounts({ stats }: RunReport) {
   const { expected, unexpected, flaky, skipped } = stats;
   return { expected, unexpected, flaky, skipped };
 }

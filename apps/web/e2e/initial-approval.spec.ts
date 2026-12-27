@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
+  createdOrganization,
   inboxOrganizationLinks,
   firstRunCompleted,
 } from "./support/organization.ts";
@@ -20,14 +21,11 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   owner,
 }) => {
   const name = "승인 E2E 조직";
-  const created = await page.request.post("/api/organizations", {
-    data: {
-      name,
-      goal: "음성 인식 오류율을 절반으로 줄인다",
-      completionCriteria: "WER 10% 이하",
-    },
+  const org = await createdOrganization(page.request, {
+    name,
+    goal: "음성 인식 오류율을 절반으로 줄인다",
+    completionCriteria: "WER 10% 이하",
   });
-  const org = (await created.json()) as { id: string };
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   await firstRunCompleted(owner, page.request, org.id);

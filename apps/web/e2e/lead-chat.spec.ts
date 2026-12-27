@@ -1,12 +1,17 @@
 import { expect } from "@playwright/test";
 import {
-  goalInput,
+  conversationPageSchema,
+  organizationDetailSchema,
+} from "@babojubot/contracts";
+import {
+  createdOrganization,
   leadComposer,
   messageAnswered,
   readState,
   firstRunCompleted,
   sendingMessage,
 } from "./support/organization.ts";
+import { fulfillJson } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
 import { routeWork } from "./support/route-work.ts";
@@ -15,10 +20,9 @@ test("keeps a draft edited while the previous message is being sent", async ({
   page,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "초안 보존 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "초안 보존 조직",
   });
-  const org = (await created.json()) as { id: string };
   const input = page.getByLabel("Lead에게 보낼 메시지");
   const routes = routeWork(
     owner,
@@ -68,11 +72,9 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   page,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "대화 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "대화 E2E 조직",
   });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as { id: string };
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   await firstRunCompleted(owner, page.request, org.id);
@@ -101,11 +103,10 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   await sections.getByRole("link", { name: "활동" }).click();
   const stream = page.getByRole("list", { name: "활동 stream" });
   // 실행 시도 완료·도구 호출 문구는 생성으로 깨어난 앞선 실행 시도에도 있어, 이번 실행 시도의 줄은 ID로 고른다.
-  const { messages } = await readState<{
-    messages: { id: string; deliveredToRunId: string | null }[];
-  }>(
+  const { messages } = await readState(
     page.request,
-    `/api/organizations/${org.id}/conversations/${asked.conversationId}/messages`
+    `/api/organizations/${org.id}/conversations/${asked.conversationId}/messages`,
+    conversationPageSchema
   );
   const replyRunId = messages.find((m) => m.id === asked.id)?.deliveredToRunId;
   expect(replyRunId).toBeTruthy();
@@ -134,9 +135,11 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
     "답장 1개"
   );
 
-  const { agents } = (await (
-    await page.request.get(`/api/organizations/${org.id}`)
-  ).json()) as { agents: { id: string; role: string }[] };
+  const { agents } = await readState(
+    page.request,
+    `/api/organizations/${org.id}`,
+    organizationDetailSchema
+  );
   const leadId = agents.find((a) => a.role === "lead")!.id;
   await sections.getByRole("link", { name: "에이전트" }).click();
   await page
@@ -167,15 +170,17 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
 });
 
 test("an empty Lead chat shows a neutral empty state", async ({ page }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "빈 대화 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "빈 대화 조직",
   });
-  const org = (await created.json()) as { id: string };
   // 가짜 Lead가 곧바로 답장하므로 대화 조회만 빈 목록으로 바꿔 빈 상태를 본다.
   await page.route(`**/api/organizations/${org.id}/messages`, (route) =>
     route.request().method() === "GET"
-      ? route.fulfill({
-          json: { messages: [], hasMore: false, before: null, after: null },
+      ? fulfillJson(route, conversationPageSchema, {
+          messages: [],
+          hasMore: false,
+          before: null,
+          after: null,
         })
       : route.continue()
   );

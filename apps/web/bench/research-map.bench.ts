@@ -1,7 +1,13 @@
 import { expect, type Page } from "@playwright/test";
 import { animationsEnded, settled } from "../e2e/support/layout.ts";
-import { firstApprovalId, goalInput } from "../e2e/support/organization.ts";
+import {
+  approved,
+  createdOrganization,
+  firstApprovalId,
+} from "../e2e/support/organization.ts";
 import { test } from "../e2e/support/owner.ts";
+import { answered } from "../e2e/support/replies.ts";
+import { researchLinkSchema, researchNodeSchema } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
 // 연구 지도 성능 측정. 손으로 `pnpm --filter @babojubot/web run bench`로 돌린다. 화면은 프로덕션 빌드(vite preview)이고 값은 헤드리스
@@ -41,16 +47,9 @@ async function researchingOrganization(
   page: Page,
   name: string
 ) {
-  const org = (await (
-    await page.request.post("/api/organizations", {
-      data: { name, ...goalInput },
-    })
-  ).json()) as { id: string };
+  const org = await createdOrganization(page.request, { name });
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, approvalId);
   return org.id;
 }
 
@@ -67,18 +66,18 @@ async function seedNodes(page: Page, orgId: string, count: number) {
         ? undefined
         : parents[Math.floor(rand() * parents.length)];
     const depth = parent ? parent.depth + 1 : 0;
-    const res = await page.request.post(
-      `/api/organizations/${orgId}/research-nodes`,
-      {
+    const { id } = await answered(
+      page.request.post(`/api/organizations/${orgId}/research-nodes`, {
         data: {
           kind: kinds[depth],
           title: nodeTitle(i),
           parentNodeId: parent?.id,
         },
-      }
+      }),
+      201,
+      researchNodeSchema
     );
-    expect(res.status()).toBe(201);
-    nodes.push({ id: ((await res.json()) as { id: string }).id, depth });
+    nodes.push({ id, depth });
   }
   return nodes;
 }
@@ -96,17 +95,17 @@ async function seedLinks(
     const source = pick();
     let target = pick();
     while (target === source) target = pick();
-    const res = await page.request.post(
-      `/api/organizations/${orgId}/research-links`,
-      {
+    await answered(
+      page.request.post(`/api/organizations/${orgId}/research-links`, {
         data: {
           sourceNodeId: source,
           targetNodeId: target,
           kind: linkKinds[i % linkKinds.length],
         },
-      }
+      }),
+      201,
+      researchLinkSchema
     );
-    expect(res.status()).toBe(201);
   }
 }
 

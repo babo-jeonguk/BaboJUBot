@@ -1,12 +1,16 @@
 import { expect } from "@playwright/test";
+import { runSummaryListSchema } from "@babojubot/contracts";
 import {
-  goalInput,
+  approved,
+  createdOrganization,
   inboxOrganizationItems,
   inboxOrganizationLinks,
   firstApprovalId,
   readState,
   initialTasksCompleted,
+  toldLead,
 } from "./support/organization.ts";
+import { refused } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { otherPage } from "./support/other-page.ts";
 import { test } from "./support/owner.ts";
@@ -17,21 +21,14 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   owner,
 }) => {
   const name = "결과 검토 E2E 조직";
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const org = (await created.json()) as { id: string };
+  const org = await createdOrganization(page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  await page.request.post(api(`/approvals/${approvalId}/decision`), {
-    data: { decision: "approve" },
-  });
+  await approved(page.request, org.id, approvalId);
   await initialTasksCompleted(owner, page.request, org.id);
 
   await openWithLiveEvents(owner, page, "/inbox");
-  await page.request.post(api("/messages"), {
-    data: { body: "결과 제출 부탁해요" },
-  });
+  await toldLead(page.request, org.id, "결과 제출 부탁해요");
   const attention = page.getByRole("list", { name: "주의 필요" });
   const item = inboxOrganizationLinks(attention, org.id);
   await expect(item).toContainText("결과 제출");
@@ -76,7 +73,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
     url.pathname === api(`/results/${submissionId}/decision`);
   await page.route(isDecision, (route) =>
     route.request().method() === "POST"
-      ? route.fulfill({ status: 500, body: "{}" })
+      ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
       : route.fallback()
   );
   await requestChanges.click();
@@ -100,9 +97,10 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   ).toBeVisible();
   const secondUrl = page.url();
 
-  const leadRuns = await readState<{ id: string }[]>(
+  const leadRuns = await readState(
     page.request,
-    api("/runs")
+    api("/runs"),
+    runSummaryListSchema
   );
   await page.goto(`/orgs/${org.id}/runs/${leadRuns[0]!.id}`);
   await expect(main).toContainText("결과 수정 요청");
@@ -140,15 +138,15 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   // 완료 뒤 메시지는 거절되어 저장되지 않고, 거절 응답이 그 처리의 끝이라 곧바로 센다.
   // 완료 뒤 깨우기가 실행 시도를 만들지 않는 것은 서버 시험(results.test.ts)이 처리 끝 뒤에 본다.
   const runCount = async () =>
-    (await readState<unknown[]>(page.request, api("/runs"))).length;
+    (await readState(page.request, api("/runs"), runSummaryListSchema)).length;
   const before = await runCount();
-  const late = await page.request.post(api("/messages"), {
-    data: { body: "완료 뒤 메시지" },
-  });
-  expect(late.status()).toBe(409);
-  expect(await late.json()).toEqual({
-    error: { code: "organization_closed" },
-  });
+  await refused(
+    page.request.post(api("/messages"), {
+      data: { body: "완료 뒤 메시지" },
+    }),
+    409,
+    "organization_closed"
+  );
   expect(await runCount()).toBe(before);
 
   await page.goto(`/orgs/${org.id}/review`);
@@ -173,10 +171,9 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
 });
 
 test("shows a missing result submission as not found", async ({ page }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "없는 결과 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "없는 결과 조직",
   });
-  const org = (await created.json()) as { id: string };
   await page.goto(`/orgs/${org.id}/results/${crypto.randomUUID()}`);
   await expect(
     page.getByRole("main").getByText("찾을 수 없는 결과 제출")

@@ -1,6 +1,7 @@
 import {
   attemptEach,
   combinedFailure,
+  providerSettingsSchema,
   type ProviderSettings,
 } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
@@ -22,6 +23,7 @@ import {
   type Route,
 } from "@playwright/test";
 import { test as base } from "./owner.ts";
+import { answered } from "./replies.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -79,16 +81,11 @@ function snapshotOf(settings: ProviderSettings): Snapshot {
 
 const providersPath = "/api/providers";
 
-async function settingsOf(response: APIResponse) {
-  expect(response.status(), `GET ${providersPath}`).toBe(200);
-  return snapshotOf((await response.json()) as ProviderSettings);
-}
+const settingsOf = async (response: Promise<APIResponse>) =>
+  snapshotOf(await answered(response, 200, providerSettingsSchema));
 
-export async function readSettings(request: Pick<SettingsRequest, "get">) {
-  return settingsOf(
-    await request.get(providersPath, { timeout: stageTierMs.step })
-  );
-}
+export const readSettings = (request: Pick<SettingsRequest, "get">) =>
+  settingsOf(request.get(providersPath, { timeout: stageTierMs.step }));
 
 /**
  * 전역 설정을 `initial`로 되돌리는 요청들과 되돌린 값의 확인. 남은 기한을 똑같이 나눠 쓴다. 몫을 하나 더 나눠, 모두 멈춰도 이 놓기의
@@ -113,11 +110,14 @@ function restoring(
   const share = deadline.remainingMs() / (writes.length + 2);
   return [
     ...writes.map(([path, data]) => async () => {
-      const response = await request.put(path, { data, timeout: share });
-      expect(response.status(), `${path} 되돌리기`).toBe(200);
+      await answered(
+        request.put(path, { data, timeout: share }),
+        200,
+        providerSettingsSchema
+      );
     }),
     async () => {
-      const response = await request.get(providersPath, { timeout: share });
+      const response = request.get(providersPath, { timeout: share });
       expect(await settingsOf(response), "되돌린 전역 설정").toEqual(initial);
     },
   ];
@@ -209,7 +209,7 @@ export async function holdSharedSettings(
             if (!sent.has(r)) return;
             if (!response)
               throw new SettingsWriteFailure({ code: "SENT_WRITE_LOST", url });
-            if (!response.ok())
+            if (response.status() !== 200)
               throw new SettingsWriteFailure({
                 code: "SENT_WRITE_FAILED",
                 url,

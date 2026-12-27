@@ -1,6 +1,14 @@
+import {
+  artifactSchema,
+  artifactSummarySchema,
+  organizationDetailSchema,
+  type Artifact,
+  type ArtifactFile,
+} from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { test } from "./support/owner.ts";
+import { answered, fulfillJson } from "./support/replies.ts";
 
 async function openArtifactsFixture(
   page: Page,
@@ -10,7 +18,9 @@ async function openArtifactsFixture(
   const taskId = "22222222-2222-4222-8222-222222222222";
   const agentId = "33333333-3333-4333-8333-333333333333";
   const runId = "44444444-4444-4444-8444-444444444444";
-  const artifacts = [
+  const drafts: (Pick<Artifact, "id" | "title" | "format" | "content"> & {
+    file: ArtifactFile;
+  })[] = [
     {
       id: "55555555-5555-4555-8555-555555555555",
       title: "보존 보고서",
@@ -38,7 +48,7 @@ async function openArtifactsFixture(
     ...extraArtifacts.map(({ id, name }) => ({
       id,
       title: name,
-      format: "binary",
+      format: "binary" as const,
       content: "",
       file: {
         name,
@@ -47,7 +57,8 @@ async function openArtifactsFixture(
         size: 1024,
       },
     })),
-  ].map((a) => ({
+  ];
+  const artifacts = drafts.map((a) => ({
     ...a,
     organizationId: orgId,
     taskId,
@@ -55,14 +66,21 @@ async function openArtifactsFixture(
     createdByRunId: runId,
     createdAt: "2026-11-01T00:00:00.000Z",
   }));
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "파일 화면", goal: "파일 검증" },
-  });
-  const org = await created.json();
+  const org = await answered(
+    page.request.post("/api/organizations", {
+      data: { name: "파일 화면", goal: "파일 검증" },
+    }),
+    201,
+    organizationDetailSchema
+  );
   const actual = artifacts.map((a) => ({ ...a, organizationId: org.id }));
   await page.route(`**/api/organizations/${org.id}/artifacts`, (route) =>
     route.request().method() === "GET"
-      ? route.fulfill({ json: actual.map(({ content: _content, ...a }) => a) })
+      ? fulfillJson(
+          route,
+          artifactSummarySchema.array(),
+          actual.map(({ content: _content, ...a }) => a)
+        )
       : route.fallback()
   );
   await page.route(`**/api/organizations/${org.id}/artifacts/*`, (route) => {
@@ -70,7 +88,7 @@ async function openArtifactsFixture(
     const id = new URL(route.request().url()).pathname.split("/").pop();
     const artifact = actual.find((a) => a.id === id);
     return artifact
-      ? route.fulfill({ json: artifact })
+      ? fulfillJson(route, artifactSchema, artifact)
       : route.fulfill({ status: 404, json: { error: { code: "not_found" } } });
   });
   await page.setViewportSize({ width: 390, height: 844 });

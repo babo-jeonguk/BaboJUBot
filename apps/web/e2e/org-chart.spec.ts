@@ -1,7 +1,13 @@
 import { expect, type Page } from "@playwright/test";
 import {
+  agentDetailSchema,
+  organizationDetailSchema,
+  type AgentAppearance,
+} from "@babojubot/contracts";
+import {
+  approved,
+  createdOrganization,
   firstApprovalId,
-  goalInput,
   readState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
@@ -22,21 +28,31 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: `${shots}/${name}.png` });
 };
 
-type Org = { id: string; agents: { id: string; role: string; name: string }[] };
+/** 지금 색과 다른, 꾸미기 창에서 고를 색. */
+function otherColor(current: AgentAppearance["color"]): {
+  value: AgentAppearance["color"];
+  label: string;
+} {
+  switch (current) {
+    case "lilac":
+      return { value: "sky", label: "하늘색" };
+    case "sky":
+    case "mint":
+    case "peach":
+    case "lemon":
+    case "rose":
+    case "sand":
+    case "slate":
+      return { value: "lilac", label: "라벤더색" };
+  }
+}
 
 async function teamOrganization(owner: TieredOwner, page: Page, name: string) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const { id } = (await created.json()) as Org;
+  const { id } = await createdOrganization(page.request, { name });
   const api = (path: string) => `/api/organizations/${id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, id);
-  const decided = await page.request.post(
-    api(`/approvals/${approvalId}/decision`),
-    { data: { decision: "approve" } }
-  );
-  expect(decided.status()).toBe(200);
-  const org = await readState<Org>(page.request, api(""));
+  await approved(page.request, id, approvalId);
+  const org = await readState(page.request, api(""), organizationDetailSchema);
   expect(org.agents.filter((a) => a.role === "worker")).toHaveLength(2);
   return { ...org, api };
 }
@@ -110,15 +126,13 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
 
   // 기본 얼굴은 매번 새 ID에서 정해지므로, 저장으로 바뀌는 것이 보이게 지금 얼굴을 읽어 그와 다른 색을 고른다.
   const current = (
-    await readState<{ appearance: { color: string } }>(
+    await readState(
       page.request,
-      org.api(`/agents/${worker!.id}`)
+      org.api(`/agents/${worker!.id}`),
+      agentDetailSchema
     )
   ).appearance;
-  const color =
-    current.color === "lilac"
-      ? { value: "sky", label: "하늘색" }
-      : { value: "lilac", label: "라벤더색" };
+  const color = otherColor(current.color);
   await page.getByRole("button", { name: "얼굴 꾸미기" }).click();
   const dialog = page.getByRole("dialog", { name: "얼굴 꾸미기" });
   await dialog.getByRole("radio", { name: color.label }).check();
@@ -131,9 +145,10 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   await shot(page, "face-customizer-1440");
   await dialog.getByRole("button", { name: "저장" }).click();
   await expect(dialog).toBeHidden();
-  const saved = await readState<{ appearance: unknown }>(
+  const saved = await readState(
     page.request,
-    org.api(`/agents/${worker!.id}`)
+    org.api(`/agents/${worker!.id}`),
+    agentDetailSchema
   );
   expect(saved.appearance).toEqual({
     color: color.value,

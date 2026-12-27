@@ -1,16 +1,26 @@
 // 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
+import {
+  agentInstructionsSchema,
+  inboxSchema,
+  instructionCopySchema,
+  overviewSchema,
+  resultSubmissionSummaryListSchema,
+} from "@babojubot/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 import {
+  approved,
+  createdOrganization,
   firstApprovalId,
-  goalInput,
   inboxOrganizationLinks,
   messageAnswered,
-  sentMessage,
   initialTasksCompleted,
   organizationState,
+  readState,
+  toldLead,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
+import { answered, fulfillJson } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
 const widths = [
@@ -18,16 +28,10 @@ const widths = [
   { name: "mobile", width: 390, height: 844 },
 ] as const;
 
-type Org = { id: string; name: string; agents: { id: string; role: string }[] };
-
 /** 같은 spec을 다시 돌려도 이름이 겹치지 않게 뒤에 짧은 표지를 붙인다. */
 async function createOrganization(page: Page, label: string) {
   const name = `${label} ${Math.random().toString(36).slice(2, 7)}`;
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  expect(created.status()).toBe(201);
-  return (await created.json()) as Org;
+  return createdOrganization(page.request, { name });
 }
 
 /** 이 화면의 id는 요소를 그릴 때 정해지고 바뀌지 않으므로, 있는 것을 확인한 뒤 한 번 읽어 기대값으로 쓴다. */
@@ -85,10 +89,10 @@ for (const size of widths) {
       });
       await composer.click();
       await composer.fill("쓰는 중");
-      const sent = await sentMessage(
-        await page.request.post(`/api/organizations/${first.id}/messages`, {
-          data: { body: "다른 탭에서 보낸 메시지" },
-        })
+      const sent = await toldLead(
+        page.request,
+        first.id,
+        "다른 탭에서 보낸 메시지"
       );
       // 보낸 메시지는 그 ID로 찾는다. 가짜 Lead의 답장이 받은 글을 그대로 옮겨 적어 같은 글이 대화에 둘 생긴다.
       const transcript = page.getByRole("list", { name: "대화" });
@@ -152,11 +156,13 @@ for (const size of widths) {
         "**/api/overview",
         routes.handler(async (route) => {
           const response = await route.fetch();
-          const body = (await response.json()) as Record<string, unknown>;
-          await route.fulfill({
-            response,
-            json: { ...body, organizations: [] },
-          });
+          const body = await answered(response, 200, overviewSchema);
+          await fulfillJson(
+            route,
+            overviewSchema,
+            { ...body, organizations: [] },
+            { response }
+          );
         })
       );
       await page.goto("/");
@@ -245,22 +251,25 @@ for (const size of widths) {
       const before = Number(await revision.textContent());
       const copyId = await panel.getByTestId("copy-id").textContent();
       // 고른 탭이 Skill 사본일 수도 있으므로 지금 내용에 덧붙여 frontmatter를 지킨다.
-      const own = (await (
-        await page.request.get(
-          `/api/organizations/${org.id}/agents/${leadId}/instructions`
-        )
-      ).json()) as { copies: { id: string; content: string }[] };
-      const current = own.copies.find((c) => c.id === copyId)!.content;
-      const saved = await page.request.put(
-        `/api/organizations/${org.id}/agents/${leadId}/instructions/${copyId}`,
-        {
-          data: {
-            content: `${current}\n다른 탭에서 고침\n`,
-            expectedRevision: before,
-          },
-        }
+      const own = await readState(
+        page.request,
+        `/api/organizations/${org.id}/agents/${leadId}/instructions`,
+        agentInstructionsSchema
       );
-      expect(saved.ok()).toBe(true);
+      const current = own.copies.find((c) => c.id === copyId)!.content;
+      await answered(
+        page.request.put(
+          `/api/organizations/${org.id}/agents/${leadId}/instructions/${copyId}`,
+          {
+            data: {
+              content: `${current}\n다른 탭에서 고침\n`,
+              expectedRevision: before,
+            },
+          }
+        ),
+        200,
+        instructionCopySchema
+      );
       await expect(revision).toHaveText(String(before + 1));
       await expect(tabs.nth(afterSecond)).toBeFocused();
       await page.keyboard.press("Tab");
@@ -387,7 +396,9 @@ test("the docked Inbox takes focus when opened, is linked from its triggers, and
     await expect(trigger).not.toHaveAttribute("aria-controls");
   }
 
-  await page.route("**/api/inbox", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/inbox", (route) =>
+    fulfillJson(route, inboxSchema, [])
+  );
   await openWithLiveEvents(owner, page, "/");
   const attention = page.getByRole("button", { name: /Inbox 열기$/ });
   await attention.focus();
@@ -464,18 +475,14 @@ test("cancelling the final completion confirmation returns focus to its button w
   const org = await createOrganization(page, "최종 완료 확인 조직");
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  await page.request.post(api(`/approvals/${approvalId}/decision`), {
-    data: { decision: "approve" },
-  });
+  await approved(page.request, org.id, approvalId);
   await initialTasksCompleted(owner, page.request, org.id);
-  await page.request.post(api("/messages"), {
-    data: { body: "결과 제출 부탁해요" },
-  });
+  await toldLead(page.request, org.id, "결과 제출 부탁해요");
   const [submission] = await organizationState(
     owner,
     "WEB_RESULT_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ id: string }[]>("/results"),
+    (get) => get("/results", resultSubmissionSummaryListSchema),
     (results) => results.length > 0
   );
   const submissionId = submission!.id;

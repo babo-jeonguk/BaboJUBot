@@ -1,3 +1,8 @@
+import {
+  agentDetailSchema,
+  organizationDetailSchema,
+  providerSettingsSchema,
+} from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
@@ -5,8 +10,9 @@ import {
   messageAnswered,
   readState,
   firstRunCompleted,
-  sentMessage,
+  toldLead,
 } from "./support/organization.ts";
+import { answered } from "./support/replies.ts";
 import { test } from "./support/shared-settings.ts";
 
 // E2E 서버는 가짜 프로바이더 연결 둘(`fake`, `fake-2`)을 띄운다(global-setup.ts `BABOJUBOT_FAKE_PROVIDERS`).
@@ -103,13 +109,16 @@ test("the owner picks the Lead's provider when creating an organization and late
   sharedSettings,
   owner,
 }) => {
-  const defaults = await request.put("/api/providers/defaults", {
-    data: {
-      leadDefault: { provider: "fake-2", model: "fake-2-max" },
-      workerDefault: { provider: "fake", model: null },
-    },
-  });
-  expect(defaults.status()).toBe(200);
+  await answered(
+    request.put("/api/providers/defaults", {
+      data: {
+        leadDefault: { provider: "fake-2", model: "fake-2-max" },
+        workerDefault: { provider: "fake", model: null },
+      },
+    }),
+    200,
+    providerSettingsSchema
+  );
   await openWithLiveEvents(owner, page, "/");
   const rail = page.getByRole("navigation", { name: "연구 조직" });
   await rail.getByRole("button", { name: "새 연구 조직" }).click();
@@ -148,9 +157,11 @@ test("the owner picks the Lead's provider when creating an organization and late
   await dialog.getByRole("button", { name: "만들기" }).click();
   await expect(page).toHaveURL(/\/orgs\/[0-9a-f-]{36}\/chat$/);
   const orgId = page.url().match(/orgs\/([0-9a-f-]{36})/)![1]!;
-  const org = (await (
-    await request.get(`/api/organizations/${orgId}`)
-  ).json()) as { agents: { id: string; role: string }[] };
+  const org = await readState(
+    request,
+    `/api/organizations/${orgId}`,
+    organizationDetailSchema
+  );
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
 
   await firstRunCompleted(owner, request, orgId);
@@ -166,9 +177,10 @@ test("the owner picks the Lead's provider when creating an organization and late
   const save = providers(page).getByRole("button", { name: /^저장/ });
   const alert = providers(page).getByRole("alert");
   const stored = async () => {
-    const agent = await readState<{ provider: string; model: string | null }>(
+    const agent = await readState(
       request,
-      `/api/organizations/${orgId}/agents/${leadId}`
+      `/api/organizations/${orgId}/agents/${leadId}`,
+      agentDetailSchema
     );
     return { provider: agent.provider, model: agent.model };
   };
@@ -205,16 +217,16 @@ test("the owner picks the Lead's provider when creating an organization and late
 
   // 서버가 새 값을 저장했다고 답하고 화면이 그 값을 받아들인 뒤에 다음 실행 시도를 시작한다.
   const saved = await held.release();
-  expect(saved.status()).toBe(200);
-  expect(await saved.json()).toMatchObject({ provider: "fake-2", model: null });
+  expect(await answered(saved, 200, agentDetailSchema)).toMatchObject({
+    provider: "fake-2",
+    model: null,
+  });
   await expect(save).toHaveText("저장");
   await expect(save).toBeDisabled();
   await expect(alert).toHaveCount(0);
   await expect(select(page, "프로바이더")).toHaveValue("fake-2");
-  const sent = await request.post(`/api/organizations/${orgId}/messages`, {
-    data: { body: "다음 실행 시도" },
-  });
-  await messageAnswered(owner, request, orgId, await sentMessage(sent));
+  const sent = await toldLead(request, orgId, "다음 실행 시도");
+  await messageAnswered(owner, request, orgId, sent);
   await expect(recent.getByRole("listitem")).toHaveCount(2);
   await expect(recent.getByRole("listitem").first()).toContainText(
     "가짜 프로바이더 2 · 기본 모델"

@@ -1,8 +1,17 @@
+import {
+  organizationDetailSchema,
+  runDetailSchema,
+  runSummaryListSchema,
+  taskListSchema,
+  type RunDetail,
+} from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settled } from "./support/layout.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
+  approved,
+  commanded,
   createSettledOrganization,
   firstApprovalId,
   heldRuns,
@@ -10,11 +19,9 @@ import {
   messageAnswered,
   organizationState,
   readState,
-  sentMessage,
+  toldLead,
 } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
-
-type Agent = { id: string; name: string; role: string };
 
 /** 다른 spec이 남긴 조직이 있으므로 화면 확인은 이 조직들의 방으로 좁힌다. */
 async function createOrganization(
@@ -27,25 +34,17 @@ async function createOrganization(
     completionCriteria: "근거 메모",
   });
   const api = (path: string) => `/api/organizations/${id}${path}`;
-  const get = <T>(path: string) => readState<T>(page.request, api(path));
-  const say = async (body: string) =>
-    sentMessage(await page.request.post(api("/messages"), { data: { body } }));
+  const say = (body: string) => toldLead(page.request, id, body);
   const approvalId = await firstApprovalId(owner, page.request, id);
   return {
     id,
     name,
     api,
-    get,
     say,
-    agents: async () => (await get<{ agents: Agent[] }>("")).agents,
+    agents: async () =>
+      (await readState(page.request, api(""), organizationDetailSchema)).agents,
     async approve() {
-      expect(
-        (
-          await page.request.post(api(`/approvals/${approvalId}/decision`), {
-            data: { decision: "approve" },
-          })
-        ).ok()
-      ).toBe(true);
+      await approved(page.request, id, approvalId);
       await reportsHandled(owner, page, id);
     },
     /** 이어서 부르면 부탁이 앞의 실행에 묶이지 않도록, 부탁을 받은 실행이 끝난 뒤에 돌아온다. */
@@ -68,19 +67,14 @@ async function reportsHandled(
 ) {
   const at = { request: page.request, organizationId };
   const tasks = await initialTasksCompleted(owner, at.request, organizationId);
-  type Handled = {
-    id: string;
-    status: string;
-    wakeReasons: { kind: string; taskId?: string }[];
-  };
   await organizationState(
     owner,
     "WEB_RUN_STATE",
     at,
     async (read) => {
-      const runs: Handled[] = [];
-      for (const { id } of await read<{ id: string }[]>("/runs"))
-        runs.push(await read<Handled>(`/runs/${id}`));
+      const runs: RunDetail[] = [];
+      for (const { id } of await read("/runs", runSummaryListSchema))
+        runs.push(await read(`/runs/${id}`, runDetailSchema));
       return runs;
     },
     (runs) =>
@@ -111,9 +105,7 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     "홈 E2E 승인 기다리는 방"
   );
   const closed = await createOrganization(owner, page, "홈 E2E 중단한 방");
-  expect(
-    (await page.request.post(closed.api("/stop"), { data: {} })).ok()
-  ).toBe(true);
+  await commanded(page.request, closed.id, "stop");
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWithLiveEvents(owner, page, "/");
@@ -160,10 +152,11 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     new RegExp(`^작업 중 0\\s*/ ${workers.length + 1}명$`)
   );
 
-  const [task] =
-    await first.get<{ id: string; title: string; assigneeAgentId: string }[]>(
-      "/tasks"
-    );
+  const [task] = await readState(
+    page.request,
+    first.api("/tasks"),
+    taskListSchema
+  );
   const worker = workers.find((w) => w.id === task!.assigneeAgentId)!;
   await heldRuns(owner, page.request, first.id).holdTask(task!.id);
   const seat = room(first).getByRole("link", {

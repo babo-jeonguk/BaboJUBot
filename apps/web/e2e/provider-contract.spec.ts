@@ -1,8 +1,9 @@
+import { runSummaryListSchema } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
-  goalInput,
+  createdOrganization,
   heldRuns,
   readState,
   firstRunCompleted,
@@ -19,13 +20,13 @@ async function createOrganization(
   name: string,
   provider: string
 ) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput, lead: { provider, model: null } },
+  const org = await createdOrganization(page.request, {
+    name,
+    lead: { provider, model: null },
   });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as { id: string };
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
-  const runList = () => readState<{ id: string }[]>(page.request, api("/runs"));
+  const runList = () =>
+    readState(page.request, api("/runs"), runSummaryListSchema);
   await firstRunCompleted(owner, page.request, org.id);
   return { id: org.id, api, runList };
 }

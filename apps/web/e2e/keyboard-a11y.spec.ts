@@ -1,3 +1,14 @@
+import assert from "node:assert/strict";
+import {
+  approvalSchema,
+  conversationSummaryListSchema,
+  organizationDetailSchema,
+  organizationSchema,
+  providerSettingsSchema,
+  researchMapSchema,
+  researchNodeSchema,
+  startConversationResultSchema,
+} from "@babojubot/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 import {
   awaitedLater,
@@ -8,15 +19,17 @@ import { launchZoomed } from "./support/browser-zoom.ts";
 import { lowContrastTexts } from "./support/contrast.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
+  approved,
+  createdOrganization,
   createSettledOrganization,
   firstApprovalId,
-  goalInput,
   railOrganizationLink,
   readState,
   organizationState,
 } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { answered, fulfillJson } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
 // 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
@@ -48,14 +61,12 @@ async function researchingOrganization(
   name: string
 ) {
   const org = await createOrganization(owner, page, name);
-  await page.request.post(org.api(`/approvals/${org.approvalId}/decision`), {
-    data: { decision: "approve" },
-  });
+  await approved(page.request, org.id, org.approvalId);
   await organizationState(
     owner,
     "WEB_MAP_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ nodes: unknown[] }>("/research-map"),
+    (get) => get("/research-map", researchMapSchema),
     ({ nodes }) => nodes.length === 2
   );
   return org;
@@ -89,12 +100,12 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
     (_, i) => `긴 대화 ${i + 1}번째 줄`
   ).join("\n\n");
   const start = async (body: string) => {
-    const res = await page.request.post(org.api("/conversations"), {
-      data: { body },
-    });
-    expect(res.status()).toBe(201);
-    return ((await res.json()) as { conversation: { id: string } }).conversation
-      .id;
+    const { conversation } = await answered(
+      page.request.post(org.api("/conversations"), { data: { body } }),
+      201,
+      startConversationResultSchema
+    );
+    return conversation.id;
   };
   const longId = await start(long);
   const otherId = await start("읽지 않을 다른 대화");
@@ -102,7 +113,7 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
     owner,
     "WEB_CONVERSATION_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ id: string; unread: boolean }[]>("/conversations"),
+    (get) => get("/conversations", conversationSummaryListSchema),
     (list) => {
       const unread = list
         .filter((c) => c.unread && [longId, otherId].includes(c.id))
@@ -386,20 +397,21 @@ test("research map nodes move focus to the detail heading and back, the pickers 
     `**${org.api("/research-map")}`,
     mapRoutes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        nodes: { id: string }[];
-        links: { sourceNodeId: string; targetNodeId: string }[];
-      };
+      const body = await answered(response, 200, researchMapSchema);
       body.nodes = body.nodes.filter((n) => n.id !== gone);
       body.links = body.links.filter(
         (l) => l.sourceNodeId !== gone && l.targetNodeId !== gone
       );
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, researchMapSchema, body, { response });
     })
   );
-  await page.request.post(org.api("/research-nodes"), {
-    data: { kind: "problem", title: "새로 생긴 최상위 노드" },
-  });
+  await answered(
+    page.request.post(org.api("/research-nodes"), {
+      data: { kind: "problem", title: "새로 생긴 최상위 노드" },
+    }),
+    201,
+    researchNodeSchema
+  );
   await expect(panel).toBeHidden();
   await expect(page.getByRole("button", { name: "한눈에 보기" })).toBeFocused();
 
@@ -436,14 +448,13 @@ test("field errors are linked to their field and focused on submit, while server
     `**${org.api(`/approvals/${org.approvalId}`)}`,
     routes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        proposal: { team: { choice?: unknown }[] };
-      };
+      const body = await answered(response, 200, approvalSchema);
+      assert(body.kind === "initial_research");
       body.proposal.team[0]!.choice = {
         provider: "gone-provider",
         model: null,
       };
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, approvalSchema, body, { response });
     })
   );
   await openWithLiveEvents(
@@ -462,12 +473,10 @@ test("field errors are linked to their field and focused on submit, while server
     "**/api/providers",
     routes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        providers: { id: string; models: { id: string }[] }[];
-      };
+      const body = await answered(response, 200, providerSettingsSchema);
       const second = body.providers.find((p) => p.id === "fake-2")!;
       second.models = second.models.filter((m) => m.id !== "fake-2-mini");
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, providerSettingsSchema, body, { response });
     })
   );
   let decisions = 0;
@@ -510,14 +519,12 @@ test("field errors are linked to their field and focused on submit, while server
   await expect(decision.locator('[aria-invalid="true"]')).toHaveCount(0);
   expect(decisions).toBe(3);
 
-  const approved = await page.request.post(
-    org.api(`/approvals/${org.approvalId}/decision`),
-    { data: { decision: "approve" } }
+  await approved(page.request, org.id, org.approvalId);
+  const { agents } = await readState(
+    page.request,
+    org.api(""),
+    organizationDetailSchema
   );
-  expect(approved.ok()).toBe(true);
-  const { agents } = await readState<{
-    agents: { id: string; role: string; name: string }[];
-  }>(page.request, org.api(""));
   expect(agents).toHaveLength(3);
   const worker = agents.find((a) => a.role === "worker")!;
   const lead = agents.find((a) => a.role === "lead")!;
@@ -556,9 +563,9 @@ test("field errors are linked to their field and focused on submit, while server
     "**/api/providers",
     defaultsRoutes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as { leadDefault: unknown };
+      const body = await answered(response, 200, providerSettingsSchema);
       body.leadDefault = { provider: "gone-provider", model: null };
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, providerSettingsSchema, body, { response });
     })
   );
   await page.route("**/api/providers/defaults", (route) => {
@@ -659,10 +666,7 @@ test("a policy switch's saving or saved state stays with its organization when h
   owner,
 }) => {
   // 같은 표시 이름의 다른 조직이 있어도(앞선 실행 등) 레일에서 A를 조직 ID로 고른다. 그런 조직을 먼저 만들어 늘 확인한다.
-  const sameName = await page.request.post("/api/organizations", {
-    data: { name: "A11y switch owner", ...goalInput },
-  });
-  expect(sameName.status()).toBe(201);
+  await createdOrganization(page.request, { name: "A11y switch owner" });
   const a = await createOrganization(owner, page, "A11y switch owner");
   const b = await createOrganization(owner, page, "A11y switch other");
   const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
@@ -713,7 +717,7 @@ test("a policy switch's saving or saved state stays with its organization when h
   await expect(policy).not.toHaveAttribute("aria-disabled");
   await expect(policy).toHaveAccessibleDescription("");
   held.release();
-  expect((await saved).status()).toBe(200);
+  await answered(await saved, 200, organizationSchema);
   await expect(policy).not.toBeChecked();
   await expect(policy).toHaveAccessibleDescription("");
 
@@ -741,12 +745,11 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
     `**${org.api(`/approvals/${org.approvalId}`)}`,
     routes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        proposal: { plan: string; environment: string };
-      };
+      const body = await answered(response, 200, approvalSchema);
+      assert(body.kind === "initial_research");
       body.proposal.plan = plan;
       body.proposal.environment = "짧은 명세";
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, approvalSchema, body, { response });
     })
   );
   await openWithLiveEvents(
@@ -887,11 +890,9 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
 });
 
 test("the Lead chat composer shows a visible focus style", async ({ page }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "A11y composer", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "A11y composer",
   });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as { id: string };
   await page.goto(`/orgs/${org.id}/chat`);
 
   const input = page.getByLabel("Lead에게 보낼 메시지");

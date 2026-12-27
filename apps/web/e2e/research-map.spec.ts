@@ -1,11 +1,20 @@
 import { isDeepStrictEqual } from "node:util";
 import { expect, type Page } from "@playwright/test";
 import {
+  conversationPageSchema,
+  eventListSchema,
+  researchLinkSchema,
+  researchMapSchema,
+  researchNodeSchema,
+} from "@babojubot/contracts";
+import {
+  approved,
+  createdOrganization,
   firstApprovalId,
-  goalInput,
   readState,
   organizationState,
 } from "./support/organization.ts";
+import { answered } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { settledBoxes } from "./support/layout.ts";
 import { drawnPath, drawnTogether, readCurves } from "./support/map-curves.ts";
@@ -99,19 +108,17 @@ async function researchingOrganization(
   page: Page,
   name: string
 ) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const org = (await created.json()) as { id: string };
+  const org = await createdOrganization(page.request, { name });
   const approvalId = await firstApprovalId(owner, page.request, org.id);
   return { id: org.id, approvalId };
 }
 
 const mapEditCount = async (page: Page, orgId: string) =>
   (
-    await readState<{ type: string }[]>(
+    await readState(
       page.request,
-      `/api/organizations/${orgId}/events`
+      `/api/organizations/${orgId}/events`,
+      eventListSchema
     )
   ).filter((e) => e.type === "research_map.edited").length;
 
@@ -126,10 +133,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
     "아직 연구 지도가 없습니다"
   );
 
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, org.approvalId);
   const cards = page.getByTestId("map-node");
   await expect(cards).toHaveCount(2);
   const first = cards.filter({ hasText: "연구 문제 정리 1" });
@@ -334,7 +338,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
     owner,
     "WEB_MESSAGE_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ messages: { body: string }[] }>("/messages"),
+    (get) => get("/messages", conversationPageSchema),
     ({ messages }) =>
       messages.some((m) => m.body.includes("사용자의 연구 지도 편집"))
   );
@@ -382,10 +386,7 @@ test("discarding two nodes in a row keeps both undo toasts, each undoing its own
 }) => {
   const org = await researchingOrganization(owner, page, "토스트 더미 조직");
   await openMap(owner, page, `/orgs/${org.id}/map`);
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, org.approvalId);
   const cards = page.getByTestId("map-node");
   await expect(cards).toHaveCount(2);
   // 화면 시계를 멈춰 토스트가 제 10초에 닫히지 않게 한다(타이머는 그대로 돈다). 부하가 큰 기기에서 두 번째 폐기까지
@@ -436,10 +437,7 @@ test("a discard answered after the detail panel closes still offers its undo toa
 }) => {
   const org = await researchingOrganization(owner, page, "닫은 패널 폐기 조직");
   await openMap(owner, page, `/orgs/${org.id}/map`);
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, org.approvalId);
   const cards = page.getByTestId("map-node");
   await expect(cards).toHaveCount(2);
   // 화면 시계를 멈춰 토스트가 제 10초에 닫히지 않게 한다(타이머는 그대로 돈다).
@@ -466,7 +464,7 @@ test("a discard answered after the detail panel closes still offers its undo toa
       await route.fallback();
     })
   );
-  const answered = awaitedLater(
+  const reply = awaitedLater(
     page.waitForResponse(
       (r) =>
         r.request().method() === "POST" &&
@@ -478,7 +476,7 @@ test("a discard answered after the detail panel closes still offers its undo toa
   await panel.getByRole("button", { name: "상세 닫기" }).click();
   await expect(panel).toHaveCount(0);
   held.release();
-  expect((await answered).status()).toBe(200);
+  await answered(reply, 200, researchNodeSchema);
   await expect(card).toHaveAttribute("data-status", "discarded");
   const toast = page.getByTestId("toast");
   await expect(toast).toContainText("'연구 문제 정리 1' 노드를 폐기했습니다");
@@ -490,30 +488,30 @@ test("parallel secondary links between the same two nodes are drawn apart and li
   owner,
 }) => {
   const org = await researchingOrganization(owner, page, "병렬 보조 연결 조직");
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, org.approvalId);
   const map = () =>
-    readState<{ nodes: { id: string }[]; links: { id: string }[] }>(
+    readState(
       page.request,
-      `/api/organizations/${org.id}/research-map`
+      `/api/organizations/${org.id}/research-map`,
+      researchMapSchema
     );
   const { nodes } = await organizationState(
     owner,
     "WEB_MAP_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ nodes: { id: string }[] }>("/research-map"),
+    (get) => get("/research-map", researchMapSchema),
     (now) => now.nodes.length === 2
   );
   const [from, to] = nodes;
 
   for (const kind of ["supports", "refutes", "relates", "relates"]) {
-    const res = await page.request.post(
-      `/api/organizations/${org.id}/research-links`,
-      { data: { sourceNodeId: from!.id, targetNodeId: to!.id, kind } }
+    await answered(
+      page.request.post(`/api/organizations/${org.id}/research-links`, {
+        data: { sourceNodeId: from!.id, targetNodeId: to!.id, kind },
+      }),
+      201,
+      researchLinkSchema
     );
-    expect(res.status()).toBe(201);
   }
   const { links } = await map();
   expect(links).toHaveLength(4);

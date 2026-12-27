@@ -1,13 +1,15 @@
+import { organizationSchema } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
-  goalInput,
+  createdOrganization,
   inboxOrganizationLinks,
   leadComposer,
   railOrganizationLink,
 } from "./support/organization.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
+import { answered } from "./support/replies.ts";
 
 async function openInbox(page: Page) {
   const button = page
@@ -48,10 +50,7 @@ test("the demo scenario walks one organization from creation with a goal through
   await test.step("연구 목표와 완료 기준을 적어 조직을 만들면 Lead가 초기 연구 승인을 요청한다", async () => {
     // 같은 표시 이름의 다른 조직이 이미 있어도(앞선 실행·다른 spec) 이 시나리오는 자기가 만든 조직만 본다.
     // 그런 조직을 먼저 하나 만들어 두어, 이름으로 고르는 검사가 실행 순서와 무관하게 여기서 드러나게 한다.
-    const sameName = await page.request.post("/api/organizations", {
-      data: { name, ...goalInput },
-    });
-    expect(sameName.status()).toBe(201);
+    await createdOrganization(page.request, { name });
     await openWithLiveEvents(owner, page, "/");
     await rail.getByRole("button", { name: "새 연구 조직" }).click();
     const dialog = page.getByRole("dialog", { name: "새 연구 조직" });
@@ -181,7 +180,7 @@ test("the demo scenario walks one organization from creation with a goal through
       )
     );
     await policy.check();
-    expect((await saved).ok()).toBe(true);
+    await answered(await saved, 200, organizationSchema);
     await page.reload();
     await expect(policy).toBeChecked();
   });

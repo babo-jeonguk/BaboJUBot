@@ -4,7 +4,19 @@ import {
   type Route,
   type WebSocketRoute,
 } from "@playwright/test";
-import { firstApprovalId, goalInput } from "./support/organization.ts";
+import {
+  agentInstructionsSchema,
+  instructionCopySchema,
+  organizationSchema,
+} from "@babojubot/contracts";
+import { z } from "zod";
+import {
+  approved,
+  createdOrganization,
+  firstApprovalId,
+  readState,
+} from "./support/organization.ts";
+import { answered } from "./support/replies.ts";
 import { isReadyFrame } from "./support/live-events.ts";
 import {
   neverAborted,
@@ -98,30 +110,24 @@ async function pausableEvents(owner: TieredOwner, page: Page) {
 /** 화면 코드의 관찰점(`apps/web/src/live-events.ts`)을 본다. 후속 Event는 Lead의 실행이 낸다. */
 const queuedAfterEvent = (page: Page, queryKey: readonly string[]) =>
   expect
-    .poll(
-      async () =>
-        JSON.parse(
-          await page.evaluate(
-            () => document.documentElement.dataset.liveRefreshQueued ?? "[]"
+    .poll(async () =>
+      z
+        .array(z.string())
+        .parse(
+          JSON.parse(
+            await page.evaluate(
+              () => document.documentElement.dataset.liveRefreshQueued ?? "[]"
+            )
           )
-        ) as string[]
+        )
     )
     .toContain(JSON.stringify(queryKey));
 
 async function awaitingApproval(owner: TieredOwner, page: Page, name: string) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const org = (await created.json()) as { id: string };
+  const org = await createdOrganization(page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  const approve = async () => {
-    const decided = await page.request.post(
-      api(`/approvals/${approvalId}/decision`),
-      { data: { decision: "approve" } }
-    );
-    expect(decided.status()).toBe(200);
-  };
+  const approve = () => approved(page.request, org.id, approvalId);
   return { org, api, approve };
 }
 
@@ -163,18 +169,16 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   context,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "느린 사본 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "느린 사본 E2E 조직",
   });
-  const org = (await created.json()) as {
-    id: string;
-    agents: { id: string; role: string }[];
-  };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = `/api/organizations/${org.id}/agents/${leadId}/instructions`;
-  const { copies } = (await (await page.request.get(api)).json()) as {
-    copies: { id: string; path: string }[];
-  };
+  const { copies } = await readState(
+    page.request,
+    api,
+    agentInstructionsSchema
+  );
   const role = copies.find((c) => c.path === "AGENTS.md")!;
 
   const watcher = await context.newPage();
@@ -191,10 +195,13 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   await editor.fill(draft);
 
   const held = gets.hold(api);
-  const saved = await page.request.put(`${api}/${role.id}`, {
-    data: { content: "# 다른 곳에서 저장\n", expectedRevision: 1 },
-  });
-  expect(saved.status()).toBe(200);
+  await answered(
+    page.request.put(`${api}/${role.id}`, {
+      data: { content: "# 다른 곳에서 저장\n", expectedRevision: 1 },
+    }),
+    200,
+    instructionCopySchema
+  );
   await held.held();
   await queuedAfterEvent(watcher, [
     "organizations",
@@ -225,10 +232,9 @@ test("after the Event stream drops and reconnects, another tab shows what change
   context,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "재연결 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "재연결 E2E 조직",
   });
-  const org = (await created.json()) as { id: string };
 
   const watcher = await context.newPage();
   const reconnect: { gate?: Pick<ReturnType<TieredOwner["gate"]>, "wait"> } =
@@ -264,11 +270,13 @@ test("after the Event stream drops and reconnects, another tab shows what change
   const reconnecting = owner.gate();
   reconnect.gate = reconnecting;
   await connection!.close();
-  const changed = await page.request.put(
-    `/api/organizations/${org.id}/approval-policy`,
-    { data: { addWorker: true } }
+  await answered(
+    page.request.put(`/api/organizations/${org.id}/approval-policy`, {
+      data: { addWorker: true },
+    }),
+    200,
+    organizationSchema
   );
-  expect(changed.status()).toBe(200);
   await expect(policy).not.toBeChecked();
 
   const second = owner.signal();

@@ -5527,6 +5527,90 @@ for (const [shape, [code, expected]] of Object.entries(uiPollShapes))
       );
   });
 
+// 답은 상태와 계약을 함께 보는 입구로만 읽는다.
+const replyRule = ["tests/no-unread-reply"];
+const repliedWith = (kind) => diagnostic("tests/no-unread-reply", kind);
+const replyHead = `import { expect, type APIRequestContext, type APIResponse, type Page } from "@playwright/test";\nimport type { Reply } from "@babojubot/contracts/testing";\ndeclare const page: Page;\ndeclare const request: APIRequestContext;\ndeclare const answer: APIResponse;\ndeclare const ask: () => Promise<Reply>;\ndeclare const read: (response: Promise<APIResponse>) => Promise<string>;\nexport {};\n`;
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const replyShapes = {
+  "a body read by json()": [
+    `export const body: unknown = await answer.json();\n`,
+    [repliedWith("json")],
+  ],
+  "a json taken out of the reply": [
+    `const { json } = answer;\nexport const body: unknown = await json();\n`,
+    [repliedWith("json")],
+  ],
+  "a json read through a computed name": [
+    `export const body: unknown = await answer["json"]();\n`,
+    [repliedWith("json")],
+  ],
+  "a body read from a narrowed reply": [
+    `declare const narrow: Pick<APIResponse, "json">;\nexport const body: unknown = await narrow.json();\n`,
+    [repliedWith("json")],
+  ],
+  "a body the page received": [
+    `const response = await page.waitForResponse("/");\nexport const body: unknown = await response.json();\n`,
+    [repliedWith("json")],
+  ],
+  "a body of a fetch": [
+    `const response = await fetch("http://127.0.0.1:1/");\nexport const body: unknown = await response.json();\n`,
+    [repliedWith("json")],
+  ],
+  "a reply seen only as ok": [
+    `expect(answer.ok()).toBe(true);\n`,
+    [repliedWith("ok")],
+  ],
+  "a reply seen only by toBeOK": [
+    `await expect(answer).toBeOK();\n`,
+    [repliedWith("ok")],
+  ],
+  "a fetch seen only as ok": [
+    `expect((await fetch("http://127.0.0.1:1/")).ok).toBe(true);\n`,
+    [repliedWith("ok")],
+  ],
+  "a request whose reply is dropped": [
+    `await page.request.post("/");\nvoid request.get("/");\nrequest.put("/");\n`,
+    [repliedWith("ignored"), repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "replies dropped together": [
+    `await Promise.all([request.get("/"), request.get("/a")]);\nawait Promise.all(["/", "/a"].map((path) => request.get(path)));\n`,
+    [repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "a reply dropped by the caller of a helper": [
+    `const say = () => request.post("/");\nawait say();\nawait ask();\n`,
+    [repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "a type asserted on a reply's body": [
+    `export const { id } = (await ask()).body as { id: string };\nexport const kept = (await ask()).body as unknown;\n`,
+    [repliedWith("asserted")],
+  ],
+  "a reply handed to the entry": [
+    `await read(request.get("/"));\nexport const text = await answer.text();\nexpect(answer.status()).toBe(404);\n`,
+    [],
+  ],
+  "a page opened and a response awaited": [
+    `await page.goto("/");\nawait page.waitForResponse("/");\n`,
+    [],
+  ],
+  "an object of its own with json and ok": [
+    `const own = { json: () => 1, ok: true };\nexport const values = [own.json(), own.ok];\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(replyShapes))
+  test(`the reply rule judges ${shape}`, async () => {
+    for (const place of e2ePlaces)
+      await reportedAs(
+        replyHead + code,
+        place,
+        replyRule,
+        expected,
+        `${place}: ${shape}`
+      );
+  });
+
 // 수동 시계의 예약은 바깥 소유자의 단계 안에서 기다려, 예약이 생기지 않으면 단계 code로 실패한다.
 const scheduleRule = ["tests/no-bare-schedule-wait"];
 const bareSchedule = diagnostic("tests/no-bare-schedule-wait", "bare");
@@ -6203,6 +6287,7 @@ const typeJudgedRules = {
   "tests/no-playwright-timeout-override": "apps/web/e2e/home.spec.ts",
   "tests/no-poll-wait": "packages/db/src/client.test.ts",
   "tests/no-request-in-ui-poll": "apps/web/e2e/home.spec.ts",
+  "tests/no-unread-reply": "apps/web/e2e/home.spec.ts",
   "tests/no-unmarked-later-await": "packages/db/src/client.test.ts",
 };
 

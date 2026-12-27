@@ -5462,6 +5462,124 @@ const noPlaywrightTimeoutOverride = {
   },
 };
 
+/** 답의 본문을 형 없이 주거나 상태를 뭉뚱그리는 속성. 선언한 interface로 가린다. */
+const looseReplyReads = new Map([
+  ["json", "json"],
+  ["ok", "ok"],
+  ["toBeOK", "ok"],
+]);
+const replyInterfaces = new Set([
+  "APIResponse",
+  "APIResponseAssertions",
+  "Body",
+  "BodyMixin",
+  "Response",
+]);
+const replyFile =
+  /[\\/]node_modules[\\/](?:@playwright[\\/]test|playwright|playwright-core|undici-types|@types[\\/]node|typescript[\\/]lib)[\\/]/;
+const contractsTestingFile =
+  /[\\/]packages[\\/]contracts[\\/](?:src|dist)[\\/]testing\./;
+
+/**
+ * 답은 상태와 계약을 함께 보는 입구(`answered`·`refused`)로 읽는다. 다른 함수에 넘겨 그 안에서 버린 답은 보지 못한다(그 함수의 형이
+ * 답을 받지 않으면 넘기는 자리에서 사라진다).
+ */
+const noUnreadReply = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "read a reply only through the entry that checks its exact status and contract",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      json: "답의 본문을 `json()`으로 바로 읽습니다. 형이 없는 값이라 상태가 다르거나 본문이 계약과 달라도 시험이 그대로 지나갑니다. 상태와 스키마를 주어 `answered(response, status, schema)`로 읽으세요.",
+      ok: "답이 2xx인지만 봅니다. 다른 상태와 계약에 어긋난 본문이 지나갑니다. `answered(response, status, schema)`로 정확한 상태와 본문을 확인하고, 거절이면 `refused(response, status, code)`로 확인하세요.",
+      asserted:
+        "답의 본문에 형을 단정합니다. 본문이 계약과 달라도 시험이 그대로 지나갑니다. `answered(reply, status, schema)`로 읽으세요.",
+      ignored:
+        "요청의 답을 보지 않고 버립니다. 서버가 거절해도 시험이 지나가고, 뒤의 기다림이 원인 없이 시한으로 끝납니다. `answered(response, status, schema)`나 `refused(response, status, code)`로 확인하세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-unread-reply");
+    const checker = services.program.getTypeChecker();
+    const typeOf = (node) =>
+      checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node));
+    const declaresReply = (declaration) =>
+      declaredIn(declaration, replyFile) &&
+      ts.isInterfaceDeclaration(declaration.parent) &&
+      replyInterfaces.has(declaration.parent.name.text);
+    const judge = (node, holder, name) => {
+      const messageId = looseReplyReads.get(name);
+      if (messageId === undefined) return;
+      const type = checker.getApparentType(
+        checker.getNonNullableType(typeOf(holder))
+      );
+      const declarations = type.getProperty(name)?.declarations ?? [];
+      if (declarations.some(declaresReply)) context.report({ node, messageId });
+    };
+    const isReply = (type) =>
+      (type.aliasSymbol?.name === "Reply" &&
+        (type.aliasSymbol.declarations ?? []).some((declaration) =>
+          declaredIn(declaration, contractsTestingFile)
+        )) ||
+      (type.symbol?.name === "APIResponse" &&
+        (type.symbol.declarations ?? []).some((declaration) =>
+          declaredIn(declaration, playwrightFile)
+        ));
+    /** 약속·배열·union 안의 답까지 본다. */
+    const holdsReply = (type) => {
+      if (type.isUnion()) return type.types.some(holdsReply);
+      if (isReply(type)) return true;
+      const held =
+        checker.getPromisedTypeOfPromise(type) ??
+        (checker.isTupleType(type) || checker.isArrayType(type)
+          ? undefined
+          : null);
+      if (held === null) return false;
+      return held === undefined
+        ? checker.getTypeArguments(type).some(holdsReply)
+        : holdsReply(held);
+    };
+    const judgeIgnored = (node) => {
+      if (node.type !== "AssignmentExpression" && holdsReply(typeOf(node)))
+        context.report({ node, messageId: "ignored" });
+    };
+    return {
+      MemberExpression(node) {
+        judge(node, node.object, propertyName(node));
+      },
+      ObjectPattern(node) {
+        for (const property of node.properties)
+          if (property.type === "Property")
+            judge(property, node, keyName(property));
+      },
+      ExpressionStatement({ expression }) {
+        judgeIgnored(expression);
+      },
+      'UnaryExpression[operator="void"]'({ argument }) {
+        judgeIgnored(argument);
+      },
+      TSAsExpression(node) {
+        const { expression, typeAnnotation } = node;
+        if (
+          typeAnnotation.type !== "TSUnknownKeyword" &&
+          expression.type === "MemberExpression" &&
+          propertyName(expression) === "body" &&
+          isReply(typeOf(expression.object))
+        )
+          context.report({ node, messageId: "asserted" });
+      },
+    };
+  },
+};
+
 /** `expect.poll`은 답하지 않는 요청을 끊지 못하고 실패한 답을 아직 아닌 상태로 읽기 쉽다. */
 const noRequestInUiPoll = {
   meta: {
@@ -5591,6 +5709,7 @@ export default {
     "no-poll-wait": noPollWait,
     "no-playwright-timeout-override": noPlaywrightTimeoutOverride,
     "no-request-in-ui-poll": noRequestInUiPoll,
+    "no-unread-reply": noUnreadReply,
     "no-exists-sync": noExistsSync,
     "no-file-watch": noFileWatch,
     "no-unsignalled-fetch": noUnsignalledFetch,

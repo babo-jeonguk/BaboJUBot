@@ -623,11 +623,13 @@ export default defineConfig([
         tsconfigRootDir: import.meta.dirname,
       },
     },
-    plugins: { tests: testRules },
+    plugins: { tests: testRules, product: productRules },
     rules: {
+      "product/no-assertion-on-parsed-data": "error",
       "tests/no-one-shot-ui-read": "error",
       "tests/no-page-wide-locator": "error",
       "tests/no-request-in-ui-poll": "error",
+      "tests/no-unread-reply": "error",
     },
   },
   {

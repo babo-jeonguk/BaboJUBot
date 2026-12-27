@@ -1,36 +1,36 @@
+import { eventListSchema, networkPolicySchema } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
-import { goalInput, readState } from "./support/organization.ts";
+import { createdOrganization, readState } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
+import { answered } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
 const allowed = { host: "api.example.com", port: 443 };
 
 /** 허용한 곳이 하나 있는 조직. */
 async function withAllowed(page: Page, name: string) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const { id } = (await created.json()) as { id: string };
+  const { id } = await createdOrganization(page.request, { name });
   const policy = `/api/organizations/${id}/network-policy`;
-  const put = await page.request.put(policy, {
-    data: { destinations: [allowed] },
-  });
-  expect(put.ok()).toBe(true);
+  await answered(
+    page.request.put(policy, { data: { destinations: [allowed] } }),
+    200,
+    networkPolicySchema
+  );
   return { settings: `/orgs/${id}/settings`, policy };
 }
 
 test("the owner adds and removes an allowed destination in settings, and a vague name is not saved", async ({
   page,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "허용 목록 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "허용 목록 E2E 조직",
   });
-  const org = (await created.json()) as { id: string };
   const saved = async () =>
     (
-      await readState<{ destinations: { host: string; port: number }[] }>(
+      await readState(
         page.request,
-        `/api/organizations/${org.id}/network-policy`
+        `/api/organizations/${org.id}/network-policy`,
+        networkPolicySchema
       )
     ).destinations;
 
@@ -66,9 +66,10 @@ test("the owner adds and removes an allowed destination in settings, and a vague
     { host: "models.lan", port: 8000, addresses: ["10.0.0.5"] },
   ]);
 
-  const events = await readState<{ type: string }[]>(
+  const events = await readState(
     page.request,
-    `/api/organizations/${org.id}/events`
+    `/api/organizations/${org.id}/events`,
+    eventListSchema
   );
   expect(
     events.filter((e) => e.type === "organization.network_policy_changed")
@@ -134,7 +135,7 @@ test("a list that could not be read says so, and opens to changes once it is rea
   await section.getByRole("button", { name: "추가" }).click();
   await expect(section.getByText("models.example.com:443")).toBeVisible();
   expect(
-    await readState<{ destinations: unknown[] }>(page.request, org.policy)
+    await readState(page.request, org.policy, networkPolicySchema)
   ).toMatchObject({
     destinations: [allowed, { host: "models.example.com", port: 443 }],
   });
@@ -162,10 +163,13 @@ test("a list that could not be read again closes to changes until it is read", a
 
   broken.on = true;
   const elsewhere = { host: "elsewhere.example.com", port: 443 };
-  const put = await page.request.put(org.policy, {
-    data: { destinations: [allowed, elsewhere] },
-  });
-  expect(put.ok()).toBe(true);
+  await answered(
+    page.request.put(org.policy, {
+      data: { destinations: [allowed, elsewhere] },
+    }),
+    200,
+    networkPolicySchema
+  );
   // 사용자가 다른 창에 갔다 돌아오면 화면이 목록을 다시 읽는다.
   await page.evaluate(() =>
     window.dispatchEvent(new Event("visibilitychange"))
@@ -183,7 +187,7 @@ test("a list that could not be read again closes to changes until it is read", a
   await section.getByRole("button", { name: "추가" }).click();
   await expect(section.getByText("models.example.com:443")).toBeVisible();
   expect(
-    await readState<{ destinations: unknown[] }>(page.request, org.policy)
+    await readState(page.request, org.policy, networkPolicySchema)
   ).toMatchObject({
     destinations: [
       allowed,

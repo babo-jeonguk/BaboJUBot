@@ -1,11 +1,26 @@
 import {
-  expect,
   type APIRequestContext,
   type APIResponse,
   type Locator,
   type Page,
 } from "@playwright/test";
-import { runEnded, type RunStatus } from "@babojubot/contracts";
+import {
+  approvalSchema,
+  approvalSummaryListSchema,
+  conversationMessageSchema,
+  conversationPageSchema,
+  healthSchema,
+  organizationDetailSchema,
+  organizationSchema,
+  runDetailSchema,
+  runEnded,
+  runSummaryListSchema,
+  startConversationResultSchema,
+  taskCommentSchema,
+  taskListSchema,
+  type ConversationMessage,
+  type CreateOrganizationInput,
+} from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import {
   awaitedLater,
@@ -14,6 +29,8 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { z } from "zod";
+import { answered, type ReplyResponse } from "./replies.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -86,6 +103,66 @@ export function leadComposer(page: Page) {
     .filter({ has: page.getByLabel("Lead에게 보낼 메시지") });
 }
 
+/** 조직을 만든다. 목표를 주지 않으면 공용 목표를 쓴다. */
+export const createdOrganization = (
+  request: Pick<OrganizationRequest, "post">,
+  input: Pick<CreateOrganizationInput, "name"> &
+    Partial<CreateOrganizationInput>
+) =>
+  answered(
+    request.post("/api/organizations", {
+      data: { ...goalInput, ...input },
+      timeout: stageTierMs.step,
+    }),
+    201,
+    organizationDetailSchema
+  );
+
+/** 승인 요청을 승인한다. */
+export const approved = (
+  request: Pick<OrganizationRequest, "post">,
+  organizationId: string,
+  approvalId: string
+) =>
+  answered(
+    request.post(
+      `/api/organizations/${organizationId}/approvals/${approvalId}/decision`,
+      { data: { decision: "approve" }, timeout: stageTierMs.step }
+    ),
+    200,
+    approvalSchema
+  );
+
+/** 조직을 멈추거나 다시 움직인다. */
+export const commanded = (
+  request: Pick<OrganizationRequest, "post">,
+  organizationId: string,
+  command: "pause" | "resume" | "stop"
+) =>
+  answered(
+    request.post(`/api/organizations/${organizationId}/${command}`, {
+      data: {},
+      timeout: stageTierMs.step,
+    }),
+    200,
+    organizationSchema
+  );
+
+/** 소유자가 Lead 대화에 메시지를 보낸다. */
+export const toldLead = (
+  request: Pick<OrganizationRequest, "post">,
+  organizationId: string,
+  body: string
+) =>
+  answered(
+    request.post(`/api/organizations/${organizationId}/messages`, {
+      data: { body },
+      timeout: stageTierMs.step,
+    }),
+    201,
+    conversationMessageSchema
+  );
+
 /**
  * 실행 시도는 그때까지 쌓인 깨움을 모두 한꺼번에 받으므로, 바로 이어 보낸 메시지(`실패 연습` 등)가 생성의 깨움과 한 실행 시도로 묶이면
  * 초기 연구 승인 요청이 생기지 않는다. 이어서 메시지를 보낼 spec은 이 함수로 만들어 첫 실행 시도가 끝나기를 기다린다.
@@ -96,19 +173,12 @@ export async function createSettledOrganization(
   name: string,
   input: { goal: string; completionCriteria: string } = goalInput
 ) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...input },
-  });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as {
-    id: string;
-    agents: { id: string; role: string }[];
-  };
+  const org = await createdOrganization(page.request, { name, ...input });
   await firstRunCompleted(owner, page.request, org.id);
   return org;
 }
 
-type StateResponse = Pick<APIResponse, "status" | "json" | "url">;
+type StateResponse = Pick<APIResponse, "status" | "text" | "url">;
 type RequestTimeout = Pick<
   NonNullable<Parameters<APIRequestContext["get"]>[1]>,
   "timeout"
@@ -125,24 +195,22 @@ export type OrganizationRequest = StateReader & {
   ): Promise<StateResponse>;
 };
 
-/** 200이 아닌 답은 아직 아닌 상태가 아니라 읽기의 실패다. */
-async function stateOf<T>(response: StateResponse, path: string): Promise<T> {
-  expect(response.status(), `GET ${path}`).toBe(200);
-  return (await response.json()) as T;
-}
-
 const asked = (request: StateReader) => (path: string) =>
   request.get(path, { timeout: stageTierMs.step });
 
-/** 서버의 현재 상태를 한 번 읽는다. */
-export const readState = async <T>(
+/** 서버의 현재 상태를 한 번 읽는다. 200이 아닌 답은 아직 아닌 상태가 아니라 읽기의 실패다. */
+export const readState = <S extends z.ZodType>(
   request: StateReader,
-  path: string
-): Promise<T> => stateOf<T>(await asked(request)(path), path);
+  path: string,
+  schema: S
+): Promise<z.output<S>> => answered(asked(request)(path), 200, schema);
 
 type OrganizationAt = { request: StateReader; organizationId: string };
 /** 조직 아래의 주소(`/runs` 등)를 그 조직의 서버에서 한 번 읽는다. */
-type OrganizationGet = <T>(path: string) => Promise<T>;
+type OrganizationGet = <S extends z.ZodType>(
+  path: string,
+  schema: S
+) => Promise<z.output<S>>;
 
 /**
  * 읽기에 답한 서버를 구독한다: 읽기와 구독이 서로 다른 서버를 볼 수 없다. 멈춘 뒤에는 새 요청을 시작하지 않으므로, `read`가 차례로 여러
@@ -156,15 +224,18 @@ async function stateOnEvent<T>(
   signal: AbortSignal
 ): Promise<T> {
   const health = "/api/health";
-  const answered = await ask(health);
-  await stateOf(answered, health);
+  const response = await ask(health);
+  await answered(response, 200, healthSchema);
   return readOnEvent(
-    { server: answered.url(), organizationId },
+    { server: response.url(), organizationId },
     (stopped) =>
-      read(async <R>(path: string) => {
+      read(async (path, schema) => {
         stopped.throwIfAborted();
-        const address = `/api/organizations/${organizationId}${path}`;
-        return stateOf<R>(await ask(address), address);
+        return answered(
+          ask(`/api/organizations/${organizationId}${path}`),
+          200,
+          schema
+        );
       }),
     settled,
     signal
@@ -172,19 +243,34 @@ async function stateOnEvent<T>(
 }
 
 /** 조직의 상태가 `settled`가 되기를 단계 하나로 기다려 그 값을 돌려준다. 처음 한 번, 그 뒤로는 조직의 Event마다 읽는다. */
-export const organizationState = <T>(
+export function organizationState<T, U extends T>(
+  owner: Pick<TieredOwner, "step">,
+  stage: Parameters<TieredOwner["step"]>[0],
+  at: OrganizationAt,
+  read: (get: OrganizationGet) => Promise<T>,
+  settled: (value: T) => value is U
+): Promise<U>;
+export function organizationState<T>(
+  owner: Pick<TieredOwner, "step">,
+  stage: Parameters<TieredOwner["step"]>[0],
+  at: OrganizationAt,
+  read: (get: OrganizationGet) => Promise<T>,
+  settled: (value: T) => boolean
+): Promise<T>;
+export function organizationState<T>(
   owner: Pick<TieredOwner, "step">,
   stage: Parameters<TieredOwner["step"]>[0],
   { request, organizationId }: OrganizationAt,
   read: (get: OrganizationGet) => Promise<T>,
   settled: (value: T) => boolean
-): Promise<T> =>
-  owner.step(
+): Promise<T> {
+  return owner.step(
     stage,
     (signal) =>
       stateOnEvent(asked(request), organizationId, read, settled, signal),
     { cancel: { endMs: stageTierMs.step } }
   );
+}
 
 /** 조직에 첫 실행 말고 다른 실행이 있어, 첫 실행의 끝이 부른 쪽이 필요로 하는 상태가 아니다. */
 export class FirstRunFailure extends Error {
@@ -213,7 +299,7 @@ export async function firstRunCompleted(
     "WEB_FIRST_RUN_COMPLETED",
     { request, organizationId },
     async (get) => {
-      const runs = await get<{ id: string; status: RunStatus }[]>("/runs");
+      const runs = await get("/runs", runSummaryListSchema);
       if (runs.length > 1)
         throw new FirstRunFailure({
           organizationId,
@@ -236,7 +322,7 @@ export async function runCompleted(
     owner,
     "WEB_RUN_STATE",
     { request, organizationId },
-    (get) => get<{ status: RunStatus }>(`/runs/${runId}`),
+    (get) => get(`/runs/${runId}`, runDetailSchema),
     ({ status }) => status === "completed"
   );
 }
@@ -251,7 +337,7 @@ export function initialTasksCompleted(
     owner,
     "WEB_TASK_STATE",
     { request, organizationId },
-    (get) => get<{ id: string; status: string }[]>("/tasks"),
+    (get) => get("/tasks", taskListSchema),
     (tasks) => tasks.filter((t) => t.status === "completed").length === 2
   );
 }
@@ -300,7 +386,7 @@ export function heldRuns(
       request.post(`${api}/stop`, { data: {}, timeout: share }),
       "WEB_ORGANIZATION_STATE"
     );
-    expect(stopped.status(), `POST ${api}/stop`).toBe(200);
+    await answered(stopped, 200, organizationSchema);
     let left: string[] | undefined;
     await deadline.within(
       boundedBy(
@@ -309,8 +395,7 @@ export function heldRuns(
             (path) => request.get(path, { timeout: share }),
             organizationId,
             async (get) => {
-              const runs =
-                await get<{ id: string; status: RunStatus }[]>("/runs");
+              const runs = await get("/runs", runSummaryListSchema);
               left = runs.filter((r) => !runEnded(r.status)).map((r) => r.id);
               return left;
             },
@@ -333,18 +418,25 @@ export function heldRuns(
       "WEB_HELD_RUNS_ENDED"
     );
   }, `stopping the runs held in organization ${organizationId}`);
-  const send = async (path: string, body: string) => {
-    const response = await request.post(`${api}${path}`, { data: { body } });
-    expect(response.status(), `POST ${path}`).toBe(201);
+  const hold = async (body: string) => {
+    await toldLead(request, organizationId, body);
   };
   return {
     /** 취소될 때까지 끝나지 않는 Lead 실행. */
-    holdLead: () => send("/messages", "실행 유지 연습"),
+    holdLead: () => hold("실행 유지 연습"),
     /** 끼워 넣은 말을 받아 답할 때까지 끝나지 않는 Lead 실행. */
-    holdLeadUntilSteered: () => send("/messages", "끼워 넣기 연습"),
+    holdLeadUntilSteered: () => hold("끼워 넣기 연습"),
     /** 취소될 때까지 끝나지 않는, 그 작업 담당자의 실행. */
-    holdTask: (taskId: string) =>
-      send(`/tasks/${taskId}/comments`, "실행 유지 연습"),
+    async holdTask(taskId: string) {
+      await answered(
+        request.post(`${api}/tasks/${taskId}/comments`, {
+          data: { body: "실행 유지 연습" },
+          timeout: stageTierMs.step,
+        }),
+        201,
+        taskCommentSchema
+      );
+    },
   };
 }
 
@@ -354,25 +446,27 @@ export async function firstApprovalId(
   request: StateReader,
   organizationId: string
 ) {
-  const [first] = await organizationState(
+  const first = await organizationState(
     owner,
     "WEB_APPROVAL_STATE",
     { request, organizationId },
-    (get) => get<{ id: string }[]>("/approvals"),
-    (approvals) => approvals.length > 0
+    async (get) => (await get("/approvals", approvalSummaryListSchema))[0],
+    (approval) => approval !== undefined
   );
-  return first!.id;
+  return first.id;
 }
 
-export type SentMessage = { id: string; conversationId: string };
+export type SentMessage = Pick<ConversationMessage, "id" | "conversationId">;
 
 /** 보내기 응답(`/messages`는 메시지, 새 대화는 `{ conversation, message }`)에서 저장된 메시지를 꺼낸다. */
 export async function sentMessage(
-  response: Pick<APIResponse, "status" | "json">
+  response: ReplyResponse | Promise<ReplyResponse>
 ): Promise<SentMessage> {
-  expect(response.status()).toBe(201);
-  const body = (await response.json()) as
-    SentMessage | { message: SentMessage };
+  const body = await answered(
+    response,
+    201,
+    z.union([startConversationResultSchema, conversationMessageSchema])
+  );
   return "message" in body ? body.message : body;
 }
 
@@ -407,12 +501,13 @@ export async function messageAnswered(
     "WEB_MESSAGE_STATE",
     { request, organizationId },
     async (get) => {
-      const { messages } = await get<{
-        messages: { id: string; deliveredToRunId: string | null }[];
-      }>(`/conversations/${sent.conversationId}/messages`);
+      const { messages } = await get(
+        `/conversations/${sent.conversationId}/messages`,
+        conversationPageSchema
+      );
       const runId = messages.find((m) => m.id === sent.id)?.deliveredToRunId;
       if (!runId) return "not delivered";
-      return (await get<{ status: RunStatus }>(`/runs/${runId}`)).status;
+      return (await get(`/runs/${runId}`, runDetailSchema)).status;
     },
     (status) => status === "completed"
   );

@@ -69,6 +69,7 @@ function readsOutsideData(node, sourceCode) {
   // 응답 본문과 그 Promise를 잇는 메서드는 호출 결과(출처를 모르는 값)의 메서드라 이름으로 본다.
   switch (callee.property.name) {
     case "json":
+    case "postDataJSON":
       return true;
     case "catch":
       return readsOutsideData(callee.object, sourceCode);

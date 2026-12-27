@@ -1,5 +1,10 @@
 import { expect } from "@playwright/test";
-import { firstApprovalId, goalInput } from "./support/organization.ts";
+import {
+  approved,
+  createdOrganization,
+  firstApprovalId,
+} from "./support/organization.ts";
+import { refused } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
@@ -8,19 +13,15 @@ test("the owner watches tasks appear and complete live, reads the self-report an
   page,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "작업 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "작업 E2E 조직",
   });
-  const org = (await created.json()) as { id: string };
   const approvalId = await firstApprovalId(owner, page.request, org.id);
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/tasks`);
   await expect(page.getByRole("main")).toContainText("아직 작업이 없습니다");
 
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, approvalId);
   const list = page.getByRole("list", { name: "작업 목록" });
   const rows = list.getByRole("link");
   await expect(rows).toHaveCount(2);
@@ -68,7 +69,7 @@ test("the owner watches tasks appear and complete live, reads the self-report an
       url.pathname === `/api/organizations/${org.id}/tasks/${taskId}/comments`,
     (route) =>
       route.request().method() === "POST"
-        ? route.fulfill({ status: 500, body: "{}" })
+        ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
         : route.fallback()
   );
   await comments.getByLabel("작업 댓글").fill("저장 안 될 댓글");
@@ -106,13 +107,12 @@ test("the owner watches tasks appear and complete live, reads the self-report an
 });
 
 test("shows a missing task or artifact as not found", async ({ page }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "없는 작업 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "없는 작업 조직",
   });
-  const org = (await created.json()) as { id: string };
   const notFound = async (kind: "tasks" | "artifacts", text: string) => {
     const id = crypto.randomUUID();
-    const answered = awaitedLater(
+    const reply = awaitedLater(
       page.waitForResponse(
         (res) =>
           res.request().method() === "GET" &&
@@ -121,7 +121,7 @@ test("shows a missing task or artifact as not found", async ({ page }) => {
       )
     );
     await page.goto(`/orgs/${org.id}/${kind}/${id}`);
-    expect((await answered).status()).toBe(404);
+    await refused(reply, 404, "not_found");
     await expect(page.getByRole("main").getByText(text)).toBeVisible();
   };
   await notFound("tasks", "찾을 수 없는 작업");

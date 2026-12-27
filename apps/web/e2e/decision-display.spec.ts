@@ -4,16 +4,30 @@ import {
   type Page,
   type Request,
 } from "@playwright/test";
+import {
+  approvalSchema,
+  approvalSummaryListSchema,
+  organizationDetailSchema,
+  organizationSchema,
+  resultSubmissionSchema,
+  resultSubmissionSummaryListSchema,
+  type ApprovalKind,
+  type DecideResultInput,
+  type ResultSubmissionSummary,
+} from "@babojubot/contracts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
+  approved,
+  commanded,
   createSettledOrganization,
   initialTasksCompleted,
   messageAnswered,
   organizationState,
   readState,
   runCompleted,
-  sentMessage,
+  toldLead,
 } from "./support/organization.ts";
+import { answered, fulfillJson } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 import {
   awaitedLater,
@@ -32,12 +46,17 @@ async function newOrganization(
   return { id, api: (path) => `/api/organizations/${id}${path}` };
 }
 
-const get = <T>(page: Page, path: string) => readState<T>(page.request, path);
-
-async function post(page: Page, path: string, data: object = {}) {
-  const res = await page.request.post(path, { data });
-  expect(res.ok(), path).toBe(true);
-}
+const decideResult = (
+  page: Page,
+  org: Org,
+  submissionId: string,
+  data: DecideResultInput
+) =>
+  answered(
+    page.request.post(org.api(`/results/${submissionId}/decision`), { data }),
+    200,
+    resultSubmissionSchema
+  );
 
 /**
  * 안내가 없다는 단언과 이유가 보인다는 단언이 같은 칸을 찾게 한다.
@@ -45,13 +64,14 @@ async function post(page: Page, path: string, data: object = {}) {
  */
 const noticeOf = (decision: Locator) => decision.getByRole("note");
 
-const stage = (page: Page, org: Org) =>
-  get<{ stage: string }>(page, org.api("")).then((o) => o.stage);
+const stage = async (page: Page, org: Org) =>
+  (await readState(page.request, org.api(""), organizationDetailSchema)).stage;
 
-async function pendingApprovals(page: Page, org: Org, kind: string) {
-  const list = await get<{ id: string; kind: string; status: string }[]>(
-    page,
-    org.api("/approvals")
+async function pendingApprovals(page: Page, org: Org, kind: ApprovalKind) {
+  const list = await readState(
+    page.request,
+    org.api("/approvals"),
+    approvalSummaryListSchema
   );
   return list.filter((a) => a.kind === kind && a.status === "pending");
 }
@@ -60,18 +80,9 @@ async function pendingApprovals(page: Page, org: Org, kind: string) {
 async function approveInitial(owner: TieredOwner, page: Page, org: Org) {
   const [initial] = await pendingApprovals(page, org, "initial_research");
   expect(initial).toBeDefined();
-  await post(page, org.api(`/approvals/${initial!.id}/decision`), {
-    decision: "approve",
-  });
+  await approved(page.request, org.id, initial!.id);
   await initialTasksCompleted(owner, page.request, org.id);
 }
-
-type Submission = {
-  id: string;
-  status: string;
-  previousSubmissionId: string | null;
-  submittedByRunId: string;
-};
 
 /** 결정을 기다리는 제출이 생기고 그것을 낸 실행이 끝날 때까지 기다린다. `previous`는 그 제출이 고쳐 낸 앞 제출이다. */
 async function submittedResult(
@@ -80,7 +91,7 @@ async function submittedResult(
   org: Org,
   previous: string | null
 ) {
-  const pending = (list: Submission[]) =>
+  const pending = (list: ResultSubmissionSummary[]) =>
     list.filter(
       (s) => s.status === "pending" && s.previousSubmissionId === previous
     );
@@ -88,7 +99,7 @@ async function submittedResult(
     owner,
     "WEB_RESULT_STATE",
     { request: page.request, organizationId: org.id },
-    (read) => read<Submission[]>("/results"),
+    (read) => read("/results", resultSubmissionSummaryListSchema),
     (list) => pending(list).length > 0
   );
   // 이어서 조직을 멈추거나 결정하면 도는 실행이 취소되거나 그 일이 다음 실행에 묶이므로, 제출을 낸 실행이 끝난 뒤에 돌려준다.
@@ -98,7 +109,7 @@ async function submittedResult(
 }
 
 async function requestResult(owner: TieredOwner, page: Page, org: Org) {
-  await post(page, org.api("/messages"), { body: "결과 제출 부탁해요" });
+  await toldLead(page.request, org.id, "결과 제출 부탁해요");
   return submittedResult(owner, page, org, null);
 }
 
@@ -143,7 +154,7 @@ test("an approval decided here focuses its record even when the Event lands befo
   const org = await newOrganization(owner, page, "결정 표시 승인 E2E 조직");
   const [approval] = await pendingApprovals(page, org, "initial_research");
   expect(approval).toBeDefined();
-  await post(page, org.api("/pause"));
+  await commanded(page.request, org.id, "pause");
   const pausedNotice = "조직이 일시정지 중입니다 · 결정하면 재개";
 
   const other = await context.newPage();
@@ -190,7 +201,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
 
   const stopped = await newOrganization(owner, page, "결정 표시 중단 E2E 조직");
   const [initial] = await pendingApprovals(page, stopped, "initial_research");
-  await post(page, stopped.api("/stop"));
+  await commanded(page.request, stopped.id, "stop");
   for (const path of [
     `/orgs/${stopped.id}/approvals/${initial!.id}`,
     `/inbox/${stopped.id}/approval/${initial!.id}`,
@@ -205,30 +216,27 @@ test("a stopped organization refuses initial approval decisions but still takes 
 
   const org = await newOrganization(owner, page, "결정 표시 작업자 E2E 조직");
   await approveInitial(owner, page, org);
-  expect(
-    (
-      await page.request.put(org.api("/approval-policy"), {
-        data: { addWorker: true },
-      })
-    ).ok()
-  ).toBe(true);
+  await answered(
+    page.request.put(org.api("/approval-policy"), {
+      data: { addWorker: true },
+    }),
+    200,
+    organizationSchema
+  );
   for (const count of [1, 2]) {
-    const asked = await page.request.post(org.api("/messages"), {
-      data: { body: "작업자 추가: researcher" },
-    });
     // 두 부탁이 한 실행에 묶이면 요청이 하나만 생기므로, 앞의 부탁을 받은 실행이 끝난 뒤에 다음을 보낸다.
     await messageAnswered(
       owner,
       page.request,
       org.id,
-      await sentMessage(asked)
+      await toldLead(page.request, org.id, "작업자 추가: researcher")
     );
     expect(await pendingApprovals(page, org, "add_worker")).toHaveLength(count);
   }
   const [first, second] = await pendingApprovals(page, org, "add_worker");
 
   // 작업자 추가 결정은 조직을 재개하지 않으므로 재개한다는 말 없이 일시정지만 알린다.
-  await post(page, org.api("/pause"));
+  await commanded(page.request, org.id, "pause");
   await openWithLiveEvents(
     owner,
     page,
@@ -261,12 +269,17 @@ test("a stopped organization refuses initial approval decisions but still takes 
   await expect(note).toHaveValue("다음 요청의 사유");
   await expect(decision.getByRole("button", { name: "반려" })).toBeEnabled();
   expect(
-    (await get<{ status: string }>(page, org.api(`/approvals/${first!.id}`)))
-      .status
+    (
+      await readState(
+        page.request,
+        org.api(`/approvals/${first!.id}`),
+        approvalSchema
+      )
+    ).status
   ).toBe("approved");
   expect(await stage(page, org)).toBe("paused");
 
-  await post(page, org.api("/stop"));
+  await commanded(page.request, org.id, "stop");
   await page.goto(`/orgs/${org.id}/approvals/${second!.id}`);
   const reject = decision.getByRole("button", { name: "반려" });
   await expect(reject).toBeVisible();
@@ -285,7 +298,7 @@ test("result decisions say what they do to a paused organization, focus the reco
   const org = await newOrganization(owner, page, "결정 표시 결과 E2E 조직");
   await approveInitial(owner, page, org);
   const first = await requestResult(owner, page, org);
-  await post(page, org.api("/pause"));
+  await commanded(page.request, org.id, "pause");
   const pausedNotice =
     "조직이 일시정지 중입니다 · 수정 요청하면 재개 · 최종 완료하면 연구 종료";
 
@@ -324,7 +337,7 @@ test("result decisions say what they do to a paused organization, focus the reco
   expect(["researching", "result_review"]).toContain(await stage(page, org));
 
   const second = await submittedResult(owner, page, org, first);
-  await post(page, org.api("/pause"));
+  await commanded(page.request, org.id, "pause");
 
   await openWithLiveEvents(owner, other, `/orgs/${org.id}/results/${second}`);
   const evidence = other
@@ -341,7 +354,7 @@ test("result decisions say what they do to a paused organization, focus the reco
   const staleDecision = stale.getByRole("region", { name: "결정" });
   await expect(staleDecision).toContainText(pausedNotice);
 
-  await post(page, org.api(`/results/${second}/decision`), {
+  await decideResult(page, org, second, {
     decision: "complete",
   });
   await expect(otherDecision).toContainText("연구를 최종 완료했습니다");
@@ -385,7 +398,7 @@ test("switching between result submissions on the Inbox and detail screens leave
   );
   const other = await submitResult(otherOrg);
 
-  await post(page, org.api(`/results/${first}/decision`), {
+  await decideResult(page, org, first, {
     decision: "request_changes",
     note: "근거를 보완해 주세요",
   });
@@ -454,7 +467,7 @@ test("switching between result submissions on the Inbox and detail screens leave
   const complete = decision.getByRole("button", { name: "최종 완료" });
   await complete.focus();
   await expect(complete).toBeFocused();
-  await post(page, org.api(`/results/${third}/decision`), {
+  await decideResult(page, org, third, {
     decision: "complete",
   });
   await expect(decision).toContainText("연구를 최종 완료했습니다");
@@ -475,7 +488,7 @@ test("a result submitted to an organization that is then stopped cannot be decid
   );
   await approveInitial(owner, page, org);
   const submission = await requestResult(owner, page, org);
-  await post(page, org.api("/stop"));
+  await commanded(page.request, org.id, "stop");
   for (const path of [
     `/orgs/${org.id}/results/${submission}`,
     `/inbox/${org.id}/result_submission/${submission}`,
@@ -504,11 +517,13 @@ test("a completed organization locks the decisions that change its stage, like t
     new RegExp(`/api/organizations/${org.id}$`),
     routes.handler(async (route) => {
       const response = await route.fetch();
-      const detail = (await response.json()) as object;
-      await route.fulfill({
-        response,
-        json: { ...detail, stage: "completed", pausedFrom: null },
-      });
+      const detail = await answered(response, 200, organizationDetailSchema);
+      await fulfillJson(
+        route,
+        organizationDetailSchema,
+        { ...detail, stage: "completed", pausedFrom: null },
+        { response }
+      );
     })
   );
   const lockedWithoutNotice = async (
