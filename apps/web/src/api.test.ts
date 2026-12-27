@@ -4,7 +4,7 @@ import {
   QueryObserver,
   type QueryKey,
 } from "@tanstack/react-query";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
@@ -15,20 +15,18 @@ import {
   request,
   startConversationMutation,
 } from "./api.ts";
+import { answerRequests } from "../test/server-double-support.ts";
+
+vi.mock("./send-request.ts", async (original) =>
+  (await import("../test/server-double-support.ts")).answeredRequests(
+    await original()
+  )
+);
 
 const owner = testFolders({ tier: "quick" });
 
-beforeEach(() => {
-  owner.restore(() => {
-    vi.restoreAllMocks();
-  }, "the mocks");
-  owner.restore(() => {
-    vi.unstubAllGlobals();
-  }, "the stubbed globals");
-});
-
 async function failureFor(body: string, status = 409) {
-  vi.stubGlobal("fetch", async () => new Response(body, { status }));
+  answerRequests(owner, async () => new Response(body, { status }));
   const answered: unknown = await request(z.unknown(), "/api/x").catch(
     (error: unknown) => {
       if (error instanceof ApiError) return error;
@@ -73,8 +71,8 @@ test.each([
 
 test("a failure whose body cannot be read surfaces that read failure instead of a plain failure", async () => {
   const broken = new Error("connection reset");
-  vi.stubGlobal(
-    "fetch",
+  answerRequests(
+    owner,
     async () =>
       new Response(
         new ReadableStream({

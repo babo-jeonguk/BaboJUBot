@@ -74,6 +74,7 @@ import {
 } from "@tanstack/react-query";
 import { z } from "zod";
 import { writeMutationResult } from "./mutation-cache.ts";
+import { sendRequest } from "./send-request.ts";
 
 /** 조직 범위 조회는 모두 그 조직 key 아래에 두어, 조직 Event가 오면 한꺼번에 다시 불러온다. */
 export const queryKeys = {
@@ -176,7 +177,7 @@ export async function request<T extends z.ZodType>(
   path: string,
   init?: RequestInit
 ): Promise<z.infer<T>> {
-  const res = await fetch(path, init);
+  const res = await sendRequest(path, init);
   if (!res.ok) {
     // 본문을 받다 끊긴 것은 서버의 거절이 아니므로 그대로 드러낸다. 받은 본문의 해석만 부정 결과로 본다.
     const text = await res.text();
@@ -785,7 +786,9 @@ export const useUpdateIsolation = () =>
 export function useCheckAllReadiness() {
   return useMutation({
     mutationFn: async () => {
-      const res = await fetch("/api/providers/readiness", { method: "POST" });
+      const res = await sendRequest("/api/providers/readiness", {
+        method: "POST",
+      });
       if (!res.ok) throw new ApiError(res.status, undefined);
     },
   });
