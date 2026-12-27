@@ -7,7 +7,7 @@ import {
 } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { settledBoxes } from "./support/layout.ts";
+import { settledBoxes, type AllShown } from "./support/layout.ts";
 import {
   createdOrganization,
   heldRuns,
@@ -96,9 +96,16 @@ async function seedTranscript(
   }
 }
 
-/** 이전 메시지를 붙인 뒤 보던 자리를 되잡는 일이 다음 frame에 끝날 수 있어 자리 잡은 값을 잰다. */
-const offsetIn = async (scroller: Locator, message: Locator) => {
-  const [outer, inner] = await settledBoxes([scroller, message]);
+/** 스크롤 영역의 위끝에서 그 메시지까지의 거리. */
+const offsetIn = async (
+  scroller: Locator,
+  message: Locator,
+  shown: AllShown
+) => {
+  const [outer, inner] = await settledBoxes({
+    shown,
+    of: [scroller, message],
+  });
   return inner.y - outer.y;
 };
 
@@ -132,22 +139,26 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   const topId = await top.getAttribute("data-message-id");
   await scroller.hover();
   await page.mouse.wheel(0, -100_000);
-  await expect(page.getByRole("list", { name: "대화" })).toHaveAttribute(
-    "aria-busy",
-    "true"
-  );
+  // 이전 메시지는 맨 위에 닿기 전에 부르기 시작한다. 응답을 붙잡은 동안 끝까지 올라간 뒤에 잰다.
+  await expect(scroller).toHaveJSProperty("scrollTop", 0);
   const before = await offsetIn(
     scroller,
-    scroller.locator(`[data-message-id="${topId}"]`)
+    scroller.locator(`[data-message-id="${topId}"]`),
+    [
+      {
+        at: page.getByRole("list", { name: "대화" }),
+        attribute: ["aria-busy", "true"],
+      },
+    ]
   );
   held.release();
-  await expect(messages).toHaveCount(100);
   await expect(page.getByRole("list", { name: "대화" })).not.toHaveAttribute(
     "aria-busy"
   );
   const after = await offsetIn(
     scroller,
-    scroller.locator(`[data-message-id="${topId}"]`)
+    scroller.locator(`[data-message-id="${topId}"]`),
+    [{ at: messages, count: 100 }]
   );
   expect(Math.abs(after - before)).toBeLessThan(40);
 

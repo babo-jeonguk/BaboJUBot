@@ -131,6 +131,7 @@ test("every E2E file format gets the screen rules", async () => {
     await missing(e2ePlaces, [
       "tests/no-page-wide-locator",
       "tests/no-one-shot-ui-read",
+      "tests/no-layout-read-outside-settled",
     ]),
     []
   );

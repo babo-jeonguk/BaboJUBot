@@ -74,5 +74,8 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   await page.reload();
   await expect(threshold).toHaveValue("50000");
   await expect(ratio).toHaveValue("95");
-  await expectNoHorizontalOverflow(page);
+  await expectNoHorizontalOverflow(page, [
+    { at: threshold, count: 1 },
+    { at: ratio, count: 1 },
+  ]);
 });

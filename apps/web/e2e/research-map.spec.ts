@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { expect, type Page } from "@playwright/test";
 import {
   conversationPageSchema,
@@ -16,7 +15,7 @@ import {
 } from "./support/organization.ts";
 import { answered, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { settledBoxes } from "./support/layout.ts";
+import { settledBoxes, settledGroups, type Box } from "./support/layout.ts";
 import { drawnPath, drawnTogether, readCurves } from "./support/map-curves.ts";
 import { routeWork } from "./support/route-work.ts";
 import {
@@ -246,7 +245,11 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(history).toContainText("상태 제안됨 → 진행 중");
 
   // 주 부모가 바뀌면 지도 질의를 다시 받아 노드를 새로 배치한다. 그 전의 연결 경로를 기억해 두고 바뀐 뒤에 잰다.
-  const pathBefore = await drawnPath(primaryCurves);
+  await drawnPath(primaryCurves);
+  const childPath = page.locator(
+    `svg.rm-layer path[data-id="primary:${childId}"]`
+  );
+  const pathBefore = (await childPath.getAttribute("d"))!;
   await panel.getByRole("button", { name: "주 부모 변경" }).click();
   await panel.getByLabel("새 주 부모 검색").fill("정리 2");
   await panel.getByRole("option", { name: /연구 문제 정리 2/ }).click();
@@ -258,18 +261,19 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(history).toContainText(
     "주 부모: “연구 문제 정리 1” → “연구 문제 정리 2”"
   );
-  // 편집 기록은 노드 질의로, 배치는 지도 질의로 따로 온다. 새 배치가 그려진 뒤에 위치를 잰다.
-  await expect
-    .poll(async () => {
-      const { faint } = await primaryCurves();
-      return faint.points.length > 0 &&
-        !isDeepStrictEqual(faint.points, pathBefore)
-        ? "moved"
-        : faint;
-    })
-    .toBe("moved");
-
-  const [before] = await settledBoxes([first]);
+  // 편집 기록은 노드 질의로, 배치는 지도 질의로 따로 온다. 새 부모로 이어진 경로가 그려진 뒤에 위치를 잰다.
+  const [before] = await settledBoxes({
+    shown: [
+      {
+        at: childPath,
+        attribute: [
+          "d",
+          new RegExp(`^(?!${pathBefore.replaceAll(".", "\\.")}$)`),
+        ],
+      },
+    ],
+    of: [first],
+  });
   await panel.getByRole("button", { name: "보조 연결" }).click();
   await panel.getByLabel("연결할 노드 검색").fill("정리 1");
   await panel.getByRole("option", { name: /연구 문제 정리 1/ }).click();
@@ -278,14 +282,14 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(panel.getByLabel("연결할 노드 검색")).toHaveCount(0);
   await expect(panel.locator("[data-link-id]")).toHaveCount(1);
   await expect(panel.locator("[data-link-id]")).toContainText("─뒷받침→");
-  // 보조 연결은 지도 질의를 다시 받아 그린다. 새 연결이 지도에 그려진 뒤 자리 잡은 위치를 잰다.
+  // 보조 연결은 지도 질의를 다시 받아 그린다. 새 연결이 지도에 그려진 뒤의 위치를 잰다.
   const linkId = await panel
     .locator("[data-link-id]")
     .getAttribute("data-link-id");
-  await expect(
-    page.locator(`svg.rm-links path[data-id="${linkId}"]`)
-  ).toHaveCount(1);
-  expect(await settledBoxes([first])).toEqual([before]);
+  const drawnLink = page.locator(`svg.rm-links path[data-id="${linkId}"]`);
+  expect(
+    await settledBoxes({ shown: [{ at: drawnLink, count: 1 }], of: [first] })
+  ).toEqual([before]);
 
   await page.route(
     (url) =>
@@ -340,7 +344,10 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   );
 
   const edits = await mapEditCount(page, org.id);
-  const [box] = await settledBoxes([first]);
+  const [box] = await settledBoxes({
+    shown: [{ at: first, attribute: ["data-status", "proposed"] }],
+    of: [first],
+  });
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height + 80, {
@@ -362,12 +369,12 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(panel).toContainText("연구 문제 정리 1");
 
   await page.setViewportSize({ width: 390, height: 844 });
-  // 좁은 화면 배치는 media query가 바뀐 다음 그리기에서 바뀐다. 자리 잡은 위치를 잰다.
-  const [canvas, aside] = await settledBoxes([
-    page.getByTestId("map-canvas"),
-    panel,
-  ]);
-  expect(aside.y).toBeGreaterThanOrEqual(canvas.y + canvas.height - 1);
+  // 좁은 화면에서는 패널이 지도 아래에 놓인다.
+  await settledBoxes({
+    shown: [{ at: panel, count: 1 }],
+    of: [page.getByTestId("map-canvas"), panel],
+    holds: ([canvas, aside]) => aside.y >= canvas.y + canvas.height - 1,
+  });
   await panel
     .getByRole("button", { name: "＋ 하위 노드" })
     .scrollIntoViewIfNeeded();
@@ -408,12 +415,11 @@ test("discarding two nodes in a row keeps both undo toasts, each undoing its own
   const toastOf = (title: string) => toasts.filter({ hasText: title });
   await expect(toasts).toHaveCount(2);
   await expect(toasts).toContainText(["연구 문제 정리 1", "연구 문제 정리 2"]);
-  // 토스트는 들어오는 움직임이 끝난 자리에서 잰다.
-  const [top, bottom] = await settledBoxes([
-    toastOf("연구 문제 정리 1"),
-    toastOf("연구 문제 정리 2"),
-  ]);
-  expect(bottom.y).toBeGreaterThan(top.y);
+  await settledBoxes({
+    shown: [{ at: toasts, count: 2 }],
+    of: [toastOf("연구 문제 정리 1"), toastOf("연구 문제 정리 2")],
+    holds: ([top, bottom]) => bottom.y > top.y,
+  });
   await expect(
     toasts.getByRole("button", { name: "폐기 취소", exact: true })
   ).toHaveCount(2);
@@ -536,30 +542,19 @@ test("parallel secondary links between the same two nodes are drawn apart and li
     })
     .toEqual({ apart: 4, torn: [] });
 
-  // 이름표는 그린 뒤 크기를 재서 자리를 잡으므로 자리를 잡을 때까지 기다린다.
+  // 이름표는 그린 뒤 크기를 재서 자리를 잡으므로 서로 떨어질 때까지 다시 읽는다.
   const labels = page.locator(".react-flow__edge-textwrapper");
-  await expect(labels).toHaveCount(4);
-  const apart = (a: DOMRect, b: DOMRect) =>
-    a.bottom <= b.top ||
-    b.bottom <= a.top ||
-    a.right <= b.left ||
-    b.right <= a.left;
-  await expect
-    .poll(async () => {
-      const boxes = await labels.evaluateAll((els) =>
-        els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect)
-      );
-      return {
-        labels: boxes.length,
-        overlapping: boxes.flatMap((a, i) =>
-          boxes
-            .slice(i + 1)
-            .filter((b) => !apart(a, b))
-            .map((b) => [a, b])
-        ),
-      };
-    })
-    .toEqual({ labels: 4, overlapping: [] });
+  const apart = (a: Box, b: Box) =>
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y ||
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x;
+  await settledGroups({
+    shown: [{ at: labels, count: 4 }],
+    of: [labels],
+    holds: ([labels]) =>
+      labels.every((a, i) => labels.slice(i + 1).every((b) => apart(a, b))),
+  });
 
   const panel = page.getByRole("complementary", { name: "노드 상세" });
   const rows = panel.locator("[data-link-id]");

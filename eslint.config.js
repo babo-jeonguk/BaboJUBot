@@ -628,6 +628,15 @@ export default defineConfig([
       "tests/no-one-shot-ui-read": "error",
       "tests/no-page-wide-locator": "error",
       "tests/no-request-in-ui-poll": "error",
+      "tests/no-layout-read-outside-settled": "error",
+    },
+  },
+  {
+    // 신호를 확인한 뒤에 자리를 재는 입구다.
+    files: ["apps/web/e2e/support/{layout,contrast}.ts"],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-layout-read-outside-settled": ["error", { readsLayout: true }],
     },
   },
   {

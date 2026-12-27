@@ -5473,6 +5473,40 @@ test("the Playwright time limit rule leaves only the inner test that is refused 
 });
 
 // 서버의 상태는 소유자의 단계 하나로 다시 읽는다. `expect.poll`은 화면을 잰 값에만 쓴다.
+const layoutRule = ["tests/no-layout-read-outside-settled"];
+const layoutRead = diagnostic("tests/no-layout-read-outside-settled", "layout");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const layoutShapes = {
+  "a locator's box": [
+    `export const box = await area.boundingBox();\n`,
+    [layoutRead],
+  ],
+  "a place read in the page": [
+    `export const top = await area.evaluate((el) => el.getBoundingClientRect().top);\nexport const rects = await page.evaluate(() => document.body["getClientRects"]().length);\n`,
+    [layoutRead, layoutRead],
+  ],
+  "a box reader taken out of its locator": [
+    `export const { boundingBox } = area;\n`,
+    [layoutRead],
+  ],
+  "a size and a scroll place": [
+    `export const wide = await area.evaluate((el) => el.scrollWidth + el.scrollTop);\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(layoutShapes))
+  test(`the layout rule judges ${shape}`, async () => {
+    for (const place of [...e2ePlaces, "apps/web/bench/research-map.bench.ts"])
+      await reportedAs(
+        e2eHead + code,
+        place,
+        layoutRule,
+        expected,
+        `${place}: ${shape}`
+      );
+  });
+
 const uiPollRule = ["tests/no-request-in-ui-poll"];
 const requested = diagnostic("tests/no-request-in-ui-poll", "request");
 const uiPollHead = `import { expect, type APIRequestContext, type Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const request: APIRequestContext;\n`;

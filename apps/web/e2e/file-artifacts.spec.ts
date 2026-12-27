@@ -105,8 +105,7 @@ test("file artifact rows retain their suffix at 390px and open preserved text or
 }) => {
   const { org, actual, row } = await openArtifactsFixture(page);
   await expect(row).toBeVisible();
-  await expect(row).toContainText("42 B");
-  await expectNoHorizontalOverflow(page);
+  await expectNoHorizontalOverflow(page, [{ at: row, text: /42 B/ }]);
   await row.focus();
   await expect(page.getByRole("tooltip")).toContainText(actual[0]!.file.name);
   await row.blur();

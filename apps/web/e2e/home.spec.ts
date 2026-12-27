@@ -7,7 +7,11 @@ import {
 } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { expectNoHorizontalOverflow, settled } from "./support/layout.ts";
+import {
+  expectNoHorizontalOverflow,
+  settledBoxes,
+  settledGroups,
+} from "./support/layout.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   approved,
@@ -190,28 +194,23 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   // 여섯 명(Lead 포함)까지는 반 폭에 한 줄로 앉고, 일곱 명이 되면 한 줄 전체를 쓴다.
   for (let n = workers.length + 1; n < 6; n++) await first.addWorker();
   const grid = main.locator(".room-grid").first();
-  const widthOf = async () => {
-    const [box, all] = await Promise.all([
-      room(first).boundingBox(),
-      grid.boundingBox(),
-    ]);
-    return box!.width / all!.width;
+  /** 그 인원이 그려진 뒤 방이 한 줄에서 차지하는 비율. */
+  const share = async (people: RegExp, holds: (share: number) => boolean) => {
+    await settledBoxes({
+      shown: [{ at: room(first).getByTestId("room-headcount"), text: people }],
+      of: [room(first), grid],
+      holds: ([own, all]) => holds(own.width / all.width),
+    });
   };
-  await expect(room(first).getByTestId("room-headcount")).toHaveText(/ 6명$/);
-  // 새 자리는 다음 그리기에서 놓인다. 7명일 때처럼 자리 잡을 때까지 다시 잰다.
-  await expect.poll(widthOf).toBeLessThan(0.55);
-  const tops = await settled(() =>
-    room(first)
-      .locator(".room-desks .seat")
-      .evaluateAll((seats) =>
-        seats.map((s) => Math.round(s.getBoundingClientRect().top))
-      )
-  );
-  expect(tops).toHaveLength(5);
-  expect(new Set(tops).size).toBe(1);
+  await share(/ 6명$/, (share) => share < 0.55);
+  const seats = room(first).locator(".room-desks .seat");
+  await settledGroups({
+    shown: [{ at: seats, count: 5 }],
+    of: [seats],
+    holds: ([seats]) => new Set(seats.map(({ y }) => Math.round(y))).size === 1,
+  });
   await first.addWorker();
-  await expect(room(first).getByTestId("room-headcount")).toHaveText(/ 7명$/);
-  await expect.poll(widthOf).toBeGreaterThan(0.95);
+  await share(/ 7명$/, (share) => share > 0.95);
   expect(await order()).toEqual([a, b, c]);
 
   const closedToggle = main.locator("summary", { hasText: "끝난 조직" });
@@ -229,10 +228,11 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await expect(inbox).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  // 붙은 Inbox 닫힘과 좁은 화면 배치는 다음 frame의 media query 변화로 그려진다. 닫힌 뒤에 잰다.
-  await expect(inbox).toBeHidden();
-  await expect(room(later)).toBeVisible();
-  await expectNoHorizontalOverflow(page);
+  // 붙은 Inbox 닫힘과 좁은 화면 배치는 다음 frame의 media query 변화로 그려진다.
+  await expectNoHorizontalOverflow(page, [
+    { at: inbox, count: 0 },
+    { at: room(later), count: 1 },
+  ]);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await room(first)

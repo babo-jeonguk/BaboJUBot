@@ -241,14 +241,21 @@ test("on a narrow screen the conversation list opens from the chat header and th
   await expect(sheet).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`/chat/${conversation.id}$`));
   await messageAnswered(owner, page.request, org.id, startedMessage);
-  await expect(thread(page).locator('[data-author="agent"]')).toContainText(
-    "좁은 화면에서 이어 갈 대화"
-  );
   const input = page.getByLabel("Lead에게 보낼 메시지");
   await expect(input).toBeInViewport();
-  const [box] = await settledBoxes([input]);
-  expect(box.y + box.height).toBeGreaterThan(844 * 0.7);
-  await expectNoHorizontalOverflow(page);
+  const shown = [
+    {
+      at: thread(page).locator('[data-author="agent"]'),
+      text: /좁은 화면에서 이어 갈 대화/,
+    },
+    { at: sheet, count: 0 },
+  ] as const;
+  await settledBoxes({
+    shown,
+    of: [input],
+    holds: ([{ y, height }]) => y + height > 844 * 0.7,
+  });
+  await expectNoHorizontalOverflow(page, shown);
 
   await page.getByRole("link", { name: "새 대화" }).click();
   await expect(page).toHaveURL(/\/chat\/new$/);

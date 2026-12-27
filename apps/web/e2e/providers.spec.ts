@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   agentDetailSchema,
   organizationDetailSchema,
   providerSettingsSchema,
 } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
+import { settledBoxes } from "./support/layout.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
   goalInput,
@@ -140,14 +142,14 @@ test("the owner picks the Lead's provider when creating an organization and late
   await expect(leadProvider).toHaveValue("fake");
   await leadModel.selectOption({ label: "맥스" });
 
-  // 좁은 화면에서는 아래에 붙은 시트다(올라오는 움직임이 끝난 뒤의 자리).
+  // 좁은 화면에서는 아래에 붙은 시트다.
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect
-    .poll(async () => {
-      const box = await dialog.boundingBox();
-      return box && [box.x, box.width, box.y + box.height].map(Math.round);
-    })
-    .toEqual([0, 390, 844]);
+  await settledBoxes({
+    shown: [{ at: dialog, count: 1 }],
+    of: [dialog],
+    holds: ([{ x, y, width, height }]) =>
+      isDeepStrictEqual([x, width, y + height].map(Math.round), [0, 390, 844]),
+  });
   await page.setViewportSize({ width: 1280, height: 720 });
 
   await dialog.getByRole("button", { name: "만들기" }).click();

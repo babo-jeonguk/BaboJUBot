@@ -106,10 +106,9 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   await decision.scrollIntoViewIfNeeded();
   await expect(decision.getByRole("button", { name: "승인" })).toBeInViewport();
   await decision.getByRole("button", { name: "승인" }).click();
-  await expect(decision).toContainText("승인됨");
   await expect(decision).toBeFocused();
   await expect(page).toHaveURL(summaryUrl);
-  await expectNoHorizontalOverflow(page);
+  await expectNoHorizontalOverflow(page, [{ at: decision, text: /승인됨/ }]);
   await page.setViewportSize({ width: 1280, height: 800 });
 
   await page.getByRole("link", { name: /원래 화면에서 자세히 보기/ }).click();

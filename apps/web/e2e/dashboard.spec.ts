@@ -274,6 +274,8 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   await unknownZone.close();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByTestId("metric-runs")).toBeVisible();
-  await expectNoHorizontalOverflow(page);
+  await expectNoHorizontalOverflow(page, [
+    { at: page.getByTestId("metric-runs"), count: 1 },
+    { at: page.getByRole("figure"), count: 4 },
+  ]);
 });

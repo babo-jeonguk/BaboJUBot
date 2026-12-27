@@ -195,8 +195,9 @@ test("on a phone the top bar opens the Inbox as a drawer that closes when an ite
   await item.getByRole("link").click();
   await expect(drawer).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`/inbox/${org.id}/run_failure/`));
-  await expect(page.getByRole("region", { name: "실패 사유" })).toBeVisible();
-  await expectNoHorizontalOverflow(page);
+  await expectNoHorizontalOverflow(page, [
+    { at: page.getByRole("region", { name: "실패 사유" }), count: 1 },
+  ]);
 });
 
 test("the Inbox detail summarizes an item without marking it read, keeps a decided item's address, and reports missing items", async ({

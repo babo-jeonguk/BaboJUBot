@@ -5647,6 +5647,55 @@ const noUnreadReply = {
   },
 };
 
+/** 요소가 놓인 자리를 주는 속성. 이름으로 가리므로 이름을 문자열로 넘기는 것은 보지 못한다. */
+const layoutReads = new Set([
+  "boundingBox",
+  "getBoundingClientRect",
+  "getClientRects",
+]);
+
+/**
+ * 자리는 이번 동작의 결과가 화면에 나타난 뒤에 읽는 입구(`settledBoxes`·`settledGroups`)로만 잰다. 그 신호가 정말 이번 동작의 것인지는
+ * 보지 못한다.
+ */
+const noLayoutReadOutsideSettled = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "measure an element's place only through the entry that first waits for what the action's result shows",
+    },
+    schema: [
+      {
+        type: "object",
+        properties: { readsLayout: { type: "boolean" } },
+        additionalProperties: false,
+      },
+    ],
+    messages: {
+      layout:
+        "요소의 자리를 `{{name}}`으로 바로 잽니다. 응답이 아직 그려지지 않았거나 효과가 도는 중이면 옛 자리를 읽고 시험이 그대로 지나갑니다. 이번 동작의 결과로만 나타나는 사실을 `shown`에 적어 `settledBoxes`나 `settledGroups`(e2e/support/layout.ts)로 재세요.",
+    },
+  },
+  create(context) {
+    if (context.options[0]?.readsLayout) return {};
+    const judge = (node, name) => {
+      if (layoutReads.has(name))
+        context.report({ node, messageId: "layout", data: { name } });
+    };
+    return {
+      MemberExpression(node) {
+        judge(node, propertyName(node));
+      },
+      ObjectPattern(node) {
+        for (const property of node.properties)
+          if (property.type === "Property") judge(property, keyName(property));
+      },
+    };
+  },
+};
+
 /** `expect.poll`은 답하지 않는 요청을 끊지 못하고 실패한 답을 아직 아닌 상태로 읽기 쉽다. */
 const noRequestInUiPoll = {
   meta: {
@@ -5776,6 +5825,7 @@ export default {
     "no-poll-wait": noPollWait,
     "no-playwright-timeout-override": noPlaywrightTimeoutOverride,
     "no-request-in-ui-poll": noRequestInUiPoll,
+    "no-layout-read-outside-settled": noLayoutReadOutsideSettled,
     "no-unread-reply": noUnreadReply,
     "no-exists-sync": noExistsSync,
     "no-file-watch": noFileWatch,

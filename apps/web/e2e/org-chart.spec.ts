@@ -74,13 +74,20 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
     chart.getByRole("link", {
       name: typeof name === "string" ? new RegExp(name) : name,
     });
-  const [leadBox, workerBox, otherBox] = await settledBoxes([
-    node(lead.name),
-    node(worker!.name),
-    node(other!.name),
-  ]);
-  expect(workerBox.y).toBeGreaterThan(leadBox.y + leadBox.height);
-  expect(Math.abs(workerBox.y - otherBox.y)).toBeLessThan(2);
+  // 카드를 그린 다음 frame에 한눈에 맞춘다. 맞춘 뒤에는 Lead가 캔버스 가운데에 있다.
+  const [leadBox] = await settledBoxes({
+    shown: [{ at: chart.locator("[data-agent-node]"), count: 3 }],
+    of: [
+      node(lead.name),
+      node(worker!.name),
+      node(other!.name),
+      chart.locator(".react-flow"),
+    ],
+    holds: ([lead, worker, other, canvas]) =>
+      worker.y > lead.y + lead.height &&
+      Math.abs(worker.y - other.y) < 2 &&
+      Math.abs(lead.x + lead.width / 2 - (canvas.x + canvas.width / 2)) < 2,
+  });
   await expect(chart.locator(".react-flow__edge")).toHaveCount(2);
   await expect(node(lead.name)).toContainText("Research Lead");
   await expect(node(worker!.name)).toContainText("작업자");
@@ -189,21 +196,22 @@ test("the org chart stacks the team under the Lead at 390px without overflowing,
   await page.goto(`/orgs/${org.id}/agents`);
   const chart = page.getByRole("region", { name: "조직도" });
   const links = chart.getByRole("link");
-  await expect(links).toHaveCount(3);
-  // 좁은 화면 배치도 한눈에 맞추기가 다음 frame에 돈다. 자리 잡은 위치를 잰다.
-  const boxes = await settledBoxes(
-    [lead, ...workers].map((a) =>
-      chart.getByRole("link", { name: new RegExp(a.name) })
-    )
-  );
+  const shown = [{ at: links, count: 3 }] as const;
+  const node = (name: string) =>
+    chart.getByRole("link", { name: new RegExp(name) });
+  // 폭을 잰 뒤에 세로로 쌓는다. 작업자끼리도 위아래로 놓이는 것은 이 배치뿐이다.
+  const boxes = await settledBoxes({
+    shown,
+    of: [node(lead.name), node(workers[0]!.name), node(workers[1]!.name)],
+    holds: ([lead, first, second]) =>
+      first.y > lead.y + lead.height && second.y > first.y + first.height,
+  });
   for (const box of boxes) {
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(390);
   }
-  expect(boxes[1]!.y).toBeGreaterThan(boxes[0]!.y + boxes[0]!.height);
-  expect(boxes[2]!.y).toBeGreaterThan(boxes[1]!.y + boxes[1]!.height);
-  expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
-  await expectNoHorizontalOverflow(page);
+  expect(boxes[1].x).toBeGreaterThan(boxes[0].x);
+  await expectNoHorizontalOverflow(page, shown);
   await expect(chart.locator(".face-eye").first()).toHaveCSS(
     "animation-name",
     "none"

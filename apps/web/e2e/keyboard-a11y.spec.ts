@@ -28,7 +28,11 @@ import {
   organizationState,
 } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
-import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import {
+  expectNoHorizontalOverflow,
+  type AllShown,
+  type Shown,
+} from "./support/layout.ts";
 import { answered, fulfillJson, fulfillFailure } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
@@ -87,8 +91,9 @@ async function tabTo(page: Page, target: Locator, limit = 20) {
   throw new Error(`Tab ${limit}번 안에 닿지 못했습니다`);
 }
 
-const expectReadable = async (page: Page) =>
-  expect(await lowContrastTexts(page)).toEqual([]);
+/** `shown`은 재려는 화면이 다 그려졌다는 사실이다. */
+const expectReadable = async (page: Page, ...shown: AllShown) =>
+  expect(await lowContrastTexts(page, shown)).toEqual([]);
 
 test("the Lead chat transcript is a named region reached by Tab and scrolled by PageUp/PageDown, and the narrow list button tells about unread conversations until read", async ({
   page,
@@ -146,11 +151,13 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
   const bottom = await top();
   await page.keyboard.press("PageUp");
   await expect.poll(top).toBeLessThan(bottom);
-  await expect(page.getByRole("button", { name: "맨 아래로" })).toBeVisible();
+  await expectReadable(page, {
+    at: page.getByRole("button", { name: "맨 아래로" }),
+    count: 1,
+  });
   const up = await top();
   await page.keyboard.press("PageDown");
   await expect.poll(top).toBeGreaterThan(up);
-  await expectReadable(page);
 
   await listButton.click();
   const sheet = page.getByRole("dialog", { name: "대화 목록" });
@@ -225,8 +232,10 @@ test("the dashboard bars leave the Tab order and the number table gives every da
     ).toBeVisible();
   const rate = page.getByRole("figure", { name: "실행 성공률" });
   await rate.getByText("숫자로 보기").click();
-  await expect(rate.getByRole("table")).toContainText("단위: %");
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: rate.getByRole("table"),
+    text: /단위: %/,
+  });
 });
 
 test("research map nodes move focus to the detail heading and back, the pickers work by keyboard, and the map and org chart have text alternatives", async ({
@@ -364,8 +373,10 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(restore).toHaveAccessibleDescription(
     /언제든 되돌릴 수 있습니다/
   );
-  await expect(panel.getByTestId("node-status")).toHaveText("폐기");
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: panel.getByTestId("node-status"),
+    text: "폐기",
+  });
 
   const text = page.getByTestId("map-text-view");
   await text.getByText(/노드·연결을 글로 보기/).focus();
@@ -378,10 +389,10 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(rows.filter({ hasText: "연구 문제 정리 1" })).toContainText(
     "없음 (최상위)"
   );
-  await expect(text.getByRole("listitem")).toHaveText(
-    `“연구 문제 정리 2” → “연구 문제 정리 1”: ${kindLabel}`
-  );
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: text.getByRole("listitem"),
+    text: `“연구 문제 정리 2” → “연구 문제 정리 1”: ${kindLabel}`,
+  });
   await text.getByRole("button", { name: "연구 문제 정리 1" }).click();
   await expect(heading).toBeFocused();
   await expect(heading).toContainText("연구 문제 정리 1");
@@ -427,9 +438,11 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await members.getByText(/구성원 목록으로 보기/).click();
   await expect(members).toContainText("Research Lead 1명 · 작업자 2명");
   const workers = members.getByRole("list", { name: /아래 작업자/ });
-  await expect(workers.getByRole("link")).toHaveCount(2);
-  await expect(chart.locator("[data-agent-node]")).toHaveCount(3);
-  await expectReadable(page);
+  await expectReadable(
+    page,
+    { at: workers.getByRole("link"), count: 2 },
+    { at: chart.locator("[data-agent-node]"), count: 3 }
+  );
   const firstWorker = workers.getByRole("link").first();
   const workerName = (await firstWorker.textContent())!;
   await firstWorker.click();
@@ -498,11 +511,11 @@ test("field errors are linked to their field and focused on submit, while server
   await expect(field(1, "model")).toHaveAccessibleDescription(
     /이 연결의 목록에 없는 모델입니다/
   );
-  await expect(decision.getByRole("alert")).toContainText(
-    "서버가 고른 프로바이더나 모델을 받지 않았습니다"
-  );
   await expect(field(0, "provider")).not.toHaveAttribute("aria-invalid", /.*/);
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: decision.getByRole("alert"),
+    text: /서버가 고른 프로바이더나 모델을 받지 않았습니다/,
+  });
   await field(0, "provider").focus();
   await approve.click();
   await expect(field(1, "model")).toBeFocused();
@@ -541,7 +554,7 @@ test("field errors are linked to their field and focused on submit, while server
     /같은 이름의 에이전트가 이미 있습니다/
   );
   await expect(name).toBeFocused();
-  await expectReadable(page);
+  await expectReadable(page, { at: name, attribute: ["aria-invalid", "true"] });
   await name.press("End");
   await name.press("2");
   await expect(name).not.toHaveAttribute("aria-invalid", /.*/);
@@ -586,7 +599,10 @@ test("field errors are linked to their field and focused on submit, while server
     /이 서버에 없는 연결입니다/
   );
   expect(saves).toBe(0);
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: leadProvider,
+    attribute: ["aria-invalid", "true"],
+  });
   await leadProvider.selectOption("fake");
   await expect(leadProvider).not.toHaveAttribute("aria-invalid", /.*/);
   await defaults.getByRole("button", { name: "저장" }).click();
@@ -630,7 +646,13 @@ settingsTest(
     await policy.click();
     await expect(policy).toHaveAccessibleDescription(`${label} 저장됨`);
     await expect(policy).toBeChecked({ checked: before });
-    await expectReadable(page);
+    await expectReadable(page, {
+      at: page
+        .getByRole("listitem")
+        .filter({ has: policy })
+        .getByRole("status"),
+      text: /저장됨$/,
+    });
 
     await openWithLiveEvents(owner, page, "/settings");
     const isolation = page.getByRole("switch", { name: "격리 실행" });
@@ -763,7 +785,11 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
     page.getByRole("region", { name: "연구 환경 명세" })
   ).not.toContainText("앞부분만 보입니다");
   await expect(excerpt.getByRole("button")).toHaveCount(0);
-  await expectReadable(page);
+  await expectReadable(
+    page,
+    { at: more, count: 1 },
+    { at: page.getByRole("region", { name: "연구 환경 명세" }), count: 1 }
+  );
   await more.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(
@@ -816,33 +842,101 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   ).not.toHaveCount(0);
 });
 
+/**
+ * 주요 화면마다, 그 화면이 따로 불러오는 구역이 모두 그려졌다는 사실(`shown`)과 닿을 수 있어야 하는 조작(`control`).
+ * 화면에 따로 불러오는 구역을 더하면 그 내용을 `shown`에 더한다. `wide`는 탐색 띠와 대화 목록이 늘 보이는 폭이다.
+ */
+function mainScreens(page: Page, org: Org, wide: boolean) {
+  const main = page.getByRole("main");
+  const attention: Shown = wide
+    ? {
+        at: page
+          .getByRole("navigation", { name: "연구 조직" })
+          .locator(`a[href="/orgs/${org.id}"]`),
+        attribute: ["aria-label", /주의 필요/],
+      }
+    : {
+        at: main.getByRole("button", { name: /^Inbox · 주의 필요/ }),
+        count: 1,
+      };
+  const map = page.getByRole("application", { name: "연구 지도 그래프" });
+  const chat = page.getByRole("region", { name: "대화 내용" });
+  const runs = page.getByRole("figure", { name: "실행 시도" });
+  const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
+  const screens: { tail: string; control: Locator; shown: AllShown }[] = [
+    {
+      tail: "/map",
+      control: map,
+      shown: [
+        attention,
+        // 작업 수는 노드와 따로 온다.
+        { at: map.getByTestId("map-node").getByText("작업 1"), count: 2 },
+      ],
+    },
+    {
+      tail: "/chat",
+      control: chat,
+      shown: [
+        attention,
+        { at: main.getByText(/^(대기|실행 중)$/), count: 1 },
+        { at: chat.locator("[data-message-id]").first(), count: 1 },
+        ...(wide
+          ? [
+              {
+                at: main
+                  .getByRole("navigation", { name: "대화 목록" })
+                  .getByRole("listitem"),
+                count: 1,
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      tail: "/dashboard",
+      control: runs,
+      shown: [
+        attention,
+        { at: runs, count: 1 },
+        {
+          at: main
+            .getByRole("region", { name: "승인 요청 이력" })
+            .getByRole("link"),
+          count: 1,
+        },
+      ],
+    },
+    {
+      tail: "/settings",
+      control: policy,
+      shown: [
+        attention,
+        { at: policy, count: 1 },
+        {
+          at: main
+            .getByRole("region", { name: "외부 연결 허용 목록" })
+            .getByText("허용한 곳이 없습니다."),
+          count: 1,
+        },
+      ],
+    },
+  ];
+  return screens;
+}
+
 async function expectMainScreensFit(
   owner: TieredOwner,
   page: Page,
   org: Org,
-  at: string
+  { at, wide }: { at: string; wide: boolean }
 ) {
-  for (const [path, ready] of [
-    [
-      `/orgs/${org.id}/map`,
-      page.getByRole("application", { name: "연구 지도 그래프" }),
-    ],
-    [`/orgs/${org.id}/chat`, page.getByRole("region", { name: "대화 내용" })],
-    [
-      `/orgs/${org.id}/dashboard`,
-      page.getByRole("figure", { name: "실행 시도" }),
-    ],
-    [
-      `/orgs/${org.id}/settings`,
-      page.getByRole("checkbox", { name: /작업자 추가/ }),
-    ],
-  ] as const) {
-    await openWithLiveEvents(owner, page, path);
-    await expect(ready, `${path} @${at}`).toBeVisible();
-    await expectNoHorizontalOverflow(page, `${path} @${at}`);
-    await ready.scrollIntoViewIfNeeded();
-    await expect(ready).toBeInViewport();
-  }
+  for (const { tail, control, shown } of mainScreens(page, org, wide))
+    await test.step(`${tail} @${at}`, async () => {
+      await openWithLiveEvents(owner, page, `/orgs/${org.id}${tail}`);
+      await expectNoHorizontalOverflow(page, shown);
+      await control.scrollIntoViewIfNeeded();
+      await expect(control).toBeInViewport();
+    });
 }
 
 test("at 390, 768 and 1280 px the main screens do not scroll sideways and keep their controls reachable", async ({
@@ -856,7 +950,10 @@ test("at 390, 768 and 1280 px the main screens do not scroll sideways and keep t
     [1280, 800],
   ] as const) {
     await page.setViewportSize({ width, height });
-    await expectMainScreensFit(owner, page, org, `${width}px`);
+    await expectMainScreensFit(owner, page, org, {
+      at: `${width}px`,
+      wide: width >= 768,
+    });
   }
 });
 
@@ -883,7 +980,7 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
   expect(ratio).toBe(2);
   expect(cssWidth).toBeLessThanOrEqual(640);
   expect(cssWidth).toBeGreaterThan(600);
-  await expectMainScreensFit(owner, view, org, "200%");
+  await expectMainScreensFit(owner, view, org, { at: "200%", wide: false });
 });
 
 test("the Lead chat composer shows a visible focus style", async ({ page }) => {
