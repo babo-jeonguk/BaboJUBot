@@ -11,6 +11,7 @@ import {
   sentMessage,
 } from "./support/organization.ts";
 import { answered } from "./support/replies.ts";
+import { effectsRan } from "./support/focus.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settledBoxes } from "./support/layout.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -205,6 +206,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   await delivered;
   await changePolicy(false);
   await owner.wait(next.arrived, "WEB_ROUTE_ARRIVED");
+  await effectsRan(other);
   await expect(unread).toHaveCount(0);
   holdingNext = false;
   nextHeld.release();

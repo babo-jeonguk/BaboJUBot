@@ -57,6 +57,10 @@ export async function openWithLiveEvents(
   );
 }
 
+/** 이 화면에는 Event가 닿지 않는다. 연 뒤에 다시 부르는 조회는 모두 이 화면이 스스로 한 일 때문이다. 화면을 열기 전에 부른다. */
+export const cutOffFromEvents = (page: Page) =>
+  page.routeWebSocket(/\/api\/events/, () => {});
+
 /** 화면(`path`)의 Event stream이 ready frame을 내기 전에 그 기다림이 실패했다. */
 export type LiveEventsFailureDetail =
   | { code: "NO_READY"; path: string; ms: number }

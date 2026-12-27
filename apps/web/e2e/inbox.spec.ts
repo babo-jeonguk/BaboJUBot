@@ -11,16 +11,17 @@ import {
   createdOrganization,
   createSettledOrganization,
   inboxOrganizationItems,
+  organizationState,
   readState,
   firstApprovalId,
   toldLead,
 } from "./support/organization.ts";
 import { effectsRan } from "./support/focus.ts";
-import { openWithLiveEvents } from "./support/live-events.ts";
+import { cutOffFromEvents, openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { otherPage } from "./support/other-page.ts";
 import { test } from "./support/owner.ts";
-import { answered, fulfillFailure } from "./support/replies.ts";
+import { answered, fulfillFailure, fulfillJson } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
 /** 행 앞 선택 단추의 체크박스 모양. 선택 중이 아니면 조직 아바타가 보이고 이 모양은 숨는다. */
@@ -407,7 +408,15 @@ test("when the read-on-open reply is lost after the server marked the item read,
   const name = "Inbox 읽음 응답 유실 조직";
   const org = await createSettledOrganization(owner, page, name);
   await toldLead(page.request, org.id, "실패 연습");
-  await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
+  await organizationState(
+    owner,
+    "WEB_RUN_STATE",
+    { request: page.request, organizationId: org.id },
+    (get) => get("/runs", runSummaryListSchema),
+    (runs) => runs.some(({ status }) => status === "failed")
+  );
+  await cutOffFromEvents(page);
+  await page.goto(`/orgs/${org.id}`);
   await page
     .getByRole("navigation", { name: "조직 화면" })
     .getByRole("button", { name: /이 조직의 Inbox 열기/ })
@@ -419,23 +428,25 @@ test("when the read-on-open reply is lost after the server marked the item read,
     .filter({ hasText: "실행 시도 실패" });
   await expect(failure).toBeVisible();
 
-  const lost = owner.signal();
-  let taken = false;
+  // 답을 잃기 전의 조회에는 읽기 전 목록을 준다. 그래서 항목이 목록에서 빠지면 답을 잃은 뒤에 다시 부른 것이다.
+  const unread = await readState(page.request, "/api/inbox", inboxSchema);
+  let lost = false;
+  await page.route("**/api/inbox", (route) =>
+    lost ? route.fallback() : fulfillJson(route, inboxSchema, unread)
+  );
   const failureHref = await failure.getByRole("link").getAttribute("href");
   const failurePath = `/api/organizations/${org.id}/inbox/run_failure/${failureHref!.split("/").pop()}`;
   await page.route(
     (url) => url.pathname === failurePath,
     routeWork(owner, page, "the lost read reply").handler(async (route) => {
-      if (route.request().method() !== "PUT" || taken) return route.fallback();
-      taken = true;
+      if (route.request().method() !== "PUT" || lost) return route.fallback();
       const response = await route.fetch();
       await answered(response, 200, inboxItemStateSchema);
+      lost = true;
       await route.abort("failed");
-      lost.fire();
     })
   );
   await failure.getByRole("link").click();
-  await owner.wait(lost.arrived, "WEB_ROUTE_LOST");
   const main = page.getByRole("main");
   const organize = main.getByRole("group", { name: "알림 정리" });
 
@@ -443,6 +454,7 @@ test("when the read-on-open reply is lost after the server marked the item read,
   await expect(
     organize.getByRole("button", { name: "읽지 않음" })
   ).toBeVisible();
+  await effectsRan(page);
   await expect(main.getByRole("alert")).toHaveCount(0);
 
   // 주의 필요의 둘은 생성 뒤 가짜 Lead가 낸 초기 연구 승인 요청과 되돌린 실패다.
@@ -468,8 +480,8 @@ test("deciding from the Inbox detail after another surface decided first shows t
     expect.objectContaining({ id: approvalId, organizationId: org.id })
   );
 
-  // 이 탭은 Event stream을 받지 않아, 다른 곳의 결정을 모른 채 결정 폼을 보고 있다.
-  await page.routeWebSocket(/\/api\/events/, () => {});
+  // 이 탭은 다른 곳의 결정을 모른 채 결정 폼을 보고 있다.
+  await cutOffFromEvents(page);
   await page.goto(`/inbox/${org.id}/approval/${approvalId}`);
   const decision = page.getByRole("region", { name: "결정" });
   await expect(decision.getByRole("button", { name: "승인" })).toBeEnabled();

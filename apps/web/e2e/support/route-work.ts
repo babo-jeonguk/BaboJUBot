@@ -11,8 +11,6 @@ declare module "@babojubot/process/test-support" {
     WEB_ROUTE_ARRIVED: Record<string, never>;
     /** 처리기가 정한 차례의 요청을 받기까지. */
     WEB_REQUEST_STARTED: Record<string, never>;
-    /** 처리기가 요청의 끊김을 보기까지. */
-    WEB_ROUTE_LOST: Record<string, never>;
     /** 진행 중인 처리기가 끝나고 route를 떼기까지. */
     WEB_ROUTE_DETACH: Record<string, never>;
   }

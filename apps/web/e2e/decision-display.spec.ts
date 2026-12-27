@@ -1,10 +1,5 @@
 import assert from "node:assert/strict";
-import {
-  expect,
-  type Locator,
-  type Page,
-  type Request,
-} from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import {
   approvalSchema,
   approvalSummaryListSchema,
@@ -17,7 +12,7 @@ import {
   type ResultSubmissionSummary,
 } from "@babojubot/contracts";
 import { effectsRan } from "./support/focus.ts";
-import { openWithLiveEvents } from "./support/live-events.ts";
+import { cutOffFromEvents, openWithLiveEvents } from "./support/live-events.ts";
 import {
   approved,
   commanded,
@@ -117,19 +112,17 @@ async function requestResult(owner: TieredOwner, page: Page, org: Org) {
 
 /**
  * 결정 POST는 서버까지 보내 저장하게 하고 응답만 붙잡아, 그사이 서버의 Event가 응답보다 먼저 화면에 닿게 한다.
- * `deliver`는 응답을 놓아주고 화면이 그 응답을 받을 때까지 기다린다. 응답은 놓아주기 전에는 끝나지 않으므로 그 대기는 놓아줄 때 건다.
+ * `deliver`는 화면이 응답을 처리하며 Inbox를 다시 부를 때까지 기다린다. Event도 그 조회를 부르므로 `cutOffFromEvents`한 화면에만 쓴다.
  */
 async function holdDecisionReply(owner: TieredOwner, page: Page, path: string) {
   const routes = routeWork(owner, page, "the held decision reply");
   const { released, release } = routes.hold();
   const reached = owner.signal();
-  let sent: Request | undefined;
   await page.route(
     (url) => url.pathname === path,
     routes.handler(async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       const response = await route.fetch();
-      sent ??= route.request();
       reached.fire();
       await released();
       await route.fulfill({ response });
@@ -139,11 +132,15 @@ async function holdDecisionReply(owner: TieredOwner, page: Page, path: string) {
     sent: () => owner.wait(reached.arrived, "WEB_ROUTE_ARRIVED"),
     release,
     deliver: async () => {
-      const delivered = awaitedLater(
-        page.waitForEvent("requestfinished", (request) => request === sent)
+      const handled = awaitedLater(
+        page.waitForRequest(
+          (request) =>
+            request.method() === "GET" &&
+            new URL(request.url()).pathname === "/api/inbox"
+        )
       );
       release();
-      await delivered;
+      await handled;
     },
   };
 }
@@ -241,11 +238,8 @@ test("a stopped organization refuses initial approval decisions but still takes 
 
   // 작업자 추가 결정은 조직을 재개하지 않으므로 재개한다는 말 없이 일시정지만 알린다.
   await commanded(page.request, org.id, "pause");
-  await openWithLiveEvents(
-    owner,
-    page,
-    `/inbox/${org.id}/approval/${first!.id}`
-  );
+  await cutOffFromEvents(page);
+  await page.goto(`/inbox/${org.id}/approval/${first!.id}`);
   const decision = page.getByRole("region", { name: "결정" });
   await expect(
     decision.getByText("조직이 일시정지 중입니다", { exact: true })
@@ -354,9 +348,9 @@ test("result decisions say what they do to a paused organization, focus the reco
   await evidence.focus();
   await expect(evidence).toBeFocused();
 
-  // 처리기가 서버에 잇지 않는 WebSocket이라 이 오래된 화면은 Event를 받지 않는다.
+  // 이 화면은 다른 화면의 결정을 모른다. 뒤의 기록은 늦게 보낸 결정의 답을 받아야만 나타난다.
   const stale = await context.newPage();
-  await stale.routeWebSocket(/\/api\/events/, () => {});
+  await cutOffFromEvents(stale);
   await stale.goto(`/inbox/${org.id}/result_submission/${second}`);
   const staleDecision = stale.getByRole("region", { name: "결정" });
   await expect(staleDecision).toContainText(pausedNotice);
@@ -381,6 +375,9 @@ test("result decisions say what they do to a paused organization, focus the reco
   });
   await staleKept.focus();
   await expect(staleKept).toBeFocused();
+  await expect(staleDecision.getByRole("status")).toHaveText(
+    "결정을 보내는 중…"
+  );
   await staleHeld.deliver();
   await expect(staleDecision).toContainText("연구를 최종 완료했습니다");
   await expect(staleDecision.getByRole("button")).toHaveCount(0);
