@@ -18,8 +18,9 @@ import {
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { callArming } from "@babojubot/process/call-arming";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
-import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
+import { grantsOf } from "./issued-grants-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import {
@@ -47,6 +48,9 @@ vi.mock("@babojubot/process", async (original) =>
   (await import("./login-preparation-doubles-support.ts")).processDouble(
     await original()
   )
+);
+vi.mock("./credential-relay.ts", async (original) =>
+  (await import("./issued-grants-support.ts")).grantsRecorded(await original())
 );
 vi.mock("node:fs/promises", async (original) =>
   (await import("./login-preparation-doubles-support.ts")).fsDouble(
@@ -227,9 +231,7 @@ async function relayedSetup(connection: (typeof connections)[number]) {
   });
   const provider = providers.ownProvider(created, connection.limits);
   const relay = provider.credentialRelay as CredentialRelay;
-  // 엿볼 중계는 제품 factory가 만든 뒤에만 있어, 되돌리기를 만든 자리에서 소유자에 맡긴다.
-  const granted = ownedSpy(folders, () => vi.spyOn(relay, "grant"));
-  const grants = () => granted.mock.results.map(({ value }) => value.token);
+  const grants = () => grantsOf(relay);
   const handed: { onHanded?: () => void } = {};
   const relayUrl = await listen((req, res) => {
     relay.handle(req, res);

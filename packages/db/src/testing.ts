@@ -26,7 +26,7 @@ import {
   acquireRunFolder,
   refuseRealUserInRunFolder,
 } from "@babojubot/process/run-folder";
-import { ownedSpy, runSuiteSetup } from "@babojubot/process/testing";
+import { runSuiteSetup } from "@babojubot/process/testing";
 import { pollFor } from "@babojubot/process/test-cleanup";
 import {
   realClock,
@@ -34,7 +34,7 @@ import {
   runCommand,
   treeStopLimitMs,
 } from "@babojubot/process";
-import { inject, vi } from "vitest";
+import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
   planOrganizationCreation,
@@ -1179,27 +1179,6 @@ export function backendGone(
     // 한 물음이 연결 하나의 질의라, 멈춘 뒤 도는 물음은 단계 하나 안에 끝난다.
     { cancel: { endMs: stageTierMs.step } }
   );
-}
-
-/**
- * 닫기가 연결 정리에 들어선 것을 알리는 신호. 그 단계는 풀의 `end`를 부르며 시작하고, 빌린 연결이 모두 돌아올 때까지 머문다.
- * 닫기를 시작하기 전에 부른다.
- */
-export function connectionsClosing(
-  owner: Pick<TieredOwner, "signal" | "restore">,
-  { db }: Pick<DatabaseHandle, "db">
-) {
-  const pool: unknown = Reflect.get(db, "$client");
-  if (!(pool instanceof pg.Pool))
-    throw new TypeError("the database has no connection pool to watch");
-  const entered = owner.signal();
-  const closable: { end(): Promise<void> } = pool;
-  const end = closable.end.bind(pool);
-  ownedSpy(owner, () => vi.spyOn(closable, "end")).mockImplementation(() => {
-    entered.fire();
-    return end();
-  });
-  return entered.arrived;
 }
 
 /** 정산이 끝난(`completed`) 실행 의도 하나를 그대로 남긴다. 다른 요청이 먼저 수락·정산한 상태를 만드는 테스트 전용 조작이다. */

@@ -13,6 +13,7 @@ import {
   type ArtifactFileRead,
   type RecoveredIntent,
   type RunRequest,
+  type RuntimeAdapter,
   type WakeReason,
   attemptAll,
 } from "@babojubot/contracts";
@@ -39,11 +40,7 @@ import {
   readOnEvent,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import {
-  neverAborted,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
@@ -283,6 +280,47 @@ const recoverySettled = async (
  * 연구 진행 중인 조직과, Lead가 실행 시도 안에서 멈춘 상태. 멈춘 실행 시도의 요청(토큰 포함)을 돌려준다.
  * `restart`는 서버를 멈추고 같은 DB·폴더로 다시 띄운 뒤 대기 깨우기를 모두 처리한다.
  */
+/** 서버 재시작 뒤 복구 깨우기를 받은 Lead 요청을, 건 횟수까지 프로바이더가 모델을 부르기 전에 실패로 끝낸다(세션 없음). */
+function failingBeforeModel(real: RuntimeAdapter) {
+  let fault:
+    { leadId: string; times: number; failed: RunRequest[] } | undefined;
+  const runtime: RuntimeAdapter = {
+    ...real,
+    async execute(request, control) {
+      if (
+        fault &&
+        request.identity.agentId === fault.leadId &&
+        request.wakeReasons.some((r) => r.kind === "intent_recovery") &&
+        fault.failed.length < fault.times
+      ) {
+        fault.failed.push(request);
+        return {
+          stopReason: "failed",
+          error: "프로바이더가 모델을 부르기 전에 실패했습니다.",
+          summary: null,
+          usage: null,
+          nextSession: null,
+        };
+      }
+      return real.execute(request, control);
+    },
+  };
+  return {
+    runtime,
+    /** `failed`는 실패로 끝낸 요청이다. `stop` 뒤에는 진짜로 돈다. */
+    failBeforeModel(leadId: string, times: number) {
+      const armed = { leadId, times, failed: [] as RunRequest[] };
+      fault = armed;
+      return {
+        failed: armed.failed,
+        stop: () => {
+          fault = undefined;
+        },
+      };
+    },
+  };
+}
+
 async function heldLead(
   name: string,
   {
@@ -299,7 +337,8 @@ async function heldLead(
     dataDir ??
     (await owner.within(owner.make("intent-recovery-"), "SERVER_WORKSPACE"));
   const agents = scriptedAgents();
-  const t = await serveTest(by, { runtime: agents.runtime, dataDir: root });
+  const { runtime, failBeforeModel } = failingBeforeModel(agents.runtime);
+  const t = await serveTest(by, { runtime, dataDir: root });
   const { researching, say, tasksOf } = serverHelpers(() => t);
   const withTask = async (orgName: string) => {
     const org = await researching(agents, orgName);
@@ -341,7 +380,7 @@ async function heldLead(
     restarted = await by.within(
       acquireServer(
         by,
-        { db: t.db, runtime: agents.runtime, dataDir: root },
+        { db: t.db, runtime, dataDir: root },
         { what: "the restarted server" }
       ),
       "SERVER_START"
@@ -350,6 +389,7 @@ async function heldLead(
   };
   return {
     agents,
+    failBeforeModel,
     org,
     task,
     held,
@@ -1373,40 +1413,8 @@ describe("recovery delivery and stored records at the edges", () => {
 });
 
 describe("recovery delivery confirmed by the provider's session and counted across restarts", () => {
-  /** 서버 재시작 뒤 복구 깨우기를 받은 Lead 요청을 프로바이더가 모델을 부르기 전에 실패로 끝낸다(세션 없음). `times`번까지. */
-  const failBeforeModel = (
-    agents: ReturnType<typeof scriptedAgents>,
-    leadId: string,
-    times: number
-  ) => {
-    const real = agents.runtime.execute.bind(agents.runtime);
-    const failed: RunRequest[] = [];
-    ownedSpy(owner, () =>
-      vi
-        .spyOn(agents.runtime, "execute")
-        .mockImplementation(async (request, options) => {
-          if (
-            request.identity.agentId === leadId &&
-            request.wakeReasons.some((r) => r.kind === "intent_recovery") &&
-            failed.length < times
-          ) {
-            failed.push(request);
-            return {
-              stopReason: "failed",
-              error: "프로바이더가 모델을 부르기 전에 실패했습니다.",
-              summary: null,
-              usage: null,
-              nextSession: null,
-            };
-          }
-          return real(request, options);
-        })
-    );
-    return failed;
-  };
-
   it("requeues the recovery wake when the provider fails before the model and leaves no session, so the next run receives the result", async () => {
-    const { agents, org, held, api, restart } =
+    const { agents, failBeforeModel, org, held, api, restart } =
       await heldLead("프로바이더 준비 실패 조직");
     const sent = await api.tool(
       held.access.token,
@@ -1415,7 +1423,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       "k-provider"
     );
     expect(sent.status).toBe(201);
-    const failed = failBeforeModel(agents, org.lead.id, 1);
+    const { failed } = failBeforeModel(org.lead.id, 1);
     let next!: RunRequest;
     agents.queue(org.lead.id, (request) => {
       next = request;
@@ -1436,7 +1444,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
   });
 
   it("counts recovery delivery attempts in the database even when every intent is already settled, so failures and restarts cannot reset the limit", async () => {
-    const { agents, org, held, api, restart, current } =
+    const { agents, failBeforeModel, org, held, api, restart, current } =
       await heldLead("전달 한도 조직");
     expect(
       (
@@ -1448,7 +1456,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
         )
       ).status
     ).toBe(201);
-    const failed = failBeforeModel(agents, org.lead.id, 100);
+    const { failed, stop } = failBeforeModel(org.lead.id, 100);
     const modelRuns = agents.of(org.lead.id).length;
     await restart();
     expect(failed).toHaveLength(3);
@@ -1460,7 +1468,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
     await restart();
     expect(failed).toHaveLength(3);
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
-    vi.restoreAllMocks();
+    stop();
     let next!: RunRequest;
     agents.queue(org.lead.id, (request) => {
       next = request;

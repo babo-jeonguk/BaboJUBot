@@ -15,13 +15,9 @@ import {
 } from "@babojubot/contracts";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
-import {
-  neverAborted,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
-import { wakes } from "@babojubot/db/testing";
-import { describe, expect, it, vi } from "vitest";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
+import { acquireTestDatabase, wakes } from "@babojubot/db/testing";
+import { describe, expect, it } from "vitest";
 
 import {
   insertLegacyOrganization,
@@ -42,6 +38,7 @@ import {
   serveTest,
   type ServedTest,
 } from "./support.ts";
+import { replacing } from "./stand-ins.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -210,7 +207,29 @@ describe("organization pause and resume", () => {
   });
 
   it("wakes the held agents after a resume even when finding them fails once", async () => {
-    const t = await serveTest(owner, { runtime: quietCreation() });
+    const { db } = await acquireTestDatabase(owner);
+    const injected = new Error("temporary lookup failure");
+    let armed = false;
+    const thrown: unknown[] = [];
+    // 형은 고르는 열을 받는 모양만 알지만, 열 없이 부르는 조회(`select()`)도 같은 함수로 와서 그대로 넘긴다.
+    const select = ((fields: Parameters<typeof db.select>[0]) => {
+      const chosen: object | undefined = fields;
+      if (
+        armed &&
+        chosen !== undefined &&
+        "agentId" in chosen &&
+        chosen.agentId === wakes.agentId
+      ) {
+        armed = false;
+        thrown.push(injected);
+        throw injected;
+      }
+      return db.select(fields);
+    }) as typeof db.select;
+    const t = await serveTest(owner, {
+      runtime: quietCreation(),
+      db: replacing(db, { select }),
+    });
     const { createOrganization, say, control, runsOf } = helpers(t);
     const org = await createOrganization("재개 뒤 깨우기 복구");
     await control(org.id, "pause");
@@ -220,24 +239,7 @@ describe("organization pause and resume", () => {
       organizationId: org.id,
     });
     // 재개는 저장되고, 그 뒤 깨울 에이전트를 찾는 조회만 한 번 실패한다.
-    const select = t.db.select.bind(t.db);
-    const lookup = ownedSpy(owner, () => vi.spyOn(t.db, "select"));
-    const injected = new Error("temporary lookup failure");
-    let failed = false;
-    // 형은 고르는 열을 받는 모양만 알지만, 열 없이 부르는 조회(`select()`)도 같은 함수로 와서 그대로 넘긴다.
-    lookup.mockImplementation((fields) => {
-      const chosen: object | undefined = fields;
-      if (
-        !failed &&
-        chosen !== undefined &&
-        "agentId" in chosen &&
-        chosen.agentId === wakes.agentId
-      ) {
-        failed = true;
-        throw injected;
-      }
-      return select(fields);
-    });
+    armed = true;
 
     expect((await control(org.id, "resume")).status).toBe(200);
     // 재개 Event와 idle 실행이 남기는 run.started·run.activity(맥락 읽기)·run.finished 네 개가 상한이다.
@@ -246,11 +248,7 @@ describe("organization pause and resume", () => {
     }
     await owner.end(stream);
     // 넣은 실패는 정확히 한 번 일어났다: 깨우기가 실패한 조회를 지나 다시 찾았다.
-    expect(
-      lookup.mock.results.flatMap((result) =>
-        result.type === "throw" ? [result.value] : []
-      )
-    ).toEqual([injected]);
+    expect(thrown).toEqual([injected]);
     expect(await runsOf(org.id)).toEqual([
       expect.objectContaining({ status: "completed", wakeCount: 1 }),
     ]);

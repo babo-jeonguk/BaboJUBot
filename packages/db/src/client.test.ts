@@ -30,12 +30,12 @@ import {
   acquireEmbeddedDatabase,
   acquireTestDatabase,
   backendGone,
-  connectionsClosing,
   embeddedFailure,
   holdFastStop,
   ownCluster,
   ownTemporaryClusters,
 } from "./testing.ts";
+import { connectionsClosing } from "./pool-closing-support.ts";
 import { unrelatedProgram } from "./unrelated-program-support.ts";
 import {
   ChildEndedBeforeLine,
@@ -104,6 +104,11 @@ const holds = vi.hoisted(() => ({
   unknownEnd: undefined as
     { dataDir: string; stop: Error; look: Error } | undefined,
 }));
+vi.mock("pg", async (original) =>
+  (await import("./pool-closing-support.ts")).reportingPoolClose(
+    await original()
+  )
+);
 vi.mock("@babojubot/process", async (original) => {
   const real = await original<typeof import("@babojubot/process")>();
   const ensureSupervisor: typeof real.ensureSupervisor = async () => {

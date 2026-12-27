@@ -36,14 +36,7 @@ import {
   type ProviderConnection,
   type RunRequest,
 } from "@babojubot/contracts";
-import {
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type MockInstance,
-} from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   actedEndImport,
   brokenRun,
@@ -121,7 +114,6 @@ import type { CredentialRelay } from "./credential-relay.ts";
 import type { RelayHub } from "./relay.ts";
 import {
   failureOf,
-  ownedSpy,
   sameAs,
   testFolders,
   needs,
@@ -135,6 +127,7 @@ import {
   sharedFixturePoints,
   type FixturePoints,
 } from "./fixture-points-support.ts";
+import { grantsOf } from "./issued-grants-support.ts";
 import { slowPoint, stoodFor } from "./slow-program-support.ts";
 import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
 import {
@@ -297,6 +290,9 @@ type PolicyFault = {
 };
 const policyCalls = callArming<PolicyFault>();
 // 중계가 목적지로 붙는 연결을 정한 오류로 실패시킨다. 정한 포트가 없으면 모든 연결이 진짜로 간다.
+vi.mock("./credential-relay.ts", async (original) =>
+  (await import("./issued-grants-support.ts")).grantsRecorded(await original())
+);
 vi.mock("node:net", async (importOriginal) =>
   (await import("./connect-failure-support.ts")).failingNet(
     await importOriginal()
@@ -3172,10 +3168,7 @@ describe(
         });
         await connection.login(env.root);
         let provider!: ReturnType<typeof createClaudeProvider>;
-        /** 발급을 바꾸지 않고 기록만 하는 spy다. */
-        let granted!: MockInstance<CredentialRelay["grant"]>;
-        const grants = () =>
-          granted.mock.results.map(({ value }) => value.token);
+        const grants = () => grantsOf(provider.credentialRelay);
         const network = await relayed(
           id,
           (upstream) => {
@@ -3188,10 +3181,7 @@ describe(
               relay: { upstream, verified: true },
               command: fake(connection.program),
             });
-            const relay = provider.credentialRelay as CredentialRelay;
-            // 엿볼 중계는 제품 factory가 만든 뒤에만 있어 만든 자리에서 엿보기를 맡긴다.
-            granted = ownedSpy(folders, () => vi.spyOn(relay, "grant"));
-            return relay;
+            return provider.credentialRelay as CredentialRelay;
           },
           { hold: true }
         );
