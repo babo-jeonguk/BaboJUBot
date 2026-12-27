@@ -48,8 +48,7 @@ type SelectionRecord = {
  * 끝 표본이 없으면 CPU 감속에서 주소·패널이 frame 사이에 바뀐 뒤 frame 없이 기록이 끝나 최종 상태가 빠진다.
  */
 async function watchSelection(page: Page) {
-  await page.evaluate(() => {
-    const w = window as typeof window & { selection: SelectionRecord };
+  const watched = await page.evaluateHandle(() => {
     const record: SelectionRecord = {
       frames: [],
       ticks: 0,
@@ -78,7 +77,6 @@ async function watchSelection(page: Page) {
         else record.frames.push({ ...now, frames: 1 });
       },
     };
-    w.selection = record;
     const tick = () => {
       if (!record.on) return;
       record.ticks++;
@@ -86,13 +84,13 @@ async function watchSelection(page: Page) {
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
+    return record;
   });
   return () =>
-    page.evaluate(() => {
-      const w = window as typeof window & { selection: SelectionRecord };
-      w.selection.sample();
-      w.selection.on = false;
-      return { frames: w.selection.frames, ticks: w.selection.ticks };
+    watched.evaluate((record) => {
+      record.sample();
+      record.on = false;
+      return { frames: record.frames, ticks: record.ticks };
     });
 }
 

@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { JSHandle, Page } from "@playwright/test";
 import { settled } from "./layout.ts";
 
 /** `fg`·`bg`는 겹쳐 그린 뒤의 글자·배경 색(sRGB)이다. */
@@ -16,19 +16,29 @@ export type LowContrast = {
  * `sr-only`·`aria-hidden`·비활성 칸, 배경이 그림·그라데이션인 글자, 잘림을 알리려 흐리게 덮은(mask) 글자는 재지 않는다.
  * 조상이 아닌 다른 층이 위에 덮은 색(연구 지도 선택 강조 막 같은 것)은 반영하지 않는다.
  */
-export async function lowContrastTexts(page: Page): Promise<LowContrast[]> {
-  return settled(() => page.evaluate(measuredContrast));
+export async function lowContrastTexts(
+  page: Page,
+  animations?: JSHandle<ReadAnimations>
+): Promise<LowContrast[]> {
+  const read =
+    animations ??
+    (await page.evaluateHandle(
+      (): ReadAnimations => () => document.getAnimations()
+    ));
+  return settled(() => read.evaluate(measuredContrast));
 }
+/** 화면 안에서 움직임을 읽는 함수. */
+export type ReadAnimations = () => Animation[];
 
 /** 화면 안에서 돈다. 움직임을 보는 것과 색을 재는 것이 한 번의 읽기라, 그 사이에 시작한 효과의 중간 색을 재지 않는다. */
-function measuredContrast(): LowContrast[] | undefined {
-  const moving = document
-    .getAnimations()
-    .some(
-      (a) =>
-        a.playState === "running" &&
-        a.effect?.getComputedTiming().iterations !== Infinity
-    );
+function measuredContrast(
+  readAnimations: ReadAnimations
+): LowContrast[] | undefined {
+  const moving = readAnimations().some(
+    (a) =>
+      a.playState === "running" &&
+      a.effect?.getComputedTiming().iterations !== Infinity
+  );
   if (moving) return undefined;
   type RGBA = [number, number, number, number];
   const canvas = document.createElement("canvas");
