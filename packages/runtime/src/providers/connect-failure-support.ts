@@ -482,6 +482,7 @@ export function failingNet(real: typeof netModule) {
     // 설정과 기록 칸은 불린 순간 잡는다(tests/hoisted-state-at-call).
     const hold = holdConnectCalls.current();
     const refuse = connectCalls.current();
+    const watching = dialWatchCalls.current();
     // 붙잡은 연결은 그 무장을 맡은 소유자가 얻는다: 등록한 뒤 만들고(끝난 무장·닫힌 소유자면 만들지 않고 던진다), 그 정리가 끊고
     // 닫힘을 확인한다.
     const held =
@@ -494,9 +495,14 @@ export function failingNet(real: typeof netModule) {
         : undefined;
     if (held) return held.socket;
     const refused = refusal(refuse, args[0]);
-    if (!refused) return passThrough(...args);
-    refuse?.dialed.push(refused.target);
-    return failedSocket(real, refused.error);
+    if (refused) {
+      refuse?.dialed.push(refused.target);
+      return failedSocket(real, refused.error);
+    }
+    const socket = passThrough(...args);
+    if (watching && connectTarget(args[0])?.port === watching.port)
+      watching.dialed.push(socket);
+    return socket;
   }) as typeof real.connect;
   const Server = faultyServer(real.Server);
   const createServer = creating(Server) as typeof real.createServer;
@@ -584,6 +590,9 @@ type NameFault = {
   onLooked: () => void;
 };
 const nameCalls = callArming<NameFault>();
+/** 진짜 연결을 바꾸지 않고 만든 소켓만 적는다. */
+type DialWatch = { port: number; dialed: netModule.Socket[] };
+const dialWatchCalls = callArming<DialWatch>();
 const listenWatchCalls = callArming<{
   watch: (address: unknown, server: netModule.Server) => void;
 }>();
@@ -639,6 +648,17 @@ export function answeringNamesDuring<T>(
     looked: fault.looked as ReadonlyArray<NameFault["looked"][number]>,
     result,
   };
+}
+
+/** `call`이 `port`로 붙으려 한 소켓들. `localhost`가 두 주소로 풀리면 거부된 시도도 들어 있다. */
+export function watchingDialsDuring<T>(
+  owner: Owner,
+  port: number,
+  call: () => T
+) {
+  const watch: DialWatch = { port, dialed: [] };
+  const result = dialWatchCalls.run(watch, call, owner);
+  return { dialed: watch.dialed as readonly netModule.Socket[], result };
 }
 
 /** 제품의 `listen` 호출 안에서 불리므로 `watch`는 던지지 않는다. */

@@ -24,7 +24,16 @@ import {
 } from "./host-cli.ts";
 import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
 import { request } from "./test-support.ts";
+import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
+import { startupLimitMs } from "./process.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 실행이 시작 시한을 재기 시작하기까지. */
+    ACP_START_LIMIT: Record<string, never>;
+  }
+}
 
 const owner = testFolders({ tier: "process" });
 const fake = runtimeFakes(owner);
@@ -167,6 +176,47 @@ describe("ACP session client", () => {
       nextSession: null,
     });
     await markerAbsent(marker);
+  });
+
+  it("fails a run whose program does not open a session within the start limit", async () => {
+    const warned = watchDiagnostics(owner, "warn");
+    const root = await owner.within(owner.make("acp-startup-"), "ACP_FOLDER");
+    // 요청을 읽기만 하고 답하지 않는다. 입력이 닫히면 끝난다.
+    const { script, logFile } = await writeRecordingAcpPeer(owner, root, {
+      body: "",
+    });
+    const clock = manualClock();
+    const running = owner.acquire(
+      () =>
+        runOwnedAcpSession(
+          owner,
+          { ...testAcpSessionOptions(root, fake.written(script)), clock },
+          { ...request(), workspace: acpWorkspace(root) }
+        ),
+      "ends by itself",
+      "the unanswered session"
+    );
+    await owner.step("ACP_START_LIMIT", () =>
+      clock.whenScheduled(startupLimitMs)
+    );
+    clock.advance(startupLimitMs);
+    expect((await owner.within(running, "ACP_RUN")).result).toEqual({
+      stopReason: "failed",
+      error: "프로바이더 실행이 실패했습니다.",
+      summary: null,
+      usage: null,
+      nextSession: null,
+    });
+    expect(warned.seen()).toEqual([
+      {
+        event: "provider.session-without-result",
+        fields: { provider: "TestAcp" },
+        cause: "CONNECTION_CLOSED",
+      },
+    ]);
+    expect(
+      (await readRecordedFrames(owner, logFile)).map(({ method }) => method)
+    ).toEqual(["initialize"]);
   });
 
   it("reports login_required when the process exits early with an auth error on stderr", async () => {

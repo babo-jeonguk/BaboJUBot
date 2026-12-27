@@ -1,6 +1,6 @@
 import { separateCleanup } from "@babojubot/process/separate-cleanup";
 import type { Acquiring, TieredOwner } from "@babojubot/process/test-cleanup";
-import { reportAfter } from "@babojubot/process";
+import { realClock, reportAfter } from "@babojubot/process";
 import {
   createDockerEnvironment,
   dockerCommandLimitMs,
@@ -74,7 +74,7 @@ export class LeftoverContainerFailure extends Error {
 
 /** 이미 없으면 지운 것으로 끝난다. */
 async function removedByName(settings: ContainerSettings, name: string) {
-  if ((await removeContainer(settings, name)) !== "gone")
+  if ((await removeContainer(settings, name, realClock)) !== "gone")
     throw new LeftoverContainerFailure({
       code: "NOT_REMOVED",
       container: name,

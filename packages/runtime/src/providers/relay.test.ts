@@ -23,7 +23,6 @@ import {
   failureOf,
   ownedConnect,
   ownedSocket,
-  ownedSpy,
   TestAcquireFailure,
   TestResourceFailure,
   testFolders,
@@ -47,6 +46,7 @@ import {
   HoldsFailure,
   holdsOwner,
   holdingConnectsDuring,
+  watchingDialsDuring,
   watchingListensDuring,
   withRelayClosePlan,
   type Holds,
@@ -364,23 +364,6 @@ async function headVia(
   return { status: answer.statusCode, headers: answer.headers };
 }
 
-/** 목적지 `port`로 붙으려 한 소켓들을 돌려준다. `localhost`가 두 주소로 풀리면 거부된 시도도 들어 있다. */
-function watchDials() {
-  const connecting = ownedSpy(folders, () => vi.spyOn(net, "connect"));
-  return (port: number) =>
-    connecting.mock.calls.flatMap((args, index) => {
-      const options: unknown = args[0];
-      const result = connecting.mock.results[index];
-      return typeof options === "object" &&
-        options !== null &&
-        "port" in options &&
-        Number(options.port) === port &&
-        result?.type === "return"
-        ? [result.value]
-        : [];
-    });
-}
-
 const ready = (...relays: { ready: Promise<void> }[]) =>
   folders.step("RELAY_READY", () =>
     Promise.all(relays.map((relay) => relay.ready)).then(() => {})
@@ -693,8 +676,6 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   holdsTest(
     "answers 502 and keeps serving when a plain HTTP destination resets while the changed policy is rechecked",
     async ({ holds }) => {
-      // 엿보기는 첫 획득보다 먼저 만든다: 되돌리기가 그 뒤에 얻은 것을 모두 놓은 다음에 돌게 한다.
-      const dialed = watchDials();
       const target = await fixture("http");
       const entry = destination({
         host: "localhost",
@@ -737,9 +718,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
               )
             );
             await recheck.reached;
-            const carrying = dialed(target.port).filter(
-              (socket) => !socket.destroyed
-            );
+            const carrying = dialed.filter((socket) => !socket.destroyed);
             recheck.carrying = carrying;
             const [socket] = carrying;
             if (socket) {
@@ -760,7 +739,11 @@ describe("isolated run relay", needs("file-path-socket"), () => {
           return [entry];
         },
       });
-      const relay = env.relays.open({ identity, required: [] });
+      const { dialed, result: relay } = watchingDialsDuring(
+        folders,
+        target.port,
+        () => env.relays.open({ identity, required: [] })
+      );
       await ready(relay);
       const viaProxy = async () =>
         (await headVia(relay.directory, `http://localhost:${target.port}/page`))
@@ -947,10 +930,9 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   });
 
   // 연결 단계의 오류 처리가 같은 실패를 따로 한 번 더 남기지 않는지 본다.
-  // 연결 끊김이 아닌 오류는 실제 연결에서 결정적으로 만들 수 없어, spy로 얻은 목적지 쪽 소켓에 넣는다.
+  // 연결 끊김이 아닌 오류는 실제 연결에서 결정적으로 만들 수 없어, 대역이 알려 준 목적지 쪽 소켓에 넣는다.
   it("leaves a socket failure after the answer began once, as the answer's end", async () => {
     const warned = watchDiagnostics(folders, "warn");
-    const dialed = watchDials();
     const server = await acquireListener(
       folders,
       () =>
@@ -970,7 +952,9 @@ describe("isolated run relay", needs("file-path-socket"), () => {
         addresses: ["127.0.0.1", "::1"],
       }),
     ]);
-    const relay = relays.open({ identity, required: [] });
+    const { dialed, result: relay } = watchingDialsDuring(folders, port, () =>
+      relays.open({ identity, required: [] })
+    );
     await ready(relay);
     let carrying: net.Socket[] = [];
     const answer = await answerTo({
@@ -978,7 +962,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       path: `http://localhost:${port}/page`,
     });
     const { ending } = await answerEnding(answer, () => {
-      carrying = dialed(port).filter((socket) => !socket.destroyed);
+      carrying = dialed.filter((socket) => !socket.destroyed);
       for (const socket of carrying)
         socket.destroy(
           Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })

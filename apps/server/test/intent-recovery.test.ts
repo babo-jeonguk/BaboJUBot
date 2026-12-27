@@ -276,10 +276,6 @@ const recoverySettled = async (
   return recovery;
 };
 
-/**
- * 연구 진행 중인 조직과, Lead가 실행 시도 안에서 멈춘 상태. 멈춘 실행 시도의 요청(토큰 포함)을 돌려준다.
- * `restart`는 서버를 멈추고 같은 DB·폴더로 다시 띄운 뒤 대기 깨우기를 모두 처리한다.
- */
 /** 서버 재시작 뒤 복구 깨우기를 받은 Lead 요청을, 건 횟수까지 프로바이더가 모델을 부르기 전에 실패로 끝낸다(세션 없음). */
 function failingBeforeModel(real: RuntimeAdapter) {
   let fault:
@@ -321,6 +317,10 @@ function failingBeforeModel(real: RuntimeAdapter) {
   };
 }
 
+/**
+ * 연구 진행 중인 조직과, Lead가 실행 시도 안에서 멈춘 상태. 멈춘 실행 시도의 요청(토큰 포함)을 돌려준다.
+ * `restart`는 서버를 멈추고 같은 DB·폴더로 다시 띄운 뒤 대기 깨우기를 모두 처리한다.
+ */
 async function heldLead(
   name: string,
   {

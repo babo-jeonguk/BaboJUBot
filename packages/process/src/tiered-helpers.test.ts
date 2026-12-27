@@ -13,7 +13,6 @@ import {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure.ts";
-import { ownedSpy } from "./resource-owner-support.ts";
 import { StageTimeout } from "./stage-timeout.ts";
 import {
   acquireClosable,
@@ -33,6 +32,17 @@ import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
 import type { TreeLaunch } from "./supervised.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageCode } from "./within-support.ts";
+
+/** 이 파일에서 `net.connect`가 받은 첫 인자들. 연결은 진짜로 한다. */
+const dials = vi.hoisted(() => ({ to: [] as unknown[] }));
+vi.mock("node:net", async (original) => {
+  const real = await original<typeof import("node:net")>();
+  const connect = ((...args: Parameters<typeof real.connect>) => {
+    dials.to.push(args[0]);
+    return real.connect(...args);
+  }) as typeof real.connect;
+  return { ...real, connect, default: { ...real, connect } };
+});
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -559,17 +569,6 @@ it("arms a call with a tiered owner and releases what it acquired with that owne
   });
 });
 
-it("restores a spy at a tiered owner's cleanup", async () => {
-  const rounds = opened(realMonotonicClock);
-  const target = { read: () => "real" };
-  ownedSpy(rounds.owner, () =>
-    vi.spyOn(target, "read").mockReturnValue("spied")
-  );
-  expect(target.read()).toBe("spied");
-  await rounds.finish("passed");
-  expect(target.read()).toBe("real");
-});
-
 class CountedClose extends net.Server {
   closes = 0;
   override close(callback?: (error?: Error) => void) {
@@ -609,12 +608,11 @@ it("rejects a tiered listen with the listen failure, releases nothing for it, an
 
 it("opens no tiered connection once its owner's cleanup ended", async () => {
   const rounds = opened(realMonotonicClock);
-  const connect = ownedSpy(outer, () => vi.spyOn(net, "connect"));
   await rounds.finish("passed");
   await expect(
-    ownedConnect(rounds.owner, "egress.sock", "example.com:443")
+    ownedConnect(rounds.owner, "never-dialed.sock", "example.com:443")
   ).rejects.toEqual(failureOf(TestResourceFailure, { code: "CLOSED" }));
-  expect(connect).not.toHaveBeenCalled();
+  expect(dials.to).not.toContain("never-dialed.sock");
 });
 
 // 등록되지 않은 감시로는 그 이름의 연결이 끝났는지 알 수 없다. 끝내라고 말하기 전에 거절한다.

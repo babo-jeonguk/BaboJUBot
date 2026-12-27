@@ -63,7 +63,9 @@ export function startProcess(options: {
   const clock = options.clock ?? realClock;
   const maxLineLength = options.maxLineLength ?? defaultMaxLineLength;
   const container = options.container;
-  const lease = container ? reserveContainer(container.settings) : undefined;
+  const lease = container
+    ? reserveContainer(container.settings, clock)
+    : undefined;
   /** 컨테이너를 만드는 docker 명령은 트리 끄기를 확인한 뒤에는 더는 컨테이너를 만들 수 없다. 확인하지 못하면 그 원인으로 거절한다. */
   const creationClosed = Promise.withResolvers<void>();
   const finishing = Promise.withResolvers<ProcessUse>();

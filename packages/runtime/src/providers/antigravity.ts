@@ -229,7 +229,7 @@ export function createAntigravityProvider(options: {
       },
       { isolated }
     );
-  const probe = async (args: string[], signal: AbortSignal) => {
+  const probe = async (args: string[], signal: AbortSignal | undefined) => {
     return (
       await runProbe(command, args, {
         cwd: home,
@@ -237,6 +237,7 @@ export function createAntigravityProvider(options: {
         signal,
         timeout: probeTimeoutMs,
         maxBuffer: 1024 * 1024,
+        clock,
       })
     ).stdout.trim();
   };
@@ -245,7 +246,7 @@ export function createAntigravityProvider(options: {
     (refreshing ??= (async () => {
       await login.prepareConnection();
       await continueAfterFailure(
-        () => probe(["models"], AbortSignal.timeout(probeTimeoutMs)),
+        () => probe(["models"], undefined),
         (error) =>
           diagnostic(
             "warn",

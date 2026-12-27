@@ -21,7 +21,9 @@ import {
   folderHolds,
   OutputOpenAfterEnd,
   TreeLaunchRefused,
+  realClock,
   reportAfter,
+  type Clock,
 } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -59,6 +61,8 @@ import {
   createDockerEnvironment,
   relayPorts,
   removeContainer,
+  removeContainerAttempts,
+  removeContainerPauseMs,
   runDocker,
   type ContainerSettings,
 } from "./container.ts";
@@ -109,7 +113,7 @@ import {
   containerRunEndMs,
   dockerCommandEndMs,
 } from "./end-limits-support.ts";
-import { containerRunUsersMs } from "./process.ts";
+import { containerRunUsersMs, probeTimeoutMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
 import type { RelayHub } from "./relay.ts";
@@ -2930,7 +2934,13 @@ describe(
       auth_method: "consumer",
       ...fields,
     });
-    async function agySetup(login: unknown = realLogin()) {
+    async function agySetup(
+      login: unknown = realLogin(),
+      {
+        command = fake("antigravity-simulator.mjs"),
+        clock,
+      }: { command?: [string, ...string[]]; clock?: Clock } = {}
+    ) {
       const env = await setup({ agy: fake("antigravity-simulator.mjs") });
       const loginFolder = path.join(env.root, "providers/antigravity/login");
       const original = path.join(loginFolder, "antigravity-oauth-token");
@@ -2947,7 +2957,8 @@ describe(
           container: env.container,
           relay: { upstream, verified: true },
           // 격리를 끈 실행과 로그인 갱신(`agy models`)은 이 컴퓨터의 프로그램으로 돈다.
-          command: fake("antigravity-simulator.mjs"),
+          command,
+          clock,
         });
         return required(provider, "credentialRelay");
       });
@@ -3021,18 +3032,49 @@ describe(
       expect(t.network.urls).toHaveLength(0);
     });
 
+    const expiredLogin = () =>
+      realLogin({
+        expired: true,
+        token: {
+          access_token: "old-agy-access",
+          token_type: "Bearer",
+          refresh_token: "real-agy-refresh",
+          expiry: new Date(Date.now() - 60_000).toISOString(),
+        },
+      });
+
+    it("gives up a refresh that agy does not answer within its limit, and fails the run", async () => {
+      const warned = watchDiagnostics(folders, "warn");
+      const clock = manualClock();
+      const points = fixturePoints.scene();
+      const t = await agySetup(expiredLogin(), {
+        command: [
+          ...fake("antigravity-simulator.mjs"),
+          pointsArgument(points.address),
+        ],
+        clock,
+      });
+      const running = t.provider().adapter.execute(t.input(), control());
+      await points.reached(slowPoint, "SLOW_PROGRAM_REACHED", {
+        endsWith: running,
+      });
+      expect(clock.scheduled()).toContain(probeTimeoutMs);
+      clock.advance(probeTimeoutMs);
+      const result = await folders.within(running, "PROVIDER_EXECUTE");
+      expect(result.stopReason).toBe("failed");
+      expect(result.error).toContain("인증 중계");
+      expect(t.network.urls).toHaveLength(0);
+      expect(warned.seen()).toEqual([
+        { event: "antigravity.login-refresh-failed", cause: "STOPPED" },
+        {
+          event: "credential-relay.credential-unread",
+          cause: "LOGIN_STILL_NEEDS_REFRESH",
+        },
+      ]);
+    });
+
     it("refreshes a login about to expire with agy on this machine before the relay uses it", async () => {
-      const t = await agySetup(
-        realLogin({
-          expired: true,
-          token: {
-            access_token: "old-agy-access",
-            token_type: "Bearer",
-            refresh_token: "real-agy-refresh",
-            expiry: new Date(Date.now() - 60_000).toISOString(),
-          },
-        })
-      );
+      const t = await agySetup(expiredLogin());
 
       const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
@@ -3991,16 +4033,20 @@ describe("docker failures during container cleanup", () => {
   it("leaves why a container could not be removed", async () => {
     const failing = failingSettings();
     const warned = watchDiagnostics(folders, "warn");
-    expect(
-      await folders.within(
-        providers.ownCall(
-          neverAborted,
-          () => removeContainer(failing, "babojubot-test"),
-          reportAfter(containerRemoveMs)
-        ),
-        "CONTAINER_DOCKER"
-      )
-    ).toBe("unknown");
+    const clock = manualClock();
+    const removing = providers.ownCall(
+      neverAborted,
+      () => removeContainer(failing, "babojubot-test", clock),
+      reportAfter(containerRemoveMs)
+    );
+    // 시도마다 다시 묻기 전에 쉰다.
+    for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
+      await folders.step("CONTAINER_DOCKER", () =>
+        clock.whenScheduled(removeContainerPauseMs)
+      );
+      clock.advance(removeContainerPauseMs);
+    }
+    expect(await folders.within(removing, "CONTAINER_DOCKER")).toBe("unknown");
     expect(warned.seen()).toEqual([
       {
         event: "provider.container-kept",
@@ -4020,7 +4066,7 @@ describe("docker failures during container cleanup", () => {
       await folders.within(
         providers.ownCall(
           neverAborted,
-          () => removeContainer(missing, "babojubot-test"),
+          () => removeContainer(missing, "babojubot-test", realClock),
           reportAfter(containerRemoveMs)
         ),
         "CONTAINER_DOCKER"

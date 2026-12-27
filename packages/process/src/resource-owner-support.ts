@@ -1,4 +1,3 @@
-import type { TieredOwner } from "./tiered-owner-support.ts";
 import type { ChildProcess } from "node:child_process";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
@@ -1085,17 +1084,4 @@ export function ownedChildParts<T extends ChildProcess>(launch: () => T) {
       if (ending.failed) throw ending.failed.failure;
     },
   };
-}
-
-/** 되돌리기는 엿보기를 만들기 전에 맡긴다. 만들기가 던지면 되돌릴 것이 없다. */
-export function ownedSpy<S extends { mockRestore(): void }>(
-  owner: Pick<TieredOwner, "restore">,
-  spy: () => S
-): S {
-  const made: { spy?: S } = {};
-  owner.restore(() => {
-    made.spy?.mockRestore();
-  }, "restoring a spied method");
-  made.spy = spy();
-  return made.spy;
 }

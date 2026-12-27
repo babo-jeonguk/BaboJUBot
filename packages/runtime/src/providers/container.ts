@@ -18,6 +18,7 @@ import {
   runTree,
   treeRunEndMs,
   TreeLaunchRefused,
+  type Clock,
   type TreeRun,
 } from "@babojubot/process";
 import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
@@ -664,7 +665,8 @@ export type ContainerRemoval = "gone" | "kept" | "unknown";
 
 export async function removeContainer(
   settings: ContainerSettings,
-  name: string
+  name: string,
+  clock: Clock
 ): Promise<ContainerRemoval> {
   let lastFailure: DockerResult | undefined;
   let lastInspected: DockerResult | undefined;
@@ -678,7 +680,9 @@ export async function removeContainer(
       /no such (container|object)/i.test(inspected.stderr)
     )
       return "gone";
-    await new Promise((resolve) => setTimeout(resolve, removeContainerPauseMs));
+    await new Promise<void>((resolve) =>
+      clock.setTimeout(resolve, removeContainerPauseMs)
+    );
   }
   const reported = lastFailure ?? lastInspected;
   if (reported)
@@ -715,7 +719,7 @@ function leftoverContainer(
     key: `container:${id}`,
     target: { kind: "container", container: id },
     async recheck() {
-      const removal = await removeContainer(settings, id);
+      const removal = await removeContainer(settings, id, realClock);
       switch (removal) {
         case "gone":
           return { kind: "resolved" };
@@ -783,6 +787,7 @@ type CreationEnd = { closed: true } | { closed: false; cause: unknown };
 
 export function reserveContainer(
   settings: ContainerSettings,
+  clock: Clock,
   prefix = "babojubot"
 ): ContainerLease {
   const name = `${prefix}-${crypto.randomUUID()}`;
@@ -821,7 +826,7 @@ export function reserveContainer(
         const created = await creation;
         if (!created.closed)
           throw refuse("CREATION_UNCONFIRMED", { cause: created.cause });
-        if ((await removeContainer(settings, name)) !== "gone")
+        if ((await removeContainer(settings, name, clock)) !== "gone")
           throw refuse("REMOVE_UNCONFIRMED");
       })();
       return ending;
@@ -1135,7 +1140,7 @@ export function createDockerEnvironment(
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean))
-        switch (await removeContainer(settings, id)) {
+        switch (await removeContainer(settings, id, realClock)) {
           case "gone":
             break;
           case "kept":
@@ -1158,7 +1163,7 @@ async function probeIsolation(
 ): Promise<IsolationProbeResult> {
   let clientStopped: PromiseWithResolvers<boolean> | undefined;
   try {
-    const lease = reserveContainer(settings, "babojubot-probe");
+    const lease = reserveContainer(settings, realClock, "babojubot-probe");
     const relay = settings.relay.open({
       identity: { organizationId: "isolation-probe" },
       // 금지 목적지를 목록에 올려 두고도 주소 확인이 막는지 본다.

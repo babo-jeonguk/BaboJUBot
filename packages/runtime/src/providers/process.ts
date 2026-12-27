@@ -126,7 +126,7 @@ export async function runProbe(
   options: {
     env: NodeJS.ProcessEnv;
     cwd: string;
-    signal: AbortSignal;
+    signal: AbortSignal | undefined;
     timeout: number;
     maxBuffer: number;
     /** 실행 상한을 재는 시계(기본 실제 시계). */

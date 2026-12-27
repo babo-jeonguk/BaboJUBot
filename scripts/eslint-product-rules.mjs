@@ -722,7 +722,6 @@ export const processNonLaunchers = [
   "entryState",
   "setup",
   "testRunFolder",
-  "ownedSpy",
   "OutputLines",
   "lineMatching",
   "OrganizationStreamFailure",

@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { realClock } from "@babojubot/process";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { runtimeFakes } from "./fake-programs-support.ts";
@@ -62,7 +63,7 @@ const ended = (end: () => Promise<void>) =>
 
 it("ends a container that was never launched without a docker command, and refuses to launch it afterwards", async () => {
   const { settings, calls } = await fakeEngine();
-  const lease = reserveContainer(settings);
+  const lease = reserveContainer(settings, realClock);
   await ended(() => lease.end());
   const create = vi.fn(() => "created");
   expect(() => lease.launch(create, async () => undefined)).toThrow(
@@ -76,7 +77,7 @@ it("ends a container that was never launched without a docker command, and refus
 
 it("launches a container once", async () => {
   const { settings } = await fakeEngine();
-  const lease = reserveContainer(settings);
+  const lease = reserveContainer(settings, realClock);
   expect(
     lease.launch(
       (name) => name,
@@ -95,7 +96,7 @@ it("launches a container once", async () => {
 
 it("removes a launched container once when several callers end it, and gives them the same promise", async () => {
   const { settings, calls } = await fakeEngine();
-  const lease = reserveContainer(settings);
+  const lease = reserveContainer(settings, realClock);
   const creation = folders.gate();
   lease.launch(
     () => "creating",
@@ -118,7 +119,7 @@ it("removes a launched container once when several callers end it, and gives the
 
 it("removes the container when its creation command throws, since it may have been made", async () => {
   const { settings, calls } = await fakeEngine();
-  const lease = reserveContainer(settings);
+  const lease = reserveContainer(settings, realClock);
   const refused = new Error("the docker client did not start");
   expect(() =>
     lease.launch(
@@ -138,7 +139,7 @@ it("removes the container when its creation command throws, since it may have be
 it("fails with the container's name when its removal is not confirmed, and gives every caller that failure", async () => {
   watchDiagnostics(folders, "warn");
   const { settings } = await fakeEngine({ "rm-fails": "" });
-  const lease = reserveContainer(settings);
+  const lease = reserveContainer(settings, realClock);
   lease.launch(
     () => "created",
     async () => undefined
@@ -168,7 +169,7 @@ it.each([
   "does not remove a container whose creation close check %s, and fails with that cause",
   async (_, closedBy) => {
     const { settings, calls } = await fakeEngine();
-    const lease = reserveContainer(settings);
+    const lease = reserveContainer(settings, realClock);
     const unconfirmed = new Error(
       "the docker client was not confirmed stopped"
     );
@@ -189,7 +190,7 @@ it.each([
 
 it("fails the end with CREATION_UNCONFIRMED when it is asked while the container is being made and the creation close is rejected", async () => {
   const { settings, calls } = await fakeEngine();
-  const lease = reserveContainer(settings);
+  const lease = reserveContainer(settings, realClock);
   const unconfirmed = new Error("the docker client was not confirmed stopped");
   const endAsked = () =>
     folders.acquire(

@@ -1,7 +1,13 @@
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { failureOf, testFolders } from "@babojubot/process/testing";
+import { pathToFileURL } from "node:url";
+import { manualClock } from "@babojubot/process/test-support";
+import {
+  failureOf,
+  neverAborted,
+  testFolders,
+} from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { createKiroProvider as unownedKiroProvider } from "./kiro.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
@@ -14,7 +20,15 @@ import {
   runProviderAcpReplay,
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
-import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
+import {
+  actedEndImport,
+  fixtureFile,
+  runtimeFakes,
+} from "./fake-programs-support.ts";
+import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
+import { sharedFixturePoints } from "./fixture-points-support.ts";
+import { stoodFor, slowPoint } from "./slow-program-support.ts";
+import { probeTimeoutMs } from "./process.ts";
 import { required, request, kiroCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -34,6 +48,7 @@ declare module "@babojubot/process/test-support" {
 const folders = testFolders({ tier: "process" });
 const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
+const fixturePoints = sharedFixturePoints(folders);
 const modelRefusal = (listing: Acquiring<unknown>) =>
   folders.rejection(listing, "KIRO_MODELS");
 const createKiroProvider = providers.owning(
@@ -71,7 +86,8 @@ async function createProbeFixture(root: string): Promise<string> {
     program,
     [
       actedEndImport,
-      "const [mode, ...args] = process.argv.slice(2);",
+      `import { answerLate, enterFixturePoint, takePoints } from ${JSON.stringify(pathToFileURL(fixtureFile("fixture-point.ts")).href)};`,
+      "const { points, rest: [mode, ...args] } = takePoints(process.argv.slice(2));",
       "const key = JSON.stringify(args);",
       "if (key === JSON.stringify(['whoami', '--format', 'json'])) {",
       "  if (mode === 'ready') console.log(JSON.stringify({ account: { provider: 'iam' } }));",
@@ -82,12 +98,14 @@ async function createProbeFixture(root: string): Promise<string> {
       "  else if (mode === 'legacy-cli') { console.error(\"error: unexpected argument '--format' found\"); await endActed(2); }",
       "  else if (mode === 'legacy-stderr-warn') { console.error(\"error: unexpected argument '--format' found\"); await endActed(2); }",
       "  else if (mode === 'legacy-empty') { console.error(\"error: unexpected argument '--format' found\"); await endActed(2); }",
+      "  else if (mode === 'legacy-slow') { await answerLate(points); console.error(\"error: unexpected argument '--format' found\"); await endActed(2); }",
       "  else if (mode === 'broken') { console.error('internal failure'); await endActed(2); }",
       "  else process.exitCode = 9;",
       "} else if (key === JSON.stringify(['whoami'])) {",
       "  if (mode === 'legacy-cli') console.log('Authenticated with IAM Identity Center');",
       "  else if (mode === 'legacy-stderr-warn') { console.log('Authenticated with IAM Identity Center'); console.error('warning: cache error'); }",
       "  else if (mode === 'legacy-empty') console.log('');",
+      "  else if (mode === 'legacy-slow') await enterFixturePoint(points, 'plain', 'plain').released;",
       "  else process.exitCode = 9;",
       "} else if (key === JSON.stringify(['chat', '--list-models', '--format', 'json'])) {",
       "  if (mode === 'ready') console.log(JSON.stringify({ models: [{ model_id: 'auto', model_name: 'auto' }, { model_id: 'model-a', model_name: 'Model A' }] }, null, 2));",
@@ -303,6 +321,40 @@ describe("Kiro readiness and models", () => {
     ).toEqual({
       status: "ready",
       reason: null,
+    });
+  });
+
+  it("gives the older spelling only what is left of one limit", async () => {
+    const root = await folders.within(
+      folders.make("kiro-legacy-slow-"),
+      "KIRO_FOLDER"
+    );
+    const program = await folders.step("KIRO_IO", () =>
+      createProbeFixture(root)
+    );
+    const clock = manualClock();
+    const points = fixturePoints.scene();
+    const provider = createKiroProvider({
+      dataDir: root,
+      id: "kiro-legacy-slow",
+      command: [
+        ...fake.written(program),
+        "legacy-slow",
+        pointsArgument(points.address),
+      ],
+      clock,
+    });
+    const checking = provider.adapter.checkReadiness(neverAborted);
+    await stoodFor(points, slowPoint, clock, checking, 10_000);
+    points.release(slowPoint);
+    await points.reached("plain", "SLOW_PROGRAM_REACHED", {
+      endsWith: checking,
+    });
+    expect(clock.untilNext()).toBe(probeTimeoutMs - 10_000);
+    clock.advance(probeTimeoutMs - 10_000);
+    expect(await folders.within(checking, "KIRO_READY")).toEqual({
+      status: "not_ready",
+      reason: "check_failed",
     });
   });
 

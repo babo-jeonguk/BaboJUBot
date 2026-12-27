@@ -11,6 +11,9 @@ export type LowContrast = {
   fontSize: string;
 };
 
+/** 화면 안에서 움직임을 읽는 함수. */
+export type ReadAnimations = () => Animation[];
+
 /**
  * 화면에 보이는 글자의 대비를 잰다(WCAG 2.2 1.4.3). 글자 색 투명도·조상 배경 겹침·조상 `opacity`를 반영하고, canvas로 sRGB로 바꿔 oklch 같은 계산 색도 잰다.
  * `sr-only`·`aria-hidden`·비활성 칸, 배경이 그림·그라데이션인 글자, 잘림을 알리려 흐리게 덮은(mask) 글자는 재지 않는다.
@@ -27,8 +30,6 @@ export async function lowContrastTexts(
     ));
   return settled(() => read.evaluate(measuredContrast));
 }
-/** 화면 안에서 움직임을 읽는 함수. */
-export type ReadAnimations = () => Animation[];
 
 /** 화면 안에서 돈다. 움직임을 보는 것과 색을 재는 것이 한 번의 읽기라, 그 사이에 시작한 효과의 중간 색을 재지 않는다. */
 function measuredContrast(
