@@ -57,7 +57,7 @@ export function replyOf(status: number, text: string): Reply {
 const isObject = (value: unknown): value is object =>
   typeof value === "object" && value !== null;
 
-/** 보낸 값과 계약으로 읽은 값이 다른 자리. 값은 싣지 않는다. */
+/** 보낸 값과 계약으로 읽은 값이 다른 자리. 안쪽에서 찾지 못하면 그 값의 자리라, 다르면 비지 않는다. 값은 싣지 않는다. */
 function differing(
   sent: unknown,
   read: unknown,
@@ -65,10 +65,12 @@ function differing(
 ): PropertyKey[][] {
   if (isDeepStrictEqual(sent, read)) return [];
   if (!isObject(sent) || !isObject(read)) return [path];
-  const [from, to] = [sent, read].map((v) => new Map(Object.entries(v)));
-  return [...new Set([...from!.keys(), ...to!.keys()])].flatMap((key) =>
-    differing(from!.get(key), to!.get(key), [...path, key])
+  const from = new Map<string, unknown>(Object.entries(sent));
+  const to = new Map<string, unknown>(Object.entries(read));
+  const inside = [...new Set([...from.keys(), ...to.keys()])].flatMap((key) =>
+    differing(from.get(key), to.get(key), [...path, key])
   );
+  return inside.length > 0 ? inside : [path];
 }
 
 /** 상태를 확인하고 본문을 계약으로 읽는다. 계약이 모르는 칸이 있으면 받지 않는다. */

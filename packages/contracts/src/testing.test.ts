@@ -80,6 +80,33 @@ describe("answered", () => {
     });
   });
 
+  it.each([
+    {
+      change: "an empty list read as an empty object",
+      sent: [],
+      read: () => ({}),
+      paths: [[]],
+    },
+    {
+      change: "a list inside read as an object with the same keys",
+      sent: { runs: ["a"] },
+      read: () => ({ runs: { 0: "a" } }),
+      paths: [["runs"]],
+    },
+    {
+      change: "a field added without a value",
+      sent: { id: "a" },
+      read: () => ({ id: "a", kind: undefined }),
+      paths: [[]],
+    },
+  ])("refuses $change, naming where it was", ({ sent, read, paths }) => {
+    expect(
+      failureOf(() =>
+        answered({ status: 200, body: sent }, 200, z.unknown().transform(read))
+      ).detail
+    ).toEqual({ code: "NOT_IN_CONTRACT", status: 200, paths });
+  });
+
   it("gives back the fields a loose contract leaves open", () => {
     const open = { id: "a", extra: { n: 1 } };
     expect(
