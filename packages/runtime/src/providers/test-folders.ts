@@ -9,6 +9,7 @@ import {
   type Acquiring,
   type StageDeadline,
   type TieredOwner,
+  TestResourceMisuse,
   reportAfter,
   treeStopMs,
 } from "@babojubot/process/test-cleanup";
@@ -143,6 +144,7 @@ type OwnerFace = {
     releaseMs: number
   ): T;
   own(step: () => Promise<unknown>, what: string): void;
+  restore(undo: () => undefined, what: string): void;
 };
 
 function tieredFace(folders: TieredOwner): OwnerFace {
@@ -171,6 +173,9 @@ function tieredFace(folders: TieredOwner): OwnerFace {
         { releaseCap: releaseMs }
       ),
     own: (step, what) => folders.own(() => step(), what),
+    restore: (undo, what) => {
+      folders.restore(undo, what);
+    },
   };
 }
 
@@ -283,7 +288,16 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
     stop: TreeStop
   ): T => {
     const armed = sceneCalls.current();
-    return ownLaunchedTree(launch, stop, armed?.scene ?? {}, armed?.calls);
+    try {
+      return ownLaunchedTree(launch, stop, armed?.scene ?? {}, armed?.calls);
+    } catch (error) {
+      // 제품은 띄우기의 실패를 제 실패로 받아 넘길 수 있다. 시험 소유자가 거절해 띄우지 않은 트리는 정리의 실패로도 남긴다.
+      if (error instanceof TestResourceMisuse)
+        face.restore(() => {
+          throw error;
+        }, "a tree refused by its owner");
+      throw error;
+    }
   };
   if (boundary) {
     if (treeOwner)

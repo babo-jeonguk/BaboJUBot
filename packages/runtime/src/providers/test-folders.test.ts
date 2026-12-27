@@ -26,6 +26,7 @@ import {
   reportAfter,
   treeStopMs,
 } from "@babojubot/process/test-cleanup";
+import { cleanupLimitMs } from "@babojubot/process/test-tiers";
 import {
   StageTimeout,
   entryState,
@@ -641,7 +642,7 @@ const boundaryReal = {
   TreeStopFailure,
 };
 // 대역과 그 트리 주인은 파일에 하나라(제품이 부르는 모듈 갈음) 설치 전·주인 없음·붙이기·두 번째 붙이기 거절·두 장면의 판정을 한 시험에서 차례로 본다.
-it("owns launched trees only through one provider ownership attached to the boundary double, and judges how the product called the failing tree stop", async () => {
+it("owns launched trees only through one provider ownership attached to the boundary double, judges how the product called the failing tree stop, and fails cleanup for a tree its owner refused", async () => {
   expect(() => providerOwnership(outer).treeScene({}, () => {})).toThrow(
     failureOf(ProviderOwnershipFailure, {
       detail: { code: "TREE_BOUNDARY_MISSING" },
@@ -681,4 +682,30 @@ it("owns launched trees only through one provider ownership attached to the boun
       detail: { code: "STOP_ARGUMENTS", argumentCounts: [2] },
     }),
   ]);
+  // 제품이 띄우기의 거절을 삼켜도, 소유자가 거절한 트리는 정리의 실패로 남는다.
+  rounds.open();
+  rounds.owner.acquire(
+    () => ({}),
+    async () => {},
+    "a long release",
+    { releaseCap: cleanupLimitMs - nestedReserveMs - treeStopLimitMs + 1 }
+  );
+  const launchRefused = () => {
+    try {
+      boundary.launchTree();
+    } catch (error) {
+      return error;
+    }
+    return undefined;
+  };
+  const refusal = launchRefused();
+  expect(refusal).toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: expect.objectContaining({
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a launched tree, by its real stop",
+      }),
+    })
+  );
+  expect(await rounds.settle()).toEqual([sameAs(refusal)]);
 });

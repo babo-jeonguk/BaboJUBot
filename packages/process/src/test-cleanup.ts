@@ -42,7 +42,10 @@ export {
 export { withinOn as observeWithin } from "./within.ts";
 export { endLimitMs, supervisorStartLimitMs } from "./supervised.ts";
 // 소유자의 실패. vitest 밖(Playwright e2e)에서도 그 class로 견준다.
-export { TestResourceFailure } from "./resource-owner-failure.ts";
+export {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure.ts";
 
 export const folderRemoveMs = 10_000;
 
