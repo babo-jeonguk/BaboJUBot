@@ -21,7 +21,7 @@ declare module "vitest" {
   }
 }
 
-export type { Acquiring } from "./acquire-types.ts";
+export type { Acquiring } from "./acquire-types-support.ts";
 export { neverAborted } from "./resource-owner-support.ts";
 
 declare module "vitest" {

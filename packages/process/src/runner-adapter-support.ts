@@ -3,9 +3,9 @@
 import {
   TestResourceFailure,
   TestResourceMisuse,
-} from "./resource-owner-failure.ts";
+} from "./resource-owner-failure-support.ts";
 import { inspect } from "node:util";
-import { StageTimeout, stagesOf } from "./stage-timeout.ts";
+import { StageTimeout, stagesOf } from "./stage-timeout-support.ts";
 import { bodyTierMs, type SuiteContext, type TierName } from "./test-tiers.ts";
 import {
   runSuiteSetupOn,

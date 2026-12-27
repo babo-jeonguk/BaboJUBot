@@ -3,15 +3,18 @@ import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { callAttribution } from "./call-arming-support.ts";
 import { folderHolds } from "./folder-holds.ts";
 import type { Clock } from "./clock.ts";
-import type { InProgress } from "./stage-timeout.ts";
+import type { InProgress } from "./stage-timeout-support.ts";
 import type { StageCode, StageDeadline } from "./within-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
   testResourceMessage,
   type TestResourceFailureDetail,
-} from "./resource-owner-failure.ts";
-import type { AcquireDeclared, StagedRelease } from "./acquire-types.ts";
+} from "./resource-owner-failure-support.ts";
+import type {
+  AcquireDeclared,
+  StagedRelease,
+} from "./acquire-types-support.ts";
 
 /** 받은 취소 신호가 없는 기다림(대역 콜백·DB 트랜잭션 안의 gate)이 넘기는 신호. 멈추지 않아도 소유자 gate가 정리의 첫 동기 단계에서 열려 풀린다. */
 export const neverAborted = new AbortController().signal;

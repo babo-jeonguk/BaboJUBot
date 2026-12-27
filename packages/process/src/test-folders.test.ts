@@ -1,8 +1,8 @@
-import { StageTimeout } from "./stage-timeout.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
-} from "./resource-owner-failure.ts";
+} from "./resource-owner-failure-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";

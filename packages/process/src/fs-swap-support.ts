@@ -4,7 +4,7 @@ import type * as fsPromises from "node:fs/promises";
 import { attemptEach, combinedFailure } from "@babojubot/contracts/failure";
 
 // 대역이 받은 경로를 시험의 폴더와 같은 판정으로 견준다.
-export { insideFolder, realPlace } from "./inside-folder.ts";
+export { insideFolder, realPlace } from "./inside-folder-support.ts";
 
 // 경로를 한 번 보고 다시 보는 제품 코드가 그 사이 바뀐 파일을 믿지 않는지 시험한다. 시험 파일의 `vi.mock` factory가 진짜 모듈에 `swapAfter`를 덮는다.
 // 대역은 지금 시험이 누구인지 보지 않고 불린 순간(첫 await 전) 경로로 무장을 찾는다: 앞 시험의 늦은 호출은 다음 시험의 무장을 찾지 못한다.

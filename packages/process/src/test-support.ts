@@ -27,7 +27,7 @@ import {
 } from "./test-needs-support.ts";
 
 export { entryState } from "./entry-state-support.ts";
-export { insideFolder, realPlace } from "./inside-folder.ts";
+export { insideFolder, realPlace } from "./inside-folder-support.ts";
 export { processStartTicks } from "./proc-stat-support.ts";
 export {
   diagnosticsIn,
@@ -38,7 +38,11 @@ export {
 
 export type { StageCodes } from "./within-support.ts";
 
-export { StageTimeout, stagesOf, testBudgetOf } from "./stage-timeout.ts";
+export {
+  StageTimeout,
+  stagesOf,
+  testBudgetOf,
+} from "./stage-timeout-support.ts";
 export {
   cleanupLimitMs,
   nestedReserveMs,
@@ -55,7 +59,7 @@ export {
   isFailureOf,
   type FailureFields,
   type FailureKind,
-} from "./failure-match.ts";
+} from "./failure-match-support.ts";
 
 export {
   lineMatching,

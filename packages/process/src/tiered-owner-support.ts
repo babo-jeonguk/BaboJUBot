@@ -13,7 +13,7 @@ import type {
   StagedRelease,
   TieredAcquire,
   Unthenable,
-} from "./acquire-types.ts";
+} from "./acquire-types-support.ts";
 import type { Clock } from "./clock.ts";
 import { folderHolds } from "./folder-holds.ts";
 import { removeFolder } from "./remove-folder.ts";
@@ -22,7 +22,7 @@ import {
   refuseNonDuration,
   TestResourceMisuse,
   type CleanupTerm,
-} from "./resource-owner-failure.ts";
+} from "./resource-owner-failure-support.ts";
 import {
   cleanupGroups,
   folderPath,
@@ -47,7 +47,7 @@ import {
   type CallSite,
   type InProgress,
   type WaitingCoded,
-} from "./stage-timeout.ts";
+} from "./stage-timeout-support.ts";
 import { callAttribution } from "./call-arming-support.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import {

@@ -1,5 +1,5 @@
 import type { TaskMeta } from "vitest";
-import { testBudgetOf } from "../stage-timeout.ts";
+import { testBudgetOf } from "../stage-timeout-support.ts";
 
 declare module "vitest" {
   interface TaskMeta {

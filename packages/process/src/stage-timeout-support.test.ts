@@ -6,7 +6,7 @@ import {
   stagesOf,
   timedOutAt,
   type InProgress,
-} from "./stage-timeout.ts";
+} from "./stage-timeout-support.ts";
 
 const step = (what: string, elapsedMs: number): InProgress => ({
   kind: "step",

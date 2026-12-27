@@ -2,7 +2,7 @@
 
 import { combinedFailure } from "@babojubot/contracts/failure";
 import { realTimer, type Clock, type TimerUse } from "./clock.ts";
-import type { CallSite, WaitingCoded } from "./stage-timeout.ts";
+import type { CallSite, WaitingCoded } from "./stage-timeout-support.ts";
 import { withinOn, type Timers } from "./within.ts";
 
 // 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.

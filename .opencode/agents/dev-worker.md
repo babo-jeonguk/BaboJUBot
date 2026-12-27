@@ -40,13 +40,7 @@ permissions:
     resource: "*packages/process/src/testing.*"
     effect: deny
   - action: edit
-    resource: "*packages/process/src/test-cleanup.*"
-    effect: deny
-  - action: edit
-    resource: "*packages/process/src/test-connect.*"
-    effect: deny
-  - action: edit
-    resource: "*packages/process/src/test-folders.*"
+    resource: "*packages/process/src/test-*.*"
     effect: deny
   - action: edit
     resource: "*packages/process/src/owned-test.*"
@@ -696,10 +690,28 @@ permissions:
     resource: "*/apps/web/e2e/support/suite-context.ts"
     effect: deny
   - action: edit
+    resource: "packages/db/src/cluster-end-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/db/src/cluster-end-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/acquire-types-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/acquire-types-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/call-arming-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/call-arming-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/diagnostic-watch-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/diagnostic-watch-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/entry-state-support.ts"
@@ -708,16 +720,34 @@ permissions:
     resource: "*/packages/process/src/entry-state-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/failure-match-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/failure-match-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/failure-of-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/failure-of-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/inside-folder-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/inside-folder-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/launcher-setup-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/launcher-setup-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/lifeline-arrivals-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/lifeline-arrivals-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/lifeline-support.ts"
@@ -732,10 +762,22 @@ permissions:
     resource: "*/packages/process/src/organization-events-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/proc-stat-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/proc-stat-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/ready-line-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/ready-line-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/resource-owner-failure-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/resource-owner-failure-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/resource-owner-support.ts"
@@ -750,10 +792,22 @@ permissions:
     resource: "*/packages/process/src/runner-adapter-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/stage-timeout-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/stage-timeout-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/supervisor-setup-support.ts"
     effect: deny
   - action: edit
     resource: "*/packages/process/src/supervisor-setup-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/test-cleanup-failure.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/test-cleanup-failure.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/test-cleanup.ts"
@@ -784,6 +838,18 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/test-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/test-tiers-entry.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/test-tiers-entry.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/test-tiers.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/test-tiers.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/testing.ts"

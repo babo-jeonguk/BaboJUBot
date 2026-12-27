@@ -12,8 +12,8 @@ import { acquireLifelines } from "./lifeline-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
-} from "./resource-owner-failure.ts";
-import { StageTimeout } from "./stage-timeout.ts";
+} from "./resource-owner-failure-support.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import {
   acquireClosable,
   acquireListener,

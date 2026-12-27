@@ -64,26 +64,31 @@ export type SuiteStep = {
 /** 스위트 정의(scripts/test-suites.ts)가 주는 스위트 문맥: vitest는 설정의 `provide`로, node:test는 실행기의 환경 변수로 받는다. */
 export type SuiteContext = { name: string } & Pick<SuiteStep, "tier" | "owner">;
 
-const unjudgedMessages = {
-  NO_SUITES: () => "a CI step limit needs the suites the step runs",
-  MIXED_RUNNERS: (runners: readonly SuiteStep["runner"][]) =>
-    `a CI step limit needs one runner, not ${runners.join(", ")}`,
-  SUITE_CLEANUP_UNDECIDED: (runners: readonly SuiteStep["runner"][]) =>
-    `the cleanup share of a ${runners.join(", ")} suite without a suite owner is undecided`,
-};
+type UnjudgedCode = "NO_SUITES" | "MIXED_RUNNERS" | "SUITE_CLEANUP_UNDECIDED";
+
+function unjudgedMessage(
+  code: UnjudgedCode,
+  runners: readonly SuiteStep["runner"][]
+) {
+  switch (code) {
+    case "NO_SUITES":
+      return "a CI step limit needs the suites the step runs";
+    case "MIXED_RUNNERS":
+      return `a CI step limit needs one runner, not ${runners.join(", ")}`;
+    case "SUITE_CLEANUP_UNDECIDED":
+      return `the cleanup share of a ${runners.join(", ")} suite without a suite owner is undecided`;
+  }
+}
 
 /**
  * 식 하나로 셀 수 없는 step. 스위트 범위 소유자가 없는 Playwright 스위트의 정리 몫은 아직 정하지 않아 그 step도 셈하지 않는다.
  */
 export class UnjudgedStep extends Error {
   override readonly name = "UnjudgedStep";
-  readonly code: keyof typeof unjudgedMessages;
+  readonly code: UnjudgedCode;
   readonly runners: readonly SuiteStep["runner"][];
-  constructor(
-    code: UnjudgedStep["code"],
-    runners: readonly SuiteStep["runner"][]
-  ) {
-    super(unjudgedMessages[code](runners));
+  constructor(code: UnjudgedCode, runners: readonly SuiteStep["runner"][]) {
+    super(unjudgedMessage(code, runners));
     this.code = code;
     this.runners = runners;
   }

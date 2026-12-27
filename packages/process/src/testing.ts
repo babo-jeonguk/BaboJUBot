@@ -6,7 +6,7 @@ export { TestAcquireFailure } from "./test-cleanup-failure.ts";
 export {
   TestResourceFailure,
   TestResourceMisuse,
-} from "./resource-owner-failure.ts";
+} from "./resource-owner-failure-support.ts";
 export {
   endCase,
   needs,

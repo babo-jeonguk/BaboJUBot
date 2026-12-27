@@ -21,11 +21,11 @@ import {
   awaitedLater,
   lifelineClosed,
 } from "./test-cleanup.ts";
-import { TestResourceMisuse } from "./resource-owner-failure.ts";
+import { TestResourceMisuse } from "./resource-owner-failure-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
 import { GatedListen } from "./gated-listen-support.ts";
 import { testFolders } from "./test-folders.ts";
-import { StageTimeout } from "./stage-timeout.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
 

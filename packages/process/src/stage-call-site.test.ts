@@ -1,6 +1,6 @@
 // 시한 실패의 스택이 기다리기 시작한 줄을 가리키는지 본다. 스택이 주제인 이 파일만 프레임의 함수 이름을 읽고, 줄 번호는 보지 않는다.
 import { assert, expect, it } from "vitest";
-import { StageTimeout } from "./stage-timeout.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";

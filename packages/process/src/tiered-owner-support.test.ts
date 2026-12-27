@@ -7,14 +7,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { attemptAll } from "@babojubot/contracts";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
-import type { Acquiring } from "./acquire-types.ts";
+import type { Acquiring } from "./acquire-types-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { lineMatching, OutputLines } from "./ready-line-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
-} from "./resource-owner-failure.ts";
-import { StageTimeout, stagesOf } from "./stage-timeout.ts";
+} from "./resource-owner-failure-support.ts";
+import { StageTimeout, stagesOf } from "./stage-timeout-support.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { entryState, manualClock } from "./test-support.ts";

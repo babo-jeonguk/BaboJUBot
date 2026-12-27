@@ -12,13 +12,13 @@ import { isDisconnect } from "@babojubot/contracts";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import { expect, it, vi } from "vitest";
-import { StageTimeout } from "./stage-timeout.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import {
   acquireListener,
   awaitedLater,
   lifelineHolder,
 } from "./test-cleanup.ts";
-import { TestResourceFailure } from "./resource-owner-failure.ts";
+import { TestResourceFailure } from "./resource-owner-failure-support.ts";
 import {
   acquireLifelines,
   type TieredLifelineWatch,

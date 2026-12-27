@@ -1,7 +1,7 @@
 // 이 저장소에서 `AsyncLocalStorage`를 쓰는 곳은 여기 하나다. 결함은 그 시험만의 경로로 고를 수 없을 때만 이것으로 고른다.
 // `AsyncLocalStorage`는 그 호출이 일으킨 비동기 일에 같은 값을 이어 주므로 앞 시험의 늦은 일은 이 시험의 값에 걸리지 않는다.
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { StagedRelease } from "./acquire-types.ts";
+import type { StagedRelease } from "./acquire-types-support.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 
 export type TieredArmingOwner = Pick<TieredOwner, "atClose" | "acquire">;

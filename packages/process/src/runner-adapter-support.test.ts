@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
 import { expect, it } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
-import { TestResourceFailure } from "./resource-owner-failure.ts";
+import { TestResourceFailure } from "./resource-owner-failure-support.ts";
 import { roundRecord, suiteRefusal } from "./runner-adapter-support.ts";
-import { StageTimeout } from "./stage-timeout.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import { TestAcquireFailure } from "./test-cleanup-failure.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";

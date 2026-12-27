@@ -5,15 +5,15 @@
 import type net from "node:net";
 import { hasErrorCode } from "@babojubot/contracts";
 import type { TieredLifelineWatch } from "./lifeline-support.ts";
-import type { Acquiring } from "./acquire-types.ts";
+import type { Acquiring } from "./acquire-types-support.ts";
 import type { Clock } from "./clock.ts";
-import { arrivalsFor } from "./lifeline-arrivals.ts";
+import { arrivalsFor } from "./lifeline-arrivals-support.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import { runTree } from "./launch.ts";
 import { realWithin, type StageDeadline } from "./within-support.ts";
-import { folderRemoveTimeout } from "./stage-timeout.ts";
+import { folderRemoveTimeout } from "./stage-timeout-support.ts";
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
 import { drainMs, killGraceMs } from "./bounded-command.ts";
 import {
@@ -28,7 +28,7 @@ import { reportAfter } from "./test-tiers.ts";
 
 export { reportAfter };
 export { neverAborted } from "./resource-owner-support.ts";
-export type { Acquiring, Observation } from "./acquire-types.ts";
+export type { Acquiring, Observation } from "./acquire-types-support.ts";
 export type { TieredOwner } from "./tiered-owner-support.ts";
 export type { StageDeadline } from "./within-support.ts";
 // 도구 스크립트의 기다림: 남이 끝을 소유한 약속은 상한까지만 보고(`observeWithin`), 소유한 일은 상한·멈춤 뒤 끝까지 기다린다(`boundedBy`·`pollFor`).
@@ -45,7 +45,7 @@ export { endLimitMs, supervisorStartLimitMs } from "./supervised.ts";
 export {
   TestResourceFailure,
   TestResourceMisuse,
-} from "./resource-owner-failure.ts";
+} from "./resource-owner-failure-support.ts";
 
 export const folderRemoveMs = 10_000;
 

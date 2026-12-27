@@ -4,9 +4,9 @@ import { failureOf } from "./failure-of-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
-} from "./resource-owner-failure.ts";
+} from "./resource-owner-failure-support.ts";
 import { neverAborted } from "./resource-owner-support.ts";
-import { StageTimeout } from "./stage-timeout.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
