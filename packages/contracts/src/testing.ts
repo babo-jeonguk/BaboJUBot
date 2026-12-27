@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { apiFailureSchema } from "./api.ts";
+import { apiFailureSchema } from "./http-api.ts";
 
 /** 서버가 준 답 하나. `body`는 JSON을 읽은 값이고, 본문이 비었으면 `undefined`다. */
 export type Reply = { status: number; body: unknown };
