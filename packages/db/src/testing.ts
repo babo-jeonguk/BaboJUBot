@@ -3,7 +3,13 @@ import type {
   TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { randomUUID } from "node:crypto";
-import { attemptAll, attemptEach, combinedFailure } from "@babojubot/contracts";
+import {
+  attemptAll,
+  attemptEach,
+  combinedFailure,
+  hasErrorCode,
+  orIfMissing,
+} from "@babojubot/contracts";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
@@ -29,6 +35,7 @@ import {
 } from "@babojubot/core";
 import {
   awaitClusterEnd,
+  logName,
   openClusterEnd,
   ownerDir,
   ownerSuffix,
@@ -344,6 +351,8 @@ export type TestCluster = {
   readonly dataDir: string;
   /** 지금 그 폴더를 쥔 프로세스가 있는지 한 번 본다. */
   look: () => Promise<ClusterEnd>;
+  /** 이 폴더에서 처음 뜬 Postgres가 잠금 파일을 만들기를 `signal`이 멈출 때까지 기다린다. 전에 뜬 적이 있으면 그 로그로 바로 풀린다. */
+  firstStarted: (signal: AbortSignal) => Promise<void>;
   /** 모두 끝나기를 기다린다. 확인하지 못하면 `ClusterEndUnconfirmed`다. */
   ended: () => Promise<void>;
   /** 즉시 정지하고 postmaster가 끝났음을 본다. 그것이 띄운 프로그램은 남을 수 있다(`look`). */
@@ -421,6 +430,25 @@ async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
     );
 }
 
+/**
+ * postmaster는 잠금 파일을 만든 뒤 이 줄을 남긴다(PostgreSQL `postmaster.c` `PostmasterMain`). 통로는 서버가 먼저 쥐고,
+ * 잠금 파일을 얻지 못한 Postgres도 다른 글을 남기므로 이 줄만 본다. 알리는 사건은 없다.
+ */
+async function untilFirstStart(dataDir: string, signal: AbortSignal) {
+  const log = path.join(dataDir, logName);
+  await pollFor(
+    async () => {
+      const text = await orIfMissing(
+        () => fsp.readFile(log, "utf8"),
+        hasErrorCode("ENOENT"),
+        ""
+      );
+      return text.includes("starting PostgreSQL") || undefined;
+    },
+    { intervalMs: 20, signal, timers: realClock }
+  );
+}
+
 function clusterAt(place: ClusterPlace): TestCluster {
   const { dataDir } = place;
   const lockFile = path.join(dataDir, "postmaster.pid");
@@ -431,6 +459,7 @@ function clusterAt(place: ClusterPlace): TestCluster {
   return {
     dataDir,
     look: () => awaitClusterEnd(dataDir, 0),
+    firstStarted: (signal) => untilFirstStart(dataDir, signal),
     ended: () => requireClusterEnd(dataDir, clusterEndMs),
     stopNow: async () => {
       if (place.lockReplaced)

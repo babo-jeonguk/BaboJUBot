@@ -5199,7 +5199,7 @@ export const asked = (signal: AbortSignal) =>
 });
 
 test("the poll wait rule leaves the shared poll to the server's test support, which names what it observes", async () => {
-  const place = "apps/server/test/postmaster.ts";
+  const place = "apps/server/test/path-wait.ts";
   const [shared] = sharedPollShapes["a shared poll on the real clock"];
   await reportedAs(`${sharedPollHead}${shared}`, place, pollRule, [], place);
   const [code] = pollShapes["vi.waitFor imported from vitest"];

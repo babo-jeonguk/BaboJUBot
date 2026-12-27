@@ -2,17 +2,28 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { entryState, loggedDiagnostics } from "@babojubot/process/test-support";
+import {
+  failureOf,
+  needs,
+  ownedSpy,
+  sameAs,
+  testFolders,
+} from "@babojubot/process/testing";
+import {
+  entryState,
+  loggedDiagnostics,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
-import { prepareClusterEnd } from "./cluster-end.ts";
+import { logName, ownerDir, prepareClusterEnd } from "./cluster-end.ts";
 import {
   EmbeddedPostgresFailure,
   ephemeralCluster,
   startEmbeddedCluster,
+  startLimitMs,
 } from "./embedded.ts";
 import { stagePrefix } from "./initdb.ts";
-import { acquireEmbeddedCluster } from "./testing.ts";
+import { acquireEmbeddedCluster, ownCluster } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -20,6 +31,10 @@ declare module "@babojubot/process/test-support" {
     EPHEMERAL_OPTIONS: Record<string, never>;
     /** 주인 기록 폴더와 기록 파일을 만들고 읽고 보는 단계. */
     OWNER_RECORD_IO: Record<string, never>;
+    /** 정지한 cluster의 폴더를 꾸미고 도는 cluster를 보는 단계. */
+    LOCK_SCENE_IO: Record<string, never>;
+    /** 시작이 잠금 파일을 읽지 못하기까지. */
+    LOCK_READ_REFUSED: Record<string, never>;
   }
 }
 
@@ -31,6 +46,10 @@ const inject = vi.hoisted(() => ({
     { at: string; error: Error; failedAt: string[] } | undefined,
   ownerReadFails: undefined as
     { in: string; error: Error; failedAt: string[] } | undefined,
+  /** 있는 파일을 `times`번 읽지 못하게 한다. 없는 파일은 그대로 없다. */
+  lockReadFails: undefined as
+    | { at: string; error: Error; times: number; onFail?: () => void }
+    | undefined,
 }));
 /**
  * 제품이 안에서 만드는 임시 cluster 폴더는 경로를 미리 알 수 없어, 시험은 제품 호출을 `madeCalls.run(무장, …)`로 감싸고 대역은 불린 순간 그 호출의 무장을 잡는다.
@@ -104,6 +123,13 @@ vi.mock("node:fs", async (importOriginal) => {
     if (fault?.in === path.dirname(String(args[0]))) {
       fault.failedAt.push(String(args[0]));
       throw fault.error;
+    }
+    const lock = inject.lockReadFails;
+    if (lock?.at === String(args[0]) && lock.times > 0) {
+      real.readFileSync(...args);
+      lock.times--;
+      lock.onFail?.();
+      throw lock.error;
     }
     return real.readFileSync(...args);
   }) as typeof real.readFileSync;
@@ -448,5 +474,152 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
         cause: "EACCES",
       },
     ]);
+  });
+});
+
+// Windows는 지워지는 중이거나 남이 잡은 파일을 잠시 열어 주지 않는다. 그 읽기 실패는 "없음"도 시작의 실패도 아니다.
+describe("a lock file that cannot be read for a moment", () => {
+  const refusedRead = () =>
+    Object.assign(new Error("injected: the lock file could not be read"), {
+      code: "EPERM",
+    });
+  /** 그 폴더의 잠금 파일을 읽지 못하게 한다. */
+  function refuseLockReads(
+    dataDir: string,
+    times: number,
+    onFail?: () => void
+  ) {
+    const fault = {
+      at: path.join(dataDir, "postmaster.pid"),
+      error: refusedRead(),
+      times,
+      ...(onFail && { onFail }),
+    };
+    injectUntilCleanup("lockReadFails", fault);
+    return fault;
+  }
+  const scene = <T>(work: () => T | Promise<T>) =>
+    owner.step("LOCK_SCENE_IO", async () => work());
+  const newDataDir = async () => path.join(await ownTemporaryFolder(), "data");
+  /** 한 번 켰다 끄고, 스스로 죽은 Postgres가 남긴 것 같은 잠금 파일을 둔 폴더. */
+  async function deadCluster() {
+    const cluster = ownCluster(owner, await newDataDir());
+    const { dataDir } = cluster;
+    const first = await acquireEmbeddedCluster(owner, {
+      dataDir,
+      persistent: true,
+    });
+    await owner.end(first);
+    await scene(() => cluster.leaveDeadLock({ port: first.port }));
+    return cluster;
+  }
+
+  it("does not fail a start that is waiting for Postgres to be ready", async () => {
+    const dataDir = await newDataDir();
+    const fault = refuseLockReads(dataDir, 1);
+    const { port } = await acquireEmbeddedCluster(owner, {
+      dataDir,
+      persistent: true,
+    });
+    expect(port).toBeGreaterThan(0);
+    expect(fault.times).toBe(0);
+  });
+
+  it("does not fail a start that looks at what an earlier Postgres left", async () => {
+    const { dataDir } = await deadCluster();
+    const fault = refuseLockReads(dataDir, 1);
+    const { port } = await acquireEmbeddedCluster(owner, {
+      dataDir,
+      persistent: true,
+    });
+    expect(port).toBeGreaterThan(0);
+    expect(fault.times).toBe(0);
+  });
+
+  // 통로를 새로 두는 것은 잠금 파일이 없음을 본 때뿐이다. 도는 Postgres가 있으면 새 통로는 아무도 쥐지 않아 끝난 것으로 보인다.
+  it(
+    "is not taken as the lock file of a Postgres that shut down",
+    needs("fifo"),
+    async () => {
+      const cluster = await deadCluster();
+      const { dataDir } = cluster;
+      await scene(() => fs.rmSync(path.join(ownerDir(dataDir), "alive")));
+      const fault = refuseLockReads(dataDir, 1);
+      const started = await acquireEmbeddedCluster(owner, {
+        dataDir,
+        persistent: true,
+      });
+      expect(fault.times).toBe(0);
+      expect(await scene(cluster.look)).toEqual({
+        end: "unconfirmed",
+        why: "no-evidence",
+      });
+      await owner.end(started);
+      // 시험의 정리도 통로로 끝을 본다. 끝난 것을 본 뒤라 새로 두어도 된다.
+      await scene(() => prepareClusterEnd(dataDir));
+    }
+  );
+
+  it.each([
+    { when: "while Postgres starts", dead: false },
+    { when: "before Postgres starts", dead: true },
+  ])(
+    "ends the start at its limit with the last failed read when it stays so $when",
+    async ({ dead }) => {
+      const dataDir = dead ? (await deadCluster()).dataDir : await newDataDir();
+      // 시작의 상한만 이 시계로 잰다. 다시 보는 간격과 Postgres는 실제 시간으로 돈다.
+      owner.restore(() => {
+        vi.useRealTimers();
+      }, "the clock of the start limit");
+      vi.useFakeTimers({ toFake: ["performance"] });
+      const refusedOnce = owner.signal();
+      const fault = refuseLockReads(dataDir, Infinity, () => {
+        refusedOnce.fire();
+      });
+      const refusal = owner.acquire(
+        () =>
+          acquireEmbeddedCluster(
+            owner,
+            { dataDir, persistent: true },
+            { refused: true }
+          ),
+        "ends by itself",
+        "the refused start"
+      );
+      await owner.wait(refusedOnce.arrived, "LOCK_READ_REFUSED", {
+        cap: stageTierMs.boot,
+        unless: refusal,
+      });
+      vi.advanceTimersByTime(startLimitMs);
+      expect(await owner.within(refusal, "LOCK_READ_REFUSED")).toEqual(
+        failureOf(EmbeddedPostgresFailure, {
+          detail: { code: "EMBEDDED_START_TIMEOUT", limitMs: startLimitMs },
+          cause: sameAs(fault.error),
+        })
+      );
+      // 앞 Postgres가 남긴 글을 모르는 동안에는 켜지 않는다. 켰으면 로그가 생긴다.
+      expect(entryState(path.join(dataDir, logName))).toBe(
+        dead ? "absent" : "present"
+      );
+    }
+  );
+
+  it("fails the start at once when the read failure cannot pass", async () => {
+    const dataDir = await newDataDir();
+    const denied = Object.assign(new Error("injected: denied"), {
+      code: "EACCES",
+    });
+    injectUntilCleanup("lockReadFails", {
+      at: path.join(dataDir, "postmaster.pid"),
+      error: denied,
+      times: 1,
+    });
+    expect(
+      await acquireEmbeddedCluster(
+        owner,
+        { dataDir, persistent: true },
+        { refused: true }
+      )
+    ).toBe(denied);
   });
 });

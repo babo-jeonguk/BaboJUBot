@@ -12,10 +12,11 @@ import {
 
 /**
  * 답한 뒤의 끝. 스스로 끝나는 가짜는 서버가 강제로 끝내는 일과 경합하므로, 스스로 끝나는 것이 그 장면일 때만 고른다.
- * `when-stopped`는 끄기 요청에 답한 뒤에야 끝난다.
+ * `when-stopped`는 끄기 요청에 답한 뒤에야 끝나고, `stop-unanswered`는 그 요청에 답하지도 끝나지도 않는다.
  */
 export type FakeEnding =
   | { kind: "after-answering" }
+  | { kind: "stop-unanswered" }
   | {
       kind: "when-stopped";
       replies: readonly [string, ...string[]];
@@ -133,19 +134,22 @@ function run(config: FakeSupervisor) {
     const grace = message.startsWith("stop ")
       ? message.slice("stop ".length)
       : undefined;
-    const { ending } = config;
-    if (
-      grace === undefined ||
-      !isWholeNumber(grace) ||
-      ending.kind !== "when-stopped"
-    )
-      return broke();
+    if (grace === undefined || !isWholeNumber(grace)) return broke();
     phase = "stopping";
-    const [last, ...before] = ending.replies.toReversed();
-    for (const reply of before.toReversed()) say(reply);
-    say(last!, () =>
-      setTimeout(() => process.exit(ending.exitCode), ending.lingerMs)
-    );
+    const { ending } = config;
+    switch (ending.kind) {
+      case "after-answering":
+        return broke();
+      case "stop-unanswered":
+        return;
+      case "when-stopped": {
+        const [last, ...before] = ending.replies.toReversed();
+        for (const reply of before.toReversed()) say(reply);
+        say(last!, () =>
+          setTimeout(() => process.exit(ending.exitCode), ending.lingerMs)
+        );
+      }
+    }
   };
   const take = (message: string) => {
     // 대표를 멈추라는 요청은 시작 뒤에 받되 이 가짜는 아무것도 끄지 않는다.

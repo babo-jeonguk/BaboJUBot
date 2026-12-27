@@ -1,12 +1,23 @@
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import { realClock } from "@babojubot/process";
-import { entryState, testedRoundsOn } from "@babojubot/process/test-support";
-import { failureOf, needs, testFolders } from "@babojubot/process/testing";
+import {
+  entryState,
+  stageTierMs,
+  testedRoundsOn,
+} from "@babojubot/process/test-support";
+import {
+  failureOf,
+  needs,
+  ownedSpy,
+  testFolders,
+} from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   awaitClusterEnd,
   holdClusterEnd,
+  logName,
   ownerDir,
   prepareClusterEnd,
   type ClusterEnd,
@@ -18,6 +29,7 @@ import {
   acquireClusterFolder,
   ownCluster,
   ownTemporaryClusters,
+  type TestCluster,
 } from "./testing.ts";
 import { unrelatedProgram } from "./unrelated-program-support.ts";
 
@@ -228,6 +240,56 @@ it(
     ]);
   }
 );
+
+/** `firstStarted`의 기다림. 상한이나 정리가 멈춘다. */
+const firstStartOf = ({ firstStarted }: TestCluster) =>
+  owner.acquire(firstStarted, "ends by itself", "the first start", {
+    cancel: { endMs: stageTierMs.step },
+  });
+
+// 제품은 Postgres를 띄우기 전에 스스로 통로를 쥔다. 잠금 파일을 얻지 못한 Postgres도 로그에 글을 남긴다.
+it(
+  "waits for the Postgres that took its lock file, not for a held pipe or any text in the log",
+  needs("fifo"),
+  async () => {
+    const dataDir = path.join(await folder(), "data");
+    const cluster = ownCluster(owner, dataDir);
+    await quietCluster(dataDir);
+    await holding(dataDir);
+    const log = path.join(dataDir, logName);
+    await fixture(() =>
+      fs.writeFileSync(log, 'FATAL:  lock file "postmaster.pid" is empty\n')
+    );
+    const { readFile } = fsp;
+    let looks = 0;
+    const lookedAgain = owner.signal();
+    ownedSpy(owner, () => vi.spyOn(fsp, "readFile")).mockImplementation(
+      (...args) => {
+        if (args[0] === log && ++looks === 2) lookedAgain.fire();
+        return readFile(...args);
+      }
+    );
+    const started = firstStartOf(cluster);
+    await owner.wait(lookedAgain.arrived, "CLUSTER_SCENE_FIXTURE", {
+      unless: started,
+    });
+    await fixture(() =>
+      fs.appendFileSync(log, "LOG:  starting PostgreSQL 18.6\n")
+    );
+    await owner.within(started, "CLUSTER_SCENE_FIXTURE");
+  }
+);
+
+it("does not take a log it cannot read as a Postgres that has not started yet", async () => {
+  const dataDir = path.join(await folder(), "data");
+  const cluster = ownCluster(owner, dataDir);
+  await fixture(() =>
+    fs.mkdirSync(path.join(dataDir, logName), { recursive: true })
+  );
+  expect(
+    await owner.rejection(firstStartOf(cluster), "CLUSTER_SCENE_FIXTURE")
+  ).toMatchObject({ code: "EISDIR" });
+});
 
 it("claims only a folder that has no cluster yet", async () => {
   const temp = await folder();
