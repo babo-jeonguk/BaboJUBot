@@ -21,6 +21,7 @@ import {
   type TreeRun,
 } from "@babojubot/process";
 import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
+import { isNamed } from "./owned-folder.ts";
 import type { OpenRelay, RelayHub, RelayIdentity } from "./relay.ts";
 import {
   frameHandlingLimitMs,
@@ -232,7 +233,7 @@ function attemptFolder(logical: string): string {
     realpathSync(path.dirname(target))
   );
   const name = path.basename(target);
-  if (parent !== base || !name.startsWith("babojubot-attempt-"))
+  if (parent !== base || !isNamed("babojubot-attempt", target))
     throw new ContainerRefusal("mount_attempt");
   const source = path.join(base, name);
   const info = readOrRefuse("mount_missing", () => lstatSync(source));

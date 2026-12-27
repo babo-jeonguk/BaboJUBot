@@ -26,6 +26,7 @@ const folderNames = [
   "babojubot-relay",
   "babojubot-opencode-residue",
 ] as const;
+type FolderName = (typeof folderNames)[number];
 /** 소켓이 드는 폴더도 있어 짧다: macOS의 소켓 경로 한도는 103바이트다. */
 const madeName = new RegExp(`^(?:${folderNames.join("|")})-[0-9a-f]{12}$`);
 /** 실행 기록(`.json`)과 갈라, 실행 기록만 아는 앞 판의 복구가 읽지 않는다. */
@@ -53,11 +54,15 @@ export type OwnedFolder = {
   abandon(): void;
 };
 
+/** 그 이름으로 만든 폴더의 모양인지. 기록이 있는지는 보지 않는다. */
+export const isNamed = (name: FolderName, folder: string) =>
+  path.basename(folder).startsWith(`${name}-`);
+
 /** 폴더보다 그 기록을 먼저 적는다: 어느 순간 서버가 죽어도 다음 시작이 그 폴더를 안다. */
 export function makeFolder(options: {
   home: string;
   parent: string;
-  name: (typeof folderNames)[number];
+  name: FolderName;
   container: boolean;
 }): OwnedFolder {
   const { home, container } = options;
