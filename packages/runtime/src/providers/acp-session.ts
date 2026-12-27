@@ -266,7 +266,8 @@ export async function runAcpSession(
     let activeSessionId: string | undefined;
     let configOptions: unknown[] | undefined;
     let prompting = false;
-    let startup: ReturnType<typeof setTimeout> | undefined;
+    const clock = options.clock ?? realClock;
+    let startup: unknown;
 
     const conn = openAcpConnection({
       record: { home: folders.connection, folders: [] },
@@ -274,7 +275,7 @@ export async function runAcpSession(
       args: [...options.args],
       cwd,
       env: options.env,
-      ...(options.clock && { clock: options.clock }),
+      clock,
       clientCapabilityMeta: options.clientCapabilityMeta,
       onSessionUpdate: (params) => {
         const update = record(params.update);
@@ -293,7 +294,7 @@ export async function runAcpSession(
       else conn.close();
     };
     control.signal.addEventListener("abort", cancel, { once: true });
-    startup = setTimeout(() => conn.close(), startupLimitMs);
+    startup = clock.setTimeout(() => conn.close(), startupLimitMs);
     let refusal: ProtocolRejection | undefined;
     let modelRefused = false;
     let outcome: Record<string, unknown> | undefined;
@@ -403,7 +404,7 @@ export async function runAcpSession(
             });
         }
         if (request.model) await selectModel(activeSessionId, request.model);
-        clearTimeout(startup);
+        clock.clearTimeout(startup);
         startup = undefined;
         await control.emit({
           type: "progress",
@@ -427,7 +428,7 @@ export async function runAcpSession(
           { fields: { provider: options.logName }, cause: error }
         );
     } finally {
-      if (startup) clearTimeout(startup);
+      if (startup !== undefined) clock.clearTimeout(startup);
       control.signal.removeEventListener("abort", cancel);
       conn.close();
       done = await conn.done;

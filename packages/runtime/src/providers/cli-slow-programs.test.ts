@@ -22,7 +22,7 @@ import {
   codexCallLimits,
   openCodeCallLimits,
 } from "./test-support.ts";
-import { answeredAfter, globalTimers } from "./slow-program-support.ts";
+import { answeredAfter, slowPoint } from "./slow-program-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -53,46 +53,53 @@ describe("slow programs", () => {
   it("lets Claude take longer than a few seconds to start", async () => {
     const home = await createCliHome(folders);
     const points = fixturePoints.scene();
-    const timers = globalTimers(folders);
-    const { adapter } = adapters.claude(home, "slow-start", points.address);
+    const clock = manualClock();
+    const { adapter } = adapters.claude(home, "slow-start", {
+      points: points.address,
+      clock,
+    });
     const result = await answeredAfter(
       folders,
       points,
-      timers,
+      clock,
       adapter.execute(request(), control()),
       13_000
     );
     expect(result.stopReason).toBe("completed");
   });
 
-  it("lets Claude stay for some seconds after its result", async () => {
+  it("lets Claude stay after its result for as long as it takes", async () => {
     const home = await createCliHome(folders);
     const points = fixturePoints.scene();
-    const timers = globalTimers(folders);
-    const { adapter } = adapters.claude(home, "slow-exit", points.address);
-    const result = await answeredAfter(
-      folders,
-      points,
-      timers,
-      adapter.execute(request(), control()),
-      6_000
-    );
+    const clock = manualClock();
+    const { adapter } = adapters.claude(home, "slow-exit", {
+      points: points.address,
+      clock,
+    });
+    const running = adapter.execute(request(), control());
+    // 프로그램은 제품이 결과를 받고 입력을 닫은 뒤에야 이 지점에 선다.
+    await points.reached(slowPoint, "SLOW_PROGRAM_REACHED", {
+      endsWith: running,
+    });
+    // 프로그램을 끌 시한이 하나도 걸려 있지 않다.
+    expect(clock.scheduled()).toEqual([]);
+    points.release(slowPoint);
+    const result = await folders.within(running, "PROVIDER_EXECUTE");
     expect(result.stopReason).toBe("completed");
   });
 
   it("lets Antigravity take longer than a few seconds to start", async () => {
     const home = await createCliHome(folders);
     const points = fixturePoints.scene();
-    const timers = globalTimers(folders);
-    const { adapter } = adapters.antigravity(
-      home,
-      "slow-start",
-      points.address
-    );
+    const clock = manualClock();
+    const { adapter } = adapters.antigravity(home, "slow-start", {
+      points: points.address,
+      clock,
+    });
     const result = await answeredAfter(
       folders,
       points,
-      timers,
+      clock,
       adapter.execute(request(), control()),
       13_000
     );
@@ -102,16 +109,15 @@ describe("slow programs", () => {
   it("lets Codex take longer than a few seconds to answer", async () => {
     const home = await createCliHome(folders);
     const points = fixturePoints.scene();
-    const timers = globalTimers(folders);
-    const { adapter } = adapters["codex app-server"](
-      home,
-      "slow-answer",
-      points.address
-    );
+    const clock = manualClock();
+    const { adapter } = adapters["codex app-server"](home, "slow-answer", {
+      points: points.address,
+      clock,
+    });
     const result = await answeredAfter(
       folders,
       points,
-      timers,
+      clock,
       adapter.execute(request(), control()),
       3_500
     );

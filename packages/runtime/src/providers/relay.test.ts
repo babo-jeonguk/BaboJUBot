@@ -4,6 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import { describe, expect, it, vi } from "vitest";
+import type { Clock } from "@babojubot/process";
 import {
   attemptAll,
   destinationSchema,
@@ -174,13 +175,13 @@ async function fixture(kind: "echo" | "http") {
 function hub(
   overrides: Partial<RelayHooks> = {},
   owner: Pick<typeof folders, "acquire"> = folders,
-  folderBase?: string
+  { folderBase, clock }: { folderBase?: string; clock?: Clock } = {}
 ) {
   const refused: { host: string; port: number; reason: string }[] = [];
   let research: Destination[] = [];
   // hub 닫기는 연 중계들의 닫기를 함께 기다리므로 놓기 기한은 중계 닫기 하나의 상한이다.
   const relays = owner.acquire(
-    () => createRelayHub({ recordHome: relayRecords(), folderBase }),
+    () => createRelayHub({ recordHome: relayRecords(), folderBase, clock }),
     (made, deadline) => deadline.within(made.close(), "RELAY_HUB_CLOSE"),
     "the relay hub"
   );
@@ -1393,7 +1394,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     const owner = rounds.owner;
     // 중계 폴더는 시험 회차의 폴더 아래에 만든다: 그 회차는 다른 놓기가 실패해 폴더를 남긴다.
     const base = await owner.within(owner.make("kept-"), "RELAY_KEPT_BASE");
-    const { relays } = hub({}, owner, base);
+    const { relays } = hub({}, owner, { folderBase: base });
     const { failedAt, result: relay } = failingRelayCloses(
       owner,
       {
@@ -1602,19 +1603,8 @@ describe("isolated run relay", needs("file-path-socket"), () => {
 
   it("stops waiting for a connection from the container when it closes, without calling it missing", async () => {
     const warned = watchDiagnostics(folders, "warn");
-    const real = globalThis.setTimeout;
-    const waiting = Promise.withResolvers<unknown>();
-    ownedSpy(folders, () =>
-      vi.spyOn(globalThis, "setTimeout")
-    ).mockImplementation(((call: () => void, ms?: number) => {
-      const timer = real(call, ms);
-      if (ms === reverseConnectionLimitMs) waiting.resolve(timer);
-      return timer;
-    }) as typeof setTimeout);
-    const cleared = ownedSpy(folders, () =>
-      vi.spyOn(globalThis, "clearTimeout")
-    );
-    const { relays } = hub();
+    const clock = manualClock();
+    const { relays } = hub({}, folders, { clock });
     const relay = relays.open({ identity, required: [], inbound: true });
     await ready(relay);
     const origin = await folders.within(originOf(relay), "RELAY_ORIGIN");
@@ -1624,12 +1614,15 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       "a connection no container answers"
     );
     // 기다림은 중계가 그 연결을 받은 때 시작한다.
-    const timer = await folders.wait(
-      folders.observe(waiting.promise, "the relay did not wait"),
+    await folders.wait(
+      folders.observe(
+        clock.whenScheduled(reverseConnectionLimitMs),
+        "the relay did not wait"
+      ),
       "RELAY_TAKE_WAIT"
     );
     await folders.within(closingOf(relay, "the relay's close"), "RELAY_CLOSE");
-    expect(cleared.mock.calls.map(([each]) => each)).toContain(timer);
+    expect(clock.scheduled()).toEqual([]);
     expect(warned.seen()).toEqual([]);
   });
 

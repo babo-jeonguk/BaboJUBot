@@ -25,6 +25,7 @@ import {
   usageAmount,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { realClock, type Clock } from "@babojubot/process";
 
 import { z } from "zod";
 import { providerUsage } from "./usage.ts";
@@ -75,6 +76,8 @@ export type ClaudeOptions = {
   container?: ContainerSettings;
   /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
+  /** 시작 시한과 실행 프로세스의 시한을 잰다. */
+  clock?: Clock;
 };
 export const claudeRelayProfile: RelayProfile = {
   upstream: "https://api.anthropic.com",
@@ -113,6 +116,7 @@ type ClaudeConnection = {
   active: Map<string, (message: SteerMessage) => SteerOutcome>;
   container?: ContainerSettings;
   relay: CredentialRelay;
+  clock: Clock;
 };
 const failed = (): RunResult => ({
   stopReason: "failed",
@@ -200,6 +204,7 @@ export function createClaudeProvider(
     environment,
     active,
     container: options.container,
+    clock: options.clock ?? realClock,
     relay: createCredentialRelay({
       profile: {
         ...claudeRelayProfile,
@@ -349,7 +354,7 @@ async function executeClaude(
   connection: ClaudeConnection,
   users: CallUsers
 ): Promise<RunResult> {
-  const { folders, command, active } = connection;
+  const { folders, command, active, clock } = connection;
   const home = folders.organization(request.organizationId);
   const maintenance = request.maintenance ?? false;
   if (control.signal.aborted)
@@ -491,6 +496,7 @@ async function executeClaude(
         cwd: request.cwd,
         env: processEnv,
         container: launch,
+        clock,
         onFrame: async (raw) => {
           if (!raw || typeof raw !== "object") return;
           const frame = raw as Record<string, unknown>;
@@ -503,7 +509,7 @@ async function executeClaude(
           if (frame.type === "system" && frame.subtype === "status")
             compacting = frame.status === "compacting";
           if (frame.type === "system" && frame.subtype === "init") {
-            clearTimeout(startup);
+            clock.clearTimeout(startup);
             // 백그라운드 일을 마친 뒤의 턴도 init을 다시 낸다. 실행 시도의 시작은 한 번만 알린다.
             const started = !ready;
             ready = true;
@@ -592,7 +598,7 @@ async function executeClaude(
     users.add(usersEnded(process));
     // 다음 시도가 없으면 이것이 이 호출의 마지막 실행 시도다.
     if (followUpOf(request) === "none") users.close();
-    const startup = setTimeout(() => process.end(), startupLimitMs);
+    const startup = clock.setTimeout(() => process.end(), startupLimitMs);
     if (request.runId)
       active.set(request.runId, (message) => {
         if (
@@ -704,7 +710,7 @@ async function executeClaude(
       }
       return { ...result, usage };
     } finally {
-      clearTimeout(startup);
+      clock.clearTimeout(startup);
       control.signal.removeEventListener("abort", cancel);
       grant?.failed.removeEventListener("abort", cancel);
     }

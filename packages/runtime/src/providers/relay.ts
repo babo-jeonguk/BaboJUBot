@@ -23,7 +23,7 @@ import {
   unreachable,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { listenAttempt } from "@babojubot/process";
+import { listenAttempt, realClock, type Clock } from "@babojubot/process";
 import { recordRelayDrained, type RelayEnd } from "./users-ended.ts";
 import {
   allowsConnection,
@@ -280,14 +280,16 @@ class RelayServerCloseFailure extends Error {
 
 /**
  * `recordHome`은 실행이 아닌 중계(격리 안전 확인)의 폴더를 적는 자리다. 서버의 제품 폴더 안이어야 다음 시작이 거둔다.
- * `folderBase`는 중계마다 소켓 폴더를 만들 곳이다.
+ * `folderBase`는 중계마다 소켓 폴더를 만들 곳이다. `clock`은 컨테이너가 연결을 내놓기를 기다리는 시한을 잰다.
  */
 export function createRelayHub({
   recordHome: ownHome,
   folderBase = os.tmpdir(),
+  clock = realClock,
 }: {
   recordHome: string;
   folderBase?: string;
+  clock?: Clock;
 }): RelayHub {
   let hooks: RelayHooks | undefined;
   const relays = new Set<Relay>();
@@ -920,7 +922,7 @@ export function createRelayHub({
           const socket = idle.shift();
           if (socket) return resolve(socket);
           const settle = () => {
-            clearTimeout(timer);
+            clock.clearTimeout(timer);
             life.signal.removeEventListener("abort", stop);
             const at = waiting.indexOf(give);
             if (at >= 0) waiting.splice(at, 1);
@@ -933,7 +935,7 @@ export function createRelayHub({
             settle();
             resolve(value);
           };
-          const timer = setTimeout(() => {
+          const timer = clock.setTimeout(() => {
             settle();
             reject(
               new RuntimeFailure(

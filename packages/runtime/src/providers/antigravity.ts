@@ -17,7 +17,7 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
-import { TreeLaunchRefused, type Clock } from "@babojubot/process";
+import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
   startupLimitMs,
@@ -205,6 +205,7 @@ export function createAntigravityProvider(options: {
   clock?: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "antigravity";
+  const clock = options.clock ?? realClock;
   const command = options.command ?? commandFor(connectionId, "agy");
   const login = fileLogin(options.dataDir, connectionId, {
     label: "Antigravity",
@@ -479,7 +480,7 @@ export function createAntigravityProvider(options: {
                 : {}),
             },
             container,
-            ...(options.clock && { clock: options.clock }),
+            clock,
             // 명령 허락을 묻지 않게 띄우지만, 물으면 멈추지 않은 실행만 허락한다.
             allowsTools: () => !runControl.signal.aborted,
             onSessionUpdate: (params) => {
@@ -501,7 +502,10 @@ export function createAntigravityProvider(options: {
       // 이 호출의 유일한 실행 시도다.
       users.add(connection.usersEnded);
       users.close();
-      const startup = setTimeout(() => connection.close(), startupLimitMs);
+      const startup = clock.setTimeout(
+        () => connection.close(),
+        startupLimitMs
+      );
       const cancel = () => {
         if (sessionId && prompting) connection.cancel(sessionId);
         else connection.close();
@@ -542,7 +546,7 @@ export function createAntigravityProvider(options: {
               if (error instanceof ProtocolRejection) refusal = error;
               throw error;
             }
-          clearTimeout(startup);
+          clock.clearTimeout(startup);
           // 고른 모델을 쓰지 못하면 프로그램은 기본 모델로 그냥 돈다(1.5.4). 다른 모델로 돌지 않게 실패로 끝낸다.
           if (request.model)
             try {
@@ -590,7 +594,7 @@ export function createAntigravityProvider(options: {
             { fields: { provider: "Antigravity" }, cause: error }
           );
       } finally {
-        clearTimeout(startup);
+        clock.clearTimeout(startup);
         connection.close();
         await connection.done;
         runControl.signal.removeEventListener("abort", cancel);
