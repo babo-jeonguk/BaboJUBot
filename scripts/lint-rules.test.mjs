@@ -3070,6 +3070,18 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
       `const [title, n] = await Promise.all([page.getAttribute("a", "b"), box.count()]);\nexpect(n).toBe(1);\nexport { title };\n`,
       "box.count()",
     ],
+    "reads gathered until all settle": [
+      `const [seen] = await Promise.allSettled([box.count()]);\nif (seen!.status === "fulfilled") expect(seen!.value).toBe(1);\n`,
+      "box.count()",
+    ],
+    "the first of the reads to end": [
+      `expect(await Promise.race([box.count()])).toBe(1);\n`,
+      "box.count()",
+    ],
+    "the first of the reads to succeed": [
+      `const n = await Promise.any([box.count()]);\nexpect(n).toBe(1);\n`,
+      "box.count()",
+    ],
     "a helper returning an object of reads": [
       `const stateOf = async () => ({ n: await box.count() });\nconst { n } = await stateOf();\nexpect(n).toBe(1);\n`,
       "box.count()",
@@ -5674,6 +5686,14 @@ const replyShapes = {
     `await Promise.all([request.get("/"), request.get("/a")]);\nawait Promise.all(["/", "/a"].map((path) => request.get(path)));\n`,
     [repliedWith("ignored"), repliedWith("ignored")],
   ],
+  "a fetch whose reply is dropped": [
+    `await fetch("http://127.0.0.1:1/");\nvoid fetch("http://127.0.0.1:1/");\nawait Promise.all([fetch("http://127.0.0.1:1/"), fetch("http://127.0.0.1:1/a")]);\n`,
+    [repliedWith("ignored"), repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "replies dropped after they all settled": [
+    `await Promise.allSettled([request.get("/")]);\nawait Promise.race([request.get("/")]);\n`,
+    [repliedWith("ignored"), repliedWith("ignored")],
+  ],
   "a reply dropped by the caller of a helper": [
     `const say = () => request.post("/");\nawait say();\nawait ask();\n`,
     [repliedWith("ignored"), repliedWith("ignored")],
@@ -5709,6 +5729,14 @@ const replyShapes = {
   "a stand-in of an unknown type": [
     `declare const contentType: string;\nawait route.fulfill({ contentType, body: "{}" });\n`,
     [repliedWith("handwritten")],
+  ],
+  "a stand-in whose headers do not say their names": [
+    `const headers: Record<string, string> = { "Content-Type": "application/json" };\nawait route.fulfill({ status: 500, headers, body: "{}" });\n`,
+    [repliedWith("handwritten")],
+  ],
+  "a stand-in whose headers name a text type": [
+    `await route.fulfill({ headers: { "Content-Type": "text/html", "x-a": "b" }, body: "<p></p>" });\nawait route.fulfill({ headers: { "x-a": "b" }, body: "text" });\n`,
+    [],
   ],
   "a stand-in kept in a variable": [
     `const replies = [{ status: 500, json: {} }, { status: 409, json: {} }];\nawait route.fulfill(replies[0]!);\n`,

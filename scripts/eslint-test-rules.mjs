@@ -584,6 +584,12 @@ const pageReads = new Map([
 ]);
 const conversions = ["global:Number", "global:String", "global:Boolean"];
 const gathers = ["global:Promise.all", "global:Promise.resolve"];
+/** 모은 값을 다른 모양으로 담거나 그 가운데 하나만 준다. 담긴 자리는 모르는 것으로 둔다. */
+const regathers = [
+  "global:Promise.allSettled",
+  "global:Promise.race",
+  "global:Promise.any",
+];
 /** 받은 값을 처리기의 첫 인수로 넘기는 메서드. */
 const feedsHandler = new Set([
   "then",
@@ -681,7 +687,7 @@ function pathThrough(parent, child, path, sourceCode) {
       if (parent.callee === child) return path;
       if (!parent.arguments.includes(child)) return undefined;
       if (comesFrom(sourceCode, parent.callee, ...gathers)) return path;
-      return comesFrom(sourceCode, parent.callee, ...conversions)
+      return comesFrom(sourceCode, parent.callee, ...regathers, ...conversions)
         ? []
         : undefined;
     default:
@@ -5598,6 +5604,8 @@ const replyInterfaces = new Set([
 ]);
 const replyFile =
   /[\\/]node_modules[\\/](?:@playwright[\\/]test|playwright|playwright-core|undici-types|@types[\\/]node|typescript[\\/]lib)[\\/]/;
+const fetchFile =
+  /[\\/]node_modules[\\/](?:undici-types|@types[\\/]node|typescript[\\/]lib)[\\/]/;
 const contractsTestingFile =
   /[\\/]packages[\\/]contracts[\\/](?:src|dist)[\\/]testing\./;
 
@@ -5664,10 +5672,18 @@ const noUnreadReply = {
         (type.symbol.declarations ?? []).some((declaration) =>
           declaredIn(declaration, playwrightFile)
         ));
+    /** 전역 `fetch`의 답. 화면을 여는 `goto`와 기다리는 `waitForResponse`의 답은 Playwright의 다른 형이다. */
+    const isFetched = ({ symbol }) =>
+      symbol?.name === "Response" &&
+      (symbol.declarations ?? []).some((declaration) =>
+        declaredIn(declaration, fetchFile)
+      );
     /** 약속·배열·union 안의 답까지 본다. */
     const holdsReply = (type) => {
       if (type.isUnion()) return type.types.some(holdsReply);
-      if (isReply(type)) return true;
+      if (isReply(type) || isFetched(type)) return true;
+      if (type.symbol?.name === "PromiseFulfilledResult")
+        return checker.getTypeArguments(type).some(holdsReply);
       const held =
         checker.getPromisedTypeOfPromise(type) ??
         (checker.isTupleType(type) || checker.isArrayType(type)
@@ -5708,22 +5724,29 @@ const noUnreadReply = {
         each.isStringLiteral() ? each.value : undefined
       );
     };
+    const isContentType = ({ name }) => /^content-?type$/i.test(name);
+    const saysJson = (property, at) =>
+      textsOf(property, at).some(
+        (text) => text === undefined || /json/i.test(text)
+      );
+    /** 이름을 적지 않은 형(`Record<string, string>`)의 헤더에는 JSON이라는 말이 있을 수 있다. */
+    const headersSayJson = (type, at) =>
+      variants(type).some((each) => {
+        const named = checker.getPropertiesOfType(each).filter(isContentType);
+        return named.length > 0
+          ? named.some((property) => saysJson(property, at))
+          : each.getStringIndexType() !== undefined;
+      });
     const givesJson = (type, at) =>
       variants(type).some((each) =>
         checker.getPropertiesOfType(each).some((property) => {
-          const name = property.name.toLowerCase();
-          if (name === "json") return true;
-          if (name === "headers")
-            return givesJson(
+          if (property.name === "json") return true;
+          if (property.name === "headers")
+            return headersSayJson(
               checker.getTypeOfSymbolAtLocation(property, at),
               at
             );
-          return (
-            /^content-?type$/.test(name) &&
-            textsOf(property, at).some(
-              (text) => text === undefined || /json/i.test(text)
-            )
-          );
+          return isContentType(property) && saysJson(property, at);
         })
       );
     const judgeIgnored = (node) => {

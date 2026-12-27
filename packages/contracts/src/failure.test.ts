@@ -424,15 +424,14 @@ describe("invariantBroken and unreachable", () => {
         return unreachable(state, "an unhandled state");
     }
   };
-
-  // 형이 모르는 값이 밖에서 들어온 상황.
-  const outside: "known" = JSON.parse('"from-outside"');
+  // @ts-expect-error 형이 모르는 값이 밖에서 들어온 상황.
+  const readOutside = () => read("from-outside");
 
   it("throw one kind of failure that is told apart by its code", () => {
     expect(read("known")).toBe("read");
     for (const thrown of [
       thrownBy(() => invariantBroken("the row changed under the lock")),
-      thrownBy(() => read(outside)),
+      thrownBy(readOutside),
     ]) {
       expect(thrown).toBeInstanceOf(InvariantBroken);
       expect(failureCode(thrown)).toBe("INVARIANT_BROKEN");
@@ -440,8 +439,6 @@ describe("invariantBroken and unreachable", () => {
   });
 
   it("leaves the unhandled value out of the text", () => {
-    expect(failureMessage(thrownBy(() => read(outside)))).toBe(
-      "an unhandled state"
-    );
+    expect(failureMessage(thrownBy(readOutside))).toBe("an unhandled state");
   });
 });

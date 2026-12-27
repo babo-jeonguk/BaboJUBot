@@ -685,6 +685,12 @@ test("code does not assert a type on data it has just read", async () => {
     "parsed text with a default": `type Row = { id: number };\nexport const read = (text: string) => (JSON.parse(text) ?? {}) as Row;\n`,
     "a body with a default": `type Row = { id: number };\nexport const read = async (res: Response) => ((await res.json()) ?? {}) as Row;\n`,
     "a body read in then": `type Row = { id: number };\nexport const read = (url: string) => fetch(url).then((res) => res.json()) as Promise<Row>;\n`,
+    "parsed text in angle brackets": `type Row = { id: number };\nexport const read = (text: string) => <Row>JSON.parse(text);\n`,
+    "a declaration that names a type": `type Row = { id: number };\nexport const read = (text: string) => {\n  const row: Row = JSON.parse(text);\n  return row;\n};\n`,
+    "a declared body that names a type": `type Row = { id: number };\nexport const read = async (res: Response) => {\n  const row: Row = await res.json();\n  return row;\n};\n`,
+    "a declared body promise": `type Row = { id: number };\nexport const read = (res: Response) => {\n  const row: Promise<Row> = res.json();\n  return row;\n};\n`,
+    "a field that names a type": `type Row = { id: number };\nexport class Kept {\n  row: Row = JSON.parse("{}");\n}\n`,
+    "an assertion inside a declaration": `type Row = { id: number };\nexport const read = (text: string) => {\n  const row: Row = JSON.parse(text) as Row;\n  return row;\n};\n`,
     "a body with a fallback": `type Row = { id: number };\nexport const read = async (res: Response) =>\n  (await res.json().catch(() => undefined)) as Row | undefined;\n`,
   };
   for (const place of [...productPlaces, ...testPlaces])
@@ -700,6 +706,9 @@ test("code does not assert a type on data it has just read", async () => {
     "received as unknown": `export const read = (text: string) => {\n  const row: unknown = JSON.parse(text);\n  return typeof row === "number" ? row : undefined;\n};\n`,
     "asserted as unknown": `export const read = (text: string) => JSON.parse(text) as unknown;\n`,
     "a body as unknown": `export const read = async (res: Response): Promise<unknown> => res.json();\n`,
+    "a body promise received as unknown": `export const read = (res: Response) => {\n  const body: Promise<unknown> = res.json();\n  return body;\n};\n`,
+    "in angle brackets as unknown": `export const read = (text: string) => <unknown>JSON.parse(text);\n`,
+    "a declaration of another value": `export const read = (text: string) => {\n  const n: number = Number(text);\n  return n;\n};\n`,
     "another value": `export const read = (value: unknown) => value as string;\n`,
     "another then": `export const read = (work: Promise<unknown>) => work.then((value) => String(value)) as Promise<string>;\n`,
   };
