@@ -28,6 +28,7 @@ import {
   type LaunchedTree,
   type TreeStart,
 } from "@babojubot/process";
+import { isTransientFileFailure } from "@babojubot/process/remove-folder";
 import {
   awaitClusterEnd,
   holdClusterEnd,
@@ -173,7 +174,8 @@ export async function startEmbeddedCluster(
             { cause: error }
           )
       );
-      const earlierLock = readLockFile(dataDir);
+      const deadline = performance.now() + startLimitMs;
+      const earlierLock = await readEarlierLock(dataDir, deadline);
       const tree = await launchPostmaster(postgres, dataDir, log, [
         "-D",
         dataDir,
@@ -189,7 +191,9 @@ export async function startEmbeddedCluster(
         ),
       ]);
       postmaster = tree;
-      if ((await untilReady(tree, dataDir, earlierLock)) === "ready") {
+      if (
+        (await untilReady(tree, dataDir, earlierLock, deadline)) === "ready"
+      ) {
         void tree.exited.then((exit) => {
           if (exit.code === null && exit.signal === null)
             diagnostic(
@@ -310,6 +314,41 @@ const notStarted = (
     options
   );
 
+/** `lockUnread`는 마지막으로 본 잠금 파일을 읽지 못한 까닭이다. */
+const startTimedOut = (dataDir: string, lockUnread: UnreadLock | undefined) =>
+  new EmbeddedPostgresFailure(
+    { code: "EMBEDDED_START_TIMEOUT", limitMs: startLimitMs },
+    `embedded Postgres in ${dataDir} was not ready within ${startLimitMs / 1000}s` +
+      (lockUnread
+        ? `: its lock file could not be read (${failureCode(lockUnread.cause)})`
+        : ""),
+    lockUnread && { cause: lockUnread.cause }
+  );
+
+/**
+ * 앞 Postgres가 남긴 잠금 파일의 글. 읽지 못한 것을 없음으로 보면 그 글을 새 Postgres의 것으로 읽을 수 있어,
+ * 읽거나 없음을 볼 때까지 켜지 않는다.
+ */
+async function readEarlierLock(
+  dataDir: string,
+  deadline: number
+): Promise<string | undefined> {
+  for (;;) {
+    const lock = readLockFile(dataDir);
+    switch (lock.state) {
+      case "read":
+        return lock.text;
+      case "absent":
+        return undefined;
+      case "unreadable": {
+        const left = deadline - performance.now();
+        if (left <= 0) throw startTimedOut(dataDir, lock);
+        await delay(Math.min(lookAgainMs, left));
+      }
+    }
+  }
+}
+
 /**
  * 잠금 파일의 번호가 띄운 프로그램이고 준비됐다고 적혀 있으면 준비다. 앞 Postgres가 남긴 파일(`earlierLock`)은 읽지 않은 것으로 본다.
  * 그 번호는 견주기만 한다.
@@ -317,31 +356,33 @@ const notStarted = (
 async function untilReady(
   tree: LaunchedTree,
   dataDir: string,
-  earlierLock: string | undefined
+  earlierLock: string | undefined,
+  deadline: number
 ): Promise<"ready" | "ended"> {
   let start: TreeStart | undefined;
   let ended = false;
   const started = tree.started.then((told) => void (start = told));
   const exited = tree.exited.then(() => void (ended = true));
-  const deadline = performance.now() + startLimitMs;
   for (;;) {
+    let lockUnread: UnreadLock | undefined;
     const leaderPid = start === undefined ? undefined : leaderOf(start);
     if (ended) return "ended";
     if (leaderPid !== undefined) {
       const lock = readLockFile(dataDir);
-      if (
-        lock !== undefined &&
-        lock !== earlierLock &&
-        isReadyLock(lock, leaderPid)
-      )
-        return "ready";
+      switch (lock.state) {
+        case "read":
+          if (lock.text !== earlierLock && isReadyLock(lock.text, leaderPid))
+            return "ready";
+          break;
+        case "unreadable":
+          lockUnread = lock;
+          break;
+        case "absent":
+          break;
+      }
     }
     const left = deadline - performance.now();
-    if (left <= 0)
-      throw new EmbeddedPostgresFailure(
-        { code: "EMBEDDED_START_TIMEOUT", limitMs: startLimitMs },
-        `embedded Postgres in ${dataDir} was not ready within ${startLimitMs / 1000}s`
-      );
+    if (left <= 0) throw startTimedOut(dataDir, lockUnread);
     await Promise.race([
       start === undefined ? started : exited,
       delay(Math.min(lookAgainMs, left)),
@@ -398,7 +439,9 @@ async function awaitEarlierEnd(dataDir: string, manual: string) {
       "cause" in seen ? { cause: seen.cause } : undefined
     );
   // 정상 종료한 Postgres는 잠금 파일을 지운다. 그때만 통로를 새로 두어 이 다음부터는 끝을 볼 수 있게 한다.
-  if (readLockFile(dataDir) === undefined) await prepareClusterEnd(dataDir);
+  // 읽지 못했으면 두지 않는다: 도는 Postgres가 쥐지 않은 새 통로는 그 Postgres가 끝난 것으로 보이게 한다.
+  if (readLockFile(dataDir).state === "absent")
+    await prepareClusterEnd(dataDir);
 }
 
 /** 볼 것이 있는데 아직 놓이지 않았거나 읽지 못했다. */
@@ -427,7 +470,7 @@ const anotherPostgres = (dataDir: string, manual: string) =>
 async function logTail(log: string) {
   const text = await orIfMissing(
     () => fsp.readFile(log, "utf8"),
-    hasErrorCode("ENOENT"),
+    isMissing,
     ""
   ).catch(
     (error: unknown) => `Postgres log could not be read (${failureCode(error)})`
@@ -451,12 +494,24 @@ const foundAnotherPostgres = (log: string) =>
   log.includes('lock file "postmaster.pid" already exists') ||
   log.includes("pre-existing shared memory block");
 
-const readLockFile = (dataDir: string): string | undefined =>
-  orIfMissing(
-    () => fs.readFileSync(path.join(dataDir, "postmaster.pid"), "utf8"),
-    hasErrorCode("ENOENT"),
-    undefined
-  );
+type UnreadLock = { state: "unreadable"; cause: unknown };
+type LockFile =
+  { state: "absent" } | { state: "read"; text: string } | UnreadLock;
+
+const isMissing = hasErrorCode("ENOENT");
+
+/** `unreadable`은 지금만 읽지 못한 것이다(Windows에서 지워지는 중이거나 남이 잡은 파일). 기다려도 그대로일 실패는 던진다. */
+function readLockFile(dataDir: string): LockFile {
+  try {
+    const file = path.join(dataDir, "postmaster.pid");
+    return { state: "read", text: fs.readFileSync(file, "utf8") };
+  } catch (error) {
+    if (isMissing(error)) return { state: "absent" };
+    if (isTransientFileFailure(error))
+      return { state: "unreadable", cause: error };
+    throw error;
+  }
+}
 
 /** 첫 줄은 postmaster의 번호, 여덟째 줄은 상태다(`pidfile.h`). */
 function isReadyLock(text: string, pid: number) {
