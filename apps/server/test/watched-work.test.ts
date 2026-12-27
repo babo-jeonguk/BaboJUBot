@@ -1,3 +1,4 @@
+import { invariantBroken } from "@babojubot/contracts/failure";
 import { insertOrganizationCreation, type Database } from "@babojubot/db";
 import { realClock } from "@babojubot/process";
 import {
@@ -43,7 +44,8 @@ vi.mock("@babojubot/db", async (original) => {
       if (lookups?.db !== args[0])
         return real.listAgentsWithPendingWakes(...args);
       const answer = lookups.answers.shift();
-      if (!answer) throw new Error("시험이 정한 것보다 많이 읽었다");
+      if (!answer)
+        return invariantBroken("the test scripted every lookup it causes");
       return answer();
     },
   };
@@ -57,9 +59,13 @@ function drainOver(...answers: (() => string[])[]) {
   }, "restoring the scripted lookups");
   doubles.lookups = lookups;
   const watched = watchedWork();
+  let running = true;
   return {
     ...watched,
-    drain: () => watched.drain(lookups.db, () => true),
+    drain: () => watched.drain(lookups.db, () => running),
+    stopServer: () => {
+      running = false;
+    },
     lookupsLeft: () => lookups.answers.length,
   };
 }
@@ -118,6 +124,48 @@ describe("the drain over a scripted database", () => {
     await drain();
     expect(lookupsLeft()).toBe(0);
   });
+
+  it.each<WorkName>([
+    { kind: "agent", agentId: "a" },
+    { kind: "wake_lookup" },
+    { kind: "run_activity", runId: "run" },
+  ])(
+    "waits for $kind work that a microtask queued before the drain starts and holds",
+    async (name) => {
+      fakeClock(owner);
+      const { work, drain, lookupsLeft } = drainOver(
+        () => [],
+        () => []
+      );
+      const held = { ends: () => {} };
+      queueMicrotask(() => {
+        held.ends = work.begin(name);
+      });
+      const drained = awaitedLater(drain());
+      expect(await outcomeAfterDrain(drained)).toBe("pending");
+      held.ends();
+      await drained;
+      expect(lookupsLeft()).toBe(0);
+    }
+  );
+
+  it.each([
+    ["nothing", []],
+    ["a wake", ["a"]],
+  ])(
+    "fails when the server stopped while the read found %s",
+    async (_name, left) => {
+      const { drain, stopServer } = drainOver(() => {
+        stopServer();
+        return left;
+      });
+      await expect(drain()).rejects.toEqual(
+        failureOf(WatchedWorkFailure, {
+          detail: { code: "SERVER_NOT_RUNNING" },
+        })
+      );
+    }
+  );
 
   it.each<WorkName>([
     { kind: "request", route: "POST /" },

@@ -86,16 +86,20 @@ export function watchedWork() {
 
   /**
    * 서버가 스스로 깨운 처리가 모두 끝날 때까지 기다린다. 깨우지는 않는다: 처리가 비었는데 깨우기가 남았으면 그 에이전트를 밝히고 실패한다.
-   * 남은 깨우기를 읽는 사이 무엇이든 시작하거나 끝났으면 그 결과를 버리고 처음부터 다시 본다.
+   * 읽은 뒤 한 자리에서 `await` 없이 판정한다: `idle`이 풀린 때부터 읽기가 끝날 때까지 시작한 처리가 있으면 읽은 것을 버리고 다시 본다.
    */
   async function drain(db: Database, running: () => boolean): Promise<void> {
-    for (;;) {
+    const stillRunning = () => {
       if (!running())
         throw new WatchedWorkFailure({ code: "SERVER_NOT_RUNNING" });
+    };
+    for (;;) {
+      stillRunning();
       await work.idle(handling);
       const before = changes;
       const agentIds = await listAgentsWithPendingWakes(db);
-      if (changes !== before) continue;
+      stillRunning();
+      if (changes !== before || work.pending().some(handling)) continue;
       if (agentIds.length === 0) return;
       if (!work.pending().some(wakeSaving))
         throw new WatchedWorkFailure({ code: "WAKES_LEFT", agentIds });
