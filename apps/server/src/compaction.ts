@@ -14,10 +14,15 @@ import {
 import type { Placement } from "./isolation.ts";
 import { RerunLoop } from "./rerun-loop.ts";
 import { issueRunToken, digestRunToken } from "./run-token.ts";
+import { track, type ServerWork, type WorkName } from "./server-work.ts";
 import { mcpRoutes } from "./mcp.ts";
 
 /** 압축은 화면에서 취소할 수 없고 끝날 때까지 그 에이전트의 실행 시도를 막으므로 서버 시계로 시간을 제한한다. */
 export const compactionTimeLimitMs = 15 * 60 * 1000;
+
+/** 압축 하나하나의 일(정기 확인은 따로다). */
+const compactionWork = ({ kind }: WorkName) =>
+  kind === "compaction" || kind === "lease_check";
 
 /** Maintenance has a separate, list-only credential and never creates a Run or Event. */
 export class CompactionScheduler {
@@ -27,6 +32,8 @@ export class CompactionScheduler {
   >();
   readonly controllers = new Map<string, AbortController>();
   private readonly loop = new RerunLoop(
+    () =>
+      this.options.work.begin({ kind: "periodic_check", check: "compactions" }),
     () => this.sweep(),
     (error) =>
       diagnostic(
@@ -36,7 +43,6 @@ export class CompactionScheduler {
         { cause: error }
       )
   );
-  private jobs = new Set<Promise<void>>();
   private settlements = new Map<
     string,
     {
@@ -44,7 +50,7 @@ export class CompactionScheduler {
       nextSession: import("@babojubot/contracts").SessionState | null;
     }
   >();
-  private timer: NodeJS.Timeout | undefined;
+  private stopChecking: (() => void) | undefined;
   private closed = false;
   private readonly options: {
     db: Database;
@@ -54,6 +60,7 @@ export class CompactionScheduler {
     hub: AfterCommitDeps["hub"];
     now: () => Date;
     place: (provider: string) => Promise<Placement>;
+    work: ServerWork;
   };
   constructor(options: CompactionScheduler["options"]) {
     this.options = options;
@@ -98,13 +105,9 @@ export class CompactionScheduler {
     await recoverCompactions(this.options.db);
   }
   start() {
-    this.timer = setInterval(() => this.loop.request(), 1000);
-    this.timer.unref();
-  }
-  async tick() {
-    await this.loop.runNow();
-    await Promise.all([...this.jobs]);
-    await this.settle();
+    this.stopChecking = this.options.work.every("compactions", 1000, () =>
+      this.loop.request()
+    );
   }
   private async sweep() {
     const { db, providers, now } = this.options;
@@ -124,14 +127,18 @@ export class CompactionScheduler {
         await this.settle();
         return;
       }
-      const job = this.execute(lease).finally(() => this.jobs.delete(job));
-      this.jobs.add(job);
+      void track(
+        this.options.work,
+        { kind: "compaction", leaseId: lease.id },
+        () => this.execute(lease)
+      );
     }
   }
   private async execute(
     lease: NonNullable<Awaited<ReturnType<typeof claimCompaction>>>
   ) {
-    const { db, providers, place, now } = this.options;
+    const { db, providers, place, now, work } = this.options;
+    const leaseCheck = { kind: "lease_check", leaseId: lease.id } as const;
     const deadline = now().getTime() + compactionTimeLimitMs;
     const { token, digest } = issueRunToken(),
       controller = new AbortController();
@@ -146,19 +153,21 @@ export class CompactionScheduler {
         controller.abort();
         return;
       }
-      void compactionLeaseActive(db, lease.id)
-        .then((active) => {
-          if (!active) controller.abort();
-        })
-        .catch((error: unknown) => {
-          diagnostic(
-            "error",
-            "compaction.lease-check-failed",
-            "the lease check failed; stopping the compaction",
-            { cause: error }
-          );
-          controller.abort();
-        });
+      void track(work, leaseCheck, () =>
+        compactionLeaseActive(db, lease.id)
+          .then((active) => {
+            if (!active) controller.abort();
+          })
+          .catch((error: unknown) => {
+            diagnostic(
+              "error",
+              "compaction.lease-check-failed",
+              "the lease check failed; stopping the compaction",
+              { cause: error }
+            );
+            controller.abort();
+          })
+      );
     }, 250);
     let result: { ok: boolean; nextSession: typeof lease.session | null } = {
       ok: false,
@@ -191,6 +200,9 @@ export class CompactionScheduler {
     }
     this.settlements.set(lease.id, result);
     await this.settle();
+    await work.idle(
+      (name) => name.kind === "lease_check" && name.leaseId === lease.id
+    );
   }
   private settling: Promise<void> | undefined;
   private async settle() {
@@ -221,10 +233,10 @@ export class CompactionScheduler {
   }
   async close() {
     this.closed = true;
-    clearInterval(this.timer);
+    this.stopChecking?.();
     for (const controller of this.controllers.values()) controller.abort();
     await this.loop.close();
-    await Promise.all([...this.jobs]);
+    await this.options.work.idle(compactionWork);
     await this.settle();
   }
 }

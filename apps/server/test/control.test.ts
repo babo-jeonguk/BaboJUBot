@@ -15,13 +15,9 @@ import {
 } from "@babojubot/contracts";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
-import {
-  neverAborted,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
-import { wakes } from "@babojubot/db/testing";
-import { describe, expect, it, vi } from "vitest";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
+import { acquireTestDatabase, wakes } from "@babojubot/db/testing";
+import { describe, expect, it } from "vitest";
 
 import {
   insertLegacyOrganization,
@@ -42,6 +38,7 @@ import {
   serveTest,
   type ServedTest,
 } from "./support.ts";
+import { replacing } from "./stand-ins.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -210,7 +207,29 @@ describe("organization pause and resume", () => {
   });
 
   it("wakes the held agents after a resume even when finding them fails once", async () => {
-    const t = await serveTest(owner, { runtime: quietCreation() });
+    const { db } = await acquireTestDatabase(owner);
+    const injected = new Error("temporary lookup failure");
+    let armed = false;
+    const thrown: unknown[] = [];
+    // 형은 고르는 열을 받는 모양만 알지만, 열 없이 부르는 조회(`select()`)도 같은 함수로 와서 그대로 넘긴다.
+    const select = ((fields: Parameters<typeof db.select>[0]) => {
+      const chosen: object | undefined = fields;
+      if (
+        armed &&
+        chosen !== undefined &&
+        "agentId" in chosen &&
+        chosen.agentId === wakes.agentId
+      ) {
+        armed = false;
+        thrown.push(injected);
+        throw injected;
+      }
+      return db.select(fields);
+    }) as typeof db.select;
+    const t = await serveTest(owner, {
+      runtime: quietCreation(),
+      db: replacing(db, { select }),
+    });
     const { createOrganization, say, control, runsOf } = helpers(t);
     const org = await createOrganization("재개 뒤 깨우기 복구");
     await control(org.id, "pause");
@@ -220,24 +239,7 @@ describe("organization pause and resume", () => {
       organizationId: org.id,
     });
     // 재개는 저장되고, 그 뒤 깨울 에이전트를 찾는 조회만 한 번 실패한다.
-    const select = t.db.select.bind(t.db);
-    const lookup = ownedSpy(owner, () => vi.spyOn(t.db, "select"));
-    const injected = new Error("temporary lookup failure");
-    let failed = false;
-    // 형은 고르는 열을 받는 모양만 알지만, 열 없이 부르는 조회(`select()`)도 같은 함수로 와서 그대로 넘긴다.
-    lookup.mockImplementation((fields) => {
-      const chosen: object | undefined = fields;
-      if (
-        !failed &&
-        chosen !== undefined &&
-        "agentId" in chosen &&
-        chosen.agentId === wakes.agentId
-      ) {
-        failed = true;
-        throw injected;
-      }
-      return select(fields);
-    });
+    armed = true;
 
     expect((await control(org.id, "resume")).status).toBe(200);
     // 재개 Event와 idle 실행이 남기는 run.started·run.activity(맥락 읽기)·run.finished 네 개가 상한이다.
@@ -246,11 +248,7 @@ describe("organization pause and resume", () => {
     }
     await owner.end(stream);
     // 넣은 실패는 정확히 한 번 일어났다: 깨우기가 실패한 조회를 지나 다시 찾았다.
-    expect(
-      lookup.mock.results.flatMap((result) =>
-        result.type === "throw" ? [result.value] : []
-      )
-    ).toEqual([injected]);
+    expect(thrown).toEqual([injected]);
     expect(await runsOf(org.id)).toEqual([
       expect.objectContaining({ status: "completed", wakeCount: 1 }),
     ]);
@@ -342,17 +340,18 @@ describe("running runs", () => {
         input: { title: "긴 작업", assigneeAgentId: worker.id },
       })
     );
-    // Lead 실행 시도 하나의 끝은 그 촉진의 처리 끝으로 본다(`kickHandled`: 요청 뒤에 부르면 그 요청이 시작한 실행 시도의 끝까지
-    // 기다린다). 작업자는 멈춰 있으므로 drain은 쓰지 않는다. Lead 실행 시도는 모두 51번(처음 1 + 반복 50)이다.
+    // Lead 실행 시도 하나의 끝은 메시지를 보내기 전부터 지켜본 처리의 끝으로 본다. 작업자는 멈춰 있으므로 drain은 쓰지 않는다. Lead 실행 시도는 모두 51번(처음 1 + 반복 50)이다.
+    const lead = await t.watchAgent(org.lead.id);
     await say(org.id, "긴 작업을 맡겨 주세요");
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
-    await t.kickHandled(org.lead.id);
+    await lead.handled();
     const [held] = await runsOf(org.id, worker.id);
     // 그 뒤 Lead 실행 시도 50개로 최근 목록에서 작업자의 실행 시도를 밀어낸다. 실행 시도마다 앞의 것이 끝난 뒤에 보내야 하나로
     // 합쳐지지 않는다.
     for (let i = 0; i < 50; i++) {
+      const lead = await t.watchAgent(org.lead.id);
       await say(org.id, `메시지 ${i}`);
-      await t.kickHandled(org.lead.id);
+      await lead.handled();
     }
     expect((await runsOf(org.id)).map((r) => r.id)).not.toContain(held!.id);
 

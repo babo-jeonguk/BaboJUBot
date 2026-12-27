@@ -3,14 +3,15 @@ import {
   providerSettingsSchema,
 } from "@babojubot/contracts";
 import { cleanupList, type CleanupSubject } from "@babojubot/runtime";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { expect, it, vi } from "vitest";
 import { readinessSettled, serveTest } from "./support.ts";
 
 const owner = testFolders({ tier: "process" });
 
 it("tells of what is left with the settings, signals each change, and drops it when a check says it is gone", async () => {
-  ownedSpy(owner, () => vi.spyOn(console, "warn")).mockImplementation(() => {});
+  watchDiagnostics(owner, "warn");
   const t = await serveTest(owner);
   const stream = await t.subscribe({ kind: "all" });
   await readinessSettled(owner, stream, () =>

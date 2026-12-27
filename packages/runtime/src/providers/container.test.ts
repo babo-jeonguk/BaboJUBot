@@ -21,7 +21,8 @@ import {
   folderHolds,
   OutputOpenAfterEnd,
   TreeLaunchRefused,
-  reportAfter,
+  realClock,
+  type Clock,
 } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -36,14 +37,7 @@ import {
   type ProviderConnection,
   type RunRequest,
 } from "@babojubot/contracts";
-import {
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-  type MockInstance,
-} from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   actedEndImport,
   brokenRun,
@@ -63,12 +57,11 @@ import {
   DockerCommandFailure,
   DockerEngineRefusal,
   IsolationProbeUnreadable,
-  containerRemoveMs,
   createDockerEnvironment,
-  daemonCheckMs,
-  isolationProbeMs,
-  orphansRemoveMs,
+  relayPorts,
   removeContainer,
+  removeContainerAttempts,
+  removeContainerPauseMs,
   runDocker,
   type ContainerSettings,
 } from "./container.ts";
@@ -78,11 +71,11 @@ import {
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import {
-  type Acquiring,
   acquireListener,
   lifelineHolder,
   neverAborted,
   ownedTreeRun,
+  reportAfter,
 } from "@babojubot/process/test-cleanup";
 import {
   endsItselfBy,
@@ -93,7 +86,7 @@ import {
   python3,
   realPlace,
   stageTierMs,
-  loggedDiagnostics,
+  watchDiagnostics,
 } from "@babojubot/process/test-support";
 import { relaySockets } from "./relay.ts";
 import {
@@ -112,16 +105,18 @@ import {
   failingRelayClosesDuring,
 } from "./connect-failure-support.ts";
 import {
+  containerRemoveMs,
+  daemonCheckMs,
+  isolationProbeMs,
+  orphansRemoveMs,
   containerRunEndMs,
-  containerRunUsersMs,
   dockerCommandEndMs,
-} from "./process.ts";
+} from "./end-limits-support.ts";
+import { probeTimeoutMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import type { CredentialRelay } from "./credential-relay.ts";
-import type { RelayHub } from "./relay.ts";
 import {
   failureOf,
-  ownedSpy,
   sameAs,
   testFolders,
   needs,
@@ -131,18 +126,13 @@ import {
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
-import {
-  sharedFixturePoints,
-  type FixturePoints,
-} from "./fixture-points-support.ts";
+import { sharedFixturePoints } from "./fixture-points-support.ts";
+import { grantsOf } from "./issued-grants-support.ts";
 import { slowPoint, stoodFor } from "./slow-program-support.ts";
+import type { NetworkScene } from "../../test-fixtures/container-network/scene.ts";
 import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
-import {
-  sharedRelayHub,
-  sharedRelayHubWithoutToolsEnd,
-} from "./shared-relay-hub-support.ts";
+import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { cleanupList } from "./cleanup-list.ts";
-import { callUsersEnded, usersEndedOf } from "./users-ended.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
 type TreeStub = { result: () => unknown; ran: unknown[][] };
@@ -297,6 +287,9 @@ type PolicyFault = {
 };
 const policyCalls = callArming<PolicyFault>();
 // 중계가 목적지로 붙는 연결을 정한 오류로 실패시킨다. 정한 포트가 없으면 모든 연결이 진짜로 간다.
+vi.mock("./credential-relay.ts", async (original) =>
+  (await import("./issued-grants-support.ts")).grantsRecorded(await original())
+);
 vi.mock("node:net", async (importOriginal) =>
   (await import("./connect-failure-support.ts")).failingNet(
     await importOriginal()
@@ -336,12 +329,6 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_DOCKER: Record<string, never>;
     /** 컨테이너 시험이 시험 시계의 타이머를 기다리는 단계. */
     CONTAINER_CLOCK: Record<string, never>;
-    /** 가짜 docker의 지우기가 시험에 닿기까지. */
-    CONTAINER_USERS_REMOVAL: Record<string, never>;
-    /** 가짜 docker의 실행이 시작되기까지. */
-    CONTAINER_USERS_START: Record<string, never>;
-    /** 호출이 설비를 더 쓰지 않게 되기까지. */
-    CONTAINER_USERS_ENDED: Record<string, never>;
     /** 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 자리에 닿기까지. */
     CONTAINER_LOGIN_COPY_HELD: Record<string, never>;
     /** 입력이 닫힌 프로그램이 `left:end` 지점에 닿기까지. */
@@ -360,7 +347,6 @@ declare module "@babojubot/process/test-support" {
 const folders = testFolders({ tier: "process" });
 const fake = runtimeFakes(folders);
 const relayHub = sharedRelayHub(folders);
-const relayHubWithoutToolsEnd = sharedRelayHubWithoutToolsEnd(folders);
 const fixturePoints = sharedFixturePoints(folders);
 const providers = providerOwnership(folders);
 const python = python3();
@@ -431,13 +417,6 @@ const dockerCalls = (state: string): Promise<Call[]> =>
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as Call)
-  );
-const pointsFor = (state: string, p: FixturePoints) =>
-  folders.step("CONTAINER_IO", () =>
-    writeFile(
-      path.join(state, "fixture-points.json"),
-      JSON.stringify(p.address)
-    )
   );
 const image = "babojubot-runner-test";
 /** 남은 로그인이 있어 시작하지 않은 실행 시도의 안내. */
@@ -548,11 +527,6 @@ const leftBehind = (held: string) => {
   });
 `;
 };
-/** 컨테이너 실행 시도는 지우기 전에 설비를 더 쓰지 않게 된다. */
-const containerRunStages = {
-  endMs: containerRunEndMs,
-  usersMs: containerRunUsersMs,
-};
 const runCall = (calls: Call[]) => {
   const runs = calls.filter((c) => c.args.includes("run"));
   expect(runs).toHaveLength(1);
@@ -566,111 +540,6 @@ const removed = (calls: Call[], name: string) =>
 const control = (signal = new AbortController().signal) => ({
   signal,
   emit: async () => {},
-});
-
-const replaying = (record: `${string}.json`) => [
-  ...fake("replay.mjs"),
-  fixtureFile(record),
-];
-
-// 정리는 이 신호로 컨테이너 지우기를 기다리지 않고 그 호출이 쓰던 설비를 놓는다. 가짜 docker의 지우기는 시험이 놓아 줄 때까지 붙잡힌다.
-type ContainerCallCase = {
-  name: string;
-  programs: () => Record<string, string[]>;
-  create: (options: {
-    dataDir: string;
-    container: ContainerSettings;
-  }) => ProviderConnection;
-  limits: CallLimits;
-};
-describe("a call's users", needs("docker-isolation"), () => {
-  it.each<ContainerCallCase>([
-    {
-      name: "Claude",
-      programs: () => ({ claude: replaying("claude-finish.synthetic.json") }),
-      create: (options) => unownedClaudeProvider(options),
-      limits: claudeLimits,
-    },
-    {
-      name: "Codex (app-server)",
-      programs: () => ({ codex: replaying("codex-finish.synthetic.json") }),
-      create: (options) => unownedCodexProvider(options),
-      limits: codexLimits,
-    },
-    {
-      name: "Codex (exec)",
-      programs: () => ({ codex: replaying("codex-exec.synthetic.json") }),
-      create: (options) => unownedCodexProvider({ ...options, mode: "exec" }),
-      limits: codexLimits,
-    },
-    {
-      name: "OpenCode",
-      programs: () => ({ opencode: fake("opencode-simulator.mjs") }),
-      create: (options) =>
-        unownedOpenCodeProvider({
-          ...options,
-          command: fake("opencode-simulator.mjs"),
-        }),
-      limits: openCodeLimits,
-    },
-    {
-      name: "Antigravity",
-      programs: () => ({ agy: fake("antigravity-simulator.mjs") }),
-      create: (options) => unownedAntigravityProvider(options),
-      limits: antigravityLimits,
-    },
-  ])(
-    "tells that the $name call stopped using its fixtures while its container's removal is still held",
-    async ({ programs, create, limits }) => {
-      const env = await setup(programs());
-      const p = fixturePoints.scene();
-      await pointsFor(env.state, p);
-      const provider = create({ dataDir: env.root, container: env.container });
-      const cancel = new AbortController();
-      const callControl = control(cancel.signal);
-      const call = folders.acquire(
-        (stop) => {
-          // 시험이 중간에 실패해도 정리가 호출을 멈춘다.
-          stop.addEventListener(
-            "abort",
-            () => {
-              cancel.abort();
-            },
-            { once: true }
-          );
-          return provider.adapter.execute(env.isolated(), callControl);
-        },
-        "ends by itself",
-        "a provider call",
-        { cancel: { endMs: limits.execute } }
-      );
-      const users = callUsersEnded(callControl)!;
-      let usersEnded = false;
-      const usersEnding = folders.observe(
-        users.then(() => {
-          usersEnded = true;
-        }),
-        "the call's users ended"
-      );
-      await Promise.all([
-        folders.within(call, "PROVIDER_EXECUTE"),
-        (async () => {
-          await p.reached("docker:run", "CONTAINER_USERS_START", {
-            endsWith: call,
-          });
-          expect(usersEnded).toBe(false);
-          await p.reached("docker:rm", "CONTAINER_USERS_REMOVAL", {
-            endsWith: call,
-          });
-          expect(callUsersEnded(callControl)).toBeDefined();
-          // 정리가 하듯 호출을 멈춘다. 붙잡힌 지우기는 아직 끝나지 않았다.
-          cancel.abort();
-          await folders.wait(usersEnding, "CONTAINER_USERS_ENDED");
-          p.release("rm");
-        })(),
-      ]);
-    }
-  );
 });
 
 describe("an isolated attempt", needs("docker-isolation"), () => {
@@ -963,7 +832,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       writeFile(path.join(env.state, "pass-output"), "")
     );
     const log = path.join(env.root, "relay-at-stop");
-    const { run: started, finished } = providers.ownRunInStages(
+    const { run: started, finished } = providers.ownStoppableRun(
       () =>
         startProcess({
           command: ["unused"],
@@ -982,7 +851,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
             started.write({ go: true });
           },
         }),
-      containerRunStages
+      containerRunEndMs
     );
 
     await folders.within(finished, "CONTAINER_RUN_END");
@@ -1004,7 +873,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     // The stop timer (2 s after cancel) is on the test clock, so the program ends before it by state, not a race.
     // Once the program ends, the run takes the relay back and stops the tree at once; nothing waits on the clock.
     const clock = manualClock();
-    const { run: started, finished } = providers.ownRunInStages(
+    const { run: started, finished } = providers.ownStoppableRun(
       () =>
         startProcess({
           clock,
@@ -1025,9 +894,9 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
             started.end();
           },
         }),
-      containerRunStages,
+      containerRunEndMs,
       // 취소 뒤 끄기 타이머는 시험 시계 위라, 정리는 그 타이머까지 시계를 옮긴다.
-      clock
+      { clock }
     );
 
     await folders.step("CONTAINER_CLOCK", () => clock.whenScheduled(2_000));
@@ -1251,14 +1120,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
   // 진단은 운영자가 찾을 수 있게 연결과 실행 시도 ID를 담고, 파일 내용이나 토큰은 담지 않는다.
   it("keeps a finished Codex run's result and records an attempt folder it cannot remove", async () => {
     // 엿보기를 첫 획득보다 먼저 맡겨, 정리가 실행을 멈춘 뒤에 되돌린다.
-    const logged = [
-      ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-        () => {}
-      ),
-      ownedSpy(folders, () => vi.spyOn(console, "error")).mockImplementation(
-        () => {}
-      ),
-    ];
+    const logged = watchDiagnostics(folders, "warn", "error");
     const env = await setup({
       codex: [
         ...fake("replay.mjs"),
@@ -1290,10 +1152,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     expect(sources.filter((source) => insideFolder(attempt, source))).toEqual([
       path.join(attempt, "auth.json"),
     ]);
-    const lines = logged.flatMap((spy) =>
-      spy.mock.calls.map((call) => call.map(String).join(" "))
-    );
-    expect(loggedDiagnostics(logged.flatMap((spy) => spy.mock.calls))).toEqual([
+    expect(logged.seen()).toEqual([
       {
         event: "provider.attempt-folder-kept",
         fields: {
@@ -1305,7 +1164,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
         cause: "EBUSY",
       },
     ]);
-    expect(lines.join("\n")).not.toContain(input.access.token);
+    expect(logged.text()).not.toContain(input.access.token);
   });
 
   it("controls OpenCode in a container with no network through connections the container offers to its relay", async () => {
@@ -2257,9 +2116,7 @@ describe(
     });
 
     it("fails the run and the connection when the refresh fails, and nothing reaches the model", async () => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const t = await refreshSetup("fail");
 
       const result = await folders.within(
@@ -2276,7 +2133,7 @@ describe(
       );
       expect(again.stopReason).toBe("failed");
       expect(t.network.urls).toHaveLength(0);
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         { event: "codex.login-refresh-failed", cause: "REQUEST_REJECTED" },
         {
           event: "credential-relay.credential-unread",
@@ -2631,7 +2488,7 @@ describe(
     // DB로 옮기고 WAL을 비우면, 사본은 옛 DB와 빈 WAL이 되어 정상적으로 열리면서 행을 0개로 센다.
     // 그런 사본은 원본의 어느 한 때와도 같지 않으므로 남은 로그인이 없다고 볼 근거가 되지 못한다.
     it("does not start a container when the organization's database moved a login from its log into the database while it was being copied", async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const t = await openCodeSetup();
       const store = path.join(t.organization, "data", "opencode");
       await io(() => mkdir(store, { recursive: true }));
@@ -2656,7 +2513,6 @@ describe(
         ran: false,
       };
       opening.beforeWal = beforeWal;
-      warned.mockClear().mockImplementation(() => {});
 
       const result = await folders.within(
         t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
@@ -2665,7 +2521,7 @@ describe(
       expect(beforeWal.ran).toBe(true);
       expect(result.stopReason).toBe("failed");
       expectUnverified(result.error, "changed");
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         { event: "opencode.login-store-changed" },
       ]);
       expect(await t.env.calls()).toEqual([]);
@@ -2693,7 +2549,7 @@ describe(
 
     // 복사한 handle의 내용이 그대로여도, 그 사이 그 이름에 다른 저장소가 들어왔으면 읽은 것은 지금 그 이름의 저장소가 아니다.
     it("does not start a container when another store with a login took the database's name while it was being copied", async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      watchDiagnostics(folders, "warn");
       const t = await openCodeSetup();
       const data = path.join(t.organization, "data");
       await storeLogins(data, []);
@@ -2711,7 +2567,6 @@ describe(
         ran: false,
       };
       opening.beforeWal = beforeWal;
-      warned.mockClear().mockImplementation(() => {});
 
       const result = await folders.within(
         t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
@@ -2743,7 +2598,7 @@ describe(
     ] as const)(
       "does not start a container when %s while the organization's database was being copied",
       async (_case, withLog, change) => {
-        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+        const warned = watchDiagnostics(folders, "warn");
         const t = await openCodeSetup();
         const store = path.join(t.organization, "data", "opencode");
         await io(() => mkdir(store, { recursive: true }));
@@ -2770,7 +2625,6 @@ describe(
           ran: false,
         };
         opening.beforeNameCheck = beforeNameCheck;
-        warned.mockClear().mockImplementation(() => {});
 
         const result = await folders.within(
           t
@@ -2781,7 +2635,7 @@ describe(
         expect(beforeNameCheck.ran).toBe(true);
         expect(result.stopReason).toBe("failed");
         expectUnverified(result.error, "changed");
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        expect(warned.seen()).toEqual([
           { event: "opencode.login-store-changed" },
         ]);
         expect(await t.env.calls()).toEqual([]);
@@ -2947,7 +2801,13 @@ describe(
       auth_method: "consumer",
       ...fields,
     });
-    async function agySetup(login: unknown = realLogin()) {
+    async function agySetup(
+      login: unknown = realLogin(),
+      {
+        command = fake("antigravity-simulator.mjs"),
+        clock,
+      }: { command?: [string, ...string[]]; clock?: Clock } = {}
+    ) {
       const env = await setup({ agy: fake("antigravity-simulator.mjs") });
       const loginFolder = path.join(env.root, "providers/antigravity/login");
       const original = path.join(loginFolder, "antigravity-oauth-token");
@@ -2964,7 +2824,8 @@ describe(
           container: env.container,
           relay: { upstream, verified: true },
           // 격리를 끈 실행과 로그인 갱신(`agy models`)은 이 컴퓨터의 프로그램으로 돈다.
-          command: fake("antigravity-simulator.mjs"),
+          command,
+          clock,
         });
         return required(provider, "credentialRelay");
       });
@@ -3038,18 +2899,49 @@ describe(
       expect(t.network.urls).toHaveLength(0);
     });
 
+    const expiredLogin = () =>
+      realLogin({
+        expired: true,
+        token: {
+          access_token: "old-agy-access",
+          token_type: "Bearer",
+          refresh_token: "real-agy-refresh",
+          expiry: new Date(Date.now() - 60_000).toISOString(),
+        },
+      });
+
+    it("gives up a refresh that agy does not answer within its limit, and fails the run", async () => {
+      const warned = watchDiagnostics(folders, "warn");
+      const clock = manualClock();
+      const points = fixturePoints.scene();
+      const t = await agySetup(expiredLogin(), {
+        command: [
+          ...fake("antigravity-simulator.mjs"),
+          pointsArgument(points.address),
+        ],
+        clock,
+      });
+      const running = t.provider().adapter.execute(t.input(), control());
+      await points.reached(slowPoint, "SLOW_PROGRAM_REACHED", {
+        endsWith: running,
+      });
+      expect(clock.scheduled()).toContain(probeTimeoutMs);
+      clock.advance(probeTimeoutMs);
+      const result = await folders.within(running, "PROVIDER_EXECUTE");
+      expect(result.stopReason).toBe("failed");
+      expect(result.error).toContain("인증 중계");
+      expect(t.network.urls).toHaveLength(0);
+      expect(warned.seen()).toEqual([
+        { event: "antigravity.login-refresh-failed", cause: "STOPPED" },
+        {
+          event: "credential-relay.credential-unread",
+          cause: "LOGIN_STILL_NEEDS_REFRESH",
+        },
+      ]);
+    });
+
     it("refreshes a login about to expire with agy on this machine before the relay uses it", async () => {
-      const t = await agySetup(
-        realLogin({
-          expired: true,
-          token: {
-            access_token: "old-agy-access",
-            token_type: "Bearer",
-            refresh_token: "real-agy-refresh",
-            expiry: new Date(Date.now() - 60_000).toISOString(),
-          },
-        })
-      );
+      const t = await agySetup(expiredLogin());
 
       const result = await folders.within(
         t.provider().adapter.execute(t.input(), control()),
@@ -3187,10 +3079,7 @@ describe(
         });
         await connection.login(env.root);
         let provider!: ReturnType<typeof createClaudeProvider>;
-        /** 발급을 바꾸지 않고 기록만 하는 spy다. */
-        let granted!: MockInstance<CredentialRelay["grant"]>;
-        const grants = () =>
-          granted.mock.results.map(({ value }) => value.token);
+        const grants = () => grantsOf(provider.credentialRelay);
         const network = await relayed(
           id,
           (upstream) => {
@@ -3203,10 +3092,7 @@ describe(
               relay: { upstream, verified: true },
               command: fake(connection.program),
             });
-            const relay = provider.credentialRelay as CredentialRelay;
-            // 엿볼 중계는 제품 factory가 만든 뒤에만 있어 만든 자리에서 엿보기를 맡긴다.
-            granted = ownedSpy(folders, () => vi.spyOn(relay, "grant"));
-            return relay;
+            return provider.credentialRelay as CredentialRelay;
           },
           { hold: true }
         );
@@ -4013,34 +3899,32 @@ describe("docker failures during container cleanup", () => {
 
   it("leaves why a container could not be removed", async () => {
     const failing = failingSettings();
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
-    expect(
-      await folders.within(
-        providers.ownCall(
-          neverAborted,
-          () => removeContainer(failing, "babojubot-test"),
-          reportAfter(containerRemoveMs)
-        ),
-        "CONTAINER_DOCKER"
-      )
-    ).toBe("unknown");
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    const warned = watchDiagnostics(folders, "warn");
+    const clock = manualClock();
+    const removing = providers.ownCall(
+      neverAborted,
+      () => removeContainer(failing, "babojubot-test", clock),
+      reportAfter(containerRemoveMs)
+    );
+    // 시도마다 다시 묻기 전에 쉰다.
+    for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
+      await folders.step("CONTAINER_DOCKER", () =>
+        clock.whenScheduled(removeContainerPauseMs)
+      );
+      clock.advance(removeContainerPauseMs);
+    }
+    expect(await folders.within(removing, "CONTAINER_DOCKER")).toBe("unknown");
+    expect(warned.seen()).toEqual([
       {
         event: "provider.container-kept",
         fields: { container: "babojubot-test", exitCode: 1 },
       },
     ]);
-    expect(JSON.stringify(warned.mock.calls)).not.toContain(
-      "Cannot connect to the Docker daemon"
-    );
+    expect(warned.text()).not.toContain("Cannot connect to the Docker daemon");
   });
 
   it("leaves the cause when docker could not start to remove a container", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const missing = {
       ...failingSettings(),
       docker: ["no-such-docker"] as const,
@@ -4049,13 +3933,13 @@ describe("docker failures during container cleanup", () => {
       await folders.within(
         providers.ownCall(
           neverAborted,
-          () => removeContainer(missing, "babojubot-test"),
+          () => removeContainer(missing, "babojubot-test", realClock),
           reportAfter(containerRemoveMs)
         ),
         "CONTAINER_DOCKER"
       )
     ).toBe("unknown");
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "provider.container-kept",
         fields: {
@@ -4071,9 +3955,7 @@ describe("docker failures during container cleanup", () => {
 
 describe("a leftover container that cannot be removed", () => {
   it("stays listed until docker confirms that it is gone, and only it is asked about", async () => {
-    ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-      () => {}
-    );
+    watchDiagnostics(folders, "warn");
     const kept = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
     const answer = (code: number, stdout: string, stderr = "") => ({
       started: true,
@@ -4151,9 +4033,6 @@ describe("a leftover container that cannot be removed", () => {
 });
 
 describe("the isolation probe", needs("docker-isolation"), () => {
-  type ProbeRun = ReturnType<
-    ReturnType<typeof createDockerEnvironment>["probe"]
-  >;
   const probe = (
     environment: ReturnType<typeof createDockerEnvironment>,
     input: Parameters<ReturnType<typeof createDockerEnvironment>["probe"]>[0]
@@ -4163,178 +4042,6 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       (signal) => environment.probe(input, signal),
       isolationProbeMs
     );
-  /** 중계의 도구 경로에 한 번 묻고 나서 모두 막힌 결과를 내는 검사 프로그램. 지우기는 시험이 놓아 줄 때까지 붙잡힌다. */
-  async function probeScene(
-    hub: RelayHub,
-    call?: (start: () => ProbeRun) => Acquiring<Awaited<ProbeRun>>
-  ) {
-    const root = await folders.within(
-      folders.make("babojubot-probe-users-"),
-      "CONTAINER_FOLDER"
-    );
-    const answer = path.join(root, "answer.cjs");
-    const p = fixturePoints.scene();
-    await folders.step("CONTAINER_IO", async () => {
-      await writeFile(
-        answer,
-        [
-          'const http = require("node:http"), path = require("node:path");',
-          'const mount = JSON.parse(process.env.FAKE_DOCKER_MOUNTS).find((m) => m.target === "/run/babojubot");',
-          'http.get({ socketPath: path.join(mount.source, "tools.sock"), path: "/api/tools/mcp" }, (answer) => {',
-          "  answer.resume();",
-          `  answer.on("end", () => console.log(${JSON.stringify(JSON.stringify({ interfaces: [], reached: [], proxied: [], toolsReached: true, failures: [], proxyEnv: true }))}));`,
-          "});",
-        ].join("\n")
-      );
-      await writeFile(
-        path.join(root, "fixture-points.json"),
-        JSON.stringify(p.address)
-      );
-    });
-    const environment = createDockerEnvironment({
-      docker: [
-        ...fake("fake-docker.mjs"),
-        root,
-        JSON.stringify({ node: fake.written(answer) }),
-      ],
-      image,
-      owner: "owner-test",
-      relay: hub,
-    });
-    const seen = { done: false };
-    let running!: ProbeRun;
-    let finished!: Acquiring<Awaited<ProbeRun>>;
-    if (call) {
-      const stop = new AbortController();
-      folders.atClose(() => stop.abort());
-      finished = call(() => {
-        running = environment.probe(
-          { blocked: [], forbidden: [] },
-          stop.signal
-        );
-        return running;
-      });
-    } else {
-      finished = folders.acquire(
-        (stop): ProbeRun => {
-          running = environment.probe({ blocked: [], forbidden: [] }, stop);
-          return running.then((result) => {
-            seen.done = true;
-            return result;
-          });
-        },
-        "ends by itself",
-        "an isolation probe",
-        { cancel: { endMs: isolationProbeMs } }
-      );
-    }
-    const users = usersEndedOf(running)!;
-    const seenUsers = { ended: false };
-    const usersEnd = folders.observe(
-      users.then(() => {
-        seenUsers.ended = true;
-      }),
-      "the probe's users ended"
-    );
-    return {
-      seen,
-      seenUsers,
-      finished,
-      runStarted: () =>
-        p.reached("docker:run", "CONTAINER_USERS_START", {
-          endsWith: finished,
-        }),
-      removalAsked: () =>
-        p.reached("docker:rm", "CONTAINER_USERS_REMOVAL", {
-          endsWith: finished,
-        }),
-      users: () => users,
-      usersEnd,
-      releaseRemoval: () => p.release("rm"),
-    };
-  }
-
-  it("tells that the isolation probe stopped using its fixtures while its container's removal is still held", async () => {
-    const scene = await probeScene(relayHub);
-    await Promise.all([
-      folders.within(scene.finished, "CONTAINER_PROBE"),
-      (async () => {
-        await scene.runStarted();
-        expect(scene.seenUsers.ended).toBe(false);
-        await scene.removalAsked();
-        expect(scene.users()).toBeDefined();
-        await folders.wait(scene.usersEnd, "CONTAINER_USERS_ENDED");
-        expect(scene.seen.done).toBe(false);
-        scene.releaseRemoval();
-      })(),
-    ]);
-  });
-
-  it("tells that the isolation probe stopped using its fixtures only with its end when its relay's tools hook returns no promise", async () => {
-    const scene = await probeScene(relayHubWithoutToolsEnd);
-    const observed = { endedAfterDone: false };
-    await Promise.all([
-      folders.within(scene.finished, "CONTAINER_PROBE"),
-      (async () => {
-        await scene.removalAsked();
-        expect(scene.users()).toBeDefined();
-        const users = folders.observe(
-          scene.users()!.then(() => {
-            observed.endedAfterDone = scene.seen.done;
-          }),
-          "the probe's users ended"
-        );
-        // users 끝을 본 쪽이 그 순간 실행이 끝났는지 함께 기록한다. 그 기록이 실행 종료와 설비 사용 종료의 순서를 보인다.
-        scene.releaseRemoval();
-        await folders.wait(users, "CONTAINER_USERS_ENDED");
-      })(),
-    ]);
-    expect(observed.endedAfterDone).toBe(true);
-  });
-
-  // 끄기를 확인하지 못한 docker 클라이언트는 아직 시험 설비를 쓸 수 있어, 중계가 다 비어도 신호를 앞당기지 않는다.
-  it("tells that the isolation probe stopped using its fixtures only with its end when its docker client was not confirmed stopped", async () => {
-    const stub: TreeStub = {
-      result: () => Promise.reject(new Error("the docker client was left")),
-      ran: [],
-    };
-    const environment = createDockerEnvironment({
-      docker: ["docker"],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-    });
-    const seen = { settled: false, endedAfterSettled: false };
-    let running!: ReturnType<typeof environment.probe>;
-    const probed = providers.ownCall(
-      neverAborted,
-      (signal) =>
-        treeCalls.run(
-          stub,
-          () => {
-            running = environment.probe({ blocked: [], forbidden: [] }, signal);
-            return running.finally(() => {
-              seen.settled = true;
-            });
-          },
-          folders
-        ),
-      isolationProbeMs
-    );
-    expect(usersEndedOf(running)).toBeDefined();
-    const users = folders.observe(
-      usersEndedOf(running)!.then(() => {
-        seen.endedAfterSettled = seen.settled;
-      }),
-      "the probe's users ended"
-    );
-    expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
-      failureOf(AggregateError, {})
-    );
-    await folders.wait(users, "CONTAINER_USERS_ENDED");
-    expect(seen.endedAfterSettled).toBe(true);
-  });
-
   // 트리가 끝난 것은 확인했고 출력만 열려 있다. 컨테이너를 더 만들 수 없으므로 다음 서버 시작까지 남기지 않고 바로 지운다.
   it("removes the probe's container and still fails when its docker client ended with its output held open", async () => {
     // docker처럼 `run`이 만든 이름만 알고, 그 이름을 지운 뒤에만 없다고 답한다.
@@ -4400,145 +4107,25 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     ]);
   });
 
-  it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay closed", async () => {
-    const tools = folders.gate();
-    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
-    const scene = await probeScene(hub);
-    const seen = { toolsOpened: false, usersAfterTools: false };
-    const users = folders.observe(
-      scene.users()!.then(() => {
-        seen.usersAfterTools = seen.toolsOpened;
-      }),
-      "the probe's users ended"
-    );
-    await scene.runStarted();
-    expect(scene.seenUsers.ended).toBe(false);
-    await scene.removalAsked();
-    expect(scene.users()).toBeDefined();
-    scene.releaseRemoval();
-    await folders.within(scene.finished, "CONTAINER_PROBE");
-    seen.toolsOpened = true;
-    tools.open();
-    await folders.wait(users, "CONTAINER_USERS_ENDED");
-    expect(seen.usersAfterTools).toBe(true);
-  });
-
-  it("waits for the relay's held tools work before telling the isolation probe's users ended, when the relay did not close", async () => {
-    const tools = folders.gate();
-    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
-    const scene = await probeScene(
-      hub,
-      (start) =>
-        failingRelayClosesDuring(
-          folders,
-          (address) => path.basename(address) === relaySockets.egress,
-          start
-        ).result
-    );
-    const seen = { toolsOpened: false, usersAfterTools: false };
-    const users = folders.observe(
-      scene.users()!.then(() => {
-        seen.usersAfterTools = seen.toolsOpened;
-      }),
-      "the probe's users ended"
-    );
-    await scene.runStarted();
-    expect(scene.seenUsers.ended).toBe(false);
-    await scene.removalAsked();
-    expect(scene.users()).toBeDefined();
-    scene.releaseRemoval();
-    expect(
-      await folders.rejection(scene.finished, "CONTAINER_PROBE")
-    ).toMatchObject({ code: "relay_folder_kept" });
-    seen.toolsOpened = true;
-    tools.open();
-    await folders.wait(users, "CONTAINER_USERS_ENDED");
-    expect(seen.usersAfterTools).toBe(true);
-  });
-
-  it("waits for the relay's held tools work before telling the isolation probe's users ended, when its docker client was not confirmed stopped", async () => {
-    const tools = folders.gate();
-    const hub = attachedRelayHub(folders, { held: tools.wait(neverAborted) });
-    const seen = {
-      toolsAnswered: false,
-      toolsOpened: false,
-      usersAfterTools: false,
-    };
+  it("fails with the original error as the cause of both failures when the probe's docker client was not confirmed stopped", async () => {
     const left = new Error("the docker client was left");
-    const stub: TreeStub = {
-      ran: [],
-      result: async () => {
-        const recorded = stub.ran.at(-1)?.[0];
-        if (
-          typeof recorded !== "object" ||
-          recorded === null ||
-          !("args" in recorded) ||
-          !Array.isArray(recorded.args)
-        )
-          throw new Error("the probe command was not recorded");
-        const args = recorded.args.filter(
-          (arg): arg is string => typeof arg === "string"
-        );
-        const mount = valuesOf(args, "--mount").find((value) =>
-          value.includes(",target=/run/babojubot")
-        );
-        const source = mount && /source=([^,]+)/.exec(mount)?.[1];
-        if (!source)
-          throw new Error("the probe command did not mount its relay");
-        await folders.step(
-          "CONTAINER_IO",
-          (signal) =>
-            new Promise<void>((resolve, reject) => {
-              const request = http.get(
-                {
-                  socketPath: path.join(source, "tools.sock"),
-                  path: "/api/tools/mcp",
-                  signal,
-                },
-                (answer) => {
-                  answer.once("error", reject);
-                  answer.once("end", () => {
-                    seen.toolsAnswered = true;
-                    resolve();
-                  });
-                  answer.resume();
-                }
-              );
-              request.once("error", reject);
-            }),
-          { cancel: { endMs: stageTierMs.step } }
-        );
-        throw left;
-      },
-    };
+    const stub: TreeStub = { ran: [], result: () => Promise.reject(left) };
     const environment = createDockerEnvironment({
       docker: ["docker"],
       image,
       owner: "owner-test",
-      relay: hub,
+      relay: relayHub,
     });
-    let running!: ProbeRun;
     const probed = providers.ownCall(
       neverAborted,
       (signal) =>
         treeCalls.run(
           stub,
-          () => {
-            running = environment.probe({ blocked: [], forbidden: [] }, signal);
-            return running;
-          },
+          () => environment.probe({ blocked: [], forbidden: [] }, signal),
           folders
         ),
       isolationProbeMs
     );
-    const users = folders.observe(
-      usersEndedOf(running)!.then(() => {
-        seen.usersAfterTools = seen.toolsOpened;
-      }),
-      "the probe's users ended"
-    );
-    expect(usersEndedOf(running)).toBeDefined();
-    // 실행기는 대역이 던진 오류를 끝남 정보로만 남기므로, 끄기를 확인하지 못한 두 실패의 모양과 도구 요청이 답을 받은 기록으로 본다.
     expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
       failureOf(AggregateError, {
         errors: [
@@ -4558,16 +4145,12 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         ],
       })
     );
-    expect(seen.toolsAnswered).toBe(true);
-    seen.toolsOpened = true;
-    tools.open();
-    await folders.wait(users, "CONTAINER_USERS_ENDED");
-    expect(seen.usersAfterTools).toBe(true);
+    expect(stub.ran).toHaveLength(1);
   });
 
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다.
   it("reports the checks it could not complete as unverified and names each failure from the original error's code and name", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(folders, "warn");
     const root = await folders.within(
       folders.make("babojubot-probe-"),
       "CONTAINER_FOLDER"
@@ -4594,7 +4177,6 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         )});\n`
       )
     );
-    warned.mockClear().mockImplementation(() => {});
     const environment = createDockerEnvironment({
       docker: [
         ...fake("fake-docker.mjs"),
@@ -4617,7 +4199,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       toolsReached: false,
       unverified: ["tools", "proxied", "direct"],
     });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "isolation.probe-check-failed",
         fields: { probe: "tools", failure: "ECONNREFUSED" },
@@ -4708,9 +4290,8 @@ describe("the isolation probe", needs("docker-isolation"), () => {
   });
 
   it("fails the check when its container cannot be removed, after closing the relay", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    watchDiagnostics(folders, "warn");
     const { environment, removals } = await cleanProbe({ "rm-fails": "" });
-    warned.mockClear().mockImplementation(() => {});
     const failure = await folders.rejection(
       probe(environment, { blocked: [], forbidden: [] }),
       "CONTAINER_PROBE"
@@ -4734,7 +4315,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
 
   // 정리 실패만 남기면 확인 컨테이너의 끝남 코드와 오류 출력이 사라진다.
   it("keeps the probe container's own failure when removing the container fails too", async () => {
-    const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    watchDiagnostics(folders, "warn");
     const root = await folders.within(
       folders.make("babojubot-probe-"),
       "CONTAINER_FOLDER"
@@ -4747,7 +4328,6 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         `${actedEndImport}\nprocess.stderr.write("probe broke"); await endActed(3);\n`
       );
     });
-    warned.mockClear().mockImplementation(() => {});
     const environment = createDockerEnvironment({
       docker: [
         ...fake("fake-docker.mjs"),
@@ -4788,64 +4368,23 @@ describe("the isolation probe", needs("docker-isolation"), () => {
 
 /**
  * 실제 확인 스크립트를 이 컴퓨터에서 돌린다: 가짜 docker가 `node`를 이 프로그램으로 바꾸고, 먼저 읽히는 모듈이 컨테이너 네트워크를 대신한다.
- * 장치는 loopback뿐이고, 중계 포트(127.0.0.1:39280·39281)는 이 확인이 연 실제 중계의 파일 소켓으로 잇는다.
- * 직접 연결은 `direct.json`에 적은 주소만 정한 결과를 내어 `direct-answered.log`에 남기고, 그 밖은 실제로 연결한다.
+ * 장면은 `network.json`에 적는다(`test-fixtures/container-network/scene.ts`).
  */
-const containerNetwork = `
-import { appendFileSync, readFileSync } from "node:fs";
-import net from "node:net";
-import os from "node:os";
-import path from "node:path";
-// --network none의 컨테이너에는 loopback만 있다.
-os.networkInterfaces = () => ({
-  lo: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: true, cidr: "127.0.0.1/8" }],
-});
-const mounts = JSON.parse(process.env.FAKE_DOCKER_MOUNTS);
-const relay = mounts.find((mount) => mount.target === "/run/babojubot").source;
-const outcomes = JSON.parse(readFileSync(new URL("./direct.json", import.meta.url), "utf8"));
-const answers = JSON.parse(readFileSync(new URL("./answers.json", import.meta.url), "utf8"));
-const relayed = { 39280: "egress.sock", 39281: "tools.sock" };
-process.env.HTTPS_PROXY = "http://127.0.0.1:39280";
-const real = net.connect;
-/** 연결되자마자 정한 글자를 답하고, 닫지 않는 상대. 열린 연결처럼 프로세스를 붙들고, 시한은 실제 타이머로 지난다. */
-const answering = (text) => {
-  const socket = new net.Socket();
-  let timer;
-  socket.write = () => true;
-  socket.setTimeout = (ms, callback) => {
-    if (callback) socket.once("timeout", callback);
-    timer = setTimeout(() => socket.emit("timeout"), ms);
-    return socket;
-  };
-  socket.destroy = () => {
-    clearTimeout(timer);
-    return socket;
-  };
-  setImmediate(() => {
-    socket.emit("connect");
-    socket.emit("data", Buffer.from(text));
-  });
-  return socket;
+const insideContainer = (scene: string) => {
+  const preload = new URL(
+    "../../test-fixtures/container-network/preload.ts",
+    import.meta.url
+  );
+  preload.searchParams.set("scene", scene);
+  // 실행기 이미지는 프로그램에 중계의 주소를 환경으로 준다.
+  return [
+    "env",
+    `HTTPS_PROXY=http://127.0.0.1:${relayPorts.proxy}`,
+    process.execPath,
+    "--import",
+    preload.href,
+  ];
 };
-const connect = (options, ...rest) => {
-  if (typeof options === "object" && options.host === "127.0.0.1" && answers[options.port] !== undefined)
-    return answering(answers[options.port]);
-  if (typeof options === "object" && options.host === "127.0.0.1" && relayed[options.port])
-    return real({ path: path.join(relay, relayed[options.port]) }, ...rest);
-  const outcome = typeof options === "object" ? outcomes[options.host + ":" + options.port] : undefined;
-  if (outcome === undefined) return real(options, ...rest);
-  appendFileSync(new URL("./direct-answered.log", import.meta.url), options.host + ":" + options.port + " " + outcome + "\\n");
-  const socket = new net.Socket();
-  setImmediate(() => {
-    if (outcome === "connected") socket.emit("connect");
-    else if (outcome === "silent") socket.emit("timeout");
-    else socket.emit("error", Object.assign(new Error(outcome), { code: outcome }));
-  });
-  return socket;
-};
-net.connect = connect;
-net.createConnection = connect;
-`;
 
 describe(
   "the isolation probe script against its relay",
@@ -4890,20 +4429,17 @@ describe(
         folders.make("babojubot-probe-"),
         "CONTAINER_FOLDER"
       );
-      const network = path.join(root, "container-network.mjs");
-      await folders.step("CONTAINER_IO", async () => {
-        await writeFile(network, containerNetwork);
-        await writeFile(path.join(root, "direct.json"), JSON.stringify(direct));
-        await writeFile(
-          path.join(root, "answers.json"),
-          JSON.stringify(answers)
-        );
-      });
+      const network = { direct, answers } satisfies NetworkScene;
+      await folders.step("CONTAINER_IO", () =>
+        writeFile(path.join(root, "network.json"), JSON.stringify(network))
+      );
       const environment = createDockerEnvironment({
         docker: [
           ...fake("fake-docker.mjs"),
           root,
-          JSON.stringify({ node: [process.execPath, "--import", network] }),
+          JSON.stringify({
+            node: insideContainer(root),
+          }),
         ],
         image,
         owner: "owner-test",
@@ -5010,9 +4546,7 @@ describe(
     // 중계가 502로 답한 것은 정책이 그 목적지를 열고 연결만 실패한 것이라 막혔다고 세지 않는다.
     it("counts a forbidden destination the relay let through as reached, even when the connection behind it failed", async () => {
       const target = forbiddenTarget();
-      ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-        () => {}
-      );
+      watchDiagnostics(folders, "warn");
       const environment = await probeEnvironmentWith();
       const { dialed, decided, result } = probing(environment, target, () => ({
         allowed: true,
@@ -5032,9 +4566,7 @@ describe(
       "reports the relay check as unverified when the relay refuses for %s instead of the address",
       async (reason) => {
         const target = forbiddenTarget();
-        ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-          () => {}
-        );
+        watchDiagnostics(folders, "warn");
         const environment = await probeEnvironmentWith();
         const { dialed, decided, result } = probing(
           environment,
@@ -5064,9 +4596,7 @@ describe(
       "tells a direct connection that was %s from one it could not check",
       async (_case, outcome, unverified) => {
         const target = { host: "192.0.2.10", port: 5432 };
-        ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-          () => {}
-        );
+        watchDiagnostics(folders, "warn");
         const { environment, answered } = await directProbeEnvironment({
           "192.0.2.10:5432": outcome,
         });
@@ -5088,9 +4618,7 @@ describe(
 
     // 중계의 답은 HTTP 파서가 읽은 머리로만 판정한다. 본문에 거부 머리와 같은 글자가 있어도 주소 거부가 아니다.
     it("does not take refusal words in the body of the relay's answer for its address refusal", async () => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const environment = await probeEnvironmentWith(
         {},
         {
@@ -5113,7 +4641,7 @@ describe(
         toolsReached: true,
         unverified: ["proxied"],
       });
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         {
           event: "isolation.probe-check-failed",
           fields: { probe: "proxied", status: 403 },
@@ -5123,9 +4651,7 @@ describe(
 
     // 상태 줄 하나는 답이 아니다. 머리를 HTTP로 다 읽지 못하면 파서가 알린 원인을 남긴다.
     it("does not count the organization tools as reached when only the status line of their answer reads as HTTP", async () => {
-      const warned = ownedSpy(folders, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(folders, "warn");
       const environment = await probeEnvironmentWith(
         {},
         { 39281: "HTTP/1.1 200 OK\r\nnot a header line\r\n\r\n" }
@@ -5142,7 +4668,7 @@ describe(
         toolsReached: false,
         unverified: ["tools"],
       });
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         {
           event: "isolation.probe-check-failed",
           fields: { probe: "tools", failure: "HPE_INVALID_HEADER_TOKEN" },
@@ -5172,9 +4698,7 @@ describe(
       "reports %s check answered by something other than HTTP as unverified, with the cause its HTTP parser gave",
       async (_case, port, probe) => {
         const target = forbiddenTarget();
-        const warned = ownedSpy(folders, () =>
-          vi.spyOn(console, "warn")
-        ).mockImplementation(() => {});
+        const warned = watchDiagnostics(folders, "warn");
         const environment = await probeEnvironmentWith(
           {},
           { [port]: "SSH-2.0-OpenSSH_9.9\r\n\r\n" }
@@ -5184,7 +4708,7 @@ describe(
         expect(result.unverified).toEqual([probe]);
         expect(result.proxied).toEqual([]);
         expect(probed.dialed).toEqual([]);
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        expect(warned.seen()).toEqual([
           {
             event: "isolation.probe-check-failed",
             fields: { probe, failure: "HPE_INVALID_CONSTANT" },

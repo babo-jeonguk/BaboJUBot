@@ -2,7 +2,7 @@
 
 import { combinedFailure } from "@babojubot/contracts/failure";
 import { realTimer, type Clock, type TimerUse } from "./clock.ts";
-import type { CallSite, WaitingCoded } from "./stage-timeout.ts";
+import type { CallSite, WaitingCoded } from "./stage-timeout-support.ts";
 import { withinOn, type Timers } from "./within.ts";
 
 // 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.
@@ -71,8 +71,6 @@ export interface StageCodes {
   CLOSABLE_CLOSE: Record<string, never>;
   /** 정리가 진행 중인 획득의 끝을 확인하는 단계. */
   ACQUISITION_END: Record<string, never>;
-  /** 정리가 멈춘 호출이 설비를 더 쓰지 않게 되기까지. 그 뒤에 다른 것을 놓는다. */
-  ACQUISITION_USERS_END: Record<string, never>;
   /** 본문이 끝을 청한 획득이 먼저 얻어지기를 기다리는 단계. */
   ACQUISITION_BEFORE_END: Record<string, never>;
   /** 주입한 시계로 재는 소유자의 정리 전체를 실제 시간으로 끊는 백스톱. */

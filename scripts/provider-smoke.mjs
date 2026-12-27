@@ -1,3 +1,4 @@
+import http from "node:http";
 import path from "node:path";
 import {
   createClaudeProvider,
@@ -14,14 +15,18 @@ import {
   runDetailSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
-import { openEphemeralDatabase } from "@babojubot/db";
-import { startServer } from "@babojubot/server";
+import {
+  listAgentsWithPendingWakes,
+  openEphemeralDatabase,
+} from "@babojubot/db";
+import { createServerWork, startServer } from "@babojubot/server";
 import { withCheckServer } from "./live/check-server.mjs";
 import {
   LiveCheckFailure,
   acceptedBody,
   readAnswer,
 } from "./live/live-check-failure.ts";
+import { runsSettled } from "./live/runs-settled.ts";
 import { afterOutput } from "./exit-after-output.ts";
 const [provider, consent] = process.argv.slice(2);
 const factories = {
@@ -68,9 +73,12 @@ const controller = new AbortController();
 const ready = await connection.adapter.checkReadiness(controller.signal);
 console.log("readiness:", ready);
 if (ready.status === "not_ready") process.exit(await afterOutput(1));
+const work = createServerWork();
 const startSmokeServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
+    work,
+    server: http.createServer(),
     dataDir: workspace,
     port: 0,
     providers: [
@@ -102,10 +110,10 @@ const startSmokeServer = ({ database, workspace }) =>
   });
 
 /** 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다. */
-async function smoke({ server }) {
+async function smoke({ database, server }) {
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
-    await check(server);
+    await check(database, server);
   } finally {
     clearTimeout(timer);
     controller.abort();
@@ -114,7 +122,7 @@ async function smoke({ server }) {
 
 const readMs = 10_000;
 
-async function check(server) {
+async function check(database, server) {
   /** @param {string} what @param {string} route @param {RequestInit} init */
   const ask = async (what, route, init) => {
     const response = await fetch(server.url + route, init);
@@ -140,7 +148,7 @@ async function check(server) {
     })
   );
   const base = `/api/organizations/${organization.id}`;
-  await server.drain();
+  await runsSettled(work, () => listAgentsWithPendingWakes(database.db));
   const runs = runSummaryListSchema.parse(await read("runs", `${base}/runs`));
   const conversation = conversationPageSchema.parse(
     await read("messages", `${base}/messages`)

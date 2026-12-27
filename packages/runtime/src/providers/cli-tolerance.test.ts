@@ -1,8 +1,8 @@
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
-import { describe, expect, it, vi } from "vitest";
+import { testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
+import { describe, expect, it } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import {
@@ -132,9 +132,7 @@ describe("failures around the run", () => {
   // 실행은 버전을 묻지 않는다. 버전을 묻는 곳은 준비 확인뿐이라, 실행이 끝난 뒤 준비 확인으로 이 변형의 버전 확인이 실제로 실패함을
   // 본다(실행 전에 부르면 준비 확인이 실행의 길을 바꿀 수 있다).
   it("codex app-server runs when only the version probe fails, which the readiness check shows", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const { adapter } = adapters["codex app-server"](
       await home(),
       "version-fails"
@@ -153,7 +151,7 @@ describe("failures around the run", () => {
       status: "not_ready",
       reason: "check_failed",
     });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "provider.readiness-check-failed",
         fields: {
@@ -309,7 +307,8 @@ describe("what the program reports", () => {
     const second = await folders.within(
       adapter.execute(
         { ...request(), previousSession: first.nextSession },
-        control()
+        control(),
+        { attempts: 2 }
       ),
       "PROVIDER_EXECUTE"
     );
@@ -324,6 +323,12 @@ describe("what the program reports", () => {
 });
 
 describe("a session that cannot be resumed", () => {
+  // app-server는 한 연결 안에서 새 세션을 열고, 나머지는 프로그램을 다시 띄운다.
+  const attempts = {
+    claude: { attempts: 2 },
+    "codex app-server": undefined,
+    "codex exec": { attempts: 2 },
+  } as const;
   for (const name of ["claude", "codex app-server", "codex exec"] as const)
     it(`${name} starts a new one whatever the program said`, async () => {
       const dataDir = await home();
@@ -331,12 +336,16 @@ describe("a session that cannot be resumed", () => {
       const input = withSession("old-session");
       const progress: unknown[] = [];
       const result = await folders.within(
-        adapter.execute(input, {
-          signal: new AbortController().signal,
-          emit: async (activity) => {
-            progress.push(activity);
+        adapter.execute(
+          input,
+          {
+            signal: new AbortController().signal,
+            emit: async (activity) => {
+              progress.push(activity);
+            },
           },
-        }),
+          attempts[name]
+        ),
         "PROVIDER_EXECUTE"
       );
       expect(progress).toEqual([

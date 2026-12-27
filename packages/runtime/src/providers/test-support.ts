@@ -5,18 +5,21 @@ import {
   type Destination,
   type RunRequest,
 } from "@babojubot/contracts";
-import { reportAfter } from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
-import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import { type TieredOwner, reportAfter } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { acpRunEndMs } from "./acp-connection.ts";
-import { withContainerRemoval } from "./container.ts";
-import { codexSteerMs } from "./codex.ts";
-import { openCodeRunEndMs, openCodeSteerMs } from "./opencode.ts";
-import { probeEndMs, runEndMs } from "./process.ts";
 import { relayCloseLimitMs } from "./run-limits.ts";
 import type { CallLimits } from "./test-folders.ts";
 import { createRelayHub, type RelayHooks, type RelayHub } from "./relay.ts";
+import {
+  withContainerRemoval,
+  codexSteerMs,
+  openCodeRunEndMs,
+  openCodeSteerMs,
+  probeEndMs,
+  acpRunEndMs,
+  runEndMs,
+} from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -35,40 +38,6 @@ export const required = <T extends object, K extends keyof T>(
     throw new Error(`the ${String(key)} this test uses is missing`);
   return value;
 };
-
-/** 계획 뒤의 요청 읽기를 적는다: 계획은 요청을 읽지만, 실행은 계획 때 받은 값만 써야 한다. */
-export function requestReadsAfterPlan<T extends object>(value: T) {
-  const reads: PropertyKey[] = [];
-  let planned = false;
-  const seen = (key: PropertyKey) => {
-    if (planned) reads.push(key);
-  };
-  const proxy = new Proxy(value, {
-    get: (target, key, receiver) => {
-      seen(key);
-      return Reflect.get(target, key, receiver);
-    },
-    has: (target, key) => {
-      seen(key);
-      return Reflect.has(target, key);
-    },
-    ownKeys: (target) => {
-      seen("ownKeys");
-      return Reflect.ownKeys(target);
-    },
-    getOwnPropertyDescriptor: (target, key) => {
-      seen(key);
-      return Reflect.getOwnPropertyDescriptor(target, key);
-    },
-  });
-  return {
-    proxy,
-    planned: () => {
-      planned = true;
-    },
-    reads,
-  };
-}
 
 /** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다. 제품 상한이 없는 단계라 `step`을 쓴다. */
 export const claudeSteerMs = stageTierMs.step;
@@ -111,22 +80,15 @@ export const kiroCallLimits = {
   listModels: probeEndMs,
 } satisfies CallLimits;
 export const grokCallLimits = kiroCallLimits;
-/** 실행·압축이 컨테이너로 돌면 그 끝에 중계 닫기와 컨테이너 지우기가 더해진다. 실행이 설비를 쓰는 것은 지우기 전까지다. */
+/** 실행·압축이 컨테이너로 돌면 그 끝에 중계 닫기와 컨테이너 지우기가 더해진다. */
 export const containerCallLimits = <L extends CallLimits>(limits: L) =>
   ({
     ...limits,
     execute: withContainerRemoval(limits.execute),
-    executeUsers: limits.execute + relayCloseLimitMs,
     ...(limits.precompact !== undefined && {
       precompact: withContainerRemoval(limits.precompact),
     }),
   }) satisfies CallLimits;
-
-/**
- * `"none"`은 서버의 express 앱처럼 Promise를 돌려주지 않는 도구 hook이라, 그 hub의 중계는 쓴 쪽의 끝을 알리지 않는다.
- * `held`면 hook은 답한 뒤 그 Promise가 끝날 때 끝난다(중계를 쓴 일이 남은 동안을 볼 때).
- */
-export type FixedToolsEnd = "promise" | "none" | { held: Promise<void> };
 
 const answerNotFound = (res: http.ServerResponse) => {
   res.statusCode = 404;
@@ -137,38 +99,14 @@ const answerNotFound = (res: http.ServerResponse) => {
 export type FixedRelayPolicy = {
   research?: readonly Destination[];
   protectedPorts?: readonly number[];
-  toolsEnd?: FixedToolsEnd;
-};
-
-const toolsHook = (toolsEnd: FixedToolsEnd): RelayHooks["tools"] => {
-  const end =
-    typeof toolsEnd === "object"
-      ? ({ kind: "held", held: toolsEnd.held } as const)
-      : ({ kind: toolsEnd } as const);
-  switch (end.kind) {
-    case "promise":
-      return async (_req, res) => {
-        answerNotFound(res);
-      };
-    case "none":
-      return (_req, res) => answerNotFound(res);
-    case "held":
-      return async (_req, res) => {
-        answerNotFound(res);
-        await end.held;
-      };
-    default:
-      return end satisfies never;
-  }
 };
 
 const fixedHooks = ({
   research = [],
   protectedPorts = [],
-  toolsEnd = "promise",
 }: FixedRelayPolicy): RelayHooks => ({
   research: async () => research,
-  tools: toolsHook(toolsEnd),
+  tools: async (_req, res) => answerNotFound(res),
   protectedPorts: () => [...protectedPorts],
 });
 
@@ -194,10 +132,9 @@ export function fixedPolicyRelayHub(
 
 /** 고정 정책(`fixedHooks`)의 hub. 정리가 hub를 닫아 그 끝을 확인한 뒤에 폴더를 지운다. */
 export function attachedRelayHub(
-  owner: Pick<TieredOwner, "acquire" | "within">,
-  toolsEnd?: FixedToolsEnd
+  owner: Pick<TieredOwner, "acquire" | "within">
 ): RelayHub {
-  return fixedPolicyRelayHub(owner, { toolsEnd });
+  return fixedPolicyRelayHub(owner, {});
 }
 
 /**

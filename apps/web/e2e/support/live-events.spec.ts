@@ -29,6 +29,9 @@ const listeners = (page: Page) => {
   return emitter.listenerCount("websocket") + emitter.listenerCount("close");
 };
 
+/** 없는 조직의 구독 주소. 서버가 연결을 거부한다. */
+const refusedStream = `${eventStreamPath}?organizationId=00000000-0000-0000-0000-000000000000`;
+
 const rejectionOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
     () => undefined,
@@ -58,13 +61,10 @@ test("a page whose stream never sends ready fails within the deadline, naming wh
   page,
   owner,
 }) => {
-  await page.addInitScript(() => {
-    // 연결을 시작하지 않는 대역. 화면이 쓰는 생성자와 close만 둔다.
-    window.WebSocket = class {
-      constructor(_url: string | URL, _protocols?: string | string[]) {}
-      close() {}
-    } as typeof WebSocket;
-  });
+  // 구독을 열지 않는 화면이다.
+  await page.route("/", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<p>조용한 화면</p>" })
+  );
   const before = listeners(page);
   // 실패의 `ms`는 실패를 낸 시한이다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
   const clock = manualClock();
@@ -83,20 +83,13 @@ test("a stream the server refuses fails at once as a socket error on its path", 
   page,
   owner,
 }) => {
-  // 없는 조직의 구독을 요청하게 해 실제 서버가 연결을 거부(404)한다.
-  await page.addInitScript(() => {
-    const Native = window.WebSocket;
-    window.WebSocket = class extends Native {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        const refused = new URL(url);
-        refused.searchParams.set(
-          "organizationId",
-          "00000000-0000-0000-0000-000000000000"
-        );
-        super(refused, protocols);
-      }
-    };
-  });
+  // 없는 조직의 구독을 요청하는 화면이라 실제 서버가 연결을 거부(404)한다.
+  await page.route("/", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<script>new WebSocket("${refusedStream}")</script>`,
+    })
+  );
   const before = listeners(page);
   // 시한까지 기다렸다면 `NO_READY`로 실패한다. `SOCKET_ERROR`로 실패했다는 것이 오류에서 바로 멈췄다는 뜻이다. 걸린 시간은
   // 재지 않는다(CODING_STANDARDS.md#시간).
@@ -122,7 +115,7 @@ test("a subscription lost before the navigation also fails is reported with it",
   await page.route("/", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: `<script>new WebSocket("${eventStreamPath}?organizationId=00000000-0000-0000-0000-000000000000")</script><img src="/held.png">`,
+      body: `<script>new WebSocket("${refusedStream}")</script><img src="/held.png">`,
     })
   );
   // 붙잡은 그림은 page를 닫으면 끊긴다. 정리는 처리기를 놓은 뒤 route를 뗀다.

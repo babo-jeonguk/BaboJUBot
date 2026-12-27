@@ -3,8 +3,8 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { combinedFailure } from "@babojubot/contracts";
 import { isDisconnect } from "@babojubot/contracts/failure";
-import { registerArrivals } from "./lifeline-arrivals.ts";
-import { TestResourceMisuse } from "./resource-owner-failure.ts";
+import { registerArrivals } from "./lifeline-arrivals-support.ts";
+import { TestResourceMisuse } from "./resource-owner-failure-support.ts";
 import { acquireListener } from "./test-cleanup.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 

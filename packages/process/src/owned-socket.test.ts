@@ -1,8 +1,8 @@
 import net from "node:net";
 import { expect, it } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
-import { TestResourceFailure } from "./resource-owner-failure.ts";
-import { StageTimeout } from "./stage-timeout.ts";
+import { TestResourceFailure } from "./resource-owner-failure-support.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import { TestAcquireFailure } from "./test-cleanup-failure.ts";
 import { acquireListener, awaitedLater } from "./test-cleanup.ts";
 import { ownedSocket } from "./test-connect.ts";

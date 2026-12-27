@@ -305,8 +305,8 @@ export const volumeFeatures = () => (features ??= probeVolume());
 
 type PinnedLaunch = {
   cwd: string;
-  /** 읽는 프로세스보다 먼저 도는 코드. 빈 코드면 아무것도 앞에 두지 않는다. */
-  preload: string;
+  /** 읽는 프로세스보다 먼저 도는 module의 주소. */
+  preload?: string;
   organizationId?: string;
   requested: string;
   plan?: unknown;
@@ -347,19 +347,6 @@ export class PinnedRunFailure extends Error {
   }
 }
 
-/**
- * `node:fs/promises`의 함수를 바꿔 끼우고, 바꾼 값이 이 뒤에 가져오는 ES module(`@babojubot/files` 포함)에도 보이게 한다
- * (node:module `syncBuiltinESMExports`).
- */
-const preloadArgs = (code: string) =>
-  code === ""
-    ? []
-    : [
-        "--import",
-        `data:text/javascript,${encodeURIComponent(
-          `${code}\nprocess.getBuiltinModule("node:module").syncBuiltinESMExports();\n`
-        )}`,
-      ];
 const pinnedTree = (launch: PinnedLaunch, signal: AbortSignal) => {
   const organizationId = launch.organizationId ?? "organization-one";
   const shared = path.join(launch.cwd, organizationId, "shared");
@@ -367,7 +354,7 @@ const pinnedTree = (launch: PinnedLaunch, signal: AbortSignal) => {
   return runTree({
     command: [process.execPath],
     args: [
-      ...preloadArgs(launch.preload),
+      ...(launch.preload === undefined ? [] : ["--import", launch.preload]),
       pinnedReaderFile,
       JSON.stringify([
         maxBytes,
@@ -439,7 +426,7 @@ export async function pinnedOutcomes(
 }
 
 /**
- * 서버와 같은 읽는 프로세스(`pinnedReaderFile`)를 함께 띄우되 저마다 `preload` 코드를 먼저 돌려 파일 작업 사이에 바꿔치기를 넣는다.
+ * 서버와 같은 읽는 프로세스(`pinnedReaderFile`)를 함께 띄우되 저마다 `preload`를 먼저 돌려 파일 작업 사이에 바꿔치기를 넣는다.
  * 한 물결을 획득 하나로 맡겨 모두의 끝을 기다린 뒤 결과를 차례대로 돌려주고, 실패는 모두 모아 던진다. 출력은 바이트 그대로다.
  * `cwd`는 서버처럼 `organizations` 폴더의 실제 경로다.
  */

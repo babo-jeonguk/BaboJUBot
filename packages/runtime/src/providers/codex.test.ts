@@ -1,6 +1,6 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   createCodexProvider as unownedCodexProvider,
@@ -9,12 +9,9 @@ import {
 import { ProtocolClosed, ProtocolTimeout } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import type { Clock } from "@babojubot/process";
-import {
-  manualClock,
-  loggedDiagnostics,
-} from "@babojubot/process/test-support";
+import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 import { required, request, codexCallLimits } from "./test-support.ts";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
@@ -300,19 +297,21 @@ describe("usage numbers outside the contract", () => {
         dataDir: root,
         mode,
         command: [...fake("replay.mjs"), file],
-      }).adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
+      }).adapter.execute(
+        input,
+        {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        },
+        mode === "exec" ? { attempts: 2 } : undefined
+      ),
       "PROVIDER_EXECUTE"
     );
   }
   const warnings = () => {
-    const warn = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warn = watchDiagnostics(folders, "warn");
     return {
-      diagnostics: () => loggedDiagnostics(warn.mock.calls),
+      diagnostics: () => warn.seen(),
     };
   };
 
@@ -706,7 +705,7 @@ describe("one app-server connection per call", () => {
         folders.make("codex-cancelled-"),
         "CODEX_FOLDER"
       );
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const provider = createCodexProvider({
         dataDir: root,
         command: [process.execPath, "-e", ""],
@@ -721,7 +720,7 @@ describe("one app-server connection per call", () => {
       expect(
         await folders.step("CODEX_FIXTURE_READ", () => readdir(root))
       ).toEqual([]);
-      expect(warned).not.toHaveBeenCalled();
+      expect(warned.seen()).toEqual([]);
     });
 
     const outsidePage = failureOf(ModelListFailure, { code: "PAGE_SHAPE" });
@@ -1124,9 +1123,7 @@ describe("one app-server connection per call", () => {
       );
 
       it("leaves why the record could not be read when the delivery stays unknown", async () => {
-        const warned = ownedSpy(folders, () =>
-          vi.spyOn(console, "warn")
-        ).mockImplementation(() => {});
+        const warned = watchDiagnostics(folders, "warn");
         const t = await steerOnce({
           read: thenCompletes(
             heldRead({ error: { code: -32600, message: "no" } })
@@ -1139,7 +1136,7 @@ describe("one app-server connection per call", () => {
         expect(
           (await folders.within(t.run, "PROVIDER_EXECUTE")).stopReason
         ).toBe("completed");
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        expect(warned.seen()).toEqual([
           { event: "codex.thread-record-unread", cause: "REQUEST_REJECTED" },
         ]);
       });

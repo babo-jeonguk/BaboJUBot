@@ -3,8 +3,8 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import { ownedTestOn } from "./owned-test-support.ts";
-import { TestResourceMisuse } from "./resource-owner-failure.ts";
-import { stagesOf, type StageTimeout } from "./stage-timeout.ts";
+import { TestResourceMisuse } from "./resource-owner-failure-support.ts";
+import { stagesOf, type StageTimeout } from "./stage-timeout-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { missingOn, skipText, testSystem } from "./test-needs-support.ts";
 import { manualClock } from "./test-support.ts";
@@ -120,7 +120,7 @@ it("fails a node:test test past its tier after its cleanup ran, and sends a body
   };
   const record = (waiting: { code: string; progress: string }[]) => ({
     tier: "quick",
-    runnerMs: 365_000,
+    runnerMs: 455_000,
     budget: { ms: 60_000, stages: { waiting, inProgress: [] } },
     failures: [],
   });

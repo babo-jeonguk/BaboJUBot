@@ -8,7 +8,7 @@ import {
   acquireRunFolder,
   refuseRealUserInRunFolder,
 } from "./run-folder-support.ts";
-import { TestResourceMisuse } from "./resource-owner-failure.ts";
+import { TestResourceMisuse } from "./resource-owner-failure-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";

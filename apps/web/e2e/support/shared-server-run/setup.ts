@@ -1,4 +1,3 @@
-import { openClusterEnd } from "@babojubot/db/admin";
 import { runSuiteSetup } from "@babojubot/process/test-runner-adapter";
 import { startSharedServer } from "../../global-setup.ts";
 import {
@@ -8,6 +7,7 @@ import {
   writeState,
   type SharedServerAfter,
 } from "./state.ts";
+import { openClusterEnd } from "@babojubot/db/cluster-end";
 
 // 공용 서버가 뜨면 안쪽 시험이 서버에 닿을 주소와 바깥 시험이 볼 폴더를 적고, 정리가 끝나면 그 결과와 그때 본 서버·Postgres의 끝을 적는다.
 // SHARED_SERVER_RUN_FAIL_SETUP이면 준비를 마치기 전에(자원을 얻은 뒤) 실패한다.

@@ -2,19 +2,16 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import {
-  awaitClusterEnd,
-  openClusterEnd,
-  type ClusterEnd,
-  type OpenClusterEnd,
-} from "@babojubot/db/admin";
-import { realClock, reportAfter } from "@babojubot/process";
+import { awaitClusterEnd, type ClusterEnd } from "@babojubot/db/admin";
+import { realClock } from "@babojubot/process";
 import {
   observeWithin,
   type StageDeadline,
   type TieredOwner,
+  reportAfter,
 } from "@babojubot/process/test-cleanup";
 import { OutputLines, stageTierMs } from "@babojubot/process/test-support";
+import { openClusterEnd, type OpenClusterEnd } from "@babojubot/db/cluster-end";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

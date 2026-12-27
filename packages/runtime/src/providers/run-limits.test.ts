@@ -4,27 +4,25 @@ import { acquireLifelines } from "@babojubot/process/lifelines";
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
 import {
   entryState,
-  loggedDiagnostics,
+  watchDiagnostics,
   manualClock,
 } from "@babojubot/process/test-support";
 import {
   failureOf,
   needs,
   neverAborted,
-  ownedSpy,
   testFolders,
 } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { AskAgain, EventFeed, EventStreamEnded } from "./opencode-events.ts";
-import { containerRunUsersMs, runEndMs } from "./process.ts";
 import type { OpenRelay, RelayHub } from "./relay.ts";
 import { frameHandlingLimitMs, relayCloseLimitMs } from "./run-limits.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { relayDrained, usersEnded, type ProcessUse } from "./users-ended.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -46,21 +44,6 @@ declare module "@babojubot/process/test-support" {
 vi.mock("@babojubot/process", async (original) =>
   (await import("./test-folders.ts")).owningLaunchTree(await original())
 );
-/** 실행마다, 출력이 닫힌 뒤 프레임의 처리를 기다리기 시작하면 서는 약속. */
-const finishings = vi.hoisted(() => new WeakMap<object, Promise<ProcessUse>>());
-vi.mock("./users-ended.ts", async (original) => {
-  const real = await original<typeof import("./users-ended.ts")>();
-  return {
-    ...real,
-    recordProcessUsers: (
-      ...args: Parameters<typeof real.recordProcessUsers>
-    ) => {
-      finishings.set(args[0], args[2]);
-      real.recordProcessUsers(...args);
-    },
-  };
-});
-
 const folders = testFolders({ tier: "process" });
 const fake = runtimeFakes(folders);
 const providers = providerOwnership(folders);
@@ -70,25 +53,38 @@ const place = () =>
   folders.within(folders.make("babojubot-limits-"), "RUN_LIMITS_FOLDER");
 const recordsIn = (home: string) =>
   folders.step("RUN_LIMITS_IO", () => readdir(path.join(home, "processes")));
+/** 남은 microtask와 타이머를 시험이 다 돌리게 한다. 제품의 시한은 `clock`에 걸려 있어 이것과 상관없다. */
+const drainable = () => {
+  folders.restore(() => {
+    vi.useRealTimers();
+  }, "restoring the real clock");
+  vi.useFakeTimers();
+};
 const quietErrors = () => {
-  const error = ownedSpy(folders, () =>
-    vi.spyOn(console, "error")
-  ).mockImplementation(() => {});
-  return () => loggedDiagnostics(error.mock.calls);
+  const error = watchDiagnostics(folders, "error");
+  return () => error.seen();
 };
 
-/** 빌린 hub가 연 중계를 `opened`에 넘긴다. */
-async function container(
-  opened: (relay: OpenRelay) => void,
-  mounts: { source: string; path: string; writable: boolean }[] = []
-) {
+/** 빌린 hub로 도는 컨테이너 실행. `closeBy`가 있으면 실행은 중계의 닫기 대신 그것을 부른다. */
+async function container({
+  mounts = [],
+  closeBy = (close) => close(),
+}: {
+  mounts?: { source: string; path: string; writable: boolean }[];
+  closeBy?: (close: OpenRelay["close"]) => Promise<void>;
+} = {}) {
   const root = await place();
+  const opened: { directory: string; closing?: Promise<void> }[] = [];
   const relay: RelayHub = {
     ...relayHub,
     open(input) {
-      const relay = relayHub.open(input);
-      opened(relay);
-      return relay;
+      const lent = relayHub.open(input);
+      const seen: (typeof opened)[number] = { directory: lent.directory };
+      opened.push(seen);
+      return {
+        ...lent,
+        close: () => (seen.closing = closeBy(lent.close)),
+      };
     },
   };
   const settings = {
@@ -103,6 +99,8 @@ async function container(
   };
   return {
     root,
+    /** 실행이 연 중계와, 실행이 부른 그 닫기. */
+    opened,
     options: {
       record: { home: root, folders: [] },
       command: ["unused"] as [string],
@@ -130,13 +128,12 @@ it(
     const clock = manualClock();
     const lifelines = await acquireLifelines(folders);
     const child = "run-limits-child";
-    const { root, options } = await container((relay) => {
-      const close = relay.close;
+    const { root, options } = await container({
       // 실제 닫기는 시험의 정리가 한다.
-      relay.close = () => {
+      closeBy: (close) => {
         folders.own(close, "the relay's real close");
         return new Promise(() => {});
-      };
+      },
     });
     const held = lifelineHolder(
       lifelines,
@@ -150,7 +147,7 @@ it(
     const run = providers.ownBrokenRun(
       () => startProcess({ ...options, args: ["-e", leader], clock }),
       // 가짜 docker는 컨테이너를 바로 지운다.
-      containerRunUsersMs
+      runEndMs + relayCloseLimitMs
     );
     await folders.step("RUN_LIMITS_TIMER", () =>
       clock.whenScheduled(relayCloseLimitMs)
@@ -182,21 +179,20 @@ it(
   "closes the relay it opened when the program cannot be launched",
   needs("docker-isolation"),
   async () => {
-    let relay: OpenRelay | undefined;
-    const { root, options } = await container(
-      (opened) => {
-        relay = opened;
-      },
-      [{ source: "/with,comma", path: "/workspace", writable: false }]
-    );
+    const { root, options, opened } = await container({
+      mounts: [{ source: "/with,comma", path: "/workspace", writable: false }],
+    });
     await folders.step("RUN_LIMITS_IO", () =>
       writeFile(path.join(root, "calls.jsonl"), "")
     );
     expect(() => startProcess(options)).toThrow(
       failureOf(RuntimeFailure, { code: "CONTAINER_MOUNT_PATH_COMMA" })
     );
-    await folders.step("RUN_LIMITS_RELAY", () => relayDrained(relay!));
-    expect(entryState(relay!.directory)).toBe("absent");
+    expect(opened).toEqual([
+      { directory: expect.any(String), closing: expect.any(Promise) },
+    ]);
+    await folders.step("RUN_LIMITS_RELAY", async () => opened[0]!.closing);
+    expect(entryState(opened[0]!.directory)).toBe("absent");
     expect(await recordsIn(root)).toEqual([]);
     // 만들라고 한 적 없는 컨테이너는 지우라고도 하지 않는다.
     expect(
@@ -213,6 +209,7 @@ it("ends without the frame that is never handled, hands on no later one, and kee
   const home = await place();
   const stuck = Promise.withResolvers<void>();
   const handed: unknown[] = [];
+  const asked = Promise.withResolvers<void>();
   const run = providers.ownBrokenRun(
     () =>
       startProcess({
@@ -225,16 +222,17 @@ it("ends without the frame that is never handled, hands on no later one, and kee
           handed.push(frame);
           return stuck.promise;
         },
+        alsoHandling: () => {
+          asked.resolve();
+          return undefined;
+        },
         clock,
       }),
     runEndMs
   );
   // 늦은 처리가 끝나야 실행의 쓰는 쪽이 끝난다.
   folders.own(async () => stuck.resolve(), "the stuck frame");
-  // 출력 닫기의 시한도 10초라, 타이머만 보면 그것과 가리지 못한다.
-  expect(
-    await folders.step("RUN_LIMITS_TIMER", () => finishings.get(run)!)
-  ).toMatchObject({ stopped: true, outputClosed: true });
+  await folders.step("RUN_LIMITS_TIMER", () => asked.promise);
   clock.advance(frameHandlingLimitMs);
   await folders.wait(
     folders.observe(run.exited, "the run did not tell of its exit"),
@@ -255,8 +253,9 @@ it("ends without the frame that is never handled, hands on no later one, and kee
   expect(logged()).toEqual([
     { event: "provider.frames-unhandled", cause: "FRAMES_NOT_HANDLED" },
   ]);
+  drainable();
   stuck.resolve();
-  await folders.step("RUN_LIMITS_DONE", () => usersEnded(run));
+  await vi.runAllTimersAsync();
   expect(handed).toEqual([1]);
 });
 
@@ -283,6 +282,7 @@ it("hands on no event it already received once the limit for handling them passe
     "the event feed"
   );
   await folders.wait(first.arrived, "RUN_LIMITS_EVENT");
+  const asked = Promise.withResolvers<void>();
   const run = providers.ownBrokenRun(
     () =>
       startProcess({
@@ -292,14 +292,15 @@ it("hands on no event it already received once the limit for handling them passe
         cwd: home,
         env: { PATH: process.env.PATH },
         onFrame: async () => {},
-        alsoHandling: () => feed,
+        alsoHandling: () => {
+          asked.resolve();
+          return feed;
+        },
         clock,
       }),
     runEndMs
   );
-  expect(
-    await folders.step("RUN_LIMITS_TIMER", () => finishings.get(run)!)
-  ).toMatchObject({ stopped: true, outputClosed: true });
+  await folders.step("RUN_LIMITS_TIMER", () => asked.promise);
   clock.advance(frameHandlingLimitMs);
   expect(
     await folders.wait(
@@ -308,7 +309,6 @@ it("hands on no event it already received once the limit for handling them passe
     )
   ).toMatchObject({ ended: false, causes: ["FRAMES_NOT_HANDLED"] });
   first.open();
-  await folders.step("RUN_LIMITS_DONE", () => usersEnded(run));
   expect(await folders.rejection(ended, "RUN_LIMITS_EVENT")).toBeInstanceOf(
     EventStreamEnded
   );

@@ -5,7 +5,7 @@ import type {
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import type { Clock } from "@babojubot/process";
+import { realClock, type Clock } from "@babojubot/process";
 import { record } from "./record.ts";
 import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
 import {
@@ -17,6 +17,7 @@ import {
   parseCliModels,
 } from "./host-cli.ts";
 import { runAcpSession } from "./acp-session.ts";
+import { remainingOf } from "./json-rpc-connection.ts";
 import {
   reportReadinessFailure,
   ProbeFailure,
@@ -117,14 +118,16 @@ export function createKiroProvider(options: {
 }): ProviderConnection {
   const connectionId = options.id ?? "kiro";
   const command = options.command ?? commandFor(connectionId, "kiro-cli");
+  const clock = options.clock ?? realClock;
   const env = () => hostProviderEnvironment(connectionId);
-  const probe = (args: string[], signal: AbortSignal) =>
+  const probe = (args: string[], signal: AbortSignal, timeout: number) =>
     runProbe(command, args, {
       cwd: os.tmpdir(),
       env: env(),
       signal,
-      timeout: probeTimeoutMs,
+      timeout,
       maxBuffer: 1024 * 1024,
+      clock,
     });
 
   async function probeWithFormatFallback(
@@ -132,16 +135,15 @@ export function createKiroProvider(options: {
     plainArgs: string[],
     signal: AbortSignal
   ): Promise<{ stdout: string; stderr: string; usedPlain: boolean }> {
-    const deadline = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(probeTimeoutMs),
-    ]);
+    const left = remainingOf(clock, probeTimeoutMs);
     try {
-      const output = await probe(jsonArgs, deadline);
+      const output = await probe(jsonArgs, signal, left().timeoutMs);
       return { ...output, usedPlain: false };
     } catch (error) {
-      if (deadline.aborted || !rejectedFormatFlag(error)) throw error;
-      const output = await probe(plainArgs, deadline);
+      const { timeoutMs } = left();
+      if (signal.aborted || timeoutMs <= 0 || !rejectedFormatFlag(error))
+        throw error;
+      const output = await probe(plainArgs, signal, timeoutMs);
       return { ...output, usedPlain: true };
     }
   }
@@ -198,7 +200,7 @@ export function createKiroProvider(options: {
           // `--agent-engine`과 `--auth-method`는 Kiro CLI 기본값(v3·cli)을 그대로 따라 특정 버전에 묶지 않는다.
           args: ["acp"],
           env: env(),
-          ...(options.clock && { clock: options.clock }),
+          clock,
         },
         request,
         control

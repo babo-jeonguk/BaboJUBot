@@ -1,3 +1,4 @@
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -25,6 +26,7 @@ import { z } from "zod";
 import { FailedStartCleanup, startServer } from "./app.ts";
 import { containerOwner } from "./isolation.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
+import { createServerWork } from "./server-work.ts";
 import {
   closeStarted,
   defaultShutdownDeadlineMs,
@@ -132,6 +134,8 @@ async function start() {
   try {
     const server = await startServer({
       db: handle.db,
+      work: createServerWork(),
+      server: http.createServer(),
       dataDir: productHome,
       port: Number(env.PORT ?? 3100),
       host: env.HOST ?? "127.0.0.1",

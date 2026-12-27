@@ -4,17 +4,16 @@ import path from "node:path";
 import crossSpawn from "cross-spawn";
 import { describe, expect, it } from "vitest";
 import { combinedFailure } from "@babojubot/contracts";
-import {
-  prepareSupervisor,
-  preparingProcessMs,
-  reportAfter,
-  TreeLaunchRefused,
-} from "@babojubot/process";
+import { prepareSupervisor, TreeLaunchRefused } from "@babojubot/process";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
-import { lifelineClosed } from "@babojubot/process/test-cleanup";
+import {
+  lifelineClosed,
+  preparingProcessMs,
+  reportAfter,
+} from "@babojubot/process/test-cleanup";
 import {
   OutputLines,
   entryState,
@@ -22,13 +21,13 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
-import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {
   windowsSupervisorHelpers,
   type PreparedSupervisor,
 } from "./process-windows-support.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

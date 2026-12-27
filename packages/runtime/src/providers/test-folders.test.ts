@@ -5,7 +5,6 @@ import {
   failureOf,
   sameAs,
   testFolders,
-  needs,
 } from "@babojubot/process/testing";
 import {
   ProviderOwnershipFailure,
@@ -18,18 +17,16 @@ import type {
   RuntimeAdapter,
   SteerOutcome,
 } from "@babojubot/contracts";
-import { TreeStopFailure, reportAfter, treeStopMs } from "@babojubot/process";
+import { TreeStopFailure } from "@babojubot/process";
 import { fakeDeclarations } from "../testing.ts";
 import { request } from "./test-support.ts";
-import { publishCallPlans } from "./call-plans.ts";
 import {
-  callUsers,
-  recordProcessUsers,
-  trackProbeUsers,
-  usersEndedOf,
-} from "./users-ended.ts";
-import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
-import { sharedRelayHub } from "./shared-relay-hub-support.ts";
+  awaitedLater,
+  neverAborted,
+  reportAfter,
+  treeStopMs,
+} from "@babojubot/process/test-cleanup";
+import { cleanupLimitMs } from "@babojubot/process/test-tiers";
 import {
   StageTimeout,
   entryState,
@@ -52,16 +49,11 @@ declare module "@babojubot/process/test-support" {
     TEST_FOLDERS_CALL: Record<string, never>;
     /** 시험 대상 정리가 단계의 상한을 걸기까지. */
     TEST_FOLDERS_SCHEDULED: Record<string, never>;
-    /** 시험 대상 정리의 놓기가 시작되기까지. */
-    TEST_FOLDERS_RELEASE: Record<string, never>;
-    /** 시험 호출의 중계를 닫기까지. */
-    TEST_FOLDERS_RELAY_CLOSE: Record<string, never>;
   }
 }
 
 // 폴더·프로그램 정리 자체의 시험은 @babojubot/process의 test-folders.test.ts에 있고, 여기는 프로바이더 연결 맡기기만 본다.
 const outer = testFolders({ tier: "quick" });
-const relayHub = sharedRelayHub(outer);
 /**
  * 가짜 실행은 멈춤 신호를 받으면 곧 끝나고, 그 밖의 가짜 호출·실행 시도·끼워 넣기는 바로 끝난다.
  * 단계·호출의 선언 상한은 그 단계 티어 하나다.
@@ -280,84 +272,59 @@ it("owns the runs of providers made by a factory passed around as a value", asyn
     ).toEqual(cancelledResult);
 });
 
-// 상한이 없으면 정리가 소유자 기본값으로 조용히 줄어든 시한을 쓰게 되므로 맡기지 않고 던진다.
-/** 계획을 내는 가짜 연결: 호출마다 쓰는 쪽 하나를 달고 닫은 뒤, 시험이 정한 때 끝난다. */
-function plannedProvider(followUp: "none" | "possible") {
-  const users = outer.gate();
-  const whole = outer.gate();
-  let runs = 0;
-  const execute: RuntimeAdapter["execute"] = async (_request, control) => {
-    runs++;
-    const recorded = callUsers(control);
-    recorded.add(users.wait(neverAborted));
-    recorded.close();
-    await whole.wait(neverAborted);
-    return cancelledResult;
-  };
-  const adapter = { ...fakeDeclarations(), execute } satisfies RuntimeAdapter;
-  publishCallPlans(adapter, (input) => ({
-    followUp,
-    run: (control) => execute(input, control),
-  }));
-  return { provider: { adapter }, users, whole, runs: () => runs };
-}
-
-const plannedLimits = {
-  ...callLimits,
-  execute: 200_000,
-  executeUsers: 79_000,
-} satisfies CallLimits;
-
-it("registers a call its product planned with one attempt in stages, so the releases start once the call's users ended", async () => {
+/**
+ * 멈춘 뒤 둘째 시도까지 열어 한 시도의 상한을 넘겨 끝나는 호출. 가짜 시계로 한 상한이 지난 때를 본다.
+ */
+async function overOneAttempt(declared?: { attempts: 2 }) {
   const clock = manualClock();
-  const rounds = testedRoundsOn(outer, clock, "process");
+  const rounds = testedRoundsOn(outer, clock, "quick");
   const owned = providerOwnership(rounds.owner);
-  const order: string[] = [];
-  const released = outer.signal();
-  rounds.owner.acquire(
-    () => "listener",
-    async () => {
-      order.push("listener released");
-      released.fire();
-    },
-    "a listener"
+  const root = await rounds.owner.within(
+    rounds.owner.make("test-folders-"),
+    "TEST_FOLDERS_FOLDER"
   );
-  const made = plannedProvider("none");
-  const provider = owned.ownProvider(made.provider, plannedLimits);
-  const run = provider.adapter.execute(request(), runOptions());
+  const made = heldProvider([], root, { stuck: true });
+  leaveHeldRun(made, root);
+  const run = owned
+    .ownProvider(made, callLimits)
+    .adapter.execute(request(), runOptions(), declared);
   const settling = awaitedLater(rounds.settle());
   await outer.step("TEST_FOLDERS_SCHEDULED", () =>
-    clock.whenScheduled(plannedLimits.executeUsers)
+    clock.whenOnlyScheduled((declared?.attempts ?? 1) * callLimits.execute)
   );
-  expect(order).toEqual([]);
-  made.users.open();
-  await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
-  made.whole.open();
-  expect(await settling).toEqual([]);
-  expect(
-    await outer.wait(
-      outer.observe(run, "the late end of the acquisition"),
-      "TEST_FOLDERS_LATE_END"
-    )
-  ).toEqual(cancelledResult);
+  clock.advance(callLimits.execute);
+  made.letGo();
+  await outer.wait(
+    outer.observe(run, "the late end of the acquisition"),
+    "TEST_FOLDERS_LATE_END"
+  );
+  return { failures: await settling, folder: entryState(root) };
+}
+
+it("waits past one attempt's limit for a call the test declared may open a second attempt", async () => {
+  expect(await overOneAttempt({ attempts: 2 })).toEqual({
+    failures: [],
+    folder: "absent",
+  });
 });
 
-it("refuses before it starts a call that may open a second attempt when two attempts do not fit the cleanup", async () => {
+it("refuses before it starts a call declared to open two attempts when two do not fit the cleanup", async () => {
   const rounds = testedRoundsOn(outer, manualClock(), "process");
-  const owned = providerOwnership(rounds.owner);
-  const made = plannedProvider("possible");
-  const provider = owned.ownProvider(made.provider, {
-    ...plannedLimits,
-    execute: 160_000,
-  });
-  expect(() => provider.adapter.execute(request(), runOptions())).toThrow(
+  const execute = vi.fn<RuntimeAdapter["execute"]>();
+  const provider = providerOwnership(rounds.owner).ownProvider(
+    { adapter: { ...fakeDeclarations(), execute } satisfies RuntimeAdapter },
+    { ...callLimits, execute: 200_000 }
+  );
+  expect(() =>
+    provider.adapter.execute(request(), runOptions(), { attempts: 2 })
+  ).toThrow(
     failureOf(TestResourceMisuse, {
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "provider run",
-        wMs: 2 * 160_000 + nestedReserveMs,
+        wMs: 2 * 200_000 + nestedReserveMs,
         chain: [
-          { what: "provider run", term: "end confirmation", ms: 320_000 },
+          { what: "provider run", term: "end confirmation", ms: 400_000 },
           {
             what: "the owner around this round",
             term: "outer cleanup",
@@ -367,11 +334,32 @@ it("refuses before it starts a call that may open a second attempt when two atte
       },
     })
   );
-  expect(made.runs()).toBe(0);
-  made.whole.open();
+  expect(execute).not.toHaveBeenCalled();
   expect(await rounds.settle()).toEqual([]);
 });
 
+it("fails and keeps the folder when a call outlives one attempt's limit and the test did not declare a second attempt", async () => {
+  expect(await overOneAttempt()).toEqual({
+    failures: [
+      failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "provider run",
+          after: "cancel",
+        },
+        cause: failureOf(StageTimeout, {
+          budget: "stage",
+          stage: "ACQUISITION_END",
+          subject: {},
+          ms: callLimits.execute,
+        }),
+      }),
+    ],
+    folder: "present",
+  });
+});
+
+// 상한이 없으면 정리가 소유자 기본값으로 조용히 줄어든 시한을 쓰게 되므로 맡기지 않고 던진다.
 it("refuses to own a provider whose steer has no end limit", () => {
   const owned = providerOwnership(outer);
   const { adapter } = heldProvider([], "unused");
@@ -485,84 +473,53 @@ it.each([
   }
 );
 
-/** 쓰는 쪽의 끝과 전체의 끝을 시험이 정하는 가짜 실행 시도. */
-function stagedRun(broken: boolean, recorded = true) {
-  const users = outer.gate();
+/** 끝을 시험이 정하는 가짜 실행 시도. */
+function heldRun(broken: boolean) {
   const whole = outer.gate();
   const ended: string[] = [];
   const run = {
     end: () => ended.push("end"),
     done: whole.wait(neverAborted).then(() => ({ broken })),
   };
-  // 제품의 실행 시도처럼 쓰는 쪽의 끝을 같은 기록에 단다.
-  if (recorded)
-    recordProcessUsers(
-      run,
-      undefined,
-      Promise.resolve({
-        stopped: true,
-        outputClosed: true,
-        frames: users.wait(neverAborted),
-      })
-    );
-  return { run, users, whole, ended };
+  return { run, whole, ended };
 }
-const stagedRunLimits = { endMs: 200_000, usersMs: 79_000 };
 
-it("registers a run attempt with its users' limit in stages, so the releases start once the run's users ended", async () => {
+it("ends a run attempt registered as a call and releases what it may use only after its end", async () => {
   const clock = manualClock();
-  const rounds = testedRoundsOn(outer, clock, "process");
+  const rounds = testedRoundsOn(outer, clock, "quick");
   const owned = providerOwnership(rounds.owner);
   const order: string[] = [];
-  const released = outer.signal();
   rounds.owner.acquire(
     () => "listener",
     async () => {
       order.push("listener released");
-      released.fire();
     },
     "a listener"
   );
-  const made = stagedRun(false);
-  owned.ownRunInStages(() => made.run, stagedRunLimits);
+  const made = heldRun(false);
+  const { finished } = owned.ownStoppableRun(() => made.run, stageTierMs.step);
   const settling = awaitedLater(rounds.settle());
   await outer.step("TEST_FOLDERS_SCHEDULED", () =>
-    clock.whenScheduled(stagedRunLimits.usersMs)
+    clock.whenOnlyScheduled(stageTierMs.step)
   );
   expect(made.ended).toEqual(["end"]);
   expect(order).toEqual([]);
-  made.users.open();
-  await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
   made.whole.open();
+  expect(
+    await outer.wait(
+      outer.observe(finished, "the late end of the acquisition"),
+      "TEST_FOLDERS_LATE_END"
+    )
+  ).toEqual({ broken: false });
   expect(await settling).toEqual([]);
+  expect(order).toEqual(["listener released"]);
 });
 
-it("waits for the whole end of a run attempt whose users' end it cannot read, and fails it by name", async () => {
-  const clock = manualClock();
-  const rounds = testedRoundsOn(outer, clock, "process");
+it("fails a run attempt registered as a call by name when it reports broken", async () => {
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
   const owned = providerOwnership(rounds.owner);
-  const made = stagedRun(false, false);
-  owned.ownRunInStages(() => made.run, stagedRunLimits);
-  const settling = awaitedLater(rounds.settle());
-  // 쓰는 쪽의 끝을 모르면 정리는 실행 전체의 끝을 그 상한으로 기다린다.
-  await outer.step("TEST_FOLDERS_SCHEDULED", () =>
-    clock.whenScheduled(stagedRunLimits.endMs)
-  );
-  expect(made.ended).toEqual(["end"]);
-  made.whole.open();
-  expect(await settling).toEqual([
-    failureOf(TestResourceFailure, {
-      detail: { code: "USERS_UNCONFIRMED", what: "run attempt", held: [] },
-    }),
-  ]);
-});
-
-it("fails a run attempt registered in stages by name when it reports broken", async () => {
-  const rounds = testedRoundsOn(outer, manualClock(), "process");
-  const owned = providerOwnership(rounds.owner);
-  const made = stagedRun(true);
-  owned.ownRunInStages(() => made.run, stagedRunLimits);
-  made.users.open();
+  const made = heldRun(true);
+  owned.ownStoppableRun(() => made.run, stageTierMs.step);
   made.whole.open();
   // 시험이 받지 않은 등록의 실패로 알린다: 그 원인이 이름 있는 실패다.
   expect(await rounds.settle()).toEqual([
@@ -574,94 +531,6 @@ it("fails a run attempt registered in stages by name when it reports broken", as
     }),
   ]);
 });
-
-/** 제어 객체가 없는 제품 호출(격리 확인 등)처럼, 쓰는 쪽의 끝을 돌려준 Promise에 다는 가짜 호출. 끝은 시험이 정한다. */
-function recordedCall(records: boolean) {
-  const users = outer.gate();
-  const whole = outer.gate();
-  let running!: Promise<string>;
-  const call = () => {
-    if (records) {
-      running = trackProbeUsers((opened) => {
-        const relay = relayHub.open({
-          identity: { organizationId: "organization", agentId: "agent" },
-          required: [],
-        });
-        const closing = outer.step("TEST_FOLDERS_RELAY_CLOSE", () =>
-          relay.close()
-        );
-        opened(
-          relay,
-          users.wait(neverAborted).then(() => true)
-        );
-        return closing
-          .then(() => whole.wait(neverAborted))
-          .then(() => "probed");
-      });
-    } else {
-      running = whole.wait(neverAborted).then(() => "probed");
-    }
-    return running;
-  };
-  return {
-    call,
-    users,
-    whole,
-    get running(): Promise<string> {
-      return running;
-    },
-  };
-}
-
-/** 맡긴 호출의 쓰는 쪽 끝을 단계로 기다리는 장면. 정리의 놓기는 `ends` 쪽 끝이 와야 시작한다. */
-async function callInStages(records: boolean, ends: "users" | "whole") {
-  const clock = manualClock();
-  const rounds = testedRoundsOn(outer, clock, "process");
-  const owned = providerOwnership(rounds.owner);
-  const order: string[] = [];
-  const released = outer.signal();
-  rounds.owner.acquire(
-    () => "listener",
-    async () => {
-      order.push("listener released");
-      released.fire();
-    },
-    "a listener"
-  );
-  const made = recordedCall(records);
-  const called = owned.ownCallInStages(
-    neverAborted,
-    made.call,
-    stagedRunLimits
-  );
-  const settling = awaitedLater(rounds.settle());
-  await outer.step("TEST_FOLDERS_SCHEDULED", () =>
-    clock.whenScheduled(stagedRunLimits.usersMs)
-  );
-  if (records) expect(usersEndedOf(made.running)).toBeDefined();
-  else expect(usersEndedOf(made.running)).toBeUndefined();
-  expect(order).toEqual([]);
-  made[ends].open();
-  await outer.wait(released.arrived, "TEST_FOLDERS_RELEASE");
-  made.users.open();
-  made.whole.open();
-  expect(
-    await outer.wait(
-      outer.observe(called, "the late end of the acquisition"),
-      "TEST_FOLDERS_LATE_END"
-    )
-  ).toBe("probed");
-  expect(await settling).toEqual([]);
-}
-
-it(
-  "registers a call that returns its users' end in stages, so the releases wait for the users' end",
-  needs("file-path-socket"),
-  () => callInStages(true, "users")
-);
-
-it("registers a call that returns no users' end in stages, so the releases wait for the whole end", () =>
-  callInStages(false, "whole"));
 
 const treeStopLimitMs = reportAfter(treeStopMs);
 const treeStop = { stopMs: treeStopLimitMs, TreeStopFailure };
@@ -770,12 +639,10 @@ const boundaryReal = {
     stop: async (..._received: unknown[]) => {},
     killLeader() {},
   }),
-  treeStopMs,
-  reportAfter,
   TreeStopFailure,
 };
 // 대역과 그 트리 주인은 파일에 하나라(제품이 부르는 모듈 갈음) 설치 전·주인 없음·붙이기·두 번째 붙이기 거절·두 장면의 판정을 한 시험에서 차례로 본다.
-it("owns launched trees only through one provider ownership attached to the boundary double, and judges how the product called the failing tree stop", async () => {
+it("owns launched trees only through one provider ownership attached to the boundary double, judges how the product called the failing tree stop, and fails cleanup for a tree its owner refused", async () => {
   expect(() => providerOwnership(outer).treeScene({}, () => {})).toThrow(
     failureOf(ProviderOwnershipFailure, {
       detail: { code: "TREE_BOUNDARY_MISSING" },
@@ -815,4 +682,30 @@ it("owns launched trees only through one provider ownership attached to the boun
       detail: { code: "STOP_ARGUMENTS", argumentCounts: [2] },
     }),
   ]);
+  // 제품이 띄우기의 거절을 삼켜도, 소유자가 거절한 트리는 정리의 실패로 남는다.
+  rounds.open();
+  rounds.owner.acquire(
+    () => ({}),
+    async () => {},
+    "a long release",
+    { releaseCap: cleanupLimitMs - nestedReserveMs - treeStopLimitMs + 1 }
+  );
+  const launchRefused = () => {
+    try {
+      boundary.launchTree();
+    } catch (error) {
+      return error;
+    }
+    return undefined;
+  };
+  const refusal = launchRefused();
+  expect(refusal).toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: expect.objectContaining({
+        code: "CLEANUP_OVER_LIMIT",
+        what: "a launched tree, by its real stop",
+      }),
+    })
+  );
+  expect(await rounds.settle()).toEqual([sameAs(refusal)]);
 });

@@ -8,8 +8,6 @@ export type TestResourceFailureDetail =
       what: string;
       after: "start" | "release" | "cancel";
     }
-  | { code: "USERS_UNCONFIRMED"; what: string; held: readonly string[] }
-  | { code: "EARLIER_ROUND_HELD"; held: readonly string[] }
   | {
       code: "CHAIN_FOLDERS_CROSS";
       chain: string;
@@ -38,10 +36,6 @@ export function testResourceMessage(detail: TestResourceFailureDetail) {
       return "the test folders were already cleaned up";
     case "END_UNCONFIRMED":
       return unconfirmedEndMessage(detail.what, detail.after);
-    case "USERS_UNCONFIRMED":
-      return `${detail.what} did not confirm that it stopped using the test's resources after it was cancelled; ${detail.held.length} release(s) it may still use wait for its end`;
-    case "EARLIER_ROUND_HELD":
-      return `an earlier test still holds ${detail.held.length} release(s) that a call it could not confirm ended may still use (${detail.held.join(", ")}); this test did not start`;
     case "CHAIN_FOLDERS_CROSS":
       return `${detail.chain} kept its folder ${detail.folder}: ${detail.other} removes ${detail.otherFolder} at the same time and one lies inside the other`;
     case "CHAIN_FOLDER_UNCHECKED":
@@ -92,9 +86,7 @@ type TestResourceMisuseDetail =
   | { code: "SHARED_AFTER_SEPARATE"; what: string }
   | { code: "RUN_FOLDER_REAL_USER"; what: string; folder: string }
   | { code: "RESTORE_IN_SEPARATE"; what: string }
-  | { code: "STAGED_IN_SEPARATE"; what: string }
   | { code: "SEPARATE_IN_SEPARATE"; what: string }
-  | { code: "USERS_OVER_END"; what: string; usersMs: number; endMs: number }
   | {
       code: "CLEANUP_OVER_LIMIT";
       what: string;
@@ -118,13 +110,7 @@ type TestResourceMisuseDetail =
   | { code: "SUITE_TIER"; suite: string; tier: TierName; suiteTier: TierName }
   | {
       code: "LIMIT_NOT_DURATION";
-      limit:
-        | "cap"
-        | "releaseCap"
-        | "judgementCap"
-        | "endMs"
-        | "usersMs"
-        | "suiteSetupMs";
+      limit: "cap" | "releaseCap" | "judgementCap" | "endMs" | "suiteSetupMs";
       value: string;
     };
 
@@ -133,8 +119,6 @@ export type CleanupTerm = {
   what: string;
   term:
     | "end confirmation"
-    | "users' end"
-    | "end confirmation beside the releases"
     | "release"
     | "release or judgement"
     | "independent release"
@@ -204,12 +188,8 @@ function misuseMessage(detail: TestResourceMisuseDetail) {
       return `${detail.what}: what the test acquires after a chain cleaned on its own is released after every chain, so it cannot come later than them`;
     case "RESTORE_IN_SEPARATE":
       return `${detail.what}: a restore changes what every chain cleaned side by side sees, so it belongs outside the chains`;
-    case "STAGED_IN_SEPARATE":
-      return `${detail.what}: a staged call's users' end holds back only the releases of its own chain, so it belongs outside the chains`;
     case "SEPARATE_IN_SEPARATE":
       return `${detail.what}: a chain cleaned on its own cannot hold another one`;
-    case "USERS_OVER_END":
-      return `${detail.what}: its users' end limit of ${detail.usersMs} ms is longer than its end limit of ${detail.endMs} ms`;
     case "CLEANUP_OVER_LIMIT":
       return `${detail.what} would make the cleanup take up to ${detail.wMs} ms: ${detail.chain.map(({ what, term, ms }) => `${term} of ${what} ${ms} ms`).join(" + ")}`;
     case "RUNNER_STATE":

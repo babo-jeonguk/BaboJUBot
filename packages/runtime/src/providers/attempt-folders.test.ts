@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { entryState, loggedDiagnostics } from "@babojubot/process/test-support";
+import {
+  entryState,
+  watchDiagnostics,
+  type WatchedDiagnostics,
+} from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
@@ -178,34 +182,25 @@ const control = () => ({
   emit: async () => {},
 });
 
-function diagnostics() {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  const calls = () => [...warn.mock.calls, ...error.mock.calls];
-  return {
-    calls,
-    lines: () =>
-      calls().map((call) => call.map((part) => String(part)).join(" ")),
-  };
-}
+const diagnostics = () => watchDiagnostics(folders, "warn", "error");
 
 /** 지우지 못한 실행 시도 폴더 하나가 그대로 남고, 남긴 줄 하나가 그 폴더와 원인 코드를 함께 담는다. */
 function expectLeftFolder(
   fault: Fault,
-  calls: readonly (readonly unknown[])[],
+  logged: WatchedDiagnostics,
   about: { kind: string; connection: string; runId: string }
 ) {
   expect(fault.made).toHaveLength(1);
   expect([...new Set(fault.failedAt)]).toEqual(fault.made);
   expect(fault.made.map((folder) => entryState(folder))).toEqual(["present"]);
-  expect(loggedDiagnostics(calls)).toEqual([
+  expect(logged.seen()).toEqual([
     {
       event: "provider.attempt-folder-kept",
       fields: { ...about, folder: fault.made[0] },
       cause: "EBUSY",
     },
   ]);
-  expect(JSON.stringify(calls)).not.toContain("private-run-token");
+  expect(logged.text()).not.toContain("private-run-token");
 }
 
 async function attemptFolders(root: string): Promise<string[]> {
@@ -325,7 +320,7 @@ describe("an attempt folder that cannot be removed", () => {
       ],
     });
     const input = request();
-    const { calls: loggedCalls } = diagnostics();
+    const logged = diagnostics();
     const fault: Fault = {
       in: path.join(
         root,
@@ -346,7 +341,7 @@ describe("an attempt folder that cannot be removed", () => {
     );
 
     expect(result.stopReason).toBe("completed");
-    expectLeftFolder(fault, loggedCalls(), {
+    expectLeftFolder(fault, logged, {
       kind: "attempt folder",
       connection: "claude",
       runId: input.identity.runId,
@@ -367,7 +362,7 @@ describe("an attempt folder that cannot be removed", () => {
       command: fake("opencode-simulator.mjs"),
     });
     const input = request();
-    const { calls: loggedCalls } = diagnostics();
+    const logged = diagnostics();
     // 연결 폴더의 OpenCode 서버는 로그인을 옮길 때만 쓰므로, 실행 시도 폴더는 조직 폴더 바로 아래에 생긴다.
     const fault: Fault = {
       in: path.join(
@@ -389,7 +384,7 @@ describe("an attempt folder that cannot be removed", () => {
     );
 
     expect(result.stopReason).toBe("completed");
-    expectLeftFolder(fault, loggedCalls(), {
+    expectLeftFolder(fault, logged, {
       kind: "attempt folder",
       connection: "opencode",
       runId: input.identity.runId,
@@ -406,7 +401,7 @@ describe("an attempt folder that cannot be removed", () => {
       "ATTEMPT_FOLDERS_FOLDER"
     );
     const { provider, input } = await antigravity(root);
-    const { calls: loggedCalls } = diagnostics();
+    const logged = diagnostics();
     // Antigravity의 기록 폴더는 이 컴퓨터의 임시 폴더 바로 아래에 생긴다. 그 폴더는 시험끼리 같아 경로로 가를 수 없으므로, 결함을 이
     // 시험이 부른 제품 호출에 묶는다(앞 시험의 늦은 만들기는 그 호출의 문맥이 아니라 걸리지 않는다).
     const fault: Fault = {
@@ -422,7 +417,7 @@ describe("an attempt folder that cannot be removed", () => {
     );
 
     expect(result.stopReason).toBe("completed");
-    expectLeftFolder(fault, loggedCalls(), {
+    expectLeftFolder(fault, logged, {
       kind: "log folder",
       connection: "antigravity",
       runId: input.identity.runId,
@@ -501,7 +496,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
       path.resolve("test-fixtures/claude-finish.synthetic.json"),
     ]);
     const input = request();
-    const { lines: logged, calls: loggedCalls } = diagnostics();
+    const logged = diagnostics();
 
     await folders.within(
       providers.treeScene({ failProductStop: "after-stopping" }, () =>
@@ -515,7 +510,8 @@ describe("an attempt whose programs were not confirmed ended", () => {
     expect(
       await folders.step("ATTEMPT_FOLDERS_IO", () => readdir(kept[0]!))
     ).toEqual(["instructions.md"]);
-    expect(loggedDiagnostics(loggedCalls())).toEqual([
+    expect(logged.seen()).toEqual([
+      { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
       {
         event: "provider.attempt-folder-retained",
         fields: {
@@ -528,9 +524,8 @@ describe("an attempt whose programs were not confirmed ended", () => {
           credentialRemovalFailures: [],
         },
       },
-      { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
     ]);
-    expect(logged().join("\n")).not.toContain("private-run-token");
+    expect(logged.text()).not.toContain("private-run-token");
     expect(await leftRecords(root, "claude")).toEqual({
       folders: [{ path: kept[0], container: false }],
       usedByRuns: [kept],
@@ -549,21 +544,16 @@ describe("an attempt whose programs were not confirmed ended", () => {
     diagnostics();
     // 서버마다 자기에게 준 설정 폴더와, 그 실행의 기록 이름.
     const given: { run: string; folder: string }[] = [];
-    const execute = () =>
-      folders.within(
+    // 실행 하나가 자기 서버와 로그인을 옮겨 올 서버를 띄운다.
+    await folders.within(
+      providers.treeScene({ failProductStop: "after-stopping" }, () =>
         launches.run(
           (run, env) => given.push({ run, folder: env.OPENCODE_CONFIG_DIR! }),
           () => provider.adapter.execute(request(), control()),
           folders
-        ),
-        "PROVIDER_EXECUTE"
-      );
-    await providers.treeScene(
-      { failProductStop: "after-stopping" },
-      async () => {
-        await execute();
-        await execute();
-      }
+        )
+      ),
+      "PROVIDER_EXECUTE"
     );
     expect(given).toHaveLength(2);
     expect(new Set(given.map(({ folder }) => folder)).size).toBe(2);
@@ -610,7 +600,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
     const { root, provider } = await claude([
       path.resolve("test-fixtures/no-such-program"),
     ]);
-    const { calls: loggedCalls } = diagnostics();
+    const logged = diagnostics();
 
     const result = await folders.within(
       provider.adapter.execute(request(), control()),
@@ -620,7 +610,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
     expect(result.stopReason).toBe("failed");
     expect(await attemptFolders(root)).toEqual([]);
     // 폴더를 남겼다는 줄은 없다.
-    expect(loggedDiagnostics(loggedCalls())).toEqual([
+    expect(logged.seen()).toEqual([
       {
         event: "provider.program-not-started",
         fields: { failure: { code: "NOT_STARTED", errno: "ENOENT" } },

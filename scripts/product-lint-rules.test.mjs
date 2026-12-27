@@ -1628,6 +1628,72 @@ test("product code and tools make no built-in error themselves, whatever name th
   assert.deepEqual(wrong, []);
 });
 
+const timerRules = ["product/no-global-timer"];
+const globalTimer = diagnostic("product/no-global-timer", "timer");
+const providerPlace = "packages/runtime/src/providers/claude.ts";
+
+test("a provider times nothing on a global timer, however it takes the timer", async () => {
+  const wrong = [];
+  const check = async (code, expected, what) => {
+    const found = await idsOf(code, providerPlace, timerRules);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${what} (${JSON.stringify(found)})`);
+  };
+  for (const [value, use] of /** @type {const} */ ([
+    [{ global: "setTimeout", path: [] }, (made) => `${made}(() => {}, 5);\n`],
+    [{ global: "setInterval", path: [] }, (made) => `${made}(() => {}, 5);\n`],
+    [{ global: "setImmediate", path: [] }, (made) => `${made}(() => {});\n`],
+    [
+      { global: "AbortSignal", path: ["timeout"] },
+      (made) => `fetch("x", { signal: ${made}(5) });\n`,
+    ],
+  ]))
+    for (const { shape, code, same } of accessShapes({
+      value: { ...value, path: [...value.path] },
+      use,
+    }))
+      await check(
+        code,
+        same ? [globalTimer] : [],
+        `${[value.global, ...value.path].join(".")} ${shape}`
+      );
+  for (const [shape, code] of Object.entries({
+    "a timer handed on": `later(setTimeout);\n`,
+    "a timer put in an object": `export const timers = { setTimeout };\n`,
+    "a nested pattern": `const { AbortSignal: { timeout } } = globalThis;\ntimeout(5);\n`,
+    "a parameter's default": `export const wait = ({ setTimeout: later } = globalThis) => later(() => {}, 5);\n`,
+    "an assigned pattern": `let later;\n({ setTimeout: later } = globalThis);\n`,
+    "an import of node:timers": `import { setTimeout as later } from "node:timers";\nlater(() => {}, 5);\n`,
+    "an import of node:timers/promises": `import { setTimeout as sleep } from "node:timers/promises";\nawait sleep(5);\n`,
+    "an import without the node: prefix": `import { scheduler } from "timers/promises";\nawait scheduler.wait(5);\n`,
+    "a dynamic import": `const later = await import("node:timers/promises");\n`,
+    "a re-export": `export { setTimeout } from "node:timers";\n`,
+  }))
+    await check(code, [globalTimer], shape);
+  for (const [shape, code] of Object.entries({
+    "the clock handed in": `import type { Clock } from "@babojubot/process";\nexport const wait = (clock: Clock) => clock.setTimeout(() => {}, 5);\n`,
+    "a socket's idle limit": `import net from "node:net";\nnet.connect(1).setTimeout(5);\n`,
+    "the type of a timer": `export type Handle = ReturnType<typeof setTimeout>;\n`,
+    "a type of node:timers": `import type { TimerOptions } from "node:timers";\nexport type Options = TimerOptions;\n`,
+    "a timer let go": `declare const handle: NodeJS.Timeout;\nclearTimeout(handle);\n`,
+    "signals joined": `export const either = (a: AbortSignal, b: AbortSignal) => AbortSignal.any([a, b]);\n`,
+  }))
+    await check(code, [], shape);
+  assert.deepEqual(wrong, []);
+});
+
+test("the timer rule judges the providers' product code only", async () => {
+  const code = `setTimeout(() => {}, 5);\n`;
+  for (const [place, expected] of /** @type {const} */ ([
+    ["packages/runtime/src/providers.ts", [globalTimer]],
+    ["packages/runtime/src/providers/relay.ts", [globalTimer]],
+    ["packages/runtime/src/providers/relay.test.ts", []],
+    ["packages/runtime/src/providers/test-folders.ts", []],
+    ["packages/process/src/clock.ts", []],
+  ]))
+    await reportedAs(code, place, timerRules, [...expected], place);
+});
+
 const failureNameRules = ["product/named-failure"];
 
 test("product code and tools give every failure class its own name, however it inherits", async () => {

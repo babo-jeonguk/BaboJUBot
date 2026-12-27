@@ -5,7 +5,7 @@ import {
   approvalSchema,
   approvalSummaryListSchema,
   eventListSchema,
-  fakeChannelMessagesSchema,
+  fakeChannelMessageSchema,
   flowTemplateCopySchema,
   inboxSchema,
   needsAttention,
@@ -827,7 +827,8 @@ describe("goal and initial research approval", () => {
     const { awaitingApproval, decide, get, events, organization } = helpers(t);
     const { org, approvalId } = await awaitingApproval("두 길 동시 결정");
     await t.deliverNotifications();
-    const message = fakeChannelMessagesSchema
+    const message = fakeChannelMessageSchema
+      .array()
       .parse(await get("/api/channels/fake/messages"))
       .find((m) => m.kind === "approval_request" && m.sourceId === approvalId)!;
     const reply = (body: Record<string, unknown>) =>
@@ -884,7 +885,8 @@ describe("goal and initial research approval", () => {
         res = await decide(org.id, approvalId, { decision: "approve" });
       else {
         await t.deliverNotifications();
-        const message = fakeChannelMessagesSchema
+        const message = fakeChannelMessageSchema
+          .array()
           .parse(await get("/api/channels/fake/messages"))
           .find(
             (m) => m.kind === "approval_request" && m.sourceId === approvalId

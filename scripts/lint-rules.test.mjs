@@ -5296,7 +5296,7 @@ for (const [shape, [code, expected]] of Object.entries(fetchShapes))
 const timeoutRule = ["tests/no-playwright-timeout-override"];
 const timeoutOf = (messageId) =>
   diagnostic("tests/no-playwright-timeout-override", messageId);
-const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter } from "@babojubot/process";\nimport { stageTierMs } from "@babojubot/process/test-support";\nimport type { StageDeadline } from "@babojubot/process/test-cleanup";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
+const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter, type StageDeadline } from "@babojubot/process/test-cleanup";\nimport { stageTierMs } from "@babojubot/process/test-support";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
 const timeoutTests = [
   "apps/web/e2e/home.spec.ts",
   "apps/web/e2e/support/tiered-owner-run/in-stage.check.ts",
@@ -5934,14 +5934,43 @@ const patchShapes = {
     `declare function watch(): { open: () => boolean };\nconst watched = watch();\nvi.spyOn(watched, "open").mockReturnValue(false);\n`,
     ["spy"],
   ],
-  "a module namespace observed": [`vi.spyOn(net, "connect");\n`, []],
+  "a module namespace observed": [`vi.spyOn(net, "connect");\n`, ["spy"]],
   "a module namespace doubled": [
     `vi.spyOn(fsp, "rm").mockResolvedValue(undefined);\n`,
-    [],
+    ["spy"],
   ],
   "a local object literal spied on": [
     `const target = { read: () => "real" };\nvi.spyOn(target, "read").mockReturnValue("spied");\n`,
+    ["spy"],
+  ],
+  "a spy through the other name of vi": [
+    `import { vitest } from "vitest";\nvitest.spyOn(net, "connect");\nvitest.stubGlobal("fetch", undefined);\n`,
+    ["spy", "shared"],
+  ],
+  "a spy through the module namespace": [
+    `import * as all from "vitest";\nall.vi.spyOn(net, "connect");\n`,
+    ["spy"],
+  ],
+  "a spy by bracket access": [`vi["spyOn"](net, "connect");\n`, ["spy"]],
+  "spyOn kept under another name": [
+    `const spy = vi.spyOn;\nspy(net, "connect");\n`,
+    ["spy"],
+  ],
+  "spyOn taken out of vi": [
+    `const { spyOn: spy } = vi;\nspy(net, "connect");\n`,
+    ["spy"],
+  ],
+  "a new function, an environment stub and fake timers": [
+    `vi.fn(() => 1);\nvi.stubEnv("A", "1");\nvi.useFakeTimers();\nvi.setSystemTime(0);\n`,
     [],
+  ],
+  "a spyOn that is not vitest's": [
+    `declare const page: { spyOn: (name: string) => void };\npage.spyOn("connect");\n`,
+    [],
+  ],
+  "a console method assigned by its name": [
+    `declare const level: "log";\nconsole[level] = () => {};\n`,
+    ["shared"],
   ],
   "a local holder's function property assigned": [
     `const holder: { heard?: (n: number) => void } = {};\nholder.heard = () => {};\n`,
@@ -5975,12 +6004,55 @@ for (const [shape, [code, expected]] of Object.entries(patchShapes))
     );
   });
 
-test("the monkey-patch rule leaves the other packages' tests alone", async () => {
-  const code = `${patchHead}Object.defineProperty(process, "platform", { value: "aix" });\n`;
-  assert.deepEqual(
-    await idsOf(code, "packages/db/src/client.test.ts", patchRules),
-    []
-  );
+test("the monkey-patch rule judges every package's tests and test helpers", async () => {
+  const code = `${patchHead}vi.spyOn(net, "connect");\n`;
+  for (const place of [
+    "packages/db/src/client.test.ts",
+    "packages/runtime/src/providers/relay.test.ts",
+    "packages/runtime/src/providers/fixture-points-support.ts",
+    "apps/server/test/support.test.ts",
+    "apps/web/src/markdown.test.tsx",
+    "apps/web/e2e/research-map.spec.ts",
+    "apps/web/e2e/support/layout.ts",
+    "apps/web/bench/research-map.bench.ts",
+  ])
+    assert.deepEqual(
+      await idsOf(code, place, patchRules),
+      [diagnostic("tests/no-monkey-patch", "spy")],
+      place
+    );
+});
+
+const consoleOwner = "packages/process/src/diagnostic-watch-support.ts";
+
+test("only the diagnostic watch assigns the console methods diagnostics use, and it assigns nothing else shared", async () => {
+  const shared = [diagnostic("tests/no-monkey-patch", "shared")];
+  for (const code of [
+    `declare const level: "info" | "warn" | "error";\nconsole[level] = () => {};\n`,
+    `declare const level: "warn";\nconsole[level] = () => {};\n`,
+    `console.info = () => {};\n`,
+    `console["error"] = () => {};\n`,
+  ]) {
+    assert.deepEqual(await idsOf(code, consoleOwner, patchRules), [], code);
+    assert.deepEqual(
+      await idsOf(code, "packages/process/src/test-support.ts", patchRules),
+      shared,
+      code
+    );
+  }
+  for (const code of [
+    `console.log = () => {};\n`,
+    `console.Console = {} as never;\n`,
+    `console["table"] = () => {};\n`,
+    `declare const level: "warn" | "log";\nconsole[level] = () => {};\n`,
+    `declare const level: string;\n(console as unknown as Record<string, unknown>)[level] = 1;\n`,
+    `declare const level: never;\nconsole[level] = 1 as never;\n`,
+    `declare const level: any;\nconsole[level] = 1;\n`,
+    `globalThis.fetch = (() => {}) as never;\n`,
+    `globalThis.console = {} as never;\n`,
+    `delete (console as { log?: unknown }).log;\n`,
+  ])
+    assert.deepEqual(await idsOf(code, consoleOwner, patchRules), shared, code);
 });
 
 // node:test의 mock은 새 함수(`fn`)만 만든다. 나머지 입구는 받은 객체의 메서드·속성이나 전역 시계를 그 자리에서 바꾼다.

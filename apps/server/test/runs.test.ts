@@ -16,8 +16,10 @@ import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chatMessages, goal, quietCreation } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { replacing } from "./stand-ins.ts";
+import { watchDiagnostics } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
+import { acquireTestDatabase } from "@babojubot/db/testing";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -128,35 +130,33 @@ function failAt(
 
 const owner = testFolders({ tier: "process" });
 
-/** 경쟁 소비자는 모두 공용 `db.transaction`을 써서(알림 가져가기는 매번 연다), 호출 순번에 건 주입이었다면 이들이 실패를 가져간다. */
-function competitors(t: ServedTest) {
+/**
+ * 경쟁 소비자는 모두 공용 `db.transaction`을 써서(알림 가져가기는 매번 연다), 호출 순번에 건 주입이었다면 이들이 실패를 가져간다.
+ * 서버는 `db`로 시작한다.
+ */
+async function competitors() {
+  const { db: real } = await acquireTestDatabase(owner);
   type Acquired = Parameters<typeof owner.within>[0];
   let started: Acquired[] | undefined;
-  let traced = false;
   const passes: PromiseSettledResult<unknown>[][] = [];
+  const transaction = ((...args: Parameters<typeof real.transaction>) => {
+    // 경쟁 소비자를 돌리는 동안 시작한 transaction만 소유자에 등록한다. 그 밖의 transaction(서버가 스스로 여는 것, 정리 중에
+    // 여는 것)은 서버 닫기가 기다린다.
+    if (!started) return real.transaction(...args);
+    const running: { result?: ReturnType<typeof real.transaction> } = {};
+    started.push(
+      owner.acquire(
+        () => (running.result = real.transaction(...args)),
+        "ends by itself",
+        "a competitor's transaction"
+      )
+    );
+    return running.result;
+  }) as typeof real.transaction;
   return {
+    db: replacing(real, { transaction }),
     passes,
-    async run() {
-      const server = t;
-      if (!traced) {
-        traced = true;
-        const transaction = server.db.transaction.bind(server.db);
-        const spy = ownedSpy(owner, () => vi.spyOn(server.db, "transaction"));
-        spy.mockImplementation(((...args: Parameters<typeof transaction>) => {
-          // 경쟁 소비자를 돌리는 동안 시작한 transaction만 소유자에 등록한다. 그 밖의 transaction(서버가 스스로 여는 것, 정리 중에
-          // 여는 것)은 서버 닫기가 기다린다.
-          if (!started) return transaction(...args);
-          const running: { result?: ReturnType<typeof transaction> } = {};
-          started.push(
-            owner.acquire(
-              () => (running.result = transaction(...args)),
-              "ends by itself",
-              "a competitor's transaction"
-            )
-          );
-          return running.result;
-        }) as typeof transaction);
-      }
+    async run(server: ServedTest) {
       const pass: Acquired[] = (started = []);
       let consumerFailure: { error: unknown } | undefined;
       try {
@@ -290,7 +290,11 @@ function helpers(t: ServedTest) {
 
 describe("Lead conversation", () => {
   it("recovers a failed admission without another message or a drain kick", async () => {
-    const t = await serveTest(owner, { runtime: quietCreation() });
+    const rivals = await competitors();
+    const t = await serveTest(owner, {
+      runtime: quietCreation(),
+      db: rivals.db,
+    });
     const { createOrganization, say, conversation, runs, runDetail } =
       helpers(t);
     const org = await createOrganization("디스패치 복구");
@@ -298,13 +302,12 @@ describe("Lead conversation", () => {
       kind: "organization",
       organizationId: org.id,
     });
-    const rivals = competitors(t);
     // 메시지 저장은 그대로 두고, 그 메시지로 실행 시도를 만든 admission만 되돌린다.
     const admission = failAt("admission", {
       target: org.lead.id,
       mode: "rollback",
       times: 1,
-      around: rivals.run,
+      around: () => rivals.run(t),
     });
 
     await say(org.id, "한 번만 보낼 메시지");
@@ -357,7 +360,9 @@ describe("Lead conversation", () => {
     const inner = holdFirstRun(gate);
     let executions = 0;
     let finish: StoreFault | undefined;
-    const t = await serveTest(owner, {
+    const rivals = await competitors();
+    const t: ServedTest = await serveTest(owner, {
+      db: rivals.db,
       runtime: quietCreation({
         ...inner,
         async execute(request, control) {
@@ -369,7 +374,7 @@ describe("Lead conversation", () => {
               target: request.identity.runId,
               mode: "rollback",
               times: 4,
-              around: rivals.run,
+              around: () => rivals.run(t),
             });
           return { ...result, summary: "원래 종료 결과" };
         },
@@ -377,7 +382,6 @@ describe("Lead conversation", () => {
     });
     const { createOrganization, say, conversation, runs, runDetail } =
       helpers(t);
-    const rivals = competitors(t);
     const org = await createOrganization("종료 저장 복구");
     const stream = await t.subscribe({
       kind: "organization",
@@ -415,7 +419,9 @@ describe("Lead conversation", () => {
     const inner = holdFirstRun(gate);
     const executions: string[] = [];
     let finish: StoreFault | undefined;
-    const t = await serveTest(owner, {
+    const rivals = await competitors();
+    const t: ServedTest = await serveTest(owner, {
+      db: rivals.db,
       runtime: quietCreation({
         ...inner,
         async execute(request, control) {
@@ -426,14 +432,13 @@ describe("Lead conversation", () => {
               target: request.identity.runId,
               mode: "lost_commit",
               times: 1,
-              around: rivals.run,
+              around: () => rivals.run(t),
             });
           return result;
         },
       }),
     });
     const { createOrganization, say, runs } = helpers(t);
-    const rivals = competitors(t);
     const a = await createOrganization("응답 유실 A");
     const b = await createOrganization("응답 유실 B");
     expect(
@@ -450,10 +455,11 @@ describe("Lead conversation", () => {
     await say(a.id, "첫 메시지");
     await owner.wait(gate.arrived, "RUNS_RUN_HELD");
     // 자리가 하나라 B는 A의 종료가 자리를 비울 때까지 기다린다. 그 뒤 B를 깨우는 것은 다시 저장한 종료의 자리 촉진뿐이다.
+    const leadB = await t.watchAgent(b.lead.id);
     await say(b.id, "B의 메시지");
     // B의 촉진 처리가 끝난 뒤에 본다. 자리가 없으면 실행 시도를 시작하지 않고 끝난다. 잘못 시작했다면 그 실행 시도가
     // 붙잡혀 이 대기가 끝나지 않거나, 끝나서 아래 단언이 실패한다. 처리는 소유한 서버 작업이라 그 단계에서 기다린다.
-    await t.kickHandled(b.lead.id);
+    await leadB.handled();
     expect(executions).toEqual([a.lead.id]);
     gate.open();
     while ((await watchB.next()).type !== "run.finished") {
@@ -761,7 +767,7 @@ describe("organization tools", () => {
 
 describe("run activity", () => {
   it("keeps only the runtime's allowed public activity plus the control plane's tool summaries, and never the token", async () => {
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     const tokens: string[] = [];
     const script: Script = {
       steps: [
@@ -801,7 +807,7 @@ describe("run activity", () => {
 
     const [run] = await runs(org.id);
     // 버린 활동마다 무엇이 계약에 맞지 않았는지 원인이 남는다. 활동의 글은 남기지 않는다.
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual(
+    expect(warned.seen()).toEqual(
       ["thinking", "progress", "stdout"].map(() => ({
         event: "runs.activity-dropped",
         fields: { runId: run!.id },
@@ -941,12 +947,9 @@ describe("run activity", () => {
 
     await t.stopServer();
 
-    const {
-      findDefaultConversation,
-      listAgentsWithPendingWakes,
-      listRuns,
-      listConversationMessages,
-    } = await import("@babojubot/db");
+    const { findDefaultConversation, listAgentsWithPendingWakes, listRuns } =
+      await import("@babojubot/db");
+    const { listConversationMessages } = await import("@babojubot/db/testing");
     const state = await owner.step("RUNS_STATE_READ", async () => {
       const chat = await findDefaultConversation(t.db, org.id);
       return {

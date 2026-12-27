@@ -1,19 +1,17 @@
-import {
-  loggedDiagnostics,
-  manualClock,
-} from "@babojubot/process/test-support";
+import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
 import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { reportAfter, TreeStopFailure, type Clock } from "@babojubot/process";
+import { TreeStopFailure, type Clock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
+import { reportAfter } from "@babojubot/process/test-cleanup";
 import { expect, it, vi } from "vitest";
 import { cleanupList } from "./cleanup-list.ts";
-import { outputCloseLimitMs, runEndMs } from "./process.ts";
-import { recoveryMs } from "./recovery.ts";
+import { outputCloseLimitMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { recoveryMs, runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -116,9 +114,7 @@ it("removes the record once the process is confirmed stopped", async () => {
 });
 
 it("reports the run as broken but keeps the record when it could not be stopped", async () => {
-  const error = ownedSpy(folders, () =>
-    vi.spyOn(console, "error")
-  ).mockImplementation(() => {});
+  const error = watchDiagnostics(folders, "error");
   const { exit, records } = await run(true);
   expect(exit).toEqual({
     code: 0,
@@ -129,7 +125,7 @@ it("reports the run as broken but keeps the record when it could not be stopped"
     stderr: "",
   });
   expect(records).toHaveLength(1);
-  expect(loggedDiagnostics(error.mock.calls)).toEqual([
+  expect(error.seen()).toEqual([
     { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
   ]);
 });
@@ -155,9 +151,7 @@ const brokenRun = (home: string, fault: Fault, clock?: Clock) =>
   );
 
 it("keeps the record of a run whose output did not close, though its tree was stopped", async () => {
-  const error = ownedSpy(folders, () =>
-    vi.spyOn(console, "error")
-  ).mockImplementation(() => {});
+  const error = watchDiagnostics(folders, "error");
   const stateDir = await folders.within(
     folders.make("babojubot-record-"),
     "PROCESS_RECORD_FOLDER"
@@ -183,7 +177,7 @@ it("keeps the record of a run whose output did not close, though its tree was st
       readdir(path.join(stateDir, "processes"))
     )
   ).toHaveLength(1);
-  expect(loggedDiagnostics(error.mock.calls)).toEqual([
+  expect(error.seen()).toEqual([
     { event: "provider.output-close-failed", cause: "output_not_closed" },
   ]);
 });
@@ -195,9 +189,7 @@ it.each([
 ] as const)(
   "%s the record at a recheck that finds the tree ended when the output %s",
   async (_does, _what, outputHeldOpen, left) => {
-    ownedSpy(folders, () => vi.spyOn(console, "error")).mockImplementation(
-      () => {}
-    );
+    watchDiagnostics(folders, "error");
     const home = await folders.within(
       folders.make("babojubot-record-"),
       "PROCESS_RECORD_FOLDER"
@@ -242,9 +234,7 @@ it.each([
 );
 
 it("does not start the program when its record cannot be saved", async () => {
-  const error = ownedSpy(folders, () =>
-    vi.spyOn(console, "error")
-  ).mockImplementation(() => {});
+  const error = watchDiagnostics(folders, "error");
   const stateDir = await folders.within(
     folders.make("babojubot-record-"),
     "PROCESS_RECORD_FOLDER"
@@ -284,7 +274,7 @@ it("does not start the program when its record cannot be saved", async () => {
   expect(
     await folders.step("PROCESS_RECORD_READ", () => readdir(stateDir))
   ).toEqual(["processes"]);
-  expect(loggedDiagnostics(error.mock.calls)).toEqual([
+  expect(error.seen()).toEqual([
     {
       event: "provider.program-not-started",
       fields: { failure: { code: "RECORD_UNSAVED", failure: "EEXIST" } },

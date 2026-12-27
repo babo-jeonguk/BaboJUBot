@@ -3,12 +3,13 @@ import {
   combinedFailure,
   type ProviderSettings,
 } from "@babojubot/contracts";
-import { realClock, reportAfter } from "@babojubot/process";
+import { realClock } from "@babojubot/process";
 import {
   neverAborted,
   observeWithin,
   type StageDeadline,
   type TieredOwner,
+  reportAfter,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import {

@@ -3,12 +3,9 @@ import http from "node:http";
 import path from "node:path";
 import type { Clock } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
-import {
-  loggedDiagnostics,
-  manualClock,
-} from "@babojubot/process/test-support";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
-import { describe, expect, it, vi } from "vitest";
+import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+import { describe, expect, it } from "vitest";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   acpWorkspace,
@@ -377,11 +374,7 @@ describe("an error notice that gives its reason", () => {
       "login_required",
     ],
   ])("fails the run on %j", async (pieces, errorCode) => {
-    const logged = (["warn", "error"] as const).map((level) =>
-      ownedSpy(folders, () => vi.spyOn(console, level)).mockImplementation(
-        () => {}
-      )
-    );
+    const logged = watchDiagnostics(folders, "warn", "error");
     const { result } = await run([
       ...opening,
       prompt,
@@ -395,9 +388,8 @@ describe("an error notice that gives its reason", () => {
     expect(result.errorCode).toBe(errorCode);
     expect(result.nextSession).toBeNull();
     expect(result.usage).toEqual(readUsage);
-    expect(
-      JSON.stringify([result, logged.map((spy) => spy.mock.calls)])
-    ).not.toContain(upstreamText);
+    expect(JSON.stringify(result)).not.toContain(upstreamText);
+    expect(logged.text()).not.toContain(upstreamText);
   });
 
   it.each([
@@ -637,9 +629,7 @@ describe("requests from the program", () => {
 
 describe("usage numbers outside the contract", () => {
   it("leaves only the numbers outside the contract unreported", async () => {
-    const warn = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warn = watchDiagnostics(folders, "warn");
     const { result } = await run([
       ...opening,
       prompt,
@@ -665,7 +655,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 0,
       costUsd: null,
     });
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual(
+    expect(warn.seen()).toEqual(
       ["inputTokens", "outputTokens"].map((field) => ({
         event: "provider.usage-unreported",
         fields: { provider: "antigravity", field, reason: "invalid_value" },

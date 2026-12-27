@@ -3,7 +3,7 @@ import type {
   ConversationPage,
 } from "@babojubot/contracts";
 import { QueryClient } from "@tanstack/react-query";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { testFolders } from "@babojubot/process/testing";
 import { queryKeys } from "./api.ts";
 import {
@@ -21,6 +21,13 @@ import {
   awaitedLater,
   type Observation,
 } from "@babojubot/process/test-cleanup";
+import { answerRequests } from "../test/server-double-support.ts";
+
+vi.mock("./send-request.ts", async (original) =>
+  (await import("../test/server-double-support.ts")).answeredRequests(
+    await original()
+  )
+);
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -178,15 +185,9 @@ function fakeCatchUpServer(newest: number, gated = 2) {
     },
     respond: (i: number) => slots[i]!.respond(),
   };
-  vi.stubGlobal("fetch", server.fetch);
+  answerRequests(owner, server.fetch);
   return server;
 }
-
-beforeEach(() => {
-  owner.restore(() => {
-    vi.unstubAllGlobals();
-  }, "the stubbed globals");
-});
 
 test("a catch-up whose response comes back after a later one's keeps the delivery order and the newest cursor", async () => {
   const client = new QueryClient();

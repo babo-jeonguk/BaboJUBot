@@ -1,3 +1,4 @@
+import http from "node:http";
 import net from "node:net";
 import {
   attemptAll,
@@ -26,10 +27,10 @@ import WebSocket from "ws";
 import {
   FailedStartCleanup,
   startServer,
-  type RunningServer,
   type ServerOptions,
 } from "../src/index.ts";
 import { defaultShutdownDeadlineMs } from "../src/shutdown.ts";
+import { watchedWork } from "./watched-work.ts";
 import {
   acquireClosable,
   acquireRun,
@@ -51,8 +52,10 @@ declare module "@babojubot/process/test-support" {
     SERVER_REQUEST: Record<string, never>;
     /** 시험 서버의 깨우기 대기열과 실행 시도가 비기까지. */
     SERVER_DRAIN: Record<string, never>;
-    /** 에이전트 하나의 촉진 처리가 끝나기까지. */
-    SERVER_KICK_HANDLED: Record<string, never>;
+    /** 지켜볼 에이전트의 앞 처리가 끝나기까지. */
+    SERVER_AGENT_WATCH: Record<string, never>;
+    /** 지켜본 에이전트 하나의 처리가 끝나기까지. */
+    SERVER_AGENT_HANDLED: Record<string, never>;
     /** 지난 heartbeat 처리가 끝나기까지. */
     SERVER_HEARTBEAT_TICK: Record<string, never>;
     /** 압축 처리가 끝나기까지. */
@@ -130,14 +133,18 @@ export type TestServerClient = {
     path: string,
     body?: unknown
   ) => Promise<{ status: number; body: any }>;
-  /** 깨우기 대기열이 비고 실행 중인 실행 시도가 모두 끝날 때까지 기다린다(`SERVER_DRAIN` 단계 하나). */
+  /**
+   * 서버가 깨운 실행 시도가 모두 끝날 때까지 기다린다(`SERVER_DRAIN` 단계 하나). 대신 깨우지 않으므로, 서버가 깨우기를 빠뜨렸으면 남은
+   * 에이전트를 밝히고 실패한다. 서버가 돌고 있지 않아도 실패한다.
+   */
   drain: () => Promise<void>;
   /**
-   * 이 에이전트가 받은 촉진의 처리가 끝날 때까지 기다린다. 요청의 촉진은 응답 전에 시작하므로, 요청 뒤에 부르면 그 요청이
-   * 실행 시도를 시작했는지(시작했다면 그 끝까지)가 정해진 뒤다. "시작하지 않았다"를 시간 대신 이것 뒤에 확인한다.
+   * 이 에이전트의 앞 처리가 끝난 뒤부터 처리를 지켜본다. 요청을 보내기 전에 부르고, 요청 뒤에 `handled()`로 그 요청이 시작한 처리의 끝을
+   * 기다린다.
+   * 그때는 실행 시도를 시작했는지가 정해져 있어, "시작하지 않았다"를 시간 대신 이것 뒤에 확인한다. 시작한 처리가 없으면 실패한다.
    */
-  kickHandled: (agentId: string) => Promise<void>;
-  /** 서버 시계의 지금 시각으로 지난 heartbeat를 처리한다. */
+  watchAgent: (agentId: string) => Promise<{ handled: () => Promise<void> }>;
+  /** 서버가 건 정기 확인을 지금 한 번 돌린다(서버 시계의 지금 시각으로 지난 heartbeat를 처리한다). */
   tickHeartbeats: () => Promise<void>;
   tickCompactions: () => Promise<void>;
   /** 서버 시계의 지금 시각으로 보낼 차례인 알림을 모두 보내 본다. */
@@ -154,6 +161,8 @@ export type TestServerClient = {
 };
 
 export type TestServerOptions = {
+  /** 시험이 서버가 받는 요청이나 듣기를 직접 볼 때만 준다. */
+  server?: http.Server;
   /** 가짜 프로바이더 연결 하나의 adapter. 기본은 가짜 프로바이더의 기본 시나리오다. */
   runtime?: RuntimeAdapter;
   /** 이름 붙은 프로바이더 연결 여러 개. `runtime`과 함께 쓰지 않는다. */
@@ -356,7 +365,7 @@ function servedView(
         token === undefined ? {} : { authorization: `Bearer ${token}` }
       ),
     drain: () => server.drain(),
-    kickHandled: (agentId: string) => server.kickHandled(agentId),
+    watchAgent: (agentId: string) => server.watchAgent(agentId),
     tickHeartbeats: () => server.tickHeartbeats(),
     tickCompactions: () => server.tickCompactions(),
     deliverNotifications: () => server.deliverNotifications(),
@@ -411,11 +420,19 @@ export async function drivenWorkspace(
 }
 
 /**
- * 작업(`drain`·`kickHandled`·`tick*`·`deliverNotifications`)은 하나마다 소유자의 단계다: 제품 서버를 직접 내주지 않아 상한 없는
- * 기다림이 시험에 닿지 않는다.
+ * 작업(`drain`·`watchAgent`의 `handled`·`tick*`·`deliverNotifications`)은 하나마다 소유자의 단계다: 장부(`watchedWork`)를 직접 내주지
+ * 않아 상한 없는 기다림이 시험에 닿지 않는다.
  */
-export type OwnedServer = Omit<RunningServer, "close" | "drain"> & {
-  drain: () => Promise<void>;
+export type OwnedServer = Pick<
+  TestServerClient,
+  | "drain"
+  | "watchAgent"
+  | "tickHeartbeats"
+  | "tickCompactions"
+  | "deliverNotifications"
+> & {
+  url: string;
+  progress: () => string;
   /**
    * 압축 처리(`tickCompactions`와 같은 서버 작업)를 시작하고 그 획득을 돌려준다. 시험이 압축을 gate로 붙잡은 채 다른 서버 작업을 할
    * 때 쓴다: 붙잡힌 동안은 그 작업들의 상한이 덮고, 부른 쪽은 gate를 연 뒤 소유자의 `within`으로 기다리며, 끝은 정리가 확인한다
@@ -428,7 +445,12 @@ export type OwnedServer = Omit<RunningServer, "close" | "drain"> & {
  * 소유자가 얻는 서버 시작의 선택. `dataDir`은 늘 밝힌다: 시험 자원 소유자의 폴더를 준다. 제품 기본 폴더(`BABOJUBOT_HOME`)를 쓰는
  * 시작(`undefined`)은 그 환경 변수를 그 시험의 소유자 폴더로 정한 시험만 쓴다(시험 사이에 제품 폴더를 함께 쓰지 않는다).
  */
-export type ServerStart = Omit<ServerOptions, "port" | "dataDir"> & {
+export type ServerStart = Omit<
+  ServerOptions,
+  "port" | "dataDir" | "work" | "server"
+> & {
+  /** 시험이 듣기나 요청을 직접 볼 때만 준다. 시작이 받아 닫는다. */
+  server?: http.Server;
   port?: number;
   dataDir: string | undefined;
 };
@@ -630,7 +652,7 @@ async function confirmFailedStartEnded(
   }: {
     what: string;
     expected: boolean;
-    /** 서버가 듣기 시작한 주소(`onListening`). 듣기 전 실패면 없다. */
+    /** 넣은 서버가 듣기 시작한 주소. 듣기 전 실패면 없다. */
     heard: string | undefined;
   },
   failure: unknown,
@@ -645,34 +667,45 @@ async function confirmFailedStartEnded(
   await refusal(refusedConnection(heard, `${what}'s failed start`));
 }
 
+/** 시험이 넣은 서버가 듣는 주소. */
+export const listeningUrl = (server: http.Server) =>
+  `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+
 /** 서버 하나의 시작과 끄기. 들은 주소(`heard`)는 거절된 시작의 판정이 쓴다. */
 function serverRun(
   what: string,
-  { port = 0, dataDir, onListening, ...options }: ServerStart
+  { port = 0, dataDir, server = http.createServer(), ...options }: ServerStart
 ) {
   // 실제 서버가 쓸 폴더(없으면 제품 기본 폴더)는 끝을 확인하지 않고 지우는 실행 단위 폴더 아래에 두지 않는다.
   const home = dataDir ?? process.env.BABOJUBOT_HOME;
   if (home !== undefined) refuseRealUserInRunFolder(home, what);
   const run: { heard?: string; close?: () => Promise<void> } = {};
+  server.once("listening", () => {
+    run.heard = listeningUrl(server);
+  });
+  const watched = watchedWork();
+  let stopping = false;
   return {
     run,
+    watched,
+    drain: () => watched.drain(options.db, () => !stopping),
     start: async () => {
-      const { close, ...server } = await startServer({
+      const { close, ...running } = await startServer({
         ...options,
+        work: watched.work,
+        server,
         port,
         dataDir,
-        onListening: (url) => {
-          run.heard = url;
-          onListening?.(url);
-        },
       });
       run.close = close;
-      return server;
+      return running;
     },
-    stop: () =>
-      run.close
+    stop: () => {
+      stopping = true;
+      return run.close
         ? run.close()
-        : Promise.reject(new TypeError(`${what} to stop was never started`)),
+        : Promise.reject(new TypeError(`${what} to stop was never started`));
+    },
   };
 }
 
@@ -687,28 +720,33 @@ export function acquireServer(
   { what = "the test server", startMayFail }: ServerAcquireOptions = {}
 ): Acquiring<OwnedServer> {
   const server = serverRun(what, start);
+  const { watchAgent, runCheck } = server.watched;
   return owner.acquire(
     async (): Promise<OwnedServer> => {
       const running = await server.start();
       return {
         url: running.url,
         progress: running.progress,
-        drain: () => owner.step("SERVER_DRAIN", () => running.drain()),
-        kickHandled: (agentId) =>
-          owner.step("SERVER_KICK_HANDLED", () => running.kickHandled(agentId)),
+        drain: () => owner.step("SERVER_DRAIN", server.drain),
+        watchAgent: async (agentId) => {
+          const { handled } = await owner.step("SERVER_AGENT_WATCH", () =>
+            watchAgent(agentId)
+          );
+          return { handled: () => owner.step("SERVER_AGENT_HANDLED", handled) };
+        },
         tickHeartbeats: () =>
-          owner.step("SERVER_HEARTBEAT_TICK", () => running.tickHeartbeats()),
+          owner.step("SERVER_HEARTBEAT_TICK", () => runCheck("heartbeats")),
         tickCompactions: () =>
-          owner.step("SERVER_COMPACTION_TICK", () => running.tickCompactions()),
+          owner.step("SERVER_COMPACTION_TICK", () => runCheck("compactions")),
         startCompactionTick: () =>
           owner.acquire(
-            () => running.tickCompactions(),
+            () => runCheck("compactions"),
             "ends by itself",
             `${what}: compaction tick`
           ),
         deliverNotifications: () =>
           owner.step("SERVER_NOTIFICATION_DELIVERY", () =>
-            running.deliverNotifications()
+            runCheck("notifications")
           ),
       };
     },

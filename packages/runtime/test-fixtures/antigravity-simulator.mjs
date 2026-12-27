@@ -5,13 +5,13 @@ import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { modelStatus } from "./model-status.ts";
+import { answerLate, takePoints } from "./fixture-point.ts";
 import { bind, recording } from "./recording.mjs";
 import { endActed, FakeFault } from "@babojubot/process/fake-end";
-const args = process.argv
-    .slice(2)
-    .filter(
-      (_, i, all) => all[i] !== "--recording" && all[i - 1] !== "--recording"
-    ),
+const { points, rest } = takePoints(process.argv.slice(2));
+const args = rest.filter(
+    (_, i, all) => all[i] !== "--recording" && all[i - 1] !== "--recording"
+  ),
   out = (value) =>
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\n");
 if (args.includes("--version")) {
@@ -60,6 +60,8 @@ if (args[0] === "models") {
     );
     await endActed(1);
   }
+  // 지점을 받았으면 그 지점에서 보내 줄 때까지 답하지 않는다.
+  if (points) await answerLate(points);
   await refresh();
   console.log("simulated-model\tSimulated Model");
   await endActed(0);

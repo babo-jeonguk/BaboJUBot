@@ -2,7 +2,11 @@ import { isDeepStrictEqual } from "node:util";
 import { combinedFailure } from "@babojubot/contracts";
 import { expect, it } from "vitest";
 import { sameAs } from "./failure-of-support.ts";
-import { failureNodes, failureShape, isFailureOf } from "./failure-match.ts";
+import {
+  failureNodes,
+  failureShape,
+  isFailureOf,
+} from "./failure-match-support.ts";
 
 class Refused extends Error {
   override readonly name = "Refused";

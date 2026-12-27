@@ -4,13 +4,8 @@ import {
   awaitedLater,
   type StageDeadline,
 } from "@babojubot/process/test-cleanup";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
-import {
-  failureOf,
-  ownedSpy,
-  sameAs,
-  testFolders,
-} from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import net from "node:net";
 import type pg from "pg";
 import { describe, expect, it, vi } from "vitest";
@@ -177,15 +172,7 @@ function refusedOpen(fault: Fault) {
 }
 
 /** console.error·warn으로 남긴 값들. 정리 실패가 원래 오류와 따로 기록됐는지 본다. */
-function logged() {
-  const error = ownedSpy(owner, () =>
-    vi.spyOn(console, "error").mockImplementation(() => {})
-  );
-  const warn = ownedSpy(owner, () =>
-    vi.spyOn(console, "warn").mockImplementation(() => {})
-  );
-  return () => [...error.mock.calls, ...warn.mock.calls];
-}
+const logged = () => watchDiagnostics(owner, "error", "warn");
 
 /** 실제 오류의 원인 코드. 오류가 아니거나 코드가 없는 실패는 그대로 던진다. */
 function errorCodeOf(failure: unknown) {
@@ -233,7 +220,7 @@ describe("opening a database that fails", () => {
     expect(listener.dropped).toEqual([listener.port]);
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual([`stop ${cluster.port}`]);
-    expect(loggedDiagnostics(logs())).toEqual([
+    expect(logs.seen()).toEqual([
       {
         event: "db.stop-after-start-failed",
         cause: "EMBEDDED_END_UNCONFIRMED",
@@ -268,7 +255,7 @@ describe("opening a database that fails", () => {
     ).toEqual(sameAs(migrationError));
     expect(cluster.stop).toHaveBeenCalledTimes(1);
     expect(failedAt).toEqual(["migrate", `stop ${cluster.port}`]);
-    expect(loggedDiagnostics(logs())).toEqual([
+    expect(logs.seen()).toEqual([
       {
         event: "db.close-after-migration-failed",
         cause: "EMBEDDED_END_UNCONFIRMED",
@@ -357,7 +344,7 @@ describe("a one-off connection that fails", () => {
     expect(failed).toEqual(sameAs(workError));
     expect(used).toHaveLength(1);
     expect(fault.failedAt).toEqual([sameAs(used[0])]);
-    expect(loggedDiagnostics(logs())).toEqual([
+    expect(logs.seen()).toEqual([
       { event: "db.close-after-use-failed", cause: "ECONNRESET" },
     ]);
   });

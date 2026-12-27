@@ -8,7 +8,6 @@ import {
 } from "@babojubot/runtime";
 import { CompactionScheduler } from "./compaction.ts";
 import { Workspaces } from "./workspace.ts";
-import { InFlight, trackHandlers } from "./in-flight.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -152,6 +151,12 @@ import { createProviderRegistry } from "./providers.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
 import { ReadinessMonitor } from "./readiness.ts";
 import { RefusalLog } from "./refusal-log.ts";
+import {
+  type ServerWork,
+  track,
+  trackHandlers,
+  workLabel,
+} from "./server-work.ts";
 import { createRunRequestAssembler } from "./run-request.ts";
 import { orgToolsRouter } from "./tools.ts";
 import { createUserActions } from "./user-actions.ts";
@@ -162,6 +167,10 @@ export const jsonBodyLimitBytes =
 
 export type ServerOptions = {
   db: Database;
+  /** 서버가 스스로 벌이는 일의 장부. 부른 쪽도 이것으로 남은 일을 보고 기다린다. */
+  work: ServerWork;
+  /** 아직 듣지 않는 서버. 시작이 받으면 시작이 듣게 하고, 시작이 실패하든 서버를 끄든 닫는다. */
+  server: http.Server;
   port: number;
   host?: string;
   webDistDir?: string;
@@ -171,15 +180,10 @@ export type ServerOptions = {
   now?: () => Date;
   harnessDir?: string;
   dataDir?: string;
-  /** heartbeat 간격은 분 단위라 그보다 충분히 짧게 둔다. */
-  heartbeatPollMs?: number;
   /** 지금은 하나만 허용하며 둘 이상이면 시작 오류다. */
   notificationChannels?: NotificationChannel[];
-  notificationPollMs?: number;
   /** 없으면 격리를 켜도 실제 연결은 준비안됨이다. */
   isolation?: { docker: DockerEnvironment; protectedPorts: number[] };
-  /** 시작은 이 호출 뒤 남은 실행 시도의 복구까지 기다렸다가 돌아온다. */
-  onListening?: (url: string) => void;
 };
 
 /** 시작은 연 것을 끈 뒤에만 거절하므로, 이 형이 아닌 거절은 끄기를 마친 것이다. */
@@ -197,11 +201,6 @@ export class FailedStartCleanup extends Error {
 
 export type RunningServer = {
   url: string;
-  drain: () => Promise<void>;
-  kickHandled: (agentId: string) => Promise<void>;
-  tickHeartbeats: () => Promise<void>;
-  tickCompactions: () => Promise<void>;
-  deliverNotifications: () => Promise<void>;
   /** 정리 시한을 넘긴 진입점이 어디서 멈췄는지 알리는 데 쓴다. */
   progress: () => string;
   /** DB는 닫지 않는다. */
@@ -228,8 +227,13 @@ const serverErrors: ErrorRequestHandler = (error, _req, res, _next) => {
   res.status(500).json({ error: { code: "internal" } });
 };
 
+/** 시작이 받은 서버. 닫힌 뒤에도 앞 시작의 처리기가 붙어 있어 다시 쓰지 못한다. */
+const accepted = new WeakSet<http.Server>();
+
 export async function startServer({
   db,
+  work,
+  server,
   port,
   host = "127.0.0.1",
   webDistDir,
@@ -238,7 +242,6 @@ export async function startServer({
   now = () => new Date(),
   harnessDir = defaultHarnessDir,
   dataDir = path.resolve(process.env.BABOJUBOT_HOME ?? ".babojubot"),
-  heartbeatPollMs = 5_000,
   notificationChannels = [
     createFakeChannel({
       record: (n) => recordFakeChannelMessage(db, n),
@@ -246,9 +249,7 @@ export async function startServer({
       respond: fakeChannelResponse,
     }),
   ],
-  notificationPollMs = 5_000,
   isolation,
-  onListening,
 }: ServerOptions): Promise<RunningServer> {
   if (notificationChannels.length !== 1)
     throw new ServerStartRefused({
@@ -258,14 +259,15 @@ export async function startServer({
   const channel = notificationChannels[0]!;
   if (providers && runtime)
     throw new ServerStartRefused({ code: "PROVIDERS_AND_RUNTIME" });
+  if (server.listening || accepted.has(server))
+    throw new ServerStartRefused({ code: "HTTP_SERVER_IN_USE" });
   const connections: ProviderConnection[] = providers ?? [
     createFakeProvider({ adapter: runtime }),
   ];
   const hub = new EventHub();
   // 조직 도구만 담은 앱. 라우터는 dispatcher·압축을 만든 뒤에 건다. 전용 listener는 처음 필요할 때 연다.
   const toolsApp = express();
-  const inFlight = new InFlight();
-  trackHandlers(toolsApp, inFlight);
+  trackHandlers(toolsApp, work);
   const stopRelayWatch: (() => void)[] = [];
   const connectionOf = (id: string) =>
     connections.find((connection) => connection.id === id);
@@ -297,6 +299,7 @@ export async function startServer({
     hub,
     providers: registry.adapters,
     now,
+    work,
     assemble: createRunRequestAssembler({
       db,
       place: (provider, waiting) => gate.place(connectionOf(provider), waiting),
@@ -312,6 +315,7 @@ export async function startServer({
     providers: registry.adapters,
     dispatcher,
     now,
+    work,
     place: (provider) => gate.place(connectionOf(provider)),
   });
   const heartbeats = new HeartbeatScheduler({
@@ -319,14 +323,14 @@ export async function startServer({
     hub,
     dispatcher,
     now,
-    pollMs: heartbeatPollMs,
+    work,
   });
   const notifications = new NotificationRelay({
     db,
     hub,
     channel,
     now,
-    pollMs: notificationPollMs,
+    work,
   });
   const source = { newId: randomUUID, now };
   const afterCommit = {
@@ -346,7 +350,7 @@ export async function startServer({
   });
 
   const app = express();
-  trackHandlers(app, inFlight);
+  trackHandlers(app, work);
   app.use(express.json({ limit: jsonBodyLimitBytes }));
   const compactionTools = compactions.router();
   const { router: organizationTools, settle: settleIntent } = orgToolsRouter({
@@ -400,7 +404,9 @@ export async function startServer({
             refusals.finished(event.payload.runId);
           return;
         }
-        void inFlight.track(
+        void track(
+          work,
+          { kind: "isolation_relay", step: "policy revalidation" },
           () =>
             relay.revalidate(event.organizationId).catch((error: unknown) =>
               diagnostic(
@@ -412,13 +418,12 @@ export async function startServer({
                   cause: error,
                 }
               )
-            ),
-          "isolation relay policy revalidation"
+            )
         );
       })
     : () => {};
   relay?.attach({
-    research: relayResearch(inFlight, (organizationId) =>
+    research: relayResearch(work, (organizationId) =>
       loadResearchDestinations(db, organizationId)
     ),
     tools: toolsApp,
@@ -434,7 +439,9 @@ export async function startServer({
       const runId = identity.runId;
       if (!runId) return;
       const key = `${target} ${reason}`;
-      void inFlight.track(
+      void track(
+        work,
+        { kind: "isolation_relay", step: "refusal record" },
         () =>
           refusals
             .record(
@@ -449,8 +456,7 @@ export async function startServer({
                 "a relay refusal could not be recorded",
                 { fields: { runId }, cause: error }
               )
-            ),
-        "isolation relay refusal record"
+            )
       );
     },
   });
@@ -1135,7 +1141,8 @@ export async function startServer({
 
   app.use(serverErrors);
 
-  const server = http.createServer(app);
+  accepted.add(server);
+  server.on("request", app);
   /** 끄기 시작 뒤 받은 요청은 처리하되 응답 뒤 연결을 닫아, 같은 연결로 요청이 이어지지 않게 한다. */
   let stopping = false;
   server.prependListener("request", (_req, res) => {
@@ -1143,18 +1150,16 @@ export async function startServer({
   });
   const wss = new WebSocketServer({ noServer: true });
   server.on("upgrade", (req, socket, head) => {
-    void inFlight.track(
-      () =>
-        upgrade(req, socket, head).catch((error: unknown) => {
-          diagnostic(
-            "error",
-            "event-stream.open-failed",
-            "a connection could not be opened",
-            { cause: error }
-          );
-          refuse(socket, 500);
-        }),
-      "event stream connection"
+    void track(work, { kind: "event_stream_connection" }, () =>
+      upgrade(req, socket, head).catch((error: unknown) => {
+        diagnostic(
+          "error",
+          "event-stream.open-failed",
+          "a connection could not be opened",
+          { cause: error }
+        );
+        refuse(socket, 500);
+      })
     );
   });
 
@@ -1196,12 +1201,6 @@ export async function startServer({
     send({ type: "ready" });
   }
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, resolve);
-  });
-  const address = server.address() as net.AddressInfo;
-  url = `http://${host}:${address.port}`;
   let stopStep: string | undefined;
   /**
    * 정상 종료와 시작 실패가 같은 길을 쓰므로, 각 부분은 시작하지 않았거나 일부만 시작했어도 닫을 수 있어야 한다.
@@ -1240,13 +1239,15 @@ export async function startServer({
           wss.close();
           // 닫기 실패는 연결 정리를 마친 뒤 드러낸다(기다리는 동안 처리되지 않은 거절로 두지 않는다).
           let closeFailure: unknown;
-          const closed = new Promise<void>((resolve) =>
+          const closed = new Promise<void>((resolve) => {
+            // 듣기에 실패한 시작에는 닫을 듣기가 없다.
+            if (!server.listening) return resolve();
             server.close((error) => {
               if (error) closeFailure = error;
               resolve();
-            })
-          );
-          await inFlight.idle();
+            });
+          });
+          await work.idle();
           stopStep = "connections";
           server.closeAllConnections();
           await closed;
@@ -1267,8 +1268,13 @@ export async function startServer({
     }
   };
   try {
-    // 듣기 뒤의 실패다: 부른 쪽의 콜백이 던져도 연 것을 끈 뒤 거절한다(아래 `catch`).
-    onListening?.(url);
+    // 듣기 전에 이미 중계·알림 채널에 붙었으므로, 듣기의 실패도 그것을 떼고 거절한다(아래 `catch`).
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, resolve);
+    });
+    const address = server.address() as net.AddressInfo;
+    url = `http://${host}:${address.port}`;
     // 감독 실행기를 준비하지 못해도 서버는 뜨고, 실행 시도는 띄우지 않고 그 이유로 실패한다.
     // 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
     await prepareRunSupervisor();
@@ -1307,18 +1313,13 @@ export async function startServer({
 
   return {
     url,
-    drain: () => dispatcher.drain(),
-    kickHandled: (agentId) => dispatcher.handled(agentId),
-    tickHeartbeats: () => heartbeats.tick(),
-    tickCompactions: () => compactions.tick(),
-    deliverNotifications: () => notifications.flush(),
     progress: () =>
       stopStep === undefined
         ? "running"
         : stopStep === "done"
           ? "stopped"
           : stopStep === "requests"
-            ? `waiting for requests: ${inFlight.pending().join(", ")}`
+            ? `waiting for requests: ${[...new Set(work.pending().map(workLabel))].join(", ")}`
             : `closing ${stopStep}`,
     close: stop,
   };

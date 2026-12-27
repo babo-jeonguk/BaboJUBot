@@ -495,16 +495,6 @@ export const supervisorEndMs = (graceMs: number) => graceMs + 12_000;
 export const supervisorOwnEndMs = supervisorEndMs(stopGraceMs);
 export const trialLimitMs = 15_000;
 
-/** 가장 긴 길: 시작 응답 → 끄기의 답(유예 + `supervisorStopLimitMs`) → 실행기의 끝(스스로 끝나지 않으면 강제로 끝낸 뒤 다시 `endLimitMs`) → 대표의 끝. */
-export const treeStopLimitMs = (graceMs: number) =>
-  supervisorStartLimitMs + graceMs + supervisorStopLimitMs + 3 * endLimitMs;
-export const treeStopMs = treeStopLimitMs(stopGraceMs);
-
-export const treeRunEndMs = treeStopMs + endLimitMs;
-
-/** 준비는 시험 실행 시한 뒤 실행기를 강제로 끝내고 답하지만, 시험 실행의 트리 끄기는 그 뒤에도 돌아 프로세스는 그것이 끝날 때 끝난다. */
-export const preparingProcessMs = trialLimitMs + treeStopMs;
-
 const windows = () => process.platform === "win32";
 
 /** 프로그램이 시작하지 못한 오류. Node.js의 spawn 시작 오류와 같은 필드(`code`·`syscall`·`path`)를 갖는다. */

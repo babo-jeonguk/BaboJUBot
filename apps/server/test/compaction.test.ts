@@ -245,6 +245,7 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
   const tick = t.startCompactionTick();
   // 붙잡은 압축을 푼 뒤에 다음 실행 시도를 본다.
   await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
+  const lead = await t.watchAgent(leadOf(org));
   expect(
     (
       await t.request("POST", `/api/organizations/${org.id}/messages`, {
@@ -253,7 +254,7 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
     ).status
   ).toBe(201);
   // 메시지의 촉진을 처리한 뒤에 본다. 압축 중이면 실행 시도를 시작하지 않고 처리가 끝난다.
-  await t.kickHandled(leadOf(org));
+  await lead.handled();
   expect(runs).toBe(1);
   done.open();
   await owner.within(tick, "SERVER_COMPACTION_TICK");
@@ -330,6 +331,7 @@ it.each([
     fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
     const tick = t.startCompactionTick();
     await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
+    const lead = await t.watchAgent(leadOf(org));
     expect(
       (
         await t.request("POST", `/api/organizations/${org.id}/messages`, {
@@ -337,7 +339,7 @@ it.each([
         })
       ).status
     ).toBe(201);
-    await t.kickHandled(leadOf(org));
+    await lead.handled();
     expect(runs).toBe(1);
     now = new Date("2026-01-01T01:08:59Z");
     // 시한 전 시각을 본 확인은 압축을 멈추지 않는다. 시한 판단은 확인 안에서 바로 하므로 확인을 돌린 직후에 본다.

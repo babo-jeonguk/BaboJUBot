@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -607,7 +608,7 @@ async function runChild(configFile) {
   const { home, files } = config;
   const runtime = await import("@babojubot/runtime");
   const db = await import("@babojubot/db");
-  const { startServer } = await import("@babojubot/server");
+  const { createServerWork, startServer } = await import("@babojubot/server");
   const handle =
     config.database === "persistent"
       ? await db.openDatabase({
@@ -641,6 +642,8 @@ async function runChild(configFile) {
   try {
     server = await startServer({
       db: handle.db,
+      work: createServerWork(),
+      server: http.createServer(),
       dataDir: home,
       port: 0,
       host: "127.0.0.1",

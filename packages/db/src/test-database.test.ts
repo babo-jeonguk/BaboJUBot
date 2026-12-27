@@ -16,15 +16,21 @@ import {
   stagesOf,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
-import { assert, expect, it } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { clusterUrl, withClient } from "./client.ts";
 import {
   acquireTestDatabase,
   databaseBefore,
-  connectionsClosing,
   lockWaiting,
   testClusterPort,
 } from "./testing.ts";
+import { connectionsClosing } from "./pool-closing-support.ts";
+
+vi.mock("pg", async (original) =>
+  (await import("./pool-closing-support.ts")).reportingPoolClose(
+    await original()
+  )
+);
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

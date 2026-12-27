@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import fsp from "node:fs/promises";
 import path from "node:path";
 import { realClock } from "@babojubot/process";
 import {
@@ -7,12 +6,7 @@ import {
   stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
-import {
-  failureOf,
-  needs,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   awaitClusterEnd,
@@ -48,7 +42,18 @@ const ran = vi.hoisted(() => ({
   commands: [] as (readonly string[])[],
   /** 있으면 제품과 도움이 준 상한 대신 끝을 기다릴 짧은 상한. */
   endLimitMs: undefined as number | undefined,
+  /** 있으면 이 파일을 읽을 때마다 부른다. 읽기는 진짜로 한다. */
+  watchedRead: undefined as { file: string; read: () => void } | undefined,
 }));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  const readFile = ((...args: Parameters<typeof real.readFile>) => {
+    const { watchedRead } = ran;
+    if (args[0] === watchedRead?.file) watchedRead.read();
+    return real.readFile(...args);
+  }) as typeof real.readFile;
+  return { ...real, readFile, default: { ...real, readFile } };
+});
 vi.mock("./cluster-end.ts", async (original) => {
   const real = await original<typeof import("./cluster-end.ts")>();
   const awaitClusterEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
@@ -67,6 +72,7 @@ vi.mock("@babojubot/process", async (original) => {
 });
 beforeEach(() => {
   ran.commands = [];
+  ran.watchedRead = undefined;
 });
 
 /** 정지를 보낸 폴더들. */
@@ -260,15 +266,14 @@ it(
     await fixture(() =>
       fs.writeFileSync(log, 'FATAL:  lock file "postmaster.pid" is empty\n')
     );
-    const { readFile } = fsp;
     let looks = 0;
     const lookedAgain = owner.signal();
-    ownedSpy(owner, () => vi.spyOn(fsp, "readFile")).mockImplementation(
-      (...args) => {
-        if (args[0] === log && ++looks === 2) lookedAgain.fire();
-        return readFile(...args);
-      }
-    );
+    ran.watchedRead = {
+      file: log,
+      read: () => {
+        if (++looks === 2) lookedAgain.fire();
+      },
+    };
     const started = firstStartOf(cluster);
     await owner.wait(lookedAgain.arrived, "CLUSTER_SCENE_FIXTURE", {
       unless: started,

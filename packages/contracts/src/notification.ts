@@ -44,7 +44,6 @@ export const outboxEntrySchema = z.object({
   delivery: notificationDeliverySchema,
 });
 export type OutboxEntry = z.infer<typeof outboxEntrySchema>;
-export const outboxSchema = z.array(outboxEntrySchema);
 
 /** 보낸 사람 확인(출처 서명·비밀값, 보낸 사람 허용 목록)은 adapter가 마친 답만 넘긴다. */
 export type ChannelReply = {
@@ -100,4 +99,3 @@ export const fakeChannelMessageSchema = notificationSchema
     deliveredAt: z.iso.datetime({ offset: true }),
   });
 export type FakeChannelMessage = z.infer<typeof fakeChannelMessageSchema>;
-export const fakeChannelMessagesSchema = z.array(fakeChannelMessageSchema);

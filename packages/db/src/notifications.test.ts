@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { fakeChannelMessageSchema, type NewEvent } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { and, eq } from "drizzle-orm";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   claimNotifications,
   findRepliedNotification,
@@ -418,9 +418,7 @@ describe("notification content", () => {
     expect(broken!.sourceId).toBe(brokenSourceId);
     const { messageId } = await org.leadMessage("정상 보고");
     const now = new Date();
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn").mockImplementation(() => {})
-    );
+    const warned = watchDiagnostics(owner, "warn");
 
     const claimed = await owner.step("DATABASE_QUERY", () =>
       claimNotifications(t.db, {
@@ -433,7 +431,7 @@ describe("notification content", () => {
     const entry = (await outboxOf(org.organizationId)).find(
       (e) => e.id === broken!.id
     )!;
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "notifications.build-failed",
         fields: { notificationId: broken!.id },
@@ -441,8 +439,8 @@ describe("notification content", () => {
       },
     ]);
     // 원본을 읽으며 난 오류의 글(원본 번호를 담는다)은 로그에 남기지 않는다.
-    expect(JSON.stringify(warned.mock.calls)).not.toContain("알림의 원본");
-    expect(JSON.stringify(warned.mock.calls)).not.toContain(brokenSourceId);
+    expect(warned.text()).not.toContain("알림의 원본");
+    expect(warned.text()).not.toContain(brokenSourceId);
     // 채널에 넘기지 못했어도 전송 시도 하나로 센다(contracts `attempts`).
     expect({
       status: entry.delivery.status,

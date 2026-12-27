@@ -1,4 +1,5 @@
 // 시험 코드 전용 lint 규칙 가운데 선택자만으로는 판단할 수 없는 것(값이 어디로 가는지, 타이머가 무엇을 하는지)을 둔다.
+import path from "node:path";
 import ts from "typescript";
 import {
   asyncLaunchers,
@@ -14,7 +15,6 @@ import {
   originOf,
   propertyName,
   targetOf,
-  variableIn,
 } from "./eslint-imports.mjs";
 import { repositoryOption, workHistoryIn } from "./comment-judgment.ts";
 
@@ -4922,6 +4922,14 @@ const propertyDefiners = new Set([
   "global:Reflect.setPrototypeOf",
 ]);
 
+const vitestEntries = new Set(["vi", "vitest"]);
+const stubGlobals = new Set(
+  [...vitestEntries].map((entry) => `module:vitest:${entry}.stubGlobal`)
+);
+const consoleOwner = "packages/process/src/diagnostic-watch-support.ts";
+/** 제품의 진단이 나가는 메서드. 그 도움도 이것만 갈아 끼운다. */
+const diagnosticMethods = new Set(["info", "warn", "error"]);
+
 const noMonkeyPatch = {
   meta: {
     /** @type {"problem"} */
@@ -4940,7 +4948,7 @@ const noMonkeyPatch = {
         "실제 객체의 메서드를 대입이나 속성 정의로 바꿉니다. 그 객체를 받은 제품 코드가 바뀐 메서드를 부르는지 시험이 보장하지 못하고, 객체의 다른 메서드가 원래 메서드에 기대면 결과가 어긋납니다. 바뀐 동작이 필요한 면만 가진 대역 객체를 호출 경계에 넘기거나, 하위 클래스로 그 메서드를 다시 정의하세요.",
       nodeMock:
         "node:test의 mock(`mock`·`t.mock`)으로 받은 객체의 메서드·속성, 모듈이나 시계를 그 자리에서 바꿉니다. 같은 객체를 다른 시험과 제품이 함께 봅니다. 새 함수는 `mock.fn()`으로 만들어 호출 경계에 넘기고, 실패는 결과·장부 같은 구조 출력으로 보며, 시계는 주입 시계(`manualClock`)로 주세요.",
-      spy: "모듈 객체나 이 파일의 객체 리터럴이 아닌 값에 spy를 겁니다. 전역·가져온 클래스·받은 객체의 메서드를 그 자리에서 바꾸는 것이라 다른 시험과 제품이 같은 객체를 봅니다. 모듈 경계에서 보거나 바꾸려면 그 모듈 객체에 걸고, 그 밖의 값은 대역을 호출 경계에 넘기세요.",
+      spy: "`vi.spyOn`은 받은 객체의 메서드를 그 자리에서 바꿉니다. 모듈 객체도 온 프로세스가 함께 보는 객체입니다. 새 함수는 `vi.fn()`으로 만들어 호출 경계에 넘기고, 모듈 경계는 `vi.mock`과 `callArming`으로 갈음하며, 진단은 `watchDiagnostics`(@babojubot/process/test-support)로 봅니다.",
     },
   },
   create(context) {
@@ -4957,26 +4965,43 @@ const noMonkeyPatch = {
         origin !== undefined && !origin.path.some((name) => name.endsWith("()"))
       );
     };
+    // console을 갈아 끼우고 되돌리는 도움 하나만 진단의 메서드에 대입한다.
+    const watchesConsole =
+      path.relative(context.cwd, context.filename).split(path.sep).join("/") ===
+      consoleOwner;
+    // 계산한 열쇠는 그 형이 가질 수 있는 이름이 모두 진단의 메서드여야 한다.
+    const namesDiagnosticMethod = (member) => {
+      const name = propertyName(member);
+      if (name !== undefined) return diagnosticMethods.has(name);
+      const type = checker.getTypeAtLocation(
+        services.esTreeNodeToTSNodeMap.get(member.property)
+      );
+      return (type.isUnion() ? type.types : [type]).every(
+        (each) => each.isStringLiteral() && diagnosticMethods.has(each.value)
+      );
+    };
+    const consoleMethod = (member) => {
+      const origin = originAt(member.object);
+      return (
+        origin?.global === "console" &&
+        origin.path.length === 0 &&
+        namesDiagnosticMethod(member)
+      );
+    };
+    const fromVitest = (node) => {
+      const origin = originAt(node);
+      return (
+        origin?.module === "vitest" &&
+        origin.path.length === 1 &&
+        vitestEntries.has(origin.path[0])
+      );
+    };
     const isMethod = (member) => {
       const symbol = checker.getSymbolAtLocation(
         services.esTreeNodeToTSNodeMap.get(member.property)
       );
       return (
         symbol !== undefined && (symbol.flags & ts.SymbolFlags.Method) !== 0
-      );
-    };
-    const moduleObject = (node) => {
-      const origin = originAt(node);
-      return origin?.module !== undefined && origin.path.length === 0;
-    };
-    const localLiteral = (node) => {
-      if (node.type !== "Identifier") return false;
-      const defs = variableIn(sourceCode.getScope(node), node.name)?.defs ?? [];
-      return (
-        defs.length === 1 &&
-        defs[0].type === "Variable" &&
-        defs[0].parent.kind === "const" &&
-        defs[0].node.init?.type === "ObjectExpression"
       );
     };
     const hasMethod = (target, name) => {
@@ -5028,7 +5053,12 @@ const noMonkeyPatch = {
       ((key.type === "Identifier" && key.name === "fn") ||
         (key.type === "Literal" && key.value === "fn"));
     const takenEntries = (pattern, from) => {
-      if (pattern.type !== "ObjectPattern" || !from || !nodeMock(from)) return;
+      if (pattern.type !== "ObjectPattern" || !from) return;
+      if (fromVitest(from))
+        for (const property of pattern.properties)
+          if (property.type === "Property" && keyName(property) === "spyOn")
+            context.report({ node: property, messageId: "spy" });
+      if (!nodeMock(from)) return;
       for (const property of pattern.properties)
         if (
           property.type !== "Property" ||
@@ -5039,6 +5069,9 @@ const noMonkeyPatch = {
     };
     return {
       MemberExpression(node) {
+        // 부르지 않고 넘기거나 다른 이름에 담아도 꺼낸 자리에서 본다.
+        if (propertyName(node) === "spyOn" && fromVitest(node.object))
+          context.report({ node, messageId: "spy" });
         if (!nodeMock(node.object)) return;
         const key =
           node.computed && node.property.type !== "Literal"
@@ -5053,6 +5086,7 @@ const noMonkeyPatch = {
         takenEntries(node.left, node.right);
         const { left } = node;
         if (left.type !== "MemberExpression") return;
+        if (watchesConsole && consoleMethod(left)) return;
         if (shared(left.object)) context.report({ node, messageId: "shared" });
         else if (isMethod(left)) context.report({ node, messageId: "method" });
       },
@@ -5068,7 +5102,7 @@ const noMonkeyPatch = {
         const callee = originName(sourceCode, node.callee);
         if (callee === undefined) return;
         const [target] = node.arguments;
-        if (callee === "module:vitest:vi.stubGlobal")
+        if (stubGlobals.has(callee))
           context.report({ node, messageId: "shared" });
         if (propertyDefiners.has(callee) && target && shared(target))
           context.report({ node, messageId: "shared" });
@@ -5080,11 +5114,6 @@ const noMonkeyPatch = {
           )
         )
           context.report({ node, messageId: "method" });
-        if (
-          callee === "module:vitest:vi.spyOn" &&
-          !(target && (moduleObject(target) || localLiteral(target)))
-        )
-          context.report({ node, messageId: "spy" });
       },
     };
   },

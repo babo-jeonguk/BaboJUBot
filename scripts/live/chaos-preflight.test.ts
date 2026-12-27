@@ -4,13 +4,15 @@ import path from "node:path";
 import {
   OutputOpenAfterEnd,
   prepareSupervisor,
-  reportAfter,
   runTree,
   TreeLaunchRefused,
-  treeRunEndMs,
 } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
-import type { TieredOwner } from "@babojubot/process/test-cleanup";
+import {
+  type TieredOwner,
+  treeRunEndMs,
+  reportAfter,
+} from "@babojubot/process/test-cleanup";
 import { entryState } from "@babojubot/process/test-support";
 import { preflight } from "./chaos-preflight.ts";
 

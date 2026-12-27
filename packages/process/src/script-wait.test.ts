@@ -6,15 +6,12 @@ import { manualClock } from "./test-support.ts";
 import {
   awaitedLater,
   boundedBy as entryBoundedBy,
-  commandEndMs as entryCommandEndMs,
   endLimitMs as entryEndLimitMs,
   observeWithin as entryObserveWithin,
   pollFor as entryPollFor,
 } from "./test-cleanup.ts";
 import { boundedBy, ownedUntil, pollFor } from "./script-wait.ts";
-import { commandEndMs } from "./bounded-command.ts";
-import { endLimitMs, treeStopMs } from "./supervised.ts";
-import { treeStopMs as entryTreeStopMs } from "./index.ts";
+import { endLimitMs } from "./supervised.ts";
 import { withinOn } from "./within.ts";
 import { testFolders } from "./test-folders.ts";
 
@@ -614,10 +611,5 @@ it("exports the script wait helpers and source limits from test-cleanup", () => 
   expect(entryPollFor).toBe(pollFor);
   expect(entryBoundedBy).toBe(boundedBy);
   expect(entryObserveWithin).toBe(withinOn);
-  expect(entryCommandEndMs).toBe(commandEndMs);
   expect(entryEndLimitMs).toBe(endLimitMs);
-});
-
-it("exports the tree stop limit from the package entry", () => {
-  expect(entryTreeStopMs).toBe(treeStopMs);
 });

@@ -1,5 +1,6 @@
 // 출력은 메타데이터뿐이다. 모델 원문·토큰은 찍지 않는다.
 import { mkdir, chmod } from "node:fs/promises";
+import http from "node:http";
 import path from "node:path";
 import {
   createAntigravityProvider,
@@ -10,15 +11,23 @@ import {
   createGrokProvider,
   createCursorProvider,
 } from "@babojubot/runtime";
-import { openEphemeralDatabase } from "@babojubot/db";
+import {
+  listAgentsWithPendingWakes,
+  openEphemeralDatabase,
+} from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
-import { compactionTimeLimitMs, startServer } from "@babojubot/server";
+import {
+  compactionTimeLimitMs,
+  createServerWork,
+  startServer,
+} from "@babojubot/server";
 import { attemptAll, combinedFailure } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import { ownedUntil, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
 import { acceptedBody, readAnswer } from "./live/live-check-failure.ts";
+import { runsSettled } from "./live/runs-settled.ts";
 import { organizationState } from "./live/organization-state.ts";
 import {
   busyScript,
@@ -143,6 +152,7 @@ const idleScene = {
 };
 let scene = idleScene;
 let clockShiftMs = 0;
+const serverWork = createServerWork();
 const startLiveServer = ({ database, workspace }) => {
   const sceneSignalWith = (signal) =>
     AbortSignal.any([
@@ -156,6 +166,8 @@ const startLiveServer = ({ database, workspace }) => {
   });
   return startServer({
     db: database.db,
+    work: serverWork,
+    server: http.createServer(),
     dataDir: workspace,
     port: 0,
     now: () => new Date(Date.now() + clockShiftMs),
@@ -238,7 +250,10 @@ async function scenes({ database, server, commands }) {
             .where(eq(agentSessions.organizationId, org))
         )[0]
     );
-  const drain = (signal) => local(signal, () => server.drain());
+  const drain = (signal) =>
+    local(signal, () =>
+      runsSettled(serverWork, () => listAgentsWithPendingWakes(database.db))
+    );
   const created = await api(
     "POST",
     "/api/organizations",

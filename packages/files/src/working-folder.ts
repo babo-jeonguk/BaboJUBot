@@ -1,4 +1,5 @@
 import { stat } from "node:fs/promises";
+import { chdir } from "node:process";
 import { sameEntry, type EntryIdentity } from "./regular-file.ts";
 
 /**
@@ -10,6 +11,6 @@ export async function enterFolder(
   name: string,
   expected: EntryIdentity
 ): Promise<boolean> {
-  process.chdir(name);
+  chdir(name);
   return sameEntry(expected, await stat(".", { bigint: true }));
 }

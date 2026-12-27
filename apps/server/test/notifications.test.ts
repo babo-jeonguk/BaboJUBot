@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
+import http from "node:http";
 import { entryState } from "@babojubot/process/test-support";
 import {
   type ChannelInlet,
   type NotificationChannel,
   approvalSummaryListSchema,
-  fakeChannelMessagesSchema,
+  fakeChannelMessageSchema,
   inboxSchema,
   needsAttention,
   organizationDetailSchema,
-  outboxSchema,
+  outboxEntrySchema,
   resultSubmissionSummaryListSchema,
   runSummaryListSchema,
   type Notification,
@@ -37,6 +38,7 @@ import {
   serverCalls,
   confirmPortRefuses,
   type ServedTest,
+  listeningUrl,
 } from "./support.ts";
 import { FailedStartCleanup, ServerStartRefused } from "../src/index.ts";
 import {
@@ -44,9 +46,8 @@ import {
   failureOf,
   sameAs,
   testFolders,
-  ownedSpy,
 } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -62,11 +63,13 @@ function helpers(t: ServedTest) {
   const { get } = served;
 
   const outboxOf = async (orgId: string) =>
-    outboxSchema
+    outboxEntrySchema
+      .array()
       .parse(await get("/api/notifications"))
       .filter((e) => e.organizationId === orgId);
   const channelOf = async (orgId: string) =>
-    fakeChannelMessagesSchema
+    fakeChannelMessageSchema
+      .array()
       .parse(await get("/api/channels/fake/messages"))
       .filter((m) => m.organizationId === orgId);
   const inboxOf = async (orgId: string) =>
@@ -285,21 +288,19 @@ describe("notification outbox and fake channel", () => {
       notificationChannels: [flaky],
     });
     const { awaitingApproval, outboxOf } = helpers(t);
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn").mockImplementation(() => {})
-    );
+    const warned = watchDiagnostics(owner, "warn");
     const org = await awaitingApproval(agents, "재시도 조직");
     await t.deliverNotifications();
     // 채널이 낸 글은 로그에도 남기지 않는다.
     const [entry] = await outboxOf(org.id);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "notifications.delivery-failed",
         fields: { notificationId: entry!.id },
         cause: "ECONNRESET",
       },
     ]);
-    expect(JSON.stringify(warned.mock.calls)).not.toContain("채널 연결 끊김");
+    expect(warned.text()).not.toContain("채널 연결 끊김");
     expect(entry).toMatchObject({
       kind: "approval_request",
       sourceId: org.approvalId,
@@ -360,7 +361,8 @@ describe("notification outbox and fake channel", () => {
       "GET",
       "/api/channels/fake/messages"
     );
-    const records = fakeChannelMessagesSchema
+    const records = fakeChannelMessageSchema
+      .array()
       .parse(body)
       .filter((m) => m.organizationId === org.id);
     expect(records.map((m) => [m.kind, m.sourceId])).toEqual([
@@ -908,10 +910,12 @@ describe("channel replies", () => {
       },
       close: async () => {},
     };
+    const listener = http.createServer();
     const agents = scriptedAgents();
     const t = await serveTest(owner, {
       runtime: agents.runtime,
       notificationChannels: [phone],
+      server: listener,
     });
     const { awaitingApproval, say, organization } = helpers(t);
     const org = await awaitingApproval(agents, "입구 조직");
@@ -925,9 +929,13 @@ describe("channel replies", () => {
       (n) => n.kind === "lead_message" && n.organizationId === org.id
     );
 
-    const fetched = ownedSpy(owner, () => vi.spyOn(globalThis, "fetch"));
+    // 여기부터 서버가 받은 요청을 모두 적는다. 답장이 깨운 실행의 조직 도구 요청은 정상이다.
+    const requested: string[] = [];
+    listener.prependListener("request", (req) =>
+      requested.push(`${req.method} ${req.url}`)
+    );
     // 기록만 보는 엿보기다(출력을 바꾸지 않는다).
-    const logged = ownedSpy(owner, () => vi.spyOn(console, "info"));
+    const logged = watchDiagnostics(owner, "info");
     expect(
       await owner.step("NOTIFICATIONS_INLET_REPLY", () =>
         inlet!({
@@ -965,9 +973,7 @@ describe("channel replies", () => {
         })
       )
     ).toMatchObject({ kind: "ok", value: { body: "비밀스러운 답장" } });
-    expect(fetched).not.toHaveBeenCalled();
-
-    expect(loggedDiagnostics(logged.mock.calls)).toEqual([
+    expect(logged.seen()).toEqual([
       {
         event: "channel.reply-handled",
         fields: {
@@ -1007,10 +1013,11 @@ describe("channel replies", () => {
         },
       },
     ]);
-    expect(JSON.stringify(logged.mock.calls)).not.toContain("비밀스러운");
-    fetched.mockRestore();
-    logged.mockRestore();
+    expect(logged.text()).not.toContain("비밀스러운");
     await t.drain();
+    const isTool = (request: string) => request.includes(" /api/tools/");
+    expect(requested.some(isTool)).toBe(true);
+    expect(requested.filter((request) => !isTool(request))).toEqual([]);
     expect((await organization(org.id)).stage).toBe("researching");
   });
 
@@ -1118,8 +1125,6 @@ describe("channel replies", () => {
           dataDir: first.dataDir,
           now: () => new Date(base + tick++ * 10_000),
           notificationChannels: [broken],
-          notificationPollMs: 10,
-          heartbeatPollMs: 10,
         },
         { what: "the server whose start should fail", startMayFail: true }
       ),
@@ -1129,7 +1134,7 @@ describe("channel replies", () => {
     // 주기 확인이 남았다면 시간을 옮길 때 재시도 예정이 지난 알림을 다시 보낸다.
     expect(vi.getTimerCount()).toBe(0);
     const seen = attempts;
-    vi.advanceTimersByTime(200);
+    vi.advanceTimersByTime(60_000);
     expect(attempts).toBe(seen);
     vi.useRealTimers();
     expect(closed).toBe(1);
@@ -1149,16 +1154,16 @@ describe("channel replies", () => {
       code: "CHANNEL_CLOSE_FAILED",
     });
     const tokenRefused = new Error("토큰 거부");
-    let heard: string | undefined;
+    const listener = http.createServer();
+    const heard: string[] = [];
+    listener.once("listening", () => heard.push(listeningUrl(listener)));
     const failure = await driven.rejection(
       acquireServer(
         driven,
         {
           db: database.db,
           dataDir,
-          onListening: (url) => {
-            heard = url;
-          },
+          server: listener,
           notificationChannels: [
             {
               name: "broken",
@@ -1180,8 +1185,8 @@ describe("channel replies", () => {
         stopFailure: sameAs(refused),
       })
     );
-    if (heard === undefined) throw new Error("the server did not listen");
-    await confirmPortRefuses(driven, heard, "the failed start");
+    expect(heard).toHaveLength(1);
+    await confirmPortRefuses(driven, heard[0]!, "the failed start");
     await expect(cleanup("passed")()).rejects.toEqual(
       failureOf(TestResourceFailure, {
         detail: {

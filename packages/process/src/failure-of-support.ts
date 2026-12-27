@@ -4,7 +4,7 @@ import {
   isFailureOf,
   type FailureFields,
   type FailureKind,
-} from "./failure-match.ts";
+} from "./failure-match-support.ts";
 
 expect.extend({
   failureOf(received: unknown, kind: FailureKind, fields: object) {

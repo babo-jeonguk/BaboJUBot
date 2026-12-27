@@ -13,8 +13,11 @@ export type TierName = keyof typeof bodyTierMs;
 /** 제품 상한이 없는 단계 하나의 상한(`step`)과 준비 신호까지 띄우기 한 번의 상한(`boot`). */
 export const stageTierMs = { step: 30_000, boot: 120_000 } as const;
 
-/** 소유자 하나의 정리가 걸릴 수 있는 가장 긴 시간의 상한. 하한은 서버 시험이 서버·DB 상수로 단언한다. */
-export const cleanupLimitMs = 300_000;
+/**
+ * 소유자 하나의 정리가 걸릴 수 있는 가장 긴 시간의 상한. 컨테이너 실행의 끝(373.5초)에 폴더 지우기 한 번과 여유를 더해 올림했다.
+ * 하한은 서버 시험이 서버·DB 상수로 단언한다.
+ */
+export const cleanupLimitMs = 390_000;
 
 /** 안쪽 상한이 먼저 끝나 원인과 함께 실패하도록 감싸는 시한에 더하는 여유. 타이머는 정한 때보다 늦게 돌 수 있다(느린 실행기). */
 const outerMarginMs = 5_000;
@@ -61,26 +64,31 @@ export type SuiteStep = {
 /** 스위트 정의(scripts/test-suites.ts)가 주는 스위트 문맥: vitest는 설정의 `provide`로, node:test는 실행기의 환경 변수로 받는다. */
 export type SuiteContext = { name: string } & Pick<SuiteStep, "tier" | "owner">;
 
-const unjudgedMessages = {
-  NO_SUITES: () => "a CI step limit needs the suites the step runs",
-  MIXED_RUNNERS: (runners: readonly SuiteStep["runner"][]) =>
-    `a CI step limit needs one runner, not ${runners.join(", ")}`,
-  SUITE_CLEANUP_UNDECIDED: (runners: readonly SuiteStep["runner"][]) =>
-    `the cleanup share of a ${runners.join(", ")} suite without a suite owner is undecided`,
-};
+type UnjudgedCode = "NO_SUITES" | "MIXED_RUNNERS" | "SUITE_CLEANUP_UNDECIDED";
+
+function unjudgedMessage(
+  code: UnjudgedCode,
+  runners: readonly SuiteStep["runner"][]
+) {
+  switch (code) {
+    case "NO_SUITES":
+      return "a CI step limit needs the suites the step runs";
+    case "MIXED_RUNNERS":
+      return `a CI step limit needs one runner, not ${runners.join(", ")}`;
+    case "SUITE_CLEANUP_UNDECIDED":
+      return `the cleanup share of a ${runners.join(", ")} suite without a suite owner is undecided`;
+  }
+}
 
 /**
  * 식 하나로 셀 수 없는 step. 스위트 범위 소유자가 없는 Playwright 스위트의 정리 몫은 아직 정하지 않아 그 step도 셈하지 않는다.
  */
 export class UnjudgedStep extends Error {
   override readonly name = "UnjudgedStep";
-  readonly code: keyof typeof unjudgedMessages;
+  readonly code: UnjudgedCode;
   readonly runners: readonly SuiteStep["runner"][];
-  constructor(
-    code: UnjudgedStep["code"],
-    runners: readonly SuiteStep["runner"][]
-  ) {
-    super(unjudgedMessages[code](runners));
+  constructor(code: UnjudgedCode, runners: readonly SuiteStep["runner"][]) {
+    super(unjudgedMessage(code, runners));
     this.code = code;
     this.runners = runners;
   }

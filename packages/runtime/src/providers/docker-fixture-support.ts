@@ -4,12 +4,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
-  commandEndMs,
   CommandOutputOpen,
-  reportAfter,
   readCommand,
   type BoundedRun,
 } from "@babojubot/process";
+import { commandEndMs, reportAfter } from "@babojubot/process/test-cleanup";
 import { dockerCommandLimitMs, runnerVersion } from "./container.ts";
 
 /**

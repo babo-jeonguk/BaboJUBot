@@ -12,7 +12,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   findConversation,
   insertOwnerMessage,
-  listConversationMessages,
   listConversations,
   listQueuedMessages,
   recoverInterruptedSteers,
@@ -40,6 +39,7 @@ import {
   acquireTestDatabase,
   settledSteps,
   type OwnedTestDatabase,
+  listConversationMessages,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 

@@ -6,11 +6,8 @@ import { collectOutput } from "./collect-output.ts";
  * 트리가 아니라 띄운 프로세스 하나만 끈다.
  */
 
-const killGraceMs = 5_000;
-const drainMs = 1_000;
-
-/** `runCommand`·`readCommand`가 신호나 상한 뒤 끝나기까지 걸릴 수 있는 최대: SIGKILL 유예와 출력이 닫히기를 기다리는 여유를 더한 시간이다. */
-export const commandEndMs = killGraceMs + drainMs;
+export const killGraceMs = 5_000;
+export const drainMs = 1_000;
 
 export type BoundedExit = {
   code: number | null;

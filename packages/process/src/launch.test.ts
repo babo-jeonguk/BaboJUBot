@@ -15,14 +15,18 @@ import {
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
 import { supervisorProtocol, type SupervisorProblem } from "./supervisor.ts";
-import { acquireRun, awaitedLater, lifelineHolder } from "./test-cleanup.ts";
+import {
+  acquireRun,
+  awaitedLater,
+  lifelineHolder,
+  preparingProcessMs,
+  treeRunEndMs,
+  treeStopMs,
+} from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { stageTierMs, reportAfter } from "./test-tiers.ts";
 import {
   SpawnStartFailure,
-  preparingProcessMs,
-  treeRunEndMs,
-  treeStopMs,
   trialLimitMs,
   type StartUnknown,
 } from "./supervised.ts";
@@ -638,14 +642,33 @@ describe("launchTree", () => {
   });
 });
 
+const unreadableTargets = new URL(
+  "../test-fixtures/unreadable-targets.ts",
+  import.meta.url
+).href;
 /** 감독 실행기 준비는 프로세스 전체의 상태라, 준비하지 않았거나 다른 실행기를 준비한 프로세스는 따로 띄워 본다. */
-function separately(module: string, env: NodeJS.ProcessEnv = process.env) {
-  return execFileSync(process.execPath, ["--input-type=module", "-e", module], {
-    encoding: "utf8",
-    timeout: preparingCapMs,
-    killSignal: "SIGKILL",
-    env,
-  })
+function separately(
+  module: string,
+  {
+    env = process.env,
+    preload,
+  }: { env?: NodeJS.ProcessEnv; preload?: string } = {}
+) {
+  return execFileSync(
+    process.execPath,
+    [
+      ...(preload === undefined ? [] : ["--import", preload]),
+      "--input-type=module",
+      "-e",
+      module,
+    ],
+    {
+      encoding: "utf8",
+      timeout: preparingCapMs,
+      killSignal: "SIGKILL",
+      env,
+    }
+  )
     .trim()
     .split("\n");
 }
@@ -937,7 +960,7 @@ describe("launchTree without a supervisor", () => {
        const supervisor = await prepareSupervisor();
        if (!supervisor.ok) throw new Error(supervisor.reason);
        ${tryLaunch}`,
-      { ...process.env, BABOJUBOT_PROCESS_LEASE: "outer\nstart" }
+      { env: { ...process.env, BABOJUBOT_PROCESS_LEASE: "outer\nstart" } }
     );
     expect(JSON.parse(lines.at(-1)!)).toEqual({
       name: "TreeLaunchRefused",
@@ -1220,14 +1243,9 @@ describe("launchTree without a supervisor", () => {
   // 빌드가 어디 있는지 정하는 파일을 읽지 못해도 던지지 않는다: 던지면 서버가 뜨지 못한다.
   it("names what kept it from telling where the supervisor's build is", () => {
     const [prepared] = separately(
-      `import { syncBuiltinESMExports } from "node:module";
-       const fs = process.getBuiltinModule("node:fs");
-       const read = fs.readFileSync;
-       fs.readFileSync = (file, ...rest) =>
-         String(file).endsWith("/targets.json") ? "{" : read(file, ...rest);
-       syncBuiltinESMExports();
-       const { prepareSupervisor } = await import(${supervisorModule});
-       console.log(JSON.stringify(await prepareSupervisor()));`
+      `const { prepareSupervisor } = await import(${supervisorModule});
+       console.log(JSON.stringify(await prepareSupervisor()));`,
+      { preload: unreadableTargets }
     );
     expect(JSON.parse(prepared!)).toEqual(
       notPrepared({ code: "PREPARE_THREW", failure: "SyntaxError" })

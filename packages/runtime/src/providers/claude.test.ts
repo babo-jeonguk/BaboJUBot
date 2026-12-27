@@ -1,11 +1,11 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, claudeCallLimits } from "./test-support.ts";
 import { testFolders, needs } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -257,10 +257,14 @@ it("resumes the requested session and subtracts the cost Claude saved for it", a
   );
   input.previousSession = { id: "session-one" };
   const result = await folders.within(
-    provider.adapter.execute(input, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
+    provider.adapter.execute(
+      input,
+      {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("completed");
@@ -279,10 +283,14 @@ it("does not guess a resumed session's cost when Claude's saved cost cannot be r
   // A copy of the cost in the session state is not Claude's record and is not used.
   input.previousSession = { id: "session-one", costUsd: 0.02 };
   const result = await folders.within(
-    provider.adapter.execute(input, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
+    provider.adapter.execute(
+      input,
+      {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("completed");
@@ -314,10 +322,14 @@ it("reports a cancelled run's own usage from the cost Claude saved, and the next
         mode: "cancel",
         costState: costState(0.6037, [110, 80, 3000, 700]),
       })
-    ).adapter.execute(first, {
-      signal: controller.signal,
-      emit: async () => controller.abort(),
-    }),
+    ).adapter.execute(
+      first,
+      {
+        signal: controller.signal,
+        emit: async () => controller.abort(),
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(cancelled.stopReason).toBe("cancelled");
@@ -342,10 +354,14 @@ it("reports a cancelled run's own usage from the cost Claude saved, and the next
         },
         costState: costState(0.6643, [119, 100, 4000, 900]),
       })
-    ).adapter.execute(next, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
+    ).adapter.execute(
+      next,
+      {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(finished.stopReason).toBe("completed");
@@ -365,10 +381,14 @@ it("leaves a cancelled run's usage unreported when Claude saved no new cost", as
   input.previousSession = { id: "session-one" };
   const controller = new AbortController();
   const result = await folders.within(
-    (await costPeer(root, { mode: "cancel" })).adapter.execute(input, {
-      signal: controller.signal,
-      emit: async () => controller.abort(),
-    }),
+    (await costPeer(root, { mode: "cancel" })).adapter.execute(
+      input,
+      {
+        signal: controller.signal,
+        emit: async () => controller.abort(),
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("cancelled");
@@ -383,10 +403,14 @@ it("leaves a cancelled run's usage unreported when Claude saved no new cost", as
         mode: "finish",
         result: { total_cost_usd: 0.5892, usage: { input_tokens: 9 } },
       })
-    ).adapter.execute(next, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
+    ).adapter.execute(
+      next,
+      {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(finished.usage?.costUsd).toBeCloseTo(0.0606, 6);
@@ -404,7 +428,8 @@ it("reports zero, not unreported, when Claude saved a new row equal to the last 
       {
         signal: controller.signal,
         emit: async () => controller.abort(),
-      }
+      },
+      { attempts: 2 }
     ),
     "PROVIDER_EXECUTE"
   );
@@ -449,10 +474,14 @@ it("leaves only the fields Claude did not save unreported", async () => {
           },
         },
       })
-    ).adapter.execute(input, {
-      signal: controller.signal,
-      emit: async () => controller.abort(),
-    }),
+    ).adapter.execute(
+      input,
+      {
+        signal: controller.signal,
+        emit: async () => controller.abort(),
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(result.usage).toEqual({
@@ -476,10 +505,14 @@ it("does not guess a resumed run's cost when Claude's saved row has no cost", as
         mode: "finish",
         result: { total_cost_usd: 0.6, usage: { input_tokens: 9 } },
       })
-    ).adapter.execute(input, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
+    ).adapter.execute(
+      input,
+      {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(result.usage?.inputTokens).toBe(9);
@@ -512,10 +545,14 @@ it("reports the cost Claude saved when it exits with background work and no resu
         frames: [backgroundTask(1), "save"],
         costState: costState(0.6037, [110, 80, 3000, 700]),
       })
-    ).adapter.execute(input, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
+    ).adapter.execute(
+      input,
+      {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   // 백그라운드 일이 끝나지 않았으므로 실패지만, Claude가 저장한 비용은 이 실행의 몫이다.
@@ -557,10 +594,14 @@ it("charges a resumed run with several results its last total minus the saved co
         ],
         costState: costState(0.05, [15, 6, 0, 0]),
       })
-    ).adapter.execute(input, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
+    ).adapter.execute(
+      input,
+      {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("completed");
@@ -596,14 +637,18 @@ it(
           untilStopped: true,
           costState: costState(0.6037, [110, 80, 3000, 700]),
         })
-      ).adapter.execute(input, {
-        signal: controller.signal,
-        emit: async (value) => {
-          const activity = value as { type?: string; text?: string };
-          if (activity.text === "백그라운드 작업이 끝나기를 기다립니다.")
-            controller.abort();
+      ).adapter.execute(
+        input,
+        {
+          signal: controller.signal,
+          emit: async (value) => {
+            const activity = value as { type?: string; text?: string };
+            if (activity.text === "백그라운드 작업이 끝나기를 기다립니다.")
+              controller.abort();
+          },
         },
-      }),
+        { attempts: 2 }
+      ),
       "PROVIDER_EXECUTE"
     );
     expect(result.stopReason).toBe("cancelled");
@@ -635,10 +680,14 @@ it("charges the run after a compaction only its own cost, using the latest saved
         result: { total_cost_usd: 0.3519445, usage: { input_tokens: 10 } },
         costState: costState(0.3519445, [30, 30, 30, 30]),
       })
-    ).adapter.execute(input, {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
+    ).adapter.execute(
+      input,
+      {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      },
+      { attempts: 2 }
+    ),
     "PROVIDER_EXECUTE"
   );
   expect(result.usage?.costUsd).toBeCloseTo(0.0184006, 6);
@@ -1039,13 +1088,6 @@ it("keeps a login problem when the program exits before a background command rep
 });
 
 describe("usage numbers outside the contract", () => {
-  const diagnostics = () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    return {
-      logged: () => loggedDiagnostics(warn.mock.calls),
-      [Symbol.dispose]: () => warn.mockRestore(),
-    };
-  };
   const result = (usage: Record<string, unknown>, total?: unknown) => ({
     type: "result",
     subtype: "success",
@@ -1054,7 +1096,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("keeps a turn total unreported once a bad turn is in it, and keeps the success, session and other totals", async () => {
-    using warnings = diagnostics();
+    const warnings = watchDiagnostics(folders, "warn");
     const root = await home();
     const outcome = await folders.within(
       (
@@ -1081,7 +1123,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: null,
       costUsd: 0.25,
     });
-    expect(warnings.logged()).toEqual([
+    expect(warnings.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -1094,7 +1136,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("leaves an overflowing turn total, a fractional count and an unsafe count unreported", async () => {
-    using warnings = diagnostics();
+    const warnings = watchDiagnostics(folders, "warn");
     const root = await home();
     const outcome = await folders.within(
       (
@@ -1124,7 +1166,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 9,
       costUsd: 0.1,
     });
-    expect(warnings.logged()).toEqual([
+    expect(warnings.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -1153,7 +1195,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("does not turn a session cost that went down into zero", async () => {
-    using _ = diagnostics();
+    watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, costState(0.5, [100, 50, 0, 0]));
     const outcome = await folders.within(
@@ -1162,10 +1204,14 @@ describe("usage numbers outside the contract", () => {
           mode: "finish",
           result: { total_cost_usd: 0.4, usage: { input_tokens: 9 } },
         })
-      ).adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
+      ).adapter.execute(
+        input,
+        {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        },
+        { attempts: 2 }
+      ),
       "PROVIDER_EXECUTE"
     );
     expect(outcome.stopReason).toBe("completed");
@@ -1174,7 +1220,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("isolates bad figures in the cost Claude saved for a cancelled run, field by field", async () => {
-    using warnings = diagnostics();
+    const warnings = watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, {
       totalCostUSD: 0.5,
@@ -1210,10 +1256,14 @@ describe("usage numbers outside the contract", () => {
             },
           },
         })
-      ).adapter.execute(input, {
-        signal: controller.signal,
-        emit: async () => controller.abort(),
-      }),
+      ).adapter.execute(
+        input,
+        {
+          signal: controller.signal,
+          emit: async () => controller.abort(),
+        },
+        { attempts: 2 }
+      ),
       "PROVIDER_EXECUTE"
     );
     expect(outcome.stopReason).toBe("cancelled");
@@ -1228,7 +1278,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: null,
       costUsd: expect.closeTo(0.1, 6),
     });
-    expect(warnings.logged()).toEqual([
+    expect(warnings.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -1265,7 +1315,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("isolates a decreased saved total when the run ends without a result frame, keeping the other figures", async () => {
-    using warnings = diagnostics();
+    const warnings = watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, costState(0.5, [100, 50, 10, 0]));
     const outcome = await folders.within(
@@ -1275,10 +1325,14 @@ describe("usage numbers outside the contract", () => {
           frames: ["save"],
           costState: costState(0.6, [110, 40, 20, 5]),
         })
-      ).adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
+      ).adapter.execute(
+        input,
+        {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        },
+        { attempts: 2 }
+      ),
       "PROVIDER_EXECUTE"
     );
     expect(outcome.stopReason).toBe("failed");
@@ -1289,7 +1343,7 @@ describe("usage numbers outside the contract", () => {
       cacheWriteTokens: 5,
       costUsd: expect.closeTo(0.1, 6),
     });
-    expect(warnings.logged()).toEqual([
+    expect(warnings.seen()).toEqual([
       {
         event: "provider.usage-unreported",
         fields: {
@@ -1302,7 +1356,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("does not take an infinite saved cost as a figure", async () => {
-    using _ = diagnostics();
+    watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, costState(0.5, [100, 50, 0, 0]));
     // JSON has no Infinity; a huge literal parses to it.
@@ -1328,10 +1382,14 @@ describe("usage numbers outside the contract", () => {
           mode: "finish",
           result: { total_cost_usd: 0.6, usage: { input_tokens: 9 } },
         })
-      ).adapter.execute(input, {
-        signal: new AbortController().signal,
-        emit: async () => {},
-      }),
+      ).adapter.execute(
+        input,
+        {
+          signal: new AbortController().signal,
+          emit: async () => {},
+        },
+        { attempts: 2 }
+      ),
       "PROVIDER_EXECUTE"
     );
     expect(outcome.stopReason).toBe("completed");
@@ -1340,7 +1398,7 @@ describe("usage numbers outside the contract", () => {
   });
 
   it("keeps the turns already reported when a cancelled run leaves no new saved cost", async () => {
-    using _ = diagnostics();
+    watchDiagnostics(folders, "warn");
     const root = await home();
     const input = await resumedFrom(root, costState(0.5, [100, 50, 0, 0]));
     const controller = new AbortController();
@@ -1355,12 +1413,17 @@ describe("usage numbers outside the contract", () => {
           ],
           untilStopped: true,
         })
-      ).adapter.execute(input, {
-        signal: controller.signal,
-        emit: async (event) => {
-          if (JSON.stringify(event).includes("백그라운드")) controller.abort();
+      ).adapter.execute(
+        input,
+        {
+          signal: controller.signal,
+          emit: async (event) => {
+            if (JSON.stringify(event).includes("백그라운드"))
+              controller.abort();
+          },
         },
-      }),
+        { attempts: 2 }
+      ),
       "PROVIDER_EXECUTE"
     );
     expect(outcome.stopReason).toBe("cancelled");

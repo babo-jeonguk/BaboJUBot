@@ -5,14 +5,13 @@ import { callArming } from "@babojubot/process/call-arming";
 import {
   failureOf,
   needs,
-  ownedSpy,
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
 import {
   entryState,
-  loggedDiagnostics,
   stageTierMs,
+  watchDiagnostics,
 } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { logName, ownerDir, prepareClusterEnd } from "./cluster-end.ts";
@@ -142,20 +141,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 /** console.error·warn으로 남긴 값들. 정리 실패가 원래 오류와 따로 기록됐는지 본다. */
-function logged() {
-  const doubles = ownedSpy(owner, () => {
-    const error = vi.spyOn(console, "error");
-    const warn = vi.spyOn(console, "warn");
-    return {
-      mockRestore() {
-        error.mockRestore();
-        warn.mockRestore();
-      },
-      calls: () => [...error.mock.calls, ...warn.mock.calls],
-    };
-  });
-  return doubles.calls;
-}
+const logged = () => watchDiagnostics(owner, "error", "warn");
 
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
@@ -233,7 +219,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     });
     // 지우기 실패는 그 시험의 cluster 폴더에서 났다.
     expect(failedAt).toEqual([dataDir]);
-    expect(loggedDiagnostics(logs())).toEqual([
+    expect(logs.seen()).toEqual([
       { event: "db.start-cleanup-failed", cause: "EACCES" },
     ]);
   });
@@ -273,7 +259,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     const [made] = arming.made;
     expect(arming.failedAt).toEqual([`${made}.owner`, made]);
     // 지우기 실패는 소유 오류와 다른 원인 코드로 남는다.
-    expect(loggedDiagnostics(logs())).toEqual([
+    expect(logs.seen()).toEqual([
       { event: "db.temporary-folder-kept", cause: "EBUSY" },
     ]);
   });
@@ -400,7 +386,7 @@ describe("an owner record that names no owner connection", () => {
       ),
       "EPHEMERAL_OPTIONS"
     );
-    expect(loggedDiagnostics(logs())).toEqual([
+    expect(logs.seen()).toEqual([
       {
         event: "db.temporary-cluster-owner-unverified",
         fields: { dataDir: leftover },
@@ -467,7 +453,7 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
       await owner.step("OWNER_RECORD_IO", async () => recordsIn(owners))
     ).toEqual(["1"]);
     // 남긴 줄이 그 남은 cluster와 원인 코드를 함께 담는다.
-    expect(loggedDiagnostics(logs())).toEqual([
+    expect(logs.seen()).toEqual([
       {
         event: "db.temporary-cluster-uninspected",
         fields: { dataDir: leftover },

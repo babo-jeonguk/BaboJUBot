@@ -8,14 +8,10 @@ import {
   instructionsBundleVersion,
   planOrganizationCreation,
 } from "@babojubot/core";
-import {
-  neverAborted,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   findOrganization,
   insertOrganizationCreation,
@@ -39,7 +35,7 @@ import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
 import { agents, organizations, wakes } from "./schema.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -702,9 +698,7 @@ describe("an allow list that cannot be read back", () => {
         .set({ networkDestinations: sql`'[{"host":"*.com"}]'::jsonb` })
         .where(eq(organizations.id, id));
     });
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn").mockImplementation(() => {})
-    );
+    const warned = watchDiagnostics(owner, "warn");
     return { id, stored, warned };
   }
 
@@ -713,7 +707,7 @@ describe("an allow list that cannot be read back", () => {
     expect(
       await owner.step("DATABASE_QUERY", () => readNetworkPolicy(t.db, id))
     ).toEqual({ destinations: [] });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "organizations.allow-list-unreadable",
         fields: { organizationId: id },

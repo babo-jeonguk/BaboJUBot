@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { LaunchedTree, TreeExit } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   openJsonRpcConnection,
   ProtocolClosed,
@@ -12,10 +12,10 @@ import {
   ProtocolViolation,
   type PeerMessage,
 } from "./json-rpc-connection.ts";
-import { runEndMs } from "./process.ts";
 import { record } from "./record.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -306,7 +306,7 @@ describe.each(headers)("frames from a program (header %s)", (header) => {
 
 describe("what a connection says about its program", () => {
   it("answers only whether the program's words match, and never shows them", async () => {
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     const { says, asks } = open("2.0");
     const refused = asks("refused");
     const broken = asks("broken");
@@ -326,18 +326,19 @@ describe("what a connection says about its program", () => {
       true
     );
     expect(rejection.error.peerMessageMatches(() => false)).toBe(false);
-    expect(
-      inspect([outcomes, warned.mock.calls], { depth: null, showHidden: true })
-    ).not.toContain(secret);
+    expect(inspect(outcomes, { depth: null, showHidden: true })).not.toContain(
+      secret
+    );
+    expect(warned.text()).not.toContain(secret);
   });
 
   it("names each kind of unused frame once per connection", async () => {
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     const { says, asks } = open("2.0", { onRequest: () => undefined });
     const answered = asks("answered");
     await says({ id: 1, result: {} });
     await answered.outcome;
-    expect(warned).not.toHaveBeenCalled();
+    expect(warned.seen()).toEqual([]);
     const unused = [
       // 이미 답을 받은 요청과 보낸 적 없는 요청의 답이다.
       { id: 1, result: {} },
@@ -348,7 +349,7 @@ describe("what a connection says about its program", () => {
       { error: { code: -32700, message: "no" } },
     ];
     await says(...unused, ...unused);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual(
+    expect(warned.seen()).toEqual(
       [
         "unexpected_answer",
         "bad_header",
@@ -375,11 +376,11 @@ describe("what a connection says about its program", () => {
   });
 
   it("leaves requests unanswered when nothing here takes them, and says so", async () => {
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     const { program, says } = open("omitted");
     await says({ id: 1, method: "server/ask" });
     expect(program.received).toEqual([]);
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "provider.message-not-used",
         fields: { fault: "unsupported_request" },
@@ -390,7 +391,7 @@ describe("what a connection says about its program", () => {
 
 describe("closing a connection", () => {
   it("ends every waiting request before the program ends, and no late answer changes why", async () => {
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
+    const warned = watchDiagnostics(owner, "warn");
     const asked: PeerMessage[] = [];
     const { connection, program, notified, says, asks } = open("2.0", {
       onRequest: (message) => {
@@ -420,7 +421,7 @@ describe("closing a connection", () => {
     expect(asked).toEqual([]);
     expect(notified).toEqual([{ method: "note", params: { late: true } }]);
     // 닫은 뒤에 온 제대로 된 답과 요청은 예상한 일이라 남기지 않는다.
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "provider.message-not-used", fields: { fault: "bad_answer" } },
     ]);
     expect(await asks("after").outcome).toEqual(closed);

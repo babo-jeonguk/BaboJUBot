@@ -11,7 +11,7 @@ import {
 } from "@babojubot/runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
-import { InFlight } from "./in-flight.ts";
+import { createServerWork } from "./server-work.ts";
 import {
   containerOwner,
   IsolationError,
@@ -23,10 +23,10 @@ import { testRunFolder } from "@babojubot/process/run-folder";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
   insideFolder,
-  loggedDiagnostics,
+  watchDiagnostics,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { neverAborted } from "../test/support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -246,9 +246,7 @@ describe("IsolationGate", () => {
   ] as const)(
     "on $platform tells the start that leftover containers are $cleared",
     async ({ platform, answer, cleared, logged, times }) => {
-      const warned = ownedSpy(owner, () =>
-        vi.spyOn(console, "warn")
-      ).mockImplementation(() => {});
+      const warned = watchDiagnostics(owner, "warn");
       const removeOrphans = vi.fn(answer);
       const gate = ownedGate({
         docker: { ...unresponsive, removeOrphans },
@@ -261,9 +259,7 @@ describe("IsolationGate", () => {
         await owner.step("ISOLATION_REMOVE_ORPHANS", () => gate.removeOrphans())
       ).toBe(cleared);
       expect(removeOrphans).toHaveBeenCalledTimes(times);
-      expect(
-        loggedDiagnostics(warned.mock.calls).map(({ event }) => event)
-      ).toEqual(logged);
+      expect(warned.seen().map(({ event }) => event)).toEqual(logged);
     }
   );
 
@@ -364,9 +360,7 @@ describe("IsolationGate", () => {
   });
 
   it("decides that the environment is unavailable when the safety check does not finish within its time", async () => {
-    const errors = ownedSpy(owner, () =>
-      vi.spyOn(console, "error").mockImplementation(() => {})
-    );
+    const errors = watchDiagnostics(owner, "error");
     let stopped: AbortSignal | undefined;
     const gate = ownedGate({
       docker: {
@@ -390,7 +384,7 @@ describe("IsolationGate", () => {
     expect(stopped?.reason).toEqual(
       failureOf(ServerOperationFailure, { code: "ISOLATION_CHECK_TIMED_OUT" })
     );
-    expect(loggedDiagnostics(errors.mock.calls)).toEqual([
+    expect(errors.seen()).toEqual([
       {
         event: "isolation.safety-check-timeout",
         fields: { timeoutMs: 50 },
@@ -489,9 +483,7 @@ describe("IsolationGate", () => {
       { notAsked: 1 },
     ],
   ])("finds the environment unsafe when %s", async (_case, found, logged) => {
-    const errors = ownedSpy(owner, () =>
-      vi.spyOn(console, "error").mockImplementation(() => {})
-    );
+    const errors = watchDiagnostics(owner, "error");
     const gate = ownedGate({
       docker: {
         ...unresponsive,
@@ -517,7 +509,7 @@ describe("IsolationGate", () => {
       status: "not_ready",
       reason: "isolation_unsafe",
     });
-    expect(loggedDiagnostics(errors.mock.calls)).toEqual([
+    expect(errors.seen()).toEqual([
       {
         event: "isolation.environment-unsafe",
         fields: {
@@ -561,9 +553,7 @@ describe("IsolationGate", () => {
   });
 
   it("finds the environment unavailable when the tools relay is not reached (positive control)", async () => {
-    const errors = ownedSpy(owner, () =>
-      vi.spyOn(console, "error").mockImplementation(() => {})
-    );
+    const errors = watchDiagnostics(owner, "error");
     const gate = ownedGate({
       docker: {
         ...unresponsive,
@@ -588,9 +578,7 @@ describe("IsolationGate", () => {
       status: "not_ready",
       reason: "isolation_unavailable",
     });
-    expect(loggedDiagnostics(errors.mock.calls)).toEqual([
-      { event: "isolation.tools-unreachable" },
-    ]);
+    expect(errors.seen()).toEqual([{ event: "isolation.tools-unreachable" }]);
   });
 });
 
@@ -820,17 +808,15 @@ it("names a product folder's containers by the first 16 characters of the SHA-25
 });
 
 it("answers a failed policy lookup, and tells of it, before the server counts it as done", async () => {
-  const warned = ownedSpy(owner, () =>
-    vi.spyOn(console, "warn")
-  ).mockImplementation(() => {});
-  const inFlight = new InFlight();
-  const research = relayResearch(inFlight, async () => {
+  const warned = watchDiagnostics(owner, "warn");
+  const work = createServerWork();
+  const research = relayResearch(work, async () => {
     throw Object.assign(new Error("db down"), { code: "DB_DOWN" });
   });
   const [answer, toldWhenIdle] = await owner.step("ISOLATION_IDLE", () =>
     Promise.all([
       research({ organizationId: "organization" }),
-      inFlight.idle().then(() => loggedDiagnostics(warned.mock.calls)),
+      work.idle().then(() => warned.seen()),
     ])
   );
   expect(answer).toBe("unreadable");

@@ -1,4 +1,4 @@
-import { embeddedReleaseMs } from "@babojubot/db/admin";
+import { embeddedReleaseMs } from "@babojubot/db/testing";
 import { folderRemoveMs } from "@babojubot/process/test-cleanup";
 import { cleanupLimitMs, stageTierMs } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";

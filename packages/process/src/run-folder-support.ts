@@ -1,7 +1,7 @@
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import { folderHolds } from "./folder-holds.ts";
-import { TestResourceMisuse } from "./resource-owner-failure.ts";
+import { TestResourceMisuse } from "./resource-owner-failure-support.ts";
 import { runSuiteSetup } from "./runner-adapter-support.ts";
 import { separateCleanup, type TieredOwner } from "./tiered-owner-support.ts";
 

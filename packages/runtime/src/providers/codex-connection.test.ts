@@ -14,8 +14,8 @@ import { testFolders, needs } from "@babojubot/process/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { awaitedLater, lifelineHolder } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
-import { runEndMs } from "./process.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -250,7 +250,7 @@ describe("a Codex app-server connection", () => {
     expect(await waiting).toBeInstanceOf(ProtocolClosed);
     expect(connection.closed).toBe(true);
     expect(await refused(connection, "after")).toBeInstanceOf(ProtocolClosed);
-    expect(connection.notify("after")).toBe(false);
+    expect(connection.send("after", {})).toBe(false);
     await ended(connection);
   });
 

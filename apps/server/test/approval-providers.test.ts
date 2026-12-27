@@ -1,6 +1,6 @@
 import {
   approvalSchema,
-  fakeChannelMessagesSchema,
+  fakeChannelMessageSchema,
   organizationDetailSchema,
   orgTools,
   providerCatalogSchema,
@@ -73,7 +73,8 @@ const decisionRoute = async (
       path: `/api/organizations/${orgId}/approvals/${approvalId}/decision`,
     };
   await t.deliverNotifications();
-  const message = fakeChannelMessagesSchema
+  const message = fakeChannelMessageSchema
+    .array()
     .parse(await get(t, "/api/channels/fake/messages"))
     .find((m) => m.kind === "approval_request" && m.sourceId === approvalId);
   if (!message) throw new Error(`no channel message for ${approvalId}`);

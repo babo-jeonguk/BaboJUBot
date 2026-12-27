@@ -1,5 +1,5 @@
-import { testFolders, ownedSpy } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { RefusalLog } from "../src/refusal-log.ts";
 
@@ -64,30 +64,43 @@ describe("refusals of a run", () => {
   });
 
   it("forgets a run once it finishes", async () => {
-    const { log: refusals } = log();
-    await owner.step("REFUSAL_LOG_RECORD", () =>
-      refusals.record("run", "example.invalid:443 not_allowed", "거부")
-    );
-    expect(refusals.trackedRuns).toBe(1);
+    const { log: refusals, writes } = log();
+    const refuse = () =>
+      owner.step("REFUSAL_LOG_RECORD", () =>
+        refusals.record("run", "example.invalid:443 not_allowed", "거부")
+      );
+    await refuse();
+    await refuse();
+    expect(writes).toHaveBeenCalledTimes(1);
     refusals.finished("run");
-    expect(refusals.trackedRuns).toBe(0);
+    await refuse();
+    expect(writes).toHaveBeenCalledTimes(2);
   });
 
   it("does not keep anything for a refusal that arrives after the run finished", async () => {
-    const { log: refusals, writes } = log({ running: () => false });
-    await owner.step("REFUSAL_LOG_RECORD", () =>
-      refusals.record("run", "example.invalid:443 not_allowed", "거부")
-    );
+    let running = false;
+    const { log: refusals, writes } = log({ running: () => running });
+    const refuse = () =>
+      owner.step("REFUSAL_LOG_RECORD", () =>
+        refusals.record("run", "example.invalid:443 not_allowed", "거부")
+      );
+    await refuse();
     expect(writes).not.toHaveBeenCalled();
-    expect(refusals.trackedRuns).toBe(0);
+    // 남긴 것이 있었다면 같은 거부를 이미 적은 것으로 본다.
+    running = true;
+    await refuse();
+    expect(writes).toHaveBeenCalledTimes(1);
   });
 
   it("forgets a run whose refusal could not be kept because the run had already ended", async () => {
-    const { log: refusals } = log({ write: async () => false });
-    await owner.step("REFUSAL_LOG_RECORD", () =>
-      refusals.record("run", "example.invalid:443 not_allowed", "거부")
-    );
-    expect(refusals.trackedRuns).toBe(0);
+    const { log: refusals, writes } = log({ write: async () => false });
+    const refuse = () =>
+      owner.step("REFUSAL_LOG_RECORD", () =>
+        refusals.record("run", "example.invalid:443 not_allowed", "거부")
+      );
+    await refuse();
+    await refuse();
+    expect(writes).toHaveBeenCalledTimes(2);
   });
 
   it("writes a refusal again after saving it failed, and reports the failure", async () => {
@@ -102,8 +115,8 @@ describe("refusals of a run", () => {
         return true;
       },
     });
-    const warned = ownedSpy(owner, () => vi.spyOn(console, "warn"));
-    const errored = ownedSpy(owner, () => vi.spyOn(console, "error"));
+    const warned = watchDiagnostics(owner, "warn");
+    const errored = watchDiagnostics(owner, "error");
 
     await owner.step("REFUSAL_LOG_RECORD", () =>
       refusals.record("run", "example.invalid:443 not_allowed", "거부")
@@ -114,13 +127,13 @@ describe("refusals of a run", () => {
 
     expect(writes).toHaveBeenCalledTimes(2);
     // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "isolation.refusal-log-failed",
         fields: { runId: "run" },
         cause: "INJECTED_SAVE_FAILED",
       },
     ]);
-    expect(errored.mock.calls).toEqual([]);
+    expect(errored.seen()).toEqual([]);
   });
 });

@@ -21,9 +21,7 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   ensureSupervisor,
   launchTree,
-  reportAfter,
   supervisorEndMs,
-  treeStopLimitMs,
   type InterruptFirst,
   type LaunchedTree,
   type TreeStart,
@@ -71,7 +69,7 @@ const temporarySettings = [
 /** 켜기 한 번이 준비되기까지의 상한. 앞의 기록을 복구하는 시간이 든다. */
 export const startLimitMs = 60_000;
 /** 정지를 청한 뒤 Postgres가 스스로 끝날 때까지 기다리는 유예. 지나면 실행기가 강제로 끝내고, 다음 시작이 기록으로 복구한다. */
-const fastStopGraceMs = 30_000;
+export const fastStopGraceMs = 30_000;
 /** 이 프로세스가 정지하지 못하고 끝났을 때 실행기가 주는 유예. Windows의 실행기는 함께 끝나 주지 못한다. */
 const lostGraceMs = 10_000;
 /** 앞 프로세스가 켠 Postgres가 끝나기를 기다리는 상한: 그 실행기가 시작한 끄기의 가장 긴 상한이다. */
@@ -80,10 +78,6 @@ export const earlierEndMs = supervisorEndMs(
 );
 /** 정지한 cluster의 프로세스가 모두 끝나기를 기다리는 상한. */
 export const clusterEndMs = 10_000;
-/** 정지 한 번의 상한. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
-export const embeddedStopMs = treeStopLimitMs(fastStopGraceMs) + clusterEndMs;
-/** 시험이 내장 Postgres를 놓는 상한: 정지의 상한에 보고 여유를 더한다. */
-export const embeddedReleaseMs = reportAfter(embeddedStopMs);
 /** 준비를 다시 보는 간격. */
 const lookAgainMs = 10;
 

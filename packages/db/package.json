@@ -7,7 +7,8 @@
     ".": "./src/index.ts",
     "./testing": "./src/testing.ts",
     "./test-cluster": "./src/test-cluster.ts",
-    "./admin": "./src/admin.ts"
+    "./admin": "./src/admin.ts",
+    "./cluster-end": "./src/cluster-end-support.ts"
   },
   "files": [
     "src",

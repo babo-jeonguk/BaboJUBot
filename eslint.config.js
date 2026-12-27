@@ -275,7 +275,7 @@ const processTestBodyEntries = [
 const separateCleanupWhy =
   "따로 정리하는 사슬을 시험이 고르면 정리 셈을 피하는 길이 됩니다. 사슬은 실행 하나의 자원을 맡는 도움 파일이 만듭니다.";
 /** 화면 시험은 제품 서버를 띄워 보고, DB 패키지에서는 내장 Postgres의 끝 확인만 쓴다. */
-const webTestDbEntries = ["@babojubot/db/admin"];
+const webTestDbEntries = ["@babojubot/db/admin", "@babojubot/db/cluster-end"];
 const webTestDbWhy =
   "화면 시험이 DB를 직접 열거나 채우면 서버를 거치지 않은 상태로 화면을 봅니다.";
 
@@ -501,13 +501,9 @@ export default defineConfig([
     rules: { "tests/call-context-through-arming": "error" },
   },
   {
-    // process 시험은 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다.
     files: [`packages/process/src/**/*.{test,check}.${codeFormats}`],
     plugins: { tests: testRules },
-    rules: {
-      "tests/no-monkey-patch": "error",
-      "tests/owned-test-shape": "error",
-    },
+    rules: { "tests/owned-test-shape": "error" },
   },
   {
     files: [
@@ -585,17 +581,19 @@ export default defineConfig([
     rules: { "tests/launch-through-own-child": "off" },
   },
   {
-    // node:test를 쓰는 다른 시험(스크립트·에이전트 도구)도 공유 객체를 바꾸지 않는다.
+    // 시험과 그 도움은 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다. 가짜 프로그램은 아래 블록이 형 정보와 함께 건다.
+    files: [...testFiles, ...webSupport],
+    plugins: { tests: testRules },
+    rules: { "tests/no-monkey-patch": "error" },
+  },
+  {
     // 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
     files: [
       `scripts/**/*.test.${codeFormats}`,
       `.agents/**/*.test.${codeFormats}`,
     ],
     plugins: { tests: testRules },
-    rules: {
-      "tests/launch-through-own-child": "error",
-      "tests/no-monkey-patch": "error",
-    },
+    rules: { "tests/launch-through-own-child": "error" },
   },
   {
     // web의 시험은 Playwright에 시한을 넘기지 않고, 지원 모듈과 설정은 티어 모듈이 준 값만 넘긴다.
@@ -1080,6 +1078,12 @@ export default defineConfig([
     ignores: testFiles,
     plugins: { product: productRules },
     rules: { "product/no-pg-ctl-run": "error" },
+  },
+  {
+    files: [`packages/runtime/src/{providers,providers/**/*}.${codeFormats}`],
+    ignores: testFiles,
+    plugins: { product: productRules },
+    rules: { "product/no-global-timer": "error" },
   },
   launchBoundary(
     [`packages/runtime/src/**/*.${codeFormats}`],

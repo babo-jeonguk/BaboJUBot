@@ -10,7 +10,6 @@ import { saysLoginProblem } from "./process.ts";
 import { record } from "./record.ts";
 import { startProcess } from "./start-process.ts";
 import { providerUsage } from "./usage.ts";
-import { type CallUsers, usersEnded } from "./users-ended.ts";
 
 const execKeys = {
   input: "input_tokens",
@@ -31,7 +30,6 @@ export async function executeExec(
     env: NodeJS.ProcessEnv;
     container?: ContainerLaunch;
     attempt?: AttemptFolder;
-    users: CallUsers;
   }
 ): Promise<RunResult> {
   const { command, config, home, cwd, env, container, attempt } = launch;
@@ -99,9 +97,6 @@ export async function executeExec(
       }),
     (started) => started
   );
-  launch.users.add(usersEnded(child));
-  // 이어 갈 세션이 없으면 다시 열지 않으므로 이것이 마지막 실행 시도다.
-  if (!request.previousSession) launch.users.close();
   const cancel = () => {
     child.interrupt();
     child.end();

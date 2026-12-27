@@ -1,12 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { describe, expect, it } from "vitest";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import {
   destinationSchema,
   parseIp,
   type Destination,
   type IpAddress,
 } from "@babojubot/contracts";
-import { ownedSpy, testFolders } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
 import {
   allowsConnection,
   decideDestination,
@@ -311,9 +311,7 @@ describe("egress destination decision", () => {
   });
 
   it("leaves why a name could not be resolved when it refuses the connection", async () => {
-    const warned = ownedSpy(owner, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(owner, "warn");
     const busy = Object.assign(new Error("lookup failed"), {
       code: "EAI_AGAIN",
     });
@@ -329,7 +327,7 @@ describe("egress destination decision", () => {
         }
       )
     ).toEqual({ allowed: false, reason: "not_resolved" });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       { event: "relay.name-unresolved", cause: "EAI_AGAIN" },
     ]);
     expect(asked).toEqual(["api.example.com"]);

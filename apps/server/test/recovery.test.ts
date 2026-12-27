@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import path from "node:path";
 import {
   approvalSummaryListSchema,
@@ -12,7 +13,6 @@ import {
   runSummaryListSchema,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
-import { planOrganizationCreation } from "@babojubot/core";
 import {
   claimNextRun,
   insertOrganizationCreation,
@@ -26,7 +26,6 @@ import {
   lockWaiting,
 } from "@babojubot/db/testing";
 import {
-  createFakeProviders,
   createScriptedRuntime,
   defaultScriptSelector,
   leadReplyScript,
@@ -41,7 +40,7 @@ import {
   TestResourceFailure,
 } from "@babojubot/process/testing";
 import { describe, expect, it, onTestFailed } from "vitest";
-import { WakesLeft } from "../src/dispatcher.ts";
+import { WatchedWorkFailure } from "./watched-work.ts";
 import {
   calls,
   goal,
@@ -49,6 +48,7 @@ import {
   quietCreation,
   scriptedAgents,
   serverHelpers,
+  unkickedCreation,
 } from "./scenarios.ts";
 import {
   acquireServer,
@@ -59,6 +59,7 @@ import {
   testedRound,
   type ServerStart,
   type ServedTest,
+  listeningUrl,
 } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -728,9 +729,8 @@ it("fails a drain with the agents whose wakes this server cannot handle", async 
   const http = api(() => t.baseUrl);
   const [left] = await statement(() => leftRunning(t.db, 1));
   await http.say(left!.organizationId, "실행 중에 보낸 메시지");
-  const undrained = failureOf(WakesLeft, {
-    code: "WAKES_LEFT",
-    detail: { agentIds: [left!.leadId] },
+  const undrained = failureOf(WatchedWorkFailure, {
+    detail: { code: "WAKES_LEFT", agentIds: [left!.leadId] },
   });
   await expect(t.drain()).rejects.toEqual(undrained);
   await expect(round.cleanup("failed")()).rejects.toEqual(
@@ -739,33 +739,6 @@ it("fails a drain with the agents whose wakes this server cannot handle", async 
       cause: undrained,
     })
   );
-});
-
-it("drains the wakes another agent's run saved while the drain was handling the first ones", async () => {
-  const runtime = countingRuntime();
-  // 만들기를 DB에 바로 저장해, 촉진된 적 없는 깨우기를 남긴다. 실행이 끝나면 제품이 같은 프로바이더의 깨우기를 촉진하므로 둘은 프로바이더가 다르다.
-  const first = unkickedCreation(1, "fake");
-  const later = unkickedCreation(2, "fake-2");
-  const adapter: RuntimeAdapter = {
-    ...runtime.adapter,
-    execute: async (request, control) => {
-      if (request.identity.agentId === first.agents[0]!.id)
-        await insertOrganizationCreation(t.db, later);
-      return runtime.adapter.execute(request, control);
-    },
-  };
-  const t = await serveTest(owner, {
-    providers: createFakeProviders(2).map((provider) => ({
-      ...provider,
-      adapter,
-    })),
-  });
-  await statement(() => insertOrganizationCreation(t.db, first));
-  await t.drain();
-  expect(runtime.executions()).toEqual([
-    first.agents[0]!.id,
-    later.agents[0]!.id,
-  ]);
 });
 
 describe("server start recovery barrier", () => {
@@ -783,24 +756,22 @@ describe("server start recovery barrier", () => {
       "the row hold"
     );
     await owner.wait(held.arrived, "RESTART_ROW_HELD", { unless: holding });
-    // 서버는 복구가 끝나기 전에 듣기 시작하므로, 포트 0에서 듣게 하고 듣기 시작할 때 알리는 주소를 받는다(소유자의 신호).
+    // 서버는 복구가 끝나기 전에 듣기 시작하므로, 시험이 넣은 서버가 듣기 시작한 것을 보고 그 주소를 읽는다(소유자의 신호).
     const listening = owner.signal();
-    let heard: string | undefined;
+    const listener = createServer();
+    listener.once("listening", listening.fire);
     const starting = acquireServer(owner, {
       db: data.db,
       dataDir: data.dataDir,
       runtime: runtime.adapter,
-      onListening: (url) => {
-        heard = url;
-        listening.fire();
-      },
+      server: listener,
     });
     // 듣기는 제품 시작 안이라 그 티어 값까지 본다.
     await owner.wait(listening.arrived, "RESTART_LISTENING", {
       cap: stageTierMs.boot,
       unless: starting,
     });
-    base = heard!;
+    base = listeningUrl(listener);
     // 복구는 하나씩 차례로 저장하므로, 뒤쪽이 붙잡은 행을 기다리면 앞쪽은 이미 저장됐다(발행은 장벽 뒤라 알리는 Event가 없다).
     await lockWaiting(owner, "RESTART_EARLY_SAVED", data.db, { count: 1 });
     expect(await statement(() => runStatus(data.db, early!.runId))).toBe(
@@ -909,17 +880,6 @@ describe("server start recovery barrier", () => {
 
 const source = { newId: randomUUID, now: () => new Date() };
 
-const unkickedCreation = (index: number, provider = "fake") =>
-  planOrganizationCreation(
-    {
-      name: `복구 장벽 ${index}`,
-      goal: "목표",
-      lead: { provider, model: null },
-    },
-    { files: [] },
-    source
-  );
-
 /** 조직 `count`개를 만들고 각 Lead의 생성 깨우기를 실행 중인 실행 시도로 남긴다. 서버가 멈춰 남긴 실행 시도와 같다. */
 async function leftRunning(db: Database, count: number) {
   const left = [];
@@ -966,7 +926,7 @@ function holdRow(
   });
 }
 
-/** 서버가 듣기 시작한 뒤(`onListening`)에 부르므로 다시 시도하지 않는 `openEventStream`을 쓴다. */
+/** 서버가 듣기 시작한 뒤에 부르므로 다시 시도하지 않는 `openEventStream`을 쓴다. */
 function listen(base: string) {
   return openEventStream(owner, base.replace(/^http/, "ws") + eventStreamPath);
 }

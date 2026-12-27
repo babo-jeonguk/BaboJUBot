@@ -11,7 +11,8 @@ declare module "vitest" {
 // 설정이 그 값을 주지 않았으면 hook은 설정 기본 시한으로 시작해 먼저 그 값을 거절한다(파일 읽을 때는 저장소 모듈을 못 가져온다).
 const setupMs = inject("suiteSetupMs");
 beforeAll(async () => {
-  const { refuseNonDuration } = await import("./resource-owner-failure.ts");
+  const { refuseNonDuration } =
+    await import("./resource-owner-failure-support.ts");
   refuseNonDuration("suiteSetupMs", setupMs);
   const { prepareSupervisorForTests } =
     await import("./supervisor-setup-support.ts");

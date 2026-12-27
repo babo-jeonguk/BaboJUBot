@@ -17,7 +17,7 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
-import { TreeLaunchRefused, type Clock } from "@babojubot/process";
+import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
   startupLimitMs,
@@ -41,8 +41,6 @@ import {
   type RelayGrant,
   type RelayProfile,
 } from "./credential-relay.ts";
-import { publishCallPlans, type CallPlan } from "./call-plans.ts";
-import { gatheringUsers, grantDrained, type CallUsers } from "./users-ended.ts";
 import { providerDestinations } from "./destinations.ts";
 import { fileLogin } from "./file-login.ts";
 import { ProbeFailure, programMissing } from "./probe-failure.ts";
@@ -205,6 +203,7 @@ export function createAntigravityProvider(options: {
   clock?: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "antigravity";
+  const clock = options.clock ?? realClock;
   const command = options.command ?? commandFor(connectionId, "agy");
   const login = fileLogin(options.dataDir, connectionId, {
     label: "Antigravity",
@@ -228,7 +227,7 @@ export function createAntigravityProvider(options: {
       },
       { isolated }
     );
-  const probe = async (args: string[], signal: AbortSignal) => {
+  const probe = async (args: string[], signal: AbortSignal | undefined) => {
     return (
       await runProbe(command, args, {
         cwd: home,
@@ -236,6 +235,7 @@ export function createAntigravityProvider(options: {
         signal,
         timeout: probeTimeoutMs,
         maxBuffer: 1024 * 1024,
+        clock,
       })
     ).stdout.trim();
   };
@@ -244,7 +244,7 @@ export function createAntigravityProvider(options: {
     (refreshing ??= (async () => {
       await login.prepareConnection();
       await continueAfterFailure(
-        () => probe(["models"], AbortSignal.timeout(probeTimeoutMs)),
+        () => probe(["models"], undefined),
         (error) =>
           diagnostic(
             "warn",
@@ -326,23 +326,11 @@ export function createAntigravityProvider(options: {
         };
       }
     },
-    execute: (request, control) => prepareExecute(request).run(control),
-  };
-  /** 실행 시도는 하나뿐이라 다음 시도가 없다. 입력은 여기서 한 번 받아 둔다. */
-  const prepareExecute = (input: RunRequest): CallPlan => {
-    const request = { ...input };
-    return {
-      followUp: "none",
-      run: (control) =>
-        gatheringUsers(control, (users) =>
-          executeAntigravity(request, control, users)
-        ),
-    };
+    execute: executeAntigravity,
   };
   async function executeAntigravity(
     request: RunRequest,
-    control: Parameters<RuntimeAdapter["execute"]>[1],
-    users: CallUsers
+    control: Parameters<RuntimeAdapter["execute"]>[1]
   ): Promise<RunResult> {
     let grant: RelayGrant | undefined, folder: AttemptFolder | undefined;
     try {
@@ -377,7 +365,6 @@ export function createAntigravityProvider(options: {
             )
         );
         if (!grant) return failure(relayFailure);
-        users.add(grantDrained(grant));
         const attempt = attemptFolder(
           {
             home,
@@ -479,7 +466,7 @@ export function createAntigravityProvider(options: {
                 : {}),
             },
             container,
-            ...(options.clock && { clock: options.clock }),
+            clock,
             // 명령 허락을 묻지 않게 띄우지만, 물으면 멈추지 않은 실행만 허락한다.
             allowsTools: () => !runControl.signal.aborted,
             onSessionUpdate: (params) => {
@@ -498,10 +485,10 @@ export function createAntigravityProvider(options: {
           }),
         (opened) => ({ end: () => opened.close(), done: opened.done })
       );
-      // 이 호출의 유일한 실행 시도다.
-      users.add(connection.usersEnded);
-      users.close();
-      const startup = setTimeout(() => connection.close(), startupLimitMs);
+      const startup = clock.setTimeout(
+        () => connection.close(),
+        startupLimitMs
+      );
       const cancel = () => {
         if (sessionId && prompting) connection.cancel(sessionId);
         else connection.close();
@@ -542,7 +529,7 @@ export function createAntigravityProvider(options: {
               if (error instanceof ProtocolRejection) refusal = error;
               throw error;
             }
-          clearTimeout(startup);
+          clock.clearTimeout(startup);
           // 고른 모델을 쓰지 못하면 프로그램은 기본 모델로 그냥 돈다(1.5.4). 다른 모델로 돌지 않게 실패로 끝낸다.
           if (request.model)
             try {
@@ -590,7 +577,7 @@ export function createAntigravityProvider(options: {
             { fields: { provider: "Antigravity" }, cause: error }
           );
       } finally {
-        clearTimeout(startup);
+        clock.clearTimeout(startup);
         connection.close();
         await connection.done;
         runControl.signal.removeEventListener("abort", cancel);
@@ -642,7 +629,6 @@ export function createAntigravityProvider(options: {
       await folder?.remove();
     }
   }
-  publishCallPlans(adapter, prepareExecute);
   return {
     id: connectionId,
     label: options.label ?? "Antigravity",

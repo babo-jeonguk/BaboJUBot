@@ -45,7 +45,7 @@ import {
   orIfMissing,
   settled,
 } from "@babojubot/contracts";
-import { awaitClusterEnd, openClusterEnd } from "@babojubot/db/admin";
+import { awaitClusterEnd } from "@babojubot/db/admin";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { watchClusterEnd } from "@babojubot/db/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -59,6 +59,7 @@ import {
 import { bodyTierMs, stageTierMs } from "@babojubot/process/test-tiers";
 import { testedRound } from "./support.ts";
 import { testRunFolder } from "@babojubot/process/run-folder";
+import { openClusterEnd } from "@babojubot/db/cluster-end";
 
 const owner = testFolders({ tier: "system" });
 

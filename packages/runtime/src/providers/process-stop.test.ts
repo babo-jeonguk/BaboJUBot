@@ -1,4 +1,4 @@
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -7,13 +7,12 @@ import {
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import { lifelineHolder } from "@babojubot/process/test-cleanup";
-import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
-import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
-import { usersEnded } from "./users-ended.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -49,10 +48,9 @@ function holder(lifelines: TieredLifelineWatch, label: string, body = keep) {
 
 describe("stopping a tree", () => {
   it("ends an attempt as broken when its stop fails and the leader does not end", async () => {
-    const error = ownedSpy(folders, () => vi.spyOn(console, "error"));
+    const error = watchDiagnostics(folders, "error");
     const lifelines = await acquireLifelines(folders);
     const leader = holder(lifelines, "stuck-attempt");
-    error.mockClear().mockImplementation(() => {});
     // 끄기가 일부러 실패하는 실행 시도라 그 끝은 `broken`이므로 `ownBrokenRun`에 맡긴다.
     const attempt = providers.treeScene(
       { failProductStop: "without-stopping" },
@@ -74,26 +72,10 @@ describe("stopping a tree", () => {
           runEndMs
         )
     );
-    // 끄지 못한 트리는 아직 설비를 쓸 수 있어, 쓰는 쪽의 끝은 실행 시도의 끝보다 앞서지 않는다.
-    const seen = { done: false, endedAfterDone: false };
-    const done = folders.observe(
-      attempt.done.then((result) => {
-        seen.done = true;
-        return result;
-      }),
-      "the run did not finish"
-    );
-    const users = folders.observe(
-      usersEnded(attempt).then(() => {
-        seen.endedAfterDone = seen.done;
-      }),
-      "the attempt's users ended"
-    );
+    const done = folders.observe(attempt.done, "the run did not finish");
     await lifelines.connected(leader.name);
     attempt.end();
     const exit = await folders.wait(done, "PROVIDER_RUN_DONE");
-    await folders.wait(users, "PROVIDER_RUN_DONE");
-    expect(seen.endedAfterDone).toBe(true);
     expect(exit).toEqual({
       code: null,
       signal: null,
@@ -103,7 +85,7 @@ describe("stopping a tree", () => {
       stderr: "",
     });
     // 트리를 끄지 못해 대표가 끝나지 않으니 출력도 상한 안에 닫히지 않는다.
-    expect(loggedDiagnostics(error.mock.calls)).toEqual([
+    expect(error.seen()).toEqual([
       { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
       { event: "provider.output-close-failed", cause: "output_not_closed" },
     ]);
@@ -114,8 +96,7 @@ describe("stopping a tree", () => {
     "keeps the container of an attempt whose docker client it could not confirm stopped",
     needs("docker-isolation"),
     async () => {
-      const error = ownedSpy(folders, () => vi.spyOn(console, "error"));
-      error.mockImplementation(() => {});
+      watchDiagnostics(folders, "error");
       const root = await folders.within(
         folders.make("babojubot-launch-stop-"),
         "PROCESS_STOP_FOLDER"

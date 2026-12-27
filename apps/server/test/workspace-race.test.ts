@@ -1,7 +1,10 @@
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import {
+  plannedStepsPreload,
   swapRacePreload,
   swapRaceRounds,
+  type PlannedAction,
+  type PlannedStep,
   type SwapRacePlan,
 } from "@babojubot/process/swap-race";
 import {
@@ -66,30 +69,31 @@ async function organizations() {
   return folders.step("WORKSPACE_RACE_PREPARE", () => fill(root));
 }
 // 읽는 프로세스의 파일 작업(작업 폴더 옮기기와 node:fs/promises의 확인·열기) 앞마다 한 단계씩 센다.
-const interrupt = `import ${JSON.stringify(swapRacePreload)};`;
-const watched: SwapRacePlan["watched"] = ["lstat", "stat", "open", "readlink"];
+const watched: SwapRacePlan["watched"] = [
+  "chdir",
+  "lstat",
+  "stat",
+  "open",
+  "readlink",
+];
 const recordIn = (root: string) => path.join(root, "race.json");
-const launch = (
-  cwd: string,
-  preload: string,
-  plan: SwapRacePlan,
-  requested = "dir/a.md"
-) => ({ cwd, preload, requested, plan });
-const run = async (
-  cwd: string,
-  preload: string,
-  plan: Record<string, unknown>,
-  requested = "dir/a.md"
-) => {
+const launch = (cwd: string, plan: SwapRacePlan, requested = "dir/a.md") => ({
+  cwd,
+  preload: swapRacePreload,
+  requested,
+  plan,
+});
+/** 읽는 프로세스의 정한 파일 작업에 `steps`를 끼운다. */
+const run = async (cwd: string, steps: PlannedStep[], requested: string) => {
   const { code, bytes } = await runPinned(folders, {
     cwd,
-    preload,
+    preload: plannedStepsPreload,
     requested,
-    plan,
+    plan: steps,
   });
   return { code, content: bytes?.toString("utf8") ?? null };
 };
-/** 읽는 프로세스의 파일 작업 수(`interrupt`가 세는 단계). 바꿔치기는 그 앞마다 넣어 본다. */
+/** 읽는 프로세스의 파일 작업 수(`swapRacePreload`가 세는 단계). 바꿔치기는 그 앞마다 넣어 본다. */
 const steps = 26;
 /** 모든 바꿔치기 시점(필요하면 원상 복구 시점까지). `steps`개 시점에서 351개다. */
 const plans = () => {
@@ -244,7 +248,7 @@ for (const [label, from, to, kind, options] of swapped)
         unitPlans(unit),
         () => false,
         (plan, { root, base }) =>
-          launch(base, interrupt, {
+          launch(base, {
             ...plan,
             from: path.join(base, "organization-one", from),
             to: path.join(base, "organization-two", to),
@@ -278,7 +282,7 @@ it.for(units)(
       items,
       ({ present }) => present,
       ({ plan }, { root, base }) =>
-        launch(base, interrupt, {
+        launch(base, {
           ...plan,
           from: path.join(base, "organization-one", "shared", "dir"),
           to: path.join(root, "outside"),
@@ -312,38 +316,36 @@ it.for(units)(
   }
 );
 
-const vanish = `{
-  const fs = process.getBuiltinModule("node:fs");
-  const plan = JSON.parse(process.env.PLAN);
-  const lstat = fs.promises.lstat;
-  let done = false;
-  fs.promises.lstat = async (...args) => {
-    const info = await lstat(...args);
-    if (!done && args[0] === plan.name && info.isSymbolicLink()) {
-      done = true;
-      fs.unlinkSync(plan.path);
-      if (plan.then === "file") fs.writeFileSync(plan.path, "REPLACED");
-      if (plan.then === "folder") fs.mkdirSync(plan.path);
-    }
-    return info;
-  };
-}
-`;
-it.each(["gone", "file", "folder"])(
-  "names a link that is %s right after it is seen as a changed file, not a server error",
+it.each<{ then: string; actions: (link: string) => PlannedAction[] }>([
+  { then: "gone", actions: () => [] },
+  { then: "a file", actions: (link) => [["writeFileSync", link, "REPLACED"]] },
+  { then: "a folder", actions: (link) => [["mkdirSync", link]] },
+])(
+  "names a link that is $then right after it is seen as a changed file, not a server error",
   needs(links),
-  async (then) => {
+  async ({ actions }) => {
     const { base } = await organizations();
     const link = path.join(base, "organization-one", "shared", "link.md");
     await folders.step("WORKSPACE_RACE_PREPARE", () =>
       symlink(path.join("dir", "a.md"), link)
     );
-    expect(await run(base, "", {}, "link.md")).toEqual({
+    expect(await run(base, [], "link.md")).toEqual({
       code: 0,
       content: "MINE",
     });
     expect(
-      await run(base, vanish, { name: "link.md", path: link, then }, "link.md")
+      await run(
+        base,
+        [
+          {
+            on: ["lstat"],
+            when: "after",
+            name: "link.md",
+            actions: [["unlinkSync", link], ...actions(link)],
+          },
+        ],
+        "link.md"
+      )
     ).toEqual({ code: readerExit.changed, content: null });
   }
 );

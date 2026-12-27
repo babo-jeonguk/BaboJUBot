@@ -10,7 +10,7 @@ import {
   realMonotonicClock,
   type StageCode,
 } from "./within-support.ts";
-import type { WaitingCoded } from "./stage-timeout.ts";
+import type { WaitingCoded } from "./stage-timeout-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {

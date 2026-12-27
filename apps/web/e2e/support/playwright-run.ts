@@ -9,11 +9,11 @@ import type {
 } from "@playwright/test/reporter";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
-  cleanupLimitMs,
   lineMatching,
   OutputLines,
   stageTierMs,
 } from "@babojubot/process/test-support";
+import { bodyTierMs } from "@babojubot/process/test-tiers";
 import { runEndedLine, testBeganLine } from "./playwright-stage-lines.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -112,7 +112,7 @@ export async function runPlaywright(
       unless: closes[0],
     });
     await owner.wait(finished, "PLAYWRIGHT_CHILD_TEST", {
-      cap: cleanupLimitMs,
+      cap: bodyTierMs.process,
       unless: closes[1],
     });
     const [code] = await owner.wait(closes[2], "PLAYWRIGHT_CHILD_EXIT");

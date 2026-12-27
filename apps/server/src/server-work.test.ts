@@ -1,4 +1,3 @@
-import { testFolders } from "@babojubot/process/testing";
 import http from "node:http";
 import net from "node:net";
 import express from "express";
@@ -9,23 +8,30 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { describe, expect, it, vi } from "vitest";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { fakeClock, neverAborted } from "../test/support.ts";
-import { InFlight, trackHandlers } from "./in-flight.ts";
+import { testFolders } from "@babojubot/process/testing";
+import { fakeClock, neverAborted, outcomeAfterDrain } from "../test/support.ts";
+import {
+  createServerWork,
+  track,
+  trackHandlers,
+  type ServerWork,
+  type WorkName,
+} from "./server-work.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 요청 하나를 보내고 응답 본문을 다 읽기까지. */
-    IN_FLIGHT_REQUEST: Record<string, never>;
+    SERVER_WORK_REQUEST: Record<string, never>;
     /** 붙잡은 처리기가 요청에 닿기까지. */
-    IN_FLIGHT_HANDLER_ENTERED: Record<string, never>;
+    SERVER_WORK_HANDLER_ENTERED: Record<string, never>;
     /** 보낸 요청의 답이 도착하기까지. */
-    IN_FLIGHT_REQUEST_ENDED: Record<string, never>;
+    SERVER_WORK_REQUEST_ENDED: Record<string, never>;
     /** 센 요청이 모두 빠지기를 기다리기까지. */
-    IN_FLIGHT_IDLE: Record<string, never>;
+    SERVER_WORK_IDLE: Record<string, never>;
     /** 센 요청이 모두 빠진 뒤 남은 연결을 닫기까지. */
-    IN_FLIGHT_CLOSE: Record<string, never>;
+    SERVER_WORK_CLOSE: Record<string, never>;
     /** 큰 응답을 쓰는 처리기가 응답을 쓰기 시작하기까지. */
-    IN_FLIGHT_RESPONSE_SENT: Record<string, never>;
+    SERVER_WORK_RESPONSE_SENT: Record<string, never>;
   }
 }
 
@@ -58,11 +64,11 @@ describe("trackHandlers", () => {
     ["a route added to the app later", "/later"],
     ["a route added later to a router mounted empty", "/mounted/later"],
   ])("counts %s", async (_name, path) => {
-    const inFlight = new InFlight();
+    const work = createServerWork();
     const app = express();
     const mounted = express.Router();
     app.use("/mounted", mounted);
-    trackHandlers(app, inFlight);
+    trackHandlers(app, work);
     const held = heldHandler();
     (path.startsWith("/mounted") ? mounted : app).get(
       path.replace("/mounted", ""),
@@ -76,19 +82,24 @@ describe("trackHandlers", () => {
       `GET ${path}`,
       { cancel: { endMs: stageTierMs.step } }
     );
-    await owner.wait(held.entered.arrived, "IN_FLIGHT_HANDLER_ENTERED", {
+    await owner.wait(held.entered.arrived, "SERVER_WORK_HANDLER_ENTERED", {
       unless: answered,
     });
-    expect(inFlight.pending()).toEqual([`GET ${path}`]);
+    expect(work.pending()).toEqual([
+      { kind: "response", route: `GET ${path}` },
+      { kind: "request", route: `GET ${path}` },
+    ]);
     held.release();
     // 응답의 끝은 받는 쪽이 본문을 받은 뒤에 서버에 알려질 수 있어, 답을 받은 뒤에도 요청이 빠지기를 기다린다.
-    expect(await owner.within(answered, "IN_FLIGHT_REQUEST_ENDED")).toBe("ok");
-    await owner.step("IN_FLIGHT_IDLE", () => inFlight.idle());
-    expect(inFlight.pending()).toEqual([]);
+    expect(await owner.within(answered, "SERVER_WORK_REQUEST_ENDED")).toBe(
+      "ok"
+    );
+    await owner.step("SERVER_WORK_IDLE", () => work.idle());
+    expect(work.pending()).toEqual([]);
   });
 
   it("keeps error handlers registered before and after tracking as error handlers", async () => {
-    const inFlight = new InFlight();
+    const work = createServerWork();
     const app = express();
     const caught: express.ErrorRequestHandler = (error, _req, res, _next) => {
       res.status(500).json({ caught: (error as Error).message });
@@ -97,7 +108,7 @@ describe("trackHandlers", () => {
       throw new Error("before");
     });
     app.use("/before", caught);
-    trackHandlers(app, inFlight);
+    trackHandlers(app, work);
     app.get("/after", () => {
       throw new Error("after");
     });
@@ -106,12 +117,12 @@ describe("trackHandlers", () => {
     for (const path of ["before", "after"])
       expect(
         await owner.step(
-          "IN_FLIGHT_REQUEST",
+          "SERVER_WORK_REQUEST",
           async (signal) => (await fetch(`${url}/${path}`, { signal })).json(),
           { cancel: { endMs: stageTierMs.step } }
         )
       ).toEqual({ caught: path });
-    await owner.step("IN_FLIGHT_IDLE", () => inFlight.idle());
+    await owner.step("SERVER_WORK_IDLE", () => work.idle());
   });
 });
 
@@ -119,9 +130,9 @@ describe("trackHandlers", () => {
 // 끝나기 전에는 `idle`이 풀리지 않아야 요청을 보낸 쪽이 끊긴 연결 대신 오류 응답을 받는다.
 describe("stopping while a request fails", () => {
   it("lets the failed request get its error response before idle lets the server close its connections", async () => {
-    const inFlight = new InFlight();
+    const work = createServerWork();
     const app = express();
-    trackHandlers(app, inFlight);
+    trackHandlers(app, work);
     const entered = owner.signal();
     const fail = owner.gate();
     app.get("/fails", async () => {
@@ -149,18 +160,18 @@ describe("stopping while a request fails", () => {
       "GET /fails",
       { cancel: { endMs: stageTierMs.step } }
     );
-    await owner.wait(entered.arrived, "IN_FLIGHT_HANDLER_ENTERED", {
+    await owner.wait(entered.arrived, "SERVER_WORK_HANDLER_ENTERED", {
       unless: answered,
     });
     // 끄기처럼: 센 일이 모두 끝나면 곧 남은 연결을 모두 닫는다.
     const closed = awaitedLater(
-      owner.step("IN_FLIGHT_CLOSE", () =>
-        inFlight.idle().then(() => server.closeAllConnections())
+      owner.step("SERVER_WORK_CLOSE", () =>
+        work.idle().then(() => server.closeAllConnections())
       )
     );
     fail.open();
     // 끊긴 연결이 아니라 오류 처리기가 쓴 응답을 받았다.
-    expect(await owner.within(answered, "IN_FLIGHT_REQUEST_ENDED")).toEqual({
+    expect(await owner.within(answered, "SERVER_WORK_REQUEST_ENDED")).toEqual({
       status: 500,
       body: { error: "failed" },
     });
@@ -168,9 +179,9 @@ describe("stopping while a request fails", () => {
   });
 
   it("keeps counting a response the client does not read until the client leaves", async () => {
-    const inFlight = new InFlight();
+    const work = createServerWork();
     const app = express();
-    trackHandlers(app, inFlight);
+    trackHandlers(app, work);
     // 리눅스 TCP 보내기·받기 버퍼 상한(기본 수 MB)과 Node 읽기 버퍼를 다 합쳐도 넘는 크기라, 읽지 않는 클라이언트에게는 다 보내지지 않는다.
     const body = Buffer.alloc(64 * 1024 * 1024);
     const sent = owner.signal();
@@ -186,66 +197,121 @@ describe("stopping while a request fails", () => {
     );
     client.pause();
     client.write(`GET /large HTTP/1.1\r\nHost: ${url.host}\r\n\r\n`);
-    await owner.wait(sent.arrived, "IN_FLIGHT_RESPONSE_SENT");
+    await owner.wait(sent.arrived, "SERVER_WORK_RESPONSE_SENT");
 
-    // 처리기는 끝났지만 응답이 닫히지 않았으므로 그 요청은 이름으로 남는다.
-    expect(inFlight.pending()).toEqual(["GET /large"]);
+    // 처리기는 끝났지만 응답이 닫히지 않았으므로 그 응답은 남는다.
+    expect(work.pending()).toEqual([{ kind: "response", route: "GET /large" }]);
     client.destroy();
-    await owner.step("IN_FLIGHT_IDLE", () => inFlight.idle());
+    await owner.step("SERVER_WORK_IDLE", () => work.idle());
   });
 });
 
-function heldWork(flight: InFlight, label: string, log: string[]) {
+const agent = (agentId: string): WorkName => ({ kind: "agent", agentId });
+
+function heldWork(work: ServerWork, name: WorkName, log: string[]) {
   const release = owner.gate();
-  const work = flight.track(
-    () =>
-      release.wait(neverAborted).then(() => void log.push(`${label} ended`)),
-    label
+  const ended = track(work, name, () =>
+    release.wait(neverAborted).then(() => void log.push(`${name.kind} ended`))
   );
-  return { release: () => release.open(), work };
+  return { release: () => release.open(), ended };
 }
 
-// `idle()`은 센 일이 모두 끝나야 풀린다. 기다리는 사이 새로 센 일도 기다린다. 가짜 시계의 타이머와 microtask를 다 돌린 뒤에 판정하므로,
-// microtask나 가짜 시계의 타이머로 먼저 풀리는 틀린 구현은 여기서 드러난다. 실제 시계나 입출력으로 미루는 틀린 구현은 이 판정이 잡지 못한다.
-describe("InFlight.idle", () => {
+// `idle()`은 센 일이 모두 끝나야 풀린다. 가짜 시계의 타이머와 microtask를 다 돌린 뒤에 판정하므로, microtask나 가짜 시계의 타이머로
+// 먼저 풀리는 틀린 구현은 여기서 드러난다. 실제 시계나 입출력으로 미루는 틀린 구현은 이 판정이 잡지 못한다.
+describe("waiting for idle", () => {
   it("resolves at once when nothing is counted", async () => {
-    await new InFlight().idle();
+    await createServerWork().idle();
   });
 
   it("waits for the counted work, including work counted while it waits", async () => {
     fakeClock(owner);
-    const flight = new InFlight();
+    const work = createServerWork();
     const log: string[] = [];
-    const first = heldWork(flight, "first", log);
-    const idle = awaitedLater(flight.idle().then(() => void log.push("idle")));
-    const second = heldWork(flight, "second", log);
+    const first = heldWork(work, { kind: "wake_lookup" }, log);
+    const idle = awaitedLater(work.idle().then(() => void log.push("idle")));
+    const second = heldWork(work, agent("a"), log);
     await vi.runAllTimersAsync();
     expect(log).toEqual([]);
 
     first.release();
-    await first.work;
+    await first.ended;
     await vi.runAllTimersAsync();
-    expect(log).toEqual(["first ended"]);
-    expect(flight.pending()).toEqual(["second"]);
+    expect(log).toEqual(["wake_lookup ended"]);
+    expect(work.pending()).toEqual([agent("a")]);
 
     second.release();
     await idle;
-    await second.work;
-    expect(log).toEqual(["first ended", "second ended", "idle"]);
-    expect(flight.pending()).toEqual([]);
+    await second.ended;
+    expect(log).toEqual(["wake_lookup ended", "agent ended", "idle"]);
+    expect(work.pending()).toEqual([]);
+  });
+
+  it("waits only for the work it was asked about, including such work that starts while it waits", async () => {
+    fakeClock(owner);
+    const work = createServerWork();
+    const log: string[] = [];
+    const response = heldWork(work, { kind: "response", route: "GET /" }, log);
+    const ofAgents = (name: WorkName) => name.kind === "agent";
+    await work.idle(ofAgents);
+
+    const first = heldWork(work, agent("a"), log);
+    const idle = work.idle(ofAgents);
+    const second = heldWork(work, agent("b"), log);
+    first.release();
+    expect(await outcomeAfterDrain(idle)).toBe("pending");
+    second.release();
+    expect(await outcomeAfterDrain(idle)).toBe("resolved");
+    expect(work.pending()).toEqual([{ kind: "response", route: "GET /" }]);
+    response.release();
+    await response.ended;
+  });
+
+  it("ignores ending the same work twice", () => {
+    const work = createServerWork();
+    const end = work.begin(agent("a"));
+    work.begin(agent("a"));
+    end();
+    end();
+    expect(work.pending()).toEqual([agent("a")]);
   });
 });
 
 // 센 일이 끝난 것은 그 일을 기다린 쪽이 다음 줄을 실행하기 전에 반영된다. 끝난 일을 아직 도는 것으로 알리면 종료 진단과 대기가 틀린다.
 describe("counting tracked work", () => {
   it("stops counting a promise before whoever awaited it goes on", async () => {
-    const flight = new InFlight();
-    await flight.track(() => Promise.resolve(), "done");
-    expect(flight.pending()).toEqual([]);
+    const work = createServerWork();
+    await track(work, agent("a"), () => Promise.resolve());
+    expect(work.pending()).toEqual([]);
     const failed = new Error("failed");
     await expect(
-      flight.track(() => Promise.reject(failed), "failed")
+      track(work, agent("a"), () => Promise.reject(failed))
     ).rejects.toBe(failed);
-    expect(flight.pending()).toEqual([]);
+    expect(work.pending()).toEqual([]);
+  });
+
+  it("stops counting synchronous work that returns or throws", () => {
+    const work = createServerWork();
+    const failed = new Error("failed");
+    expect(track(work, agent("a"), () => "done")).toBe("done");
+    expect(() =>
+      track(work, agent("a"), () => {
+        throw failed;
+      })
+    ).toThrow(failed);
+    expect(work.pending()).toEqual([]);
+  });
+});
+
+describe("periodic checks", () => {
+  it("runs the check at each interval until it is stopped", () => {
+    fakeClock(owner);
+    const work = createServerWork();
+    let runs = 0;
+    const stop = work.every("heartbeats", 1_000, () => void runs++);
+    vi.advanceTimersByTime(2_000);
+    expect(runs).toBe(2);
+    stop();
+    vi.advanceTimersByTime(2_000);
+    expect(runs).toBe(2);
   });
 });

@@ -1,16 +1,23 @@
 import { separateCleanup } from "@babojubot/process/separate-cleanup";
-import type { Acquiring, TieredOwner } from "@babojubot/process/test-cleanup";
-import { reportAfter } from "@babojubot/process";
 import {
-  containerRemoveMs,
+  type Acquiring,
+  type TieredOwner,
+  reportAfter,
+} from "@babojubot/process/test-cleanup";
+import { realClock } from "@babojubot/process";
+import {
   createDockerEnvironment,
   dockerCommandLimitMs,
-  orphansRemoveMs,
   removeContainer,
   runDocker,
   type ContainerSettings,
 } from "./container.ts";
-import { dockerCommandEndMs, probeEndMs } from "./process.ts";
+import {
+  containerRemoveMs,
+  orphansRemoveMs,
+  dockerCommandEndMs,
+  probeEndMs,
+} from "./end-limits-support.ts";
 
 /** 지우기가 실패 한계까지 가는 길을 기다리는 보고 시한. */
 const containerRemovalReportMs = reportAfter(containerRemoveMs);
@@ -71,7 +78,7 @@ export class LeftoverContainerFailure extends Error {
 
 /** 이미 없으면 지운 것으로 끝난다. */
 async function removedByName(settings: ContainerSettings, name: string) {
-  if ((await removeContainer(settings, name)) !== "gone")
+  if ((await removeContainer(settings, name, realClock)) !== "gone")
     throw new LeftoverContainerFailure({
       code: "NOT_REMOVED",
       container: name,

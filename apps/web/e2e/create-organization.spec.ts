@@ -4,16 +4,12 @@ import { openWithLiveEvents } from "./support/live-events.ts";
 import { firstRunCompleted } from "./support/organization.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
-async function openMarked(owner: TieredOwner, page: Page, path: string) {
+/** 화면을 열고, 그 뒤로 새로 불러오지 않았는지 묻는 함수를 준다. 새로 불러왔으면 처음 문서가 사라져 물음 자체가 실패한다. */
+async function openWatched(owner: TieredOwner, page: Page, path: string) {
   await openWithLiveEvents(owner, page, path);
-  await page.evaluate(
-    () => ((window as typeof window & { marker: number }).marker = 1)
-  );
+  const opened = await page.evaluateHandle(() => document);
+  return () => opened.evaluate((first) => first === document);
 }
-const notReloaded = (page: Page) =>
-  page.evaluate(
-    () => (window as typeof window & { marker?: number }).marker === 1
-  );
 
 test("creating an organization with a goal opens its Lead chat, wakes the Lead and shows up everywhere without reload", async ({
   page,
@@ -23,8 +19,8 @@ test("creating an organization with a goal opens its Lead chat, wakes the Lead a
 }) => {
   const watcher = await context.newPage();
   const home = new URL("/", server.url).href;
-  await openMarked(owner, watcher, home);
-  await openMarked(owner, page, home);
+  const watcherKept = await openWatched(owner, watcher, home);
+  const pageKept = await openWatched(owner, page, home);
 
   await expect(
     page.getByRole("main").getByText("아직 연구 조직이 없습니다")
@@ -109,6 +105,6 @@ test("creating an organization with a goal opens its Lead chat, wakes the Lead a
   await expect(page.getByTestId("organization-count")).toHaveText("2");
   await expect(watcher.getByTestId("organization-count")).toHaveText("2");
 
-  expect(await notReloaded(page)).toBe(true);
-  expect(await notReloaded(watcher)).toBe(true);
+  expect(await pageKept()).toBe(true);
+  expect(await watcherKept()).toBe(true);
 });

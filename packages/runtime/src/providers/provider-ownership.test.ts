@@ -13,13 +13,13 @@ import {
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { expect, it } from "vitest";
 import { fakeDeclarations } from "../testing.ts";
-import { runEndMs } from "./process.ts";
 import {
   ProviderOwnershipFailure,
   providerOwnership,
   type CallLimits,
 } from "./test-folders.ts";
 import { request } from "./test-support.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

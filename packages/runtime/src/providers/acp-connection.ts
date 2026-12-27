@@ -5,13 +5,10 @@ import {
   type AnswerLimit,
   type JsonRpcLaunch,
 } from "./json-rpc-connection.ts";
-import { runEndMs } from "./process.ts";
 import { record } from "./record.ts";
 
 /** 취소를 알린 뒤 프로그램이 스스로 마칠 때까지 연결을 열어 두는 시간. */
 export const cancelGraceMs = 3_000;
-/** ACP 프로그램의 실행이 멈춘 뒤 돌아오기까지: 취소를 알린 뒤의 유예와 실행 시도의 끝. */
-export const acpRunEndMs = cancelGraceMs + runEndMs;
 
 /** 한 번만 허락하는 선택지를 먼저 고른다. */
 function permissionAnswer(listed: unknown) {
@@ -57,7 +54,7 @@ export function openAcpConnection({
         ? { outcome: permissionAnswer(allowsTools() ? params.options : []) }
         : undefined,
   });
-  const { request, notify, close, done, usersEnded } = connection;
+  const { request, notify, close, done } = connection;
   let ending: unknown;
   void done.then(() => clock.clearTimeout(ending));
   return {
@@ -98,6 +95,5 @@ export function openAcpConnection({
     },
     close,
     done,
-    usersEnded,
   };
 }

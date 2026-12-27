@@ -117,20 +117,29 @@ function fakeTerminalInput() {
 
 /** 프롬프트가 보이면 바로 붙여 넣을 수 있으므로, 프롬프트를 쓰는 순간 입력이 이미 raw였는지를 남긴다. */
 function recordedOutput(isTTY: boolean, input?: { isRaw: boolean }) {
-  const output = Object.assign(new PassThrough(), { isTTY, columns: 80 });
   let text = "";
   let rawAtPrompt: boolean | undefined;
   const promptArrived = Promise.withResolvers<void>();
-  const write = output.write.bind(output) as (chunk: unknown) => boolean;
-  output.write = ((chunk: unknown) => {
-    const piece = String(chunk);
-    if (piece.includes("empty to skip")) {
-      rawAtPrompt = input?.isRaw;
-      promptArrived.resolve();
+  class RecordedOutput extends PassThrough {
+    readonly isTTY = isTTY;
+    readonly columns = 80;
+    override write(
+      chunk: unknown,
+      encoding?: BufferEncoding | ((error?: Error | null) => void),
+      written?: (error?: Error | null) => void
+    ): boolean {
+      const piece = String(chunk);
+      if (piece.includes("empty to skip")) {
+        rawAtPrompt = input?.isRaw;
+        promptArrived.resolve();
+      }
+      text += piece;
+      return typeof encoding === "function"
+        ? super.write(chunk, encoding)
+        : super.write(chunk, encoding ?? "utf8", written);
     }
-    text += piece;
-    return write(chunk);
-  }) as typeof output.write;
+  }
+  const output = new RecordedOutput();
   const prompt = folders.observe(
     promptArrived.promise,
     "the login prompt was written"

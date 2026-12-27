@@ -928,9 +928,6 @@ export const defaultFakeUsage: Usage = {
   costUsd: 0.0012,
 };
 
-/** 공통 검사가 이어가기 실패를 재현할 때 넘긴다. */
-export const expiredFakeSession = { turns: 1, expired: true } as const;
-
 function countsForBundle(kind: WakeKind): boolean {
   switch (kind) {
     case "intent_recovery":

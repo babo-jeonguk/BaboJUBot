@@ -9,13 +9,13 @@ import {
   lifelineHolder,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import {
   providerOwnership,
   type LaunchedLeader,
   type TreeScene,
 } from "./test-folders.ts";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

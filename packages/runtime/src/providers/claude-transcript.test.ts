@@ -7,11 +7,11 @@ import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import {
   fileLinks,
   insideFolder,
-  loggedDiagnostics,
+  watchDiagnostics,
   realPlace,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { ownedSpy, testFolders, needs } from "@babojubot/process/testing";
+import { testFolders, needs } from "@babojubot/process/testing";
 import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -93,7 +93,7 @@ describe.each(readers)(
     // 에이전트가 쓸 수 있는 폴더라 기록 자리가 폴더나 링크로 바뀔 수 있고, 그것은 "기록 없음"이 아니라 확인하지 못한 것이다.
     // 사용량 사실 읽기라 건너뛰되 그 까닭을 남기고, 실제로 없는 기록만 말없이 넘긴다.
     it("skips a folder in place of the transcript, saying it is not a regular file", async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const home = await folders.within(
         folders.make("babojubot-transcript-"),
         "CLAUDE_TRANSCRIPT_FOLDER"
@@ -102,13 +102,12 @@ describe.each(readers)(
       await folders.step("CLAUDE_TRANSCRIPT_WRITE", () =>
         mkdir(path.join(projects, `${session}.jsonl`), { recursive: true })
       );
-      warned.mockClear().mockImplementation(() => {});
       expect(
         await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
           readTranscript(home, session)
         )
       ).toBeUndefined();
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         { event: "claude.transcript-not-regular" },
       ]);
     });
@@ -118,7 +117,7 @@ describe.each(readers)(
       "skips a link in place of the transcript, saying it is not a regular file",
       needs(fileLinks()),
       async () => {
-        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+        const warned = watchDiagnostics(folders, "warn");
         const home = await folders.within(
           folders.make("babojubot-transcript-"),
           "CLAUDE_TRANSCRIPT_FOLDER"
@@ -130,20 +129,19 @@ describe.each(readers)(
           await writeFile(elsewhere, transcript);
           await symlink(elsewhere, path.join(projects, `${session}.jsonl`));
         });
-        warned.mockClear().mockImplementation(() => {});
         expect(
           await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
             readTranscript(home, session)
           )
         ).toBeUndefined();
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        expect(warned.seen()).toEqual([
           { event: "claude.transcript-not-regular" },
         ]);
       }
     );
 
     it("says nothing when the transcript is simply missing", async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const home = await folders.within(
         folders.make("babojubot-transcript-"),
         "CLAUDE_TRANSCRIPT_FOLDER"
@@ -153,17 +151,16 @@ describe.each(readers)(
           recursive: true,
         })
       );
-      warned.mockClear().mockImplementation(() => {});
       expect(
         await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
           readTranscript(home, session)
         )
       ).toBeUndefined();
-      expect(warned).not.toHaveBeenCalled();
+      expect(warned.seen()).toEqual([]);
     });
 
     it("skips a transcript that changed while it was opened, saying so", async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const made = await folders.within(
         folders.make("babojubot-transcript-"),
         "CLAUDE_TRANSCRIPT_FOLDER"
@@ -177,7 +174,6 @@ describe.each(readers)(
         await mkdir(projects, { recursive: true });
         await writeFile(file, transcript);
       });
-      warned.mockClear().mockImplementation(() => {});
       const failing = { at: file, missed: [] as string[] };
       missing = failing;
       expect(
@@ -186,15 +182,13 @@ describe.each(readers)(
         )
       ).toBeUndefined();
       expect(failing.missed).toEqual([file]);
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-        { event: "claude.transcript-changed" },
-      ]);
+      expect(warned.seen()).toEqual([{ event: "claude.transcript-changed" }]);
     });
 
     // 가는 길의 폴더 자리에 둔 링크는 모든 시스템에서 본다. Windows의 폴더 링크(junction)는 권한 없이 만들 수 있고, 다른
     // 시스템은 `"junction"`을 무시하고 폴더를 가리키는 링크를 만든다(Node `fs.symlink`). junction의 대상은 절대 경로여야 한다.
     it("does not follow a link in place of a folder on the way to the transcript", async () => {
-      const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+      const warned = watchDiagnostics(folders, "warn");
       const home = await folders.within(
         folders.make("babojubot-transcript-"),
         "CLAUDE_TRANSCRIPT_FOLDER"
@@ -210,13 +204,12 @@ describe.each(readers)(
         );
         await symlink(elsewhere, path.join(home, "config"), "junction");
       });
-      warned.mockClear().mockImplementation(() => {});
       expect(
         await folders.step("CLAUDE_TRANSCRIPT_READ", () =>
           readTranscript(home, session)
         )
       ).toBeUndefined();
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen()).toEqual([
         {
           event: "claude.projects-folder-unverified",
           fields: { found: "link" },
@@ -228,7 +221,7 @@ describe.each(readers)(
       "answers nothing for a FIFO in place of the transcript without waiting for a writer",
       needs("fifo"),
       async () => {
-        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+        const warned = watchDiagnostics(folders, "warn");
         const home = await folders.within(
           folders.make("babojubot-transcript-"),
           "CLAUDE_TRANSCRIPT_FOLDER"
@@ -255,7 +248,6 @@ describe.each(readers)(
           stdout: "",
           stderr: "",
         });
-        warned.mockClear().mockImplementation(() => {});
         // 읽기는 그 일 자체를 정리에 등록한 뒤 시작한다. 열기가 멈춰 있으면 정리의 첫 단계가 쓰는 쪽으로 한 번 열어 풀어 주고(읽는
         // 쪽이 없으면, 이미 끝났으면 ENXIO), 그 읽기가 끝나기를 확인한 뒤에만 폴더를 지운다.
         folders.atClose(() => {
@@ -274,7 +266,7 @@ describe.each(readers)(
             (): Promise<unknown> => readTranscript(home, session)
           )
         ).toBeUndefined();
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        expect(warned.seen()).toEqual([
           { event: "claude.transcript-not-regular" },
         ]);
       }

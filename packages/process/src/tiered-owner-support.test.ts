@@ -7,14 +7,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { attemptAll } from "@babojubot/contracts";
 import { assert, expect, expectTypeOf, it, vi } from "vitest";
-import type { Acquiring } from "./acquire-types.ts";
+import type { Acquiring } from "./acquire-types-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { lineMatching, OutputLines } from "./ready-line-support.ts";
 import {
   TestResourceFailure,
   TestResourceMisuse,
-} from "./resource-owner-failure.ts";
-import { StageTimeout, stagesOf } from "./stage-timeout.ts";
+} from "./resource-owner-failure-support.ts";
+import { StageTimeout, stagesOf } from "./stage-timeout-support.ts";
 import { awaitedLater, folderRemoveMs } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
 import { entryState, manualClock } from "./test-support.ts";
@@ -981,7 +981,7 @@ it("runs a restore in its place of the reverse release order without counting it
     order.push(name);
   };
   owner.acquire(() => "first", release("first"), "the first", {
-    releaseCap: 120_000,
+    releaseCap: 210_000,
   });
   owner.restore(() => {
     order.push("restore");
@@ -999,12 +999,12 @@ it("runs a restore in its place of the reverse release order without counting it
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "the third",
-        wMs: 310_000 + reserveMs,
+        wMs: 400_000 + reserveMs,
         chain: [
           { what: "the third", term: "end confirmation", ms: 30_000 },
           { what: "the third", term: "release", ms: 40_000 },
           { what: "the second", term: "release", ms: 120_000 },
-          { what: "the first", term: "release", ms: 120_000 },
+          { what: "the first", term: "release", ms: 210_000 },
           aroundOpened,
         ],
       },
@@ -1179,7 +1179,7 @@ it("refuses at registration what would make the cleanup longer than its limit, n
   const { owner, finish } = opened();
   const release = async () => undefined;
   owner.acquire(() => "server", release, "a server", {
-    releaseCap: 120_000,
+    releaseCap: 210_000,
   });
   const start = vi.fn(() => "client");
   expect(() =>
@@ -1189,11 +1189,11 @@ it("refuses at registration what would make the cleanup longer than its limit, n
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a client",
-        wMs: 310_000 + reserveMs,
+        wMs: 400_000 + reserveMs,
         chain: [
           { what: "a client", term: "end confirmation", ms: 30_000 },
           { what: "a client", term: "release", ms: 160_000 },
-          { what: "a server", term: "release", ms: 120_000 },
+          { what: "a server", term: "release", ms: 210_000 },
           aroundOpened,
         ],
       },
@@ -1205,7 +1205,7 @@ it("refuses at registration what would make the cleanup longer than its limit, n
 
 it("does not count the judgement of a start that has already been acquired", async () => {
   const { owner, finish } = opened();
-  const runs = Array.from({ length: 9 }, (_, index) => `run ${index + 1}`);
+  const runs = Array.from({ length: 12 }, (_, index) => `run ${index + 1}`);
   for (const what of runs)
     await owner.within(
       owner.acquire(async () => "ended", "ends by itself", what, {
@@ -1218,7 +1218,7 @@ it("does not count the judgement of a start that has already been acquired", asy
 
 it("does not count the judgement of a start that returned its value at once", async () => {
   const { owner, finish } = opened();
-  const runs = Array.from({ length: 9 }, (_, index) => `run ${index + 1}`);
+  const runs = Array.from({ length: 12 }, (_, index) => `run ${index + 1}`);
   for (const what of runs)
     owner.acquire(() => "ended", "ends by itself", what, {
       failedStart: async () => undefined,
@@ -1240,7 +1240,7 @@ it("does not count the end confirmation of a start that threw at once", async ()
     )
   ).toThrow(sameAs(refused));
   const release = async () => undefined;
-  owner.acquire(() => "server", release, "a server", { releaseCap: 200_000 });
+  owner.acquire(() => "server", release, "a server", { releaseCap: 290_000 });
   await finish("passed");
 });
 
@@ -1271,7 +1271,7 @@ it("counts the release of an acquisition still being released", async () => {
       await gate.promise;
     },
     "a server still being released",
-    { releaseCap: 120_000 }
+    { releaseCap: 210_000 }
   );
   const ending = awaitedLater(owner.end(slow));
   await outer.wait(releasing.arrived, "TIERED_RELEASE_STARTED");
@@ -1285,7 +1285,7 @@ it("counts the release of an acquisition still being released", async () => {
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a client",
-        wMs: 340_000 + reserveMs,
+        wMs: 430_000 + reserveMs,
         chain: [
           { what: "a client", term: "end confirmation", ms: 30_000 },
           { what: "a client", term: "release", ms: 70_000 },
@@ -1293,7 +1293,7 @@ it("counts the release of an acquisition still being released", async () => {
           {
             what: "a server still being released",
             term: "release",
-            ms: 120_000,
+            ms: 210_000,
           },
           aroundOpened,
         ],
@@ -1316,7 +1316,7 @@ it("counts one release or judgement for a start still starting that has both, si
     "a start still starting",
     {
       cap: stageTierMs.boot,
-      releaseCap: 140_000,
+      releaseCap: 230_000,
       failedStart: async () => undefined,
     }
   );
@@ -1329,7 +1329,7 @@ it("counts one release or judgement for a start still starting that has both, si
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a client",
-        wMs: 320_000 + reserveMs,
+        wMs: 410_000 + reserveMs,
         chain: [
           {
             what: "a start still starting",
@@ -1341,7 +1341,7 @@ it("counts one release or judgement for a start still starting that has both, si
           {
             what: "a start still starting",
             term: "release or judgement",
-            ms: 140_000,
+            ms: 230_000,
           },
           aroundOpened,
         ],
@@ -1454,7 +1454,7 @@ it("counts the judgement of a start that is still starting or was refused", asyn
   const start = vi.fn(async () => "ended");
   expect(() =>
     owner.acquire(start, "ends by itself", "one start too many", {
-      releaseCap: 230_000,
+      releaseCap: 320_000,
       failedStart: async () => undefined,
     })
   ).toThrow(
@@ -1462,14 +1462,14 @@ it("counts the judgement of a start that is still starting or was refused", asyn
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "one start too many",
-        wMs: 320_000 + reserveMs,
+        wMs: 410_000 + reserveMs,
         chain: [
           {
             what: "a start still starting",
             term: "end confirmation",
             ms: 30_000,
           },
-          { what: "one start too many", term: "judgement", ms: 230_000 },
+          { what: "one start too many", term: "judgement", ms: 320_000 },
           { what: "a refused start", term: "judgement", ms: 30_000 },
           { what: "a start still starting", term: "judgement", ms: 30_000 },
           aroundOpened,
@@ -1491,7 +1491,7 @@ it("counts the longest independent release instead of the ordered ones when it i
   const { owner, finish } = opened();
   const release = async () => undefined;
   owner.acquire(() => "watcher", release, "a watcher", {
-    releaseCap: 250_000,
+    releaseCap: 340_000,
     independent: true,
   });
   owner.acquire(() => "server", release, "a server");
@@ -1502,10 +1502,10 @@ it("counts the longest independent release instead of the ordered ones when it i
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a log",
-        wMs: 310_000 + reserveMs,
+        wMs: 400_000 + reserveMs,
         chain: [
           { what: "a log", term: "end confirmation", ms: 30_000 },
-          { what: "a watcher", term: "independent release", ms: 250_000 },
+          { what: "a watcher", term: "independent release", ms: 340_000 },
           { what: "a log", term: "release after the end", ms: 30_000 },
           aroundOpened,
         ],
@@ -2121,20 +2121,20 @@ it("counts a refused start's judgement by its own cap and a start still starting
   );
   const start = vi.fn(() => "client");
   expect(() =>
-    owner.acquire(start, release, "a client", { releaseCap: 100_000 })
+    owner.acquire(start, release, "a client", { releaseCap: 190_000 })
   ).toThrow(
     failureOf(TestResourceMisuse, {
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "a client",
-        wMs: 310_000 + reserveMs,
+        wMs: 400_000 + reserveMs,
         chain: [
           {
             what: "a start still starting",
             term: "end confirmation",
             ms: stageTierMs.boot,
           },
-          { what: "a client", term: "release", ms: 100_000 },
+          { what: "a client", term: "release", ms: 190_000 },
           {
             what: "a start still starting",
             term: "release or judgement",
@@ -2392,7 +2392,7 @@ it("refuses a registration of a round under test that makes the cleanup of both 
   const { outerRounds, tested } = nestedRounds();
   const release = async () => undefined;
   outerRounds.owner.acquire(() => "server", release, "an outer server", {
-    releaseCap: 200_000,
+    releaseCap: 290_000,
   });
   expect(() =>
     tested.owner.acquire(() => "client", release, "an inner client", {
@@ -2403,14 +2403,14 @@ it("refuses a registration of a round under test that makes the cleanup of both 
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "an inner client",
-        wMs: 325_000 + reserveMs,
+        wMs: 415_000 + reserveMs,
         chain: [
           { what: "an inner client", term: "end confirmation", ms: 30_000 },
           { what: "an inner client", term: "release", ms: 95_000 },
           {
             what: "the owner around this round",
             term: "outer cleanup",
-            ms: 200_000 + reserveMs,
+            ms: 290_000 + reserveMs,
           },
         ],
       },
@@ -2424,7 +2424,7 @@ it("refuses a registration of the outer owner that makes the cleanup of both own
   const { outerRounds, tested } = nestedRounds();
   const release = async () => undefined;
   tested.owner.acquire(() => "server", release, "an inner server", {
-    releaseCap: 200_000,
+    releaseCap: 290_000,
   });
   expect(() =>
     outerRounds.owner.acquire(() => "client", release, "an outer client", {
@@ -2435,12 +2435,12 @@ it("refuses a registration of the outer owner that makes the cleanup of both own
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "an outer client",
-        wMs: 325_000 + reserveMs,
+        wMs: 415_000 + reserveMs,
         chain: [
           {
             what: "the round under test",
             term: "nested round",
-            ms: 200_000 + reserveMs,
+            ms: 290_000 + reserveMs,
           },
           { what: "an outer client", term: "end confirmation", ms: 30_000 },
           { what: "an outer client", term: "release", ms: 95_000 },
@@ -2454,7 +2454,7 @@ it("refuses a registration of the outer owner that makes the cleanup of both own
 
 it("counts a round under test that is closing with the cleanup it had when it began to close", async () => {
   const { outerRounds, tested, held, gate, releaseStarted } = nestedRounds();
-  held("a long resource", 200_000);
+  held("a long resource", 290_000);
   const closing = awaitedLater(tested.finish("passed"));
   await releaseStarted();
   expect(() =>
@@ -2469,12 +2469,12 @@ it("counts a round under test that is closing with the cleanup it had when it be
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "an outer client",
-        wMs: 325_000 + reserveMs,
+        wMs: 415_000 + reserveMs,
         chain: [
           {
             what: "the round under test",
             term: "nested round",
-            ms: 200_000 + reserveMs,
+            ms: 290_000 + reserveMs,
           },
           { what: "an outer client", term: "end confirmation", ms: 30_000 },
           { what: "an outer client", term: "release", ms: 95_000 },
@@ -2521,7 +2521,7 @@ it("refuses to reopen a round under test when the outer cleanup has no room left
   const { outerRounds, tested } = nestedRounds();
   const release = async () => undefined;
   outerRounds.owner.acquire(() => "server", release, "an outer server", {
-    releaseCap: 200_000,
+    releaseCap: 290_000,
   });
   await tested.finish("passed");
   // 시작 중인 획득만 끝 확인을 정리에 남긴다: 정리가 멈출 때 그 시작도 멈춘다.
@@ -2541,12 +2541,12 @@ it("refuses to reopen a round under test when the outer cleanup has no room left
       detail: {
         code: "CLEANUP_OVER_LIMIT",
         what: "the round under test",
-        wMs: 295_000 + reserveMs,
+        wMs: 385_000 + reserveMs,
         chain: [
           {
             what: "the owner around this round",
             term: "outer cleanup",
-            ms: 295_000 + reserveMs,
+            ms: 385_000 + reserveMs,
           },
         ],
       },

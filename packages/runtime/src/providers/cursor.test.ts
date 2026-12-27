@@ -7,11 +7,8 @@ import {
   acquireListener,
   type Acquiring,
 } from "@babojubot/process/test-cleanup";
-import {
-  loggedDiagnostics,
-  manualClock,
-} from "@babojubot/process/test-support";
-import { failureOf, ownedSpy, testFolders } from "@babojubot/process/testing";
+import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
+import { failureOf, testFolders } from "@babojubot/process/testing";
 import { createCursorProvider as unownedCursorProvider } from "./cursor.ts";
 import {
   ProtocolClosed,
@@ -545,7 +542,7 @@ describe("Cursor readiness", () => {
   ] as const;
 
   it("fails closed on every other answer and never retries with plain status", async () => {
-    const warnSpy = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warnSpy = watchDiagnostics(folders, "warn");
     const { results, calls } = await checkModes(
       "cursor-fail-closed-",
       failClosedCases.map(([mode]) => mode)
@@ -556,7 +553,7 @@ describe("Cursor readiness", () => {
         { status: "not_ready", reason: "check_failed" },
       ])
     );
-    expect(loggedDiagnostics(warnSpy.mock.calls)).toEqual(
+    expect(warnSpy.seen()).toEqual(
       failClosedCases.map(([mode, code]) => {
         switch (code) {
           case 0:
@@ -628,7 +625,7 @@ describe("Cursor readiness that did not end on its own", () => {
         ].join("\n")
       )
     );
-    const warnSpy = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warnSpy = watchDiagnostics(folders, "warn");
     expect(
       await folders.within(
         createCursorProvider({
@@ -640,7 +637,7 @@ describe("Cursor readiness that did not end on its own", () => {
       )
     ).toEqual({ status: "not_ready", reason: "check_failed" });
     // 끝낸 신호는 운영체제와 끄기 시점에 따라 아는 세 모양 중 하나다(process.test.ts의 취소 시험과 같다).
-    expect(loggedDiagnostics(warnSpy.mock.calls)).toEqual([
+    expect(warnSpy.seen()).toEqual([
       {
         event: "provider.readiness-check-failed",
         fields: {
@@ -1364,7 +1361,7 @@ describe("Cursor ACP model discovery", () => {
       command: fake.written(script),
     }).listModels;
     if (!listModels) throw new Error("listModels missing");
-    const warnSpy = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+    const warnSpy = watchDiagnostics(folders, "warn");
     expect(
       await refusal(
         providers.treeScene({ failProductStop: "after-stopping" }, () =>
@@ -1372,7 +1369,7 @@ describe("Cursor ACP model discovery", () => {
         )
       )
     ).toEqual(failureOf(ModelListFailure, { code: "CATALOG_SHAPE" }));
-    expect(loggedDiagnostics(warnSpy.mock.calls)).toEqual([
+    expect(warnSpy.seen()).toEqual([
       {
         event: "provider.model-probe-not-ended",
         fields: { provider: "Cursor", causes: ["TREE_LEFT"] },
@@ -1431,7 +1428,7 @@ describe("Cursor ACP model discovery", () => {
           ].join("\n"),
           afterClose: `${markLine("ending")} ${end(markLine("still running"), hold)}`,
         });
-        const warned = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+        const warned = watchDiagnostics(folders, "warn");
         let tree: LaunchedLeader;
         const listed = providers.treeScene(
           { launched: (launched) => (tree = launched) },
@@ -1457,7 +1454,7 @@ describe("Cursor ACP model discovery", () => {
           "cursor/list_available_models",
           ...after,
         ]);
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual(
+        expect(warned.seen()).toEqual(
           exitCode === undefined
             ? []
             : [{ event: "provider.program-exited", fields: { exitCode } }]

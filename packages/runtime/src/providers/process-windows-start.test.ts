@@ -1,20 +1,20 @@
 import { copyFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import {
-  prepareSupervisor,
-  preparingProcessMs,
-  reportAfter,
-} from "@babojubot/process";
+import { prepareSupervisor } from "@babojubot/process";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
-import { runEndMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {
   windowsSupervisorHelpers,
   type PreparedSupervisor,
 } from "./process-windows-support.ts";
+import {
+  preparingProcessMs,
+  reportAfter,
+} from "@babojubot/process/test-cleanup";
+import { runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

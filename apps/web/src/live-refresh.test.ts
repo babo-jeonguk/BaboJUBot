@@ -6,7 +6,7 @@ import {
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createLiveRefresh } from "./live-refresh.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 
 /**
@@ -66,9 +66,6 @@ const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
   // 되돌리기는 늦게 맡긴 것부터 돈다: 구독과 새로고침, client, 연결 상태, 시계, 대역 차례다.
-  owner.restore(() => {
-    vi.restoreAllMocks();
-  }, "the mocks");
   owner.restore(() => {
     vi.useRealTimers();
   }, "the clock");
@@ -323,7 +320,7 @@ describe("live refresh", () => {
   });
 
   test("a query's own live refresh that fails leaves its cause, and the next refresh still runs", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = watchDiagnostics(owner, "warn");
     const server = fakeServer();
     const key = ["organizations", "a", "conversations", "default", "messages"];
     const failure = Object.assign(new Error("catch-up failed"), {
@@ -350,7 +347,7 @@ describe("live refresh", () => {
     live.refresh({ queryKey: key });
     await flush();
     expect(catchUps).toBe(1);
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    expect(warn.seen()).toEqual([
       {
         event: "live-refresh.query-refresh-failed",
         cause: "CATCH_UP_FAILED",
@@ -360,7 +357,7 @@ describe("live refresh", () => {
     live.refresh({ queryKey: key });
     await flush();
     expect(catchUps).toBe(2);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.seen()).toHaveLength(1);
     expect(server.calls).toBe(1);
   });
 

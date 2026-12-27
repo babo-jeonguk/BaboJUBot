@@ -4,10 +4,10 @@ import {
   QueryObserver,
   type QueryKey,
 } from "@tanstack/react-query";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { testFolders } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import {
   ApiError,
   editResearchMapMutation,
@@ -15,20 +15,18 @@ import {
   request,
   startConversationMutation,
 } from "./api.ts";
+import { answerRequests } from "../test/server-double-support.ts";
+
+vi.mock("./send-request.ts", async (original) =>
+  (await import("../test/server-double-support.ts")).answeredRequests(
+    await original()
+  )
+);
 
 const owner = testFolders({ tier: "quick" });
 
-beforeEach(() => {
-  owner.restore(() => {
-    vi.restoreAllMocks();
-  }, "the mocks");
-  owner.restore(() => {
-    vi.unstubAllGlobals();
-  }, "the stubbed globals");
-});
-
 async function failureFor(body: string, status = 409) {
-  vi.stubGlobal("fetch", async () => new Response(body, { status }));
+  answerRequests(owner, async () => new Response(body, { status }));
   const answered: unknown = await request(z.unknown(), "/api/x").catch(
     (error: unknown) => {
       if (error instanceof ApiError) return error;
@@ -73,8 +71,8 @@ test.each([
 
 test("a failure whose body cannot be read surfaces that read failure instead of a plain failure", async () => {
   const broken = new Error("connection reset");
-  vi.stubGlobal(
-    "fetch",
+  answerRequests(
+    owner,
     async () =>
       new Response(
         new ReadableStream({
@@ -122,7 +120,7 @@ describe("a follow-up the screen asked for after a save fails", () => {
 
   test("a saved map edit stays saved, reloads the map once, and leaves the cause", async () => {
     const loads = await watched(queryKeys.researchMap(orgId));
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = watchDiagnostics(owner, "warn");
     const edit = new MutationObserver(client, {
       ...editResearchMapMutation(client, orgId, () => {
         throw broken;
@@ -136,7 +134,7 @@ describe("a follow-up the screen asked for after a save fails", () => {
 
     expect(edit.getCurrentResult().status).toBe("success");
     expect(loads()).toBe(2);
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    expect(warn.seen()).toEqual([
       { event: "research-map.after-edit-failed", cause: "FOLLOW_UP_FAILED" },
     ]);
   });
@@ -154,7 +152,7 @@ describe("a follow-up the screen asked for after a save fails", () => {
     "a started conversation whose follow-up %s stays started, reloads the list once, and leaves the cause before it settles",
     async (_how, onStarted) => {
       const loads = await watched(queryKeys.conversations(orgId));
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const warn = watchDiagnostics(owner, "warn");
       const conversationId = "00000000-0000-4000-8000-000000000002";
       const started = {
         conversation: {
@@ -189,7 +187,7 @@ describe("a follow-up the screen asked for after a save fails", () => {
 
       expect(start.getCurrentResult().status).toBe("success");
       expect(loads()).toBe(2);
-      expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+      expect(warn.seen()).toEqual([
         { event: "conversation.after-start-failed", cause: "FOLLOW_UP_FAILED" },
       ]);
     }

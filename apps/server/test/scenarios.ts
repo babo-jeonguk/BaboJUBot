@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   conversationMessageListSchema,
   conversationPageSchema,
@@ -8,6 +9,7 @@ import {
   type RunRequest,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
+import { planOrganizationCreation } from "@babojubot/core";
 import {
   createScriptedRuntime,
   defaultScriptSelector,
@@ -247,3 +249,15 @@ export function serverHelpers(t: () => TestServerClient) {
 
   return { get, create, say, tasksOf, taskDetail, eventsOf, researching };
 }
+
+/** DB에 바로 넣을 조직 만들기. 제품의 길을 거치지 않으므로 그 Lead의 생성 깨우기는 아무도 촉진하지 않는다. */
+export const unkickedCreation = (index: number, provider = "fake") =>
+  planOrganizationCreation(
+    {
+      name: `촉진하지 않은 조직 ${index}`,
+      goal: "목표",
+      lead: { provider, model: null },
+    },
+    { files: [] },
+    { newId: randomUUID, now: () => new Date() }
+  );

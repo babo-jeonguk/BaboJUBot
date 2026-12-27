@@ -1,20 +1,30 @@
 import {
   clusterEndMs,
   earlierEndMs,
-  embeddedStopMs,
-  ensureDatabaseMs,
+  databaseLimits,
+  fastStopGraceMs,
   initdbLimitMs,
   startLimitMs,
 } from "@babojubot/db/admin";
-import { treeStopMs } from "@babojubot/process";
 import {
   folderRemoveMs,
   supervisorStartLimitMs,
+  treeStopLimitMs,
+  treeStopMs,
 } from "@babojubot/process/test-cleanup";
 import { serveSteps } from "./boot-check-flow.mjs";
 
 // 실행 전체의 시한. 지나면 멈춤을 요청한 것과 같다. CI 실측 전체 소요(macOS 약 5초, Windows 약 13초)의 9배 이상이다.
 export const runTimeoutMs = 120_000;
+
+// DB 준비 한 번: 단계 상한의 합.
+export const ensureDatabaseMs =
+  databaseLimits.connect +
+  databaseLimits.catalog +
+  databaseLimits.create +
+  databaseLimits.end;
+// 정지 한 번. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다.
+export const embeddedStopMs = treeStopLimitMs(fastStopGraceMs) + clusterEndMs;
 
 // 새 폴더의 initdb나 앞 Postgres의 끝 기다리기 가운데 하나, 켜기 한 번, 앱 DB 만들기.
 export const openStepMs =

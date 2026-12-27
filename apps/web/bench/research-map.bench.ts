@@ -125,22 +125,20 @@ type Row = {
 };
 
 async function fps(page: Page, fn: () => Promise<void>) {
-  await page.evaluate(() => {
-    const w = window as typeof window & { frames_: number; stop_: boolean };
-    w.frames_ = 0;
-    w.stop_ = false;
+  const counting = await page.evaluateHandle(() => {
+    const counted = { frames: 0, stopped: false };
     const tick = () => {
-      w.frames_++;
-      if (!w.stop_) requestAnimationFrame(tick);
+      counted.frames++;
+      if (!counted.stopped) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
+    return counted;
   });
   const t0 = Date.now();
   await fn();
-  const frames = await page.evaluate(() => {
-    const w = window as typeof window & { frames_: number; stop_: boolean };
-    w.stop_ = true;
-    return w.frames_;
+  const frames = await counting.evaluate((counted) => {
+    counted.stopped = true;
+    return counted.frames;
   });
   return Math.round((frames * 1000) / (Date.now() - t0));
 }

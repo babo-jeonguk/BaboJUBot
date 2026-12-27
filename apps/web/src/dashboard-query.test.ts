@@ -16,6 +16,13 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { testFolders } from "@babojubot/process/testing";
 import { dashboardQuery } from "./api.ts";
+import { answerRequests } from "../test/server-double-support.ts";
+
+vi.mock("./send-request.ts", async (original) =>
+  (await import("../test/server-double-support.ts")).answeredRequests(
+    await original()
+  )
+);
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -88,7 +95,7 @@ function watchToday(timeZone: string) {
 const owner = testFolders({ tier: "quick" });
 
 beforeEach(() => {
-  // 되돌리기는 늦게 맡긴 것부터 돈다: 구독, client, 알림, 대역, 시계, 환경 차례다.
+  // 되돌리기는 늦게 맡긴 것부터 돈다: 구독, 대역, client, 알림, 시계, 환경 차례다.
   owner.restore(() => {
     environmentManager.setIsServer(() => isServer);
   }, "the environment");
@@ -98,9 +105,6 @@ beforeEach(() => {
   owner.restore(() => {
     vi.unstubAllEnvs();
   }, "the stubbed environment variables");
-  owner.restore(() => {
-    vi.unstubAllGlobals();
-  }, "the stubbed globals");
   owner.restore(() => {
     notifyManager.setScheduler(defaultScheduler);
   }, "the notification scheduler");
@@ -124,7 +128,7 @@ test("after falling back to UTC, refetches at the next UTC midnight rather than 
   vi.stubEnv("TZ", "Asia/Seoul");
   vi.setSystemTime(new Date("2026-10-27T14:00:00Z"));
   const asked: string[] = [];
-  vi.stubGlobal("fetch", async (path: string) => {
+  answerRequests(owner, async (path: string) => {
     const timeZone = new URL(path, "http://web").searchParams.get("timeZone")!;
     asked.push(timeZone);
     return timeZone === "UTC"
@@ -151,7 +155,7 @@ test("waits by the server's clock, so a browser clock running ahead does not ref
   // 브라우저 시계가 서버보다 빠를 때 브라우저 자정에 다시 물으면 서버는 아직 어제라 하루 동안 밀리지 않는다.
   vi.setSystemTime(new Date("2026-10-27T23:50:00Z"));
   const serverNow = () => new Date(Date.now() - 5 * 60_000);
-  vi.stubGlobal("fetch", async () => Response.json(utcDashboard(serverNow())));
+  answerRequests(owner, async () => Response.json(utcDashboard(serverNow())));
   const today = watchToday("UTC");
   expect(await owner.wait(today.first, "FIRST_DAY_SHOWN")).toBe("2026-10-27");
 

@@ -27,11 +27,22 @@ import {
 } from "./test-needs-support.ts";
 
 export { entryState } from "./entry-state-support.ts";
-export { insideFolder, realPlace } from "./inside-folder.ts";
+export { insideFolder, realPlace } from "./inside-folder-support.ts";
+export { processStartTicks } from "./proc-stat-support.ts";
+export {
+  diagnosticsIn,
+  watchDiagnostics,
+  type LoggedDiagnostic,
+  type WatchedDiagnostics,
+} from "./diagnostic-watch-support.ts";
 
 export type { StageCodes } from "./within-support.ts";
 
-export { StageTimeout, stagesOf, testBudgetOf } from "./stage-timeout.ts";
+export {
+  StageTimeout,
+  stagesOf,
+  testBudgetOf,
+} from "./stage-timeout-support.ts";
 export {
   cleanupLimitMs,
   nestedReserveMs,
@@ -48,7 +59,7 @@ export {
   isFailureOf,
   type FailureFields,
   type FailureKind,
-} from "./failure-match.ts";
+} from "./failure-match-support.ts";
 
 export {
   lineMatching,
@@ -388,52 +399,3 @@ export function reportedPid(value: unknown, what: string): number {
     return pid;
   throw new NotAProcessNumber(what, value);
 }
-
-/** 진단 줄 하나에서 시험이 보는 것. 글은 사람이 읽는 안내라 돌려주지 않는다. 줄에 없는 칸은 여기에도 없다. */
-export type LoggedDiagnostic = {
-  event: string;
-  fields?: Record<string, unknown>;
-  cause?: string;
-};
-
-function readDiagnostic(line: string): LoggedDiagnostic | undefined {
-  const [, event, fields, cause] =
-    /^\[([^\s[\].]+\.[^\s[\].]+)\] [^{}\r\n]+?(?: (\{.*\}))?(?: \(([^()\s]+)\))?$/.exec(
-      line
-    ) ?? [];
-  if (event === undefined) return undefined;
-  return {
-    event,
-    ...(fields !== undefined && {
-      fields: JSON.parse(fields) as Record<string, unknown>,
-    }),
-    ...(cause !== undefined && { cause }),
-  };
-}
-
-/** 로그 호출마다의 진단. `diagnostic`이 남긴 줄이 아닌 호출이 섞여 있으면 던진다. */
-export function loggedDiagnostics(
-  calls: readonly (readonly unknown[])[]
-): LoggedDiagnostic[] {
-  return calls.map((call) => {
-    const [line, ...rest] = call;
-    const read =
-      typeof line === "string" && rest.length === 0
-        ? readDiagnostic(line)
-        : undefined;
-    if (!read)
-      throw new Error(
-        `a log call did not pass one diagnostic line: ${call.map(String).join(", ")}`
-      );
-    return read;
-  });
-}
-
-/** 다른 프로그램의 출력에 든 진단. `[묶음.사건]`으로 시작하지 않는 줄(준비 줄, 다른 프로그램의 글)은 건너뛰고, 그렇게 시작하면서 진단 모양이 아닌 줄은 던진다. */
-export const diagnosticsIn = (output: string): LoggedDiagnostic[] =>
-  output.split(/\r?\n/).flatMap((line) => {
-    const read = readDiagnostic(line);
-    if (!read && /^\[[^\s[\]]+\.[^\s[\]]+\]/.test(line))
-      throw new Error(`a printed line is not one diagnostic line: ${line}`);
-    return read ?? [];
-  });

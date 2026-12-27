@@ -1,12 +1,25 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { testFolders } from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import {
   choiceProblem,
   firstChoiceProblem,
   refreshChoiceProblem,
   type ChoiceConnections,
 } from "./choice-problems.ts";
+
+/** 시험이 받아 적는 동안(`focusedFields`) 포커스를 옮긴 칸의 ID. 화면이 없는 이 시험에서 진짜는 `document`가 없어 던진다. */
+const focusing = vi.hoisted(() => ({
+  fields: undefined as string[] | undefined,
+}));
+vi.mock("./focus-field.ts", async (original) => {
+  const real = await original<typeof import("./focus-field.ts")>();
+  return {
+    ...real,
+    focusField: (id: string) =>
+      focusing.fields ? void focusing.fields.push(id) : real.focusField(id),
+  };
+});
 
 const connection = (id: string, models: string[]) => ({
   id,
@@ -61,60 +74,53 @@ test("the first problem in field order names its field, or none when every choic
 
 const owner = testFolders({ tier: "quick" });
 
-beforeEach(() => {
+function focusedFields() {
   owner.restore(() => {
-    vi.restoreAllMocks();
-  }, "the mocks");
-  owner.restore(() => {
-    vi.unstubAllGlobals();
-  }, "the stubbed globals");
-});
+    focusing.fields = undefined;
+  }, "the focused fields");
+  return (focusing.fields = []) as string[];
+}
 
 const refused = [
   { idPrefix: "lead", choice: { provider: "gone", model: null } },
 ];
 
 test("after a refusal the fresh list moves focus to the field with the problem", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const focus = vi.fn();
-  const getElementById = vi.fn(() => ({ focus }));
-  vi.stubGlobal("document", { getElementById });
+  const warn = watchDiagnostics(owner, "warn");
+  const focused = focusedFields();
   await refreshChoiceProblem(
     async () => ({ data: { providers }, error: null }),
     refused
   );
-  expect(getElementById).toHaveBeenCalledWith("lead-provider");
-  expect(focus).toHaveBeenCalledOnce();
-  expect(warn).not.toHaveBeenCalled();
+  expect(focused).toEqual(["lead-provider"]);
+  expect(warn.seen()).toEqual([]);
 });
 
 // 조회 실패는 거부가 아니라 결과의 `error`로 온다.
 test("a list that could not be fetched is reported and leaves focus alone", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const getElementById = vi.fn();
-  vi.stubGlobal("document", { getElementById });
+  const warn = watchDiagnostics(owner, "warn");
+  const focused = focusedFields();
   const failure = Object.assign(new Error("offline"), { code: "OFFLINE" });
   await refreshChoiceProblem(
     async () => ({ data: undefined, error: failure }),
     refused
   );
-  expect(getElementById).not.toHaveBeenCalled();
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(focused).toEqual([]);
+  expect(warn.seen()).toEqual([
     { event: "settings.provider-list-refresh-failed", cause: "OFFLINE" },
   ]);
 });
 
 test("a failed refresh is reported and the list already held is still used", async () => {
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const focus = vi.fn();
-  vi.stubGlobal("document", { getElementById: () => ({ focus }) });
+  const warn = watchDiagnostics(owner, "warn");
+  const focused = focusedFields();
   const failure = Object.assign(new Error("offline"), { code: "OFFLINE" });
   await refreshChoiceProblem(
     async () => ({ data: { providers }, error: failure }),
     refused
   );
-  expect(focus).toHaveBeenCalledOnce();
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(focused).toEqual(["lead-provider"]);
+  expect(warn.seen()).toEqual([
     { event: "settings.provider-list-refresh-failed", cause: "OFFLINE" },
   ]);
 });

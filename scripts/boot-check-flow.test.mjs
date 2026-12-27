@@ -3,23 +3,25 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { treeStopMs } from "@babojubot/process";
 import {
   awaitedLater,
   folderRemoveMs,
   neverAborted,
+  treeStopMs,
 } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
   clusterEndMs,
   earlierEndMs,
-  embeddedStopMs,
-  ensureDatabaseMs,
   initdbLimitMs,
   startLimitMs,
 } from "@babojubot/db/admin";
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
-import { stopGraceMs } from "./boot-check-limits.mjs";
+import {
+  embeddedStopMs,
+  ensureDatabaseMs,
+  stopGraceMs,
+} from "./boot-check-limits.mjs";
 import { BootCheckFailure } from "./boot-check-output.ts";
 import { combinedFailure } from "@babojubot/contracts";
 

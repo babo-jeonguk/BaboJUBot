@@ -7,17 +7,13 @@ import {
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
 import { endLifeline, lifelineHolder } from "@babojubot/process/test-cleanup";
-import {
-  neverAborted,
-  ownedSpy,
-  testFolders,
-  needs,
-} from "@babojubot/process/testing";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { neverAborted, testFolders, needs } from "@babojubot/process/testing";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { cleanupList } from "./cleanup-list.ts";
-import { probeEndMs, probeTimeoutMs, runEndMs, runProbe } from "./process.ts";
+import { probeTimeoutMs, runProbe } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership, type LaunchedLeader } from "./test-folders.ts";
+import { probeEndMs, runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -111,9 +107,7 @@ setInterval(() => {}, 1000);
   // 실행 시도 중 서버와 같은 cgroup에 생겼지만 실행 시도의 트리 밖인 프로그램은 표식 정리만 본다.
   // 환경을 숨겼으면 우리 것인지 확인하지 못하므로 끄지 않고, 정리 성공으로 보지 않는다(경고, 기록 유지).
   it("keep the run's record and are left running when they are not of its tree", async () => {
-    const error = ownedSpy(folders, () =>
-      vi.spyOn(console, "error")
-    ).mockImplementation(() => {});
+    const error = watchDiagnostics(folders, "error");
     const lifelines = await acquireLifelines(folders);
     const stateDir = await folders.within(
       folders.make("babojubot-hidden-"),
@@ -177,7 +171,7 @@ setInterval(() => {}, 1000);
         readdir(path.join(stateDir, "processes"))
       )
     ).toHaveLength(1);
-    expect(loggedDiagnostics(error.mock.calls)).toEqual([
+    expect(error.seen()).toEqual([
       { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
     ]);
     await lifelines.answers("hidden");
@@ -185,9 +179,7 @@ setInterval(() => {}, 1000);
 
   // 짧은 조회의 답은 대표가 끝나고 출력이 닫혔을 때 이미 온전하다. 상관없을 수 있는 프로그램 하나로 버리지 않는다.
   it("do not take away the answer of a short command", async () => {
-    const warned = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warned = watchDiagnostics(folders, "warn");
     const lifelines = await acquireLifelines(folders);
     const go = path.join(
       await folders.within(
@@ -226,7 +218,7 @@ setInterval(() => {}, 1000);
       stdout: "answer",
       stderr: "",
     });
-    expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+    expect(warned.seen()).toEqual([
       {
         event: "provider.query-not-ended",
         fields: {

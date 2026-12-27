@@ -2,10 +2,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
-import {
-  CallIdentityMissing,
-  organizationKeysPluginSource,
-} from "./opencode-keys-plugin.ts";
+import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import { answering } from "../testing.ts";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 
@@ -268,7 +265,7 @@ describe("OpenCode organization call key plugin", () => {
       "OPENCODE_KEYS_SEND"
     );
     expect(missingIdentity).toMatchObject({
-      name: CallIdentityMissing.name,
+      name: "CallIdentityMissing",
       code: "NO_CALL_IDENTITY",
     });
     expect(server.captured).toHaveLength(0);

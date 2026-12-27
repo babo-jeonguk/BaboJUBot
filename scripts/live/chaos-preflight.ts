@@ -6,12 +6,11 @@ import {
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import {
-  reportAfter,
   TreeLaunchRefused,
-  treeRunEndMs,
   type runTree,
   type TreeRun,
 } from "@babojubot/process";
+import { treeRunEndMs, reportAfter } from "@babojubot/process/test-cleanup";
 import { removeEndedFolder } from "./chaos-server.mjs";
 
 /** 준비 확인 하나의 시한. */

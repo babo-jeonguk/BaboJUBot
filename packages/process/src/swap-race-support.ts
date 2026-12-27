@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { attemptAll } from "@babojubot/contracts/failure";
+import type { FileOperation } from "./swap-race-run/operations.ts";
 
 export type SwapRacePlan = {
   /** 바꿔치는 단계와 되돌리는 단계(1부터). 프로그램이 그 전에 끝나면 닿지 않은 것으로 남는다. */
@@ -9,10 +10,8 @@ export type SwapRacePlan = {
   to: string;
   /** `move`는 `to`를 그 자리로 옮기고, 나머지는 `to`로 가는 링크를 그 자리에 둔다. */
   kind: "dir" | "file" | "move";
-  /** 단계로 셀 `node:fs/promises`의 함수(`process.chdir`는 늘 센다). */
-  watched: readonly (
-    "lstat" | "open" | "readdir" | "readlink" | "stat" | "unlink"
-  )[];
+  /** 단계로 셀 파일 작업. */
+  watched: readonly FileOperation[];
   record: string;
 };
 export type SwapRaceStep =
@@ -33,6 +32,42 @@ export type SwapRaceRecord = {
 /** `--import`에 줄 module의 주소. 계획은 그 프로그램의 환경 `PLAN`에 JSON으로 넘긴다. */
 export const swapRacePreload = new URL(
   "./swap-race-run/preload.ts",
+  import.meta.url
+).href;
+
+/** 파일 작업 사이에 하는 일 하나: `node:fs`의 동기 함수나, 프로그램 띄우기(`exec`)와 그 인수. */
+export type PlannedAction = [
+  (
+    | "exec"
+    | "linkSync"
+    | "mkdirSync"
+    | "renameSync"
+    | "symlinkSync"
+    | "unlinkSync"
+    | "writeFileSync"
+  ),
+  ...string[],
+];
+/** 정한 파일 작업 하나의 앞이나 뒤에서 하는 단계. */
+export type PlannedStep = {
+  on: readonly FileOperation[];
+  when: "before" | "after";
+  /** 작업이 받은 경로가 이것일 때만 센다. 없으면 모두 센다. */
+  name?: string;
+  /** 작업이 받은 경로가 이 정규식에 맞을 때만 센다. */
+  matching?: string;
+  /** 센 것 가운데 몇 번째에 하는지(1부터). 없으면 처음이다. */
+  nth?: number;
+  /** 한 번이 아니라 센 것마다 한다. */
+  every?: true;
+  actions?: readonly PlannedAction[];
+  /** 그 작업을 이 오류 코드로 실패시킨다. */
+  fails?: string;
+};
+
+/** `--import`에 줄 module의 주소. 단계(`PlannedStep`)의 목록은 그 프로그램의 환경 `PLAN`에 JSON으로 넘긴다. */
+export const plannedStepsPreload = new URL(
+  "./swap-race-run/planned.ts",
   import.meta.url
 ).href;
 

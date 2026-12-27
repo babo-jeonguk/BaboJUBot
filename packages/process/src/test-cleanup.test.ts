@@ -9,7 +9,7 @@ import {
 } from "./test-cleanup.ts";
 import { acquireLifelines } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
-import { StageTimeout } from "./stage-timeout.ts";
+import { StageTimeout } from "./stage-timeout-support.ts";
 import { attemptAll } from "@babojubot/contracts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock } from "./within-support.ts";

@@ -3,7 +3,6 @@ import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  reportAfter,
   TreeStopFailure,
   unconfirmedEnd,
   type stopProblemOf,
@@ -12,36 +11,27 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
 import { makeFolder } from "./owned-folder.ts";
-import {
-  runsLeft,
-  runRecord,
-  recoverProviderProcesses,
-  recoveryMs,
-} from "./recovery.ts";
+import { runsLeft, runRecord, recoverProviderProcesses } from "./recovery.ts";
 import {
   cleanThroughSupervisor,
   leaseVariable,
-  processStartTicks,
   supervisorBoot,
 } from "@babojubot/process/recovery";
-import {
-  needs,
-  neverAborted,
-  ownedSpy,
-  testFolders,
-} from "@babojubot/process/testing";
+import { needs, neverAborted, testFolders } from "@babojubot/process/testing";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
-import { lifelineHolder } from "@babojubot/process/test-cleanup";
+import { lifelineHolder, reportAfter } from "@babojubot/process/test-cleanup";
 import {
   entryState,
   lineMatching,
-  loggedDiagnostics,
+  watchDiagnostics,
   OutputLines,
   stageTierMs,
+  processStartTicks,
 } from "@babojubot/process/test-support";
+import { recoveryMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -211,10 +201,7 @@ const makeDir = (directory: string) =>
 const writeJson = (file: string, record: Record<string, unknown>) =>
   write(file, JSON.stringify(record));
 const anotherBoot = "00000000-0000-4000-8000-000000000000";
-const quietWarnings = () =>
-  ownedSpy(folders, () => vi.spyOn(console, "warn")).mockImplementation(
-    () => {}
-  );
+const quietWarnings = () => watchDiagnostics(folders, "warn");
 /** 다른 부팅에서 남은 것은 이미 없다. 이 부팅을 아는 체제에서는 그 기록을 아무것도 묻지 않고 지운다(`askedOf`). */
 async function writeEndedRecord(directory: string) {
   const value = crypto.randomUUID();
@@ -324,7 +311,7 @@ async function keepsRecordsWith(fields: Record<string, unknown>) {
   expect(lease.requests).toEqual([]);
   await child.answers();
   expect((await list(directory)).sort()).toEqual(files);
-  expect(loggedDiagnostics(warned.mock.calls)).toEqual(
+  expect(warned.seen()).toEqual(
     files.map((file) => kept(file, "RECORD_WITHOUT_IDENTITY"))
   );
 }
@@ -421,7 +408,7 @@ it(
     await recover(run.root);
     await run.answers();
     expect(await list(run.directory)).toEqual([`${run.saved.lease}.json`]);
-    const [told] = loggedDiagnostics(warned.mock.calls);
+    const [told] = warned.seen();
     expect(programsNotice(run.saved.pid)).toMatchObject({ total: 2 });
     expect(told).toMatchObject({
       event: "recovery.record-unconfirmed",
@@ -489,9 +476,7 @@ it("does not act on a record that does not match its name", async () => {
   expect(lease.requests).toEqual([]);
   await child.answers();
   expect(await list(directory)).toEqual(["123.json"]);
-  expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-    kept("123.json", "RECORD_UNREADABLE"),
-  ]);
+  expect(warned.seen()).toEqual([kept("123.json", "RECORD_UNREADABLE")]);
 });
 
 it("recovers every connection folder, including named ones", async () => {
@@ -593,7 +578,7 @@ describe(
         await leftover.answers();
         expect(await list(directory)).toEqual([`${value}.json`]);
         expect(programsNotice(leftover.child.pid!)).toMatchObject({ total: 1 });
-        expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+        expect(warned.seen()).toEqual([
           {
             event: "recovery.record-unconfirmed",
             fields: {
@@ -631,9 +616,7 @@ it(
   "keeps the record when programs with the run marker could not be looked up",
   needs("posix-tree-cleanup"),
   async () => {
-    const warn = ownedSpy(folders, () =>
-      vi.spyOn(console, "warn")
-    ).mockImplementation(() => {});
+    const warn = watchDiagnostics(folders, "warn");
     const { root, directory } = await records();
     const finished = await finishedPid();
     const marker = crypto.randomUUID();
@@ -643,7 +626,7 @@ it(
     await recover(root);
     expect(fails.failedAt).toEqual([marker]);
     expect(await list(directory)).toEqual([`${marker}.json`]);
-    expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+    expect(warn.seen()).toEqual([
       {
         event: "recovery.record-unconfirmed",
         fields: {
@@ -705,9 +688,7 @@ it.each<[string, (record: Record<string, unknown>) => string]>([
   await recover(root);
   expect(askedLeases()).toEqual(askedOf(whole));
   expect(await list(directory)).toEqual([name]);
-  expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-    kept(name, "RECORD_UNREADABLE"),
-  ]);
+  expect(warned.seen()).toEqual([kept(name, "RECORD_UNREADABLE")]);
 });
 
 it("keeps a record whose file cannot be read", async () => {
@@ -716,9 +697,7 @@ it("keeps a record whose file cannot be read", async () => {
   await makeDir(path.join(directory, "123.json"));
   await recover(root);
   expect(await list(directory)).toEqual(["123.json"]);
-  expect(loggedDiagnostics(warned.mock.calls)).toEqual([
-    kept("123.json", "EISDIR"),
-  ]);
+  expect(warned.seen()).toEqual([kept("123.json", "EISDIR")]);
 });
 
 /** 목록은 이 시험 프로세스에 하나라, 이 시험이 만든 것만 가려 본다. */
@@ -1022,10 +1001,10 @@ describe("what recovery could not settle", () => {
       const told = programsNotice(process.pid)!;
 
       fails.failure = uncheckedOnly;
-      warned.mockClear();
+      const before = warned.seen().length;
       expect((await recheck()).unconfirmed).not.toContain(told.id);
       expect(programsNotice(process.pid)).toBeUndefined();
-      expect(loggedDiagnostics(warned.mock.calls)).toEqual([
+      expect(warned.seen().slice(before)).toEqual([
         {
           event: "recovery.only-unknown-left",
           fields: {
@@ -1102,37 +1081,35 @@ it(
 );
 
 it("stays quiet when there is no provider record folder", async () => {
-  const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+  const warn = watchDiagnostics(folders, "warn");
   const root = await folders.within(
     folders.make("babojubot-recovery-"),
     "RECOVERY_FOLDER"
   );
-  warn.mockClear().mockImplementation(() => {});
 
   await recover(root);
 
-  expect(warn).not.toHaveBeenCalled();
+  expect(warn.seen()).toEqual([]);
 });
 
 it("warns with the failure code and goes on when the provider record folder cannot be listed", async () => {
-  const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+  const warn = watchDiagnostics(folders, "warn");
   const root = await folders.within(
     folders.make("babojubot-recovery-"),
     "RECOVERY_FOLDER"
   );
   // 목록을 읽을 수 없는 자리: 폴더 자리에 파일이 있다(ENOTDIR). 없음과 다른 오류다.
   await write(path.join(root, "providers"), "");
-  warn.mockClear().mockImplementation(() => {});
 
   await recover(root);
 
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(warn.seen()).toEqual([
     { event: "recovery.records-unlisted", cause: "ENOTDIR" },
   ]);
 });
 
 it("warns with the failure code and goes on when one connection's record folder cannot be listed", async () => {
-  const warn = ownedSpy(folders, () => vi.spyOn(console, "warn"));
+  const warn = watchDiagnostics(folders, "warn");
   const root = await folders.within(
     folders.make("babojubot-recovery-"),
     "RECOVERY_FOLDER"
@@ -1153,11 +1130,10 @@ it("warns with the failure code and goes on when one connection's record folder 
       lease: "x",
     });
   }
-  warn.mockClear().mockImplementation(() => {});
 
   await recover(root);
 
-  expect(loggedDiagnostics(warn.mock.calls)).toEqual([
+  expect(warn.seen()).toEqual([
     {
       event: "recovery.provider-records-unread",
       fields: { provider: "codex" },

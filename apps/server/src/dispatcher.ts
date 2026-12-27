@@ -40,6 +40,7 @@ import { TreeLaunchRefused } from "@babojubot/process";
 import type { RunRequestAssembler } from "./run-request.ts";
 import { RerunLoops } from "./rerun-loop.ts";
 import { issueRunToken } from "./run-token.ts";
+import { track, type ServerWork, type WorkName } from "./server-work.ts";
 import type { IntentSettler } from "./tools.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { WorkspaceIdentityError } from "./workspace.ts";
@@ -72,16 +73,9 @@ const cancelled: RunResult = {
   error: null,
 };
 
-/** 다시 촉진해도 처리되지 않은 깨우기가 남았다(다른 프로세스가 그 에이전트를 실행 중인 경우 등). */
-export class WakesLeft extends Error {
-  override readonly name = "WakesLeft";
-  readonly code = "WAKES_LEFT";
-  readonly detail: { agentIds: string[] };
-  constructor(agentIds: string[]) {
-    super(`agents still have unhandled wakes: ${agentIds.join(", ")}`);
-    this.detail = { agentIds };
-  }
-}
+/** 이 객체가 벌이는 일. 닫기는 이것이 모두 끝나야 끝난다. */
+const dispatcherWork = ({ kind }: WorkName) =>
+  kind === "agent" || kind === "wake_lookup" || kind === "run_activity";
 
 /** 에이전트당 실행 시도 하나와 연결별 동시 실행 상한은 DB admission(`claimNextRun`)이 보장하고, 이 객체는 같은 프로세스 안에서 에이전트별로 한 줄씩 깨우기를 처리할 뿐이다. */
 export class RunDispatcher {
@@ -90,7 +84,9 @@ export class RunDispatcher {
   readonly #providers: ReadonlyMap<string, RuntimeAdapter>;
   readonly #now: () => Date;
   readonly #assemble: RunRequestAssembler;
+  readonly #work: ServerWork;
   readonly #handling = new RerunLoops(
+    (agentId) => this.#work.begin({ kind: "agent", agentId }),
     (agentId) => this.#dispatch(agentId),
     (agentId, error) =>
       diagnostic(
@@ -122,6 +118,7 @@ export class RunDispatcher {
     providers: ReadonlyMap<string, RuntimeAdapter>;
     now: () => Date;
     assemble: RunRequestAssembler;
+    work: ServerWork;
     /** 종료를 저장한 뒤 부른다. */
     onLoginRequired?: (provider: string) => void;
     /** 없으면 정산할 의도가 있을 때 막는다. */
@@ -133,6 +130,7 @@ export class RunDispatcher {
     this.#providers = options.providers;
     this.#now = options.now;
     this.#assemble = options.assemble;
+    this.#work = options.work;
     this.#onLoginRequired = options.onLoginRequired ?? (() => {});
   }
 
@@ -191,8 +189,8 @@ export class RunDispatcher {
   }
 
   /**
-   * 호출자는 응답 전에 첫 조회를 기다려, 응답 뒤의 관찰(`drain` 등)이 이미 시작한 처리를 보게 한다.
-   * 첫 조회가 실패하면 admission과 같은 backoff로 뒤에서 다시 조회한다. 깨우기는 DB에 있어 다시 조회해도 중복 호출이 없다.
+   * 호출자는 응답 전에 첫 조회를 기다린다. 그래서 응답을 받은 쪽은 그 요청이 시작한 처리를 장부(`ServerWork`)에서 이미 본다.
+   * 첫 조회가 실패하면 admission과 같은 backoff로 뒤에서 다시 조회하며, 그 끝까지 같은 등록을 쥔다. 깨우기는 DB에 있어 다시 조회해도 중복 호출이 없다.
    */
   kickOrganization(organizationId: string): Promise<void> {
     return this.#kickWaiting({ organizationId });
@@ -217,33 +215,15 @@ export class RunDispatcher {
       for (const agentId of await listAgentsWithPendingWakes(this.#db, filter))
         this.kick(agentId);
     };
+    const end = this.#work.begin({ kind: "wake_lookup" });
     try {
       await kickWaiting();
     } catch (error) {
       failed(error);
-      void this.#retrying(failed, kickWaiting);
+      void this.#retrying(failed, kickWaiting).finally(end);
+      return;
     }
-  }
-
-  /** 테스트 helper: 실행 시도가 시작되지 않았음을 시간이 아니라 처리가 끝났다는 신호 뒤에 확인한다. */
-  async handled(agentId: string): Promise<void> {
-    await this.#handling.settled(agentId);
-  }
-
-  /** 테스트 helper. 남은 깨우기의 에이전트를 한 번씩 촉진하고, 그 처리가 끝나도 남으면 이 서버가 처리할 수 없는 것이라 실패한다. */
-  async drain(): Promise<void> {
-    const kicked = new Set<string>();
-    for (;;) {
-      await this.#handling.settledAll();
-      const agentIds = await listAgentsWithPendingWakes(this.#db);
-      if (agentIds.length === 0 || this.#closed) return;
-      const unhandled = agentIds.filter((agentId) => kicked.has(agentId));
-      if (unhandled.length > 0) throw new WakesLeft(unhandled);
-      for (const agentId of agentIds) {
-        kicked.add(agentId);
-        this.kick(agentId);
-      }
-    }
+    end();
   }
 
   /** 취소로 돌아온 실행 시도는 `server_restart`로 끝나고 그 깨우기는 다음 서버 시작 때 처리된다. */
@@ -253,6 +233,7 @@ export class RunDispatcher {
     for (const { controller } of this.#active.values())
       controller.abort(shutdown);
     await this.#handling.close();
+    await this.#work.idle(dispatcherWork);
   }
 
   /** 프로바이더를 다시 부르지 않는다. */
@@ -526,8 +507,15 @@ export class RunDispatcher {
     }
   }
 
+  /** 저장이 끝날 때까지 등록을 쥐므로, 부른 쪽이 기다리지 않아도 닫기가 기다린다. */
+  #emit(runId: string, raw: unknown) {
+    return track(this.#work, { kind: "run_activity", runId }, () =>
+      this.#record(runId, raw)
+    );
+  }
+
   /** 허용한 공개 활동만 남긴다. 비공개·알 수 없는 값과 종료 뒤의 활동은 버린다. */
-  async #emit(runId: string, raw: unknown) {
+  async #record(runId: string, raw: unknown) {
     const activity = runtimeActivitySchema.safeParse(raw);
     if (!activity.success) {
       diagnostic(

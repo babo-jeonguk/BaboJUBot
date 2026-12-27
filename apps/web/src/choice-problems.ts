@@ -1,5 +1,6 @@
 import type { ProviderChoice, ProviderSummary } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { focusField } from "./focus-field.ts";
 
 // core `checkProviderChoices`와 같은 규칙으로, 서버가 거부할 칸을 보내기 전에 알린다.
 
@@ -52,7 +53,7 @@ export function focusFirstChoiceProblem(
   fields: ChoiceField[]
 ) {
   const problem = firstChoiceProblem(providers, fields);
-  if (problem) document.getElementById(problem.fieldId)?.focus();
+  if (problem) focusField(problem.fieldId);
   return problem !== undefined;
 }
 

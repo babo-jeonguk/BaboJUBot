@@ -1,4 +1,4 @@
-import { testFolders, ownedSpy } from "@babojubot/process/testing";
+import { testFolders } from "@babojubot/process/testing";
 import type { Event } from "@babojubot/contracts";
 import { fakeClock, neverAborted } from "../test/support.ts";
 import type { RunCancellation } from "@babojubot/core";
@@ -6,7 +6,7 @@ import { refused, stored, type AfterCommit } from "@babojubot/db";
 import { describe, expect, it, vi } from "vitest";
 import { applyAfterCommit, completeStored } from "./after-commit.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { loggedDiagnostics } from "@babojubot/process/test-support";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -63,9 +63,7 @@ const fakes = () => {
 describe("applyAfterCommit", () => {
   it("preserves committed results and delivers events and wakes when workspace preparation fails", async () => {
     const f = fakes();
-    const errors = ownedSpy(owner, () =>
-      vi.spyOn(console, "error").mockImplementation(() => {})
-    );
+    const errors = watchDiagnostics(owner, "error");
     const result = await owner.step("AFTER_COMMIT_COMPLETE", () =>
       completeStored(
         {
@@ -80,7 +78,7 @@ describe("applyAfterCommit", () => {
     expect(result).toEqual({ kind: "ok", value: { id: "saved" } });
     expect(f.calls).toEqual(["publish 1", "kick lead"]);
     // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
-    expect(loggedDiagnostics(errors.mock.calls)).toEqual([
+    expect(errors.seen()).toEqual([
       {
         event: "workspace.preparation-failed",
         fields: { organizationId: "A" },
@@ -201,9 +199,7 @@ describe("applyAfterCommit when an effect fails", () => {
     async (_name, failing, reported) => {
       const f = fakes();
       f.release();
-      const errors = ownedSpy(owner, () =>
-        vi.spyOn(console, "error").mockImplementation(() => {})
-      );
+      const errors = watchDiagnostics(owner, "error");
       const fail = (call: string) => {
         f.calls.push(call);
         if (call === failing) throw new Error("effect failed");
@@ -233,9 +229,7 @@ describe("applyAfterCommit when an effect fails", () => {
       ).toEqual({ kind: "ok", value: { id: "saved" } });
       expect(f.calls).toEqual(all);
       // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
-      expect(loggedDiagnostics(errors.mock.calls)).toEqual([
-        { ...reported, cause: "Error" },
-      ]);
+      expect(errors.seen()).toEqual([{ ...reported, cause: "Error" }]);
     }
   );
 });

@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Clock } from "@babojubot/process";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   pointsArgument,
@@ -44,23 +45,28 @@ export const control = (
   emit,
 });
 
+/** 프로그램이 멈춰 설 지점과 제품의 시한을 재는 시계. */
+type Scene = { points?: PointAddress; clock?: Clock };
+
 export const cliAdapters = (
   providers: ReturnType<typeof providerOwnership>,
   fake: LaunchFake
 ) => ({
   claude: providers.owning(
-    (dataDir: string, variant: string, points?: PointAddress) =>
+    (dataDir: string, variant: string, { points, clock }: Scene = {}) =>
       createClaudeProvider({
         dataDir,
         command: quirky(fake, "claude", variant, points),
+        clock,
       }),
     claudeCallLimits
   ),
   "codex app-server": providers.owning(
-    (dataDir: string, variant: string, points?: PointAddress) =>
+    (dataDir: string, variant: string, { points, clock }: Scene = {}) =>
       createCodexProvider({
         dataDir,
         command: quirky(fake, "codex", variant, points),
+        clock,
       }),
     codexCallLimits
   ),
@@ -74,10 +80,11 @@ export const cliAdapters = (
     codexCallLimits
   ),
   antigravity: providers.owning(
-    (dataDir: string, variant: string, points?: PointAddress) =>
+    (dataDir: string, variant: string, { points, clock }: Scene = {}) =>
       createAntigravityProvider({
         dataDir,
         command: quirky(fake, "antigravity", variant, points),
+        clock,
       }),
     antigravityCallLimits
   ),

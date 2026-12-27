@@ -1,4 +1,3 @@
-import { openClusterEnd } from "@babojubot/db/admin";
 import { realClock } from "@babojubot/process";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { entryState, testedRoundsOn } from "@babojubot/process/test-support";
@@ -11,6 +10,7 @@ import {
 import { goalInput, organizationState } from "./organization.ts";
 import { tieredTest } from "./owner.ts";
 import { ServerProcessFailure } from "./server-process.ts";
+import { openClusterEnd } from "@babojubot/db/cluster-end";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {

@@ -46,8 +46,4 @@ export class RefusalLog {
   finished(runId: string): void {
     this.#runs.delete(runId);
   }
-
-  get trackedRuns(): number {
-    return this.#runs.size;
-  }
 }

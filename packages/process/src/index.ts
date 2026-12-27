@@ -21,24 +21,18 @@ export {
 export {
   endLimitMs,
   onlyOutsideLeft,
-  preparingProcessMs,
   stopProblemOf,
   supervisorEndMs,
   TreeStopFailure,
-  treeRunEndMs,
-  treeStopLimitMs,
-  treeStopMs,
   type ProgramsLeft,
   type InterruptFirst,
   type StartFailure,
   type TreeStopCode,
 } from "./supervised.ts";
 export { cleanupAnswerMs, type SupervisorProblem } from "./supervisor.ts";
-export { reportAfter } from "./test-tiers.ts";
 export {
   BoundChildFailure,
   boundChild,
-  commandEndMs,
   CommandOutputOpen,
   readCommand,
   runCommand,

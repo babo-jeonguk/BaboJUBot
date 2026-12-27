@@ -2,8 +2,8 @@ import http from "node:http";
 import { eventStreamPath } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
-import { testFolders, ownedSpy } from "@babojubot/process/testing";
+import { watchDiagnostics, stageTierMs } from "@babojubot/process/test-support";
+import { testFolders } from "@babojubot/process/testing";
 import { goal, quietCreation } from "./scenarios.ts";
 import {
   EventStreamFailure,
@@ -190,7 +190,7 @@ async function abandon(baseUrl: string, path: string, hold: Held) {
  */
 async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
   const stream = await observedEventStream(t.baseUrl);
-  const errors = ownedSpy(owner, () => vi.spyOn(console, "error"));
+  const errors = watchDiagnostics(owner, "error");
   const order: string[] = [];
   // 멈춰 둔 저장이 닫힌 DB를 만나면 `handled`가 그 오류로 실패한다.
   const handled = owner.observe(
@@ -208,7 +208,7 @@ async function stopWhileHeld(t: ServedTest, hold: Held, waitingFor: string) {
   await stopping;
   await owner.wait(handled, "STOP_HANDLER_SAVED");
   expect(order).toEqual(["handled", "stopped"]);
-  expect(errors.mock.calls).toEqual([]);
+  expect(errors.seen()).toEqual([]);
 }
 
 /** 연결 하나를 다시 쓰는 GET. 응답 header와 재사용 여부를 돌려준다. `signal`이 멈추면 요청을 끊는다. */
