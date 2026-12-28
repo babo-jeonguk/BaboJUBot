@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 
-import { documentReferences, headingsOf, reaches } from "./document-links.ts";
+import { anchorsOf, documentReferences } from "./document-links.ts";
 import { afterOutput } from "./exit-after-output.ts";
 import {
   gitIgnores,
@@ -34,6 +34,8 @@ export const fileListMs = 60_000;
 
 /** @typedef {{ code: "BROKEN_SECTION_LINK", file: string, line: number, url: string }} BrokenSectionLink */
 
+/** @typedef {{ code: "SECTION_BY_TITLE", file: string, line: number, url: string }} SectionByTitle */
+
 /** @typedef {{ code: "LINK_TO_IGNORED", file: string, line: number, url: string }} LinkToIgnored */
 
 /** @typedef {{ code: "RUN_WORKER_AGENT" }} RunWorkerAgent */
@@ -46,7 +48,7 @@ export const fileListMs = 60_000;
 
 /** @typedef {{ code: "WORKER_FILE_EDITABLE", file: string }} WorkerFileEditable */
 
-/** @typedef {RequiredMissing | IgnoredFolderPath | HtmlLinkUndecidable | BrokenLocalLink | BrokenSectionLink | LinkToIgnored | RunWorkerAgent | WorkerStepsUnset | WorkerActionAllowed | WorkerNoPermissions | WorkerFileEditable} ProjectCheckDetail */
+/** @typedef {RequiredMissing | IgnoredFolderPath | HtmlLinkUndecidable | BrokenLocalLink | BrokenSectionLink | SectionByTitle | LinkToIgnored | RunWorkerAgent | WorkerStepsUnset | WorkerActionAllowed | WorkerNoPermissions | WorkerFileEditable} ProjectCheckDetail */
 
 /** @param {ProjectCheckDetail} detail */
 function failureText(detail) {
@@ -61,6 +63,8 @@ function failureText(detail) {
       return `Broken local link ${detail.file}:${detail.line}: ${detail.url}`;
     case "BROKEN_SECTION_LINK":
       return `Link to a section the document does not have ${detail.file}:${detail.line}: ${detail.url}`;
+    case "SECTION_BY_TITLE":
+      return `Section named by its title ${detail.file}:${detail.line}: ${detail.url} › …. Write its anchor: ${detail.url}#section.`;
     case "LINK_TO_IGNORED":
       return `Link to Git-ignored path ${detail.file}:${detail.line}: ${detail.url}`;
     case "RUN_WORKER_AGENT":
@@ -133,13 +137,13 @@ function checkProject() {
       .filter((file) => file.includes("/"))
       .map((file) => file.slice(0, file.indexOf("/")))
   );
-  /** @type {Map<string, import("./document-links.ts").Headings>} */
+  /** @type {Map<string, ReadonlySet<string>>} */
   const known = new Map();
   /** @param {string} document */
-  const headings = (document) => {
+  const anchors = (document) => {
     const found =
       known.get(document) ??
-      headingsOf(parseMarkdown(fs.readFileSync(document, "utf8")));
+      anchorsOf(parseMarkdown(fs.readFileSync(document, "utf8")));
     known.set(document, found);
     return found;
   };
@@ -155,14 +159,16 @@ function checkProject() {
     if (!relative.endsWith(".md")) {
       for (const each of documentReferences(relative, content, topFolders)) {
         const target = path.join(root, each.path);
-        const url = `${each.path}${each.anchor === undefined ? "" : `#${each.anchor}`}${each.section === undefined ? "" : ` › ${each.section}`}`;
+        const url = `${each.path}${each.anchor === undefined ? "" : `#${each.anchor}`}`;
         const place = { file: location, line: each.line, url };
         if (!repositoryFiles.has(each.path) || !fs.existsSync(target))
           throw new ProjectCheckFailure({
             code: "BROKEN_LOCAL_LINK",
             ...place,
           });
-        if (!reaches(headings(target), each))
+        if (each.byTitle)
+          throw new ProjectCheckFailure({ code: "SECTION_BY_TITLE", ...place });
+        if (each.anchor !== undefined && !anchors(target).has(each.anchor))
           throw new ProjectCheckFailure({
             code: "BROKEN_SECTION_LINK",
             ...place,
@@ -210,9 +216,7 @@ function checkProject() {
       if (
         hash !== -1 &&
         resolved.endsWith(".md") &&
-        !reaches(headings(resolved), {
-          anchor: decodeURIComponent(url.slice(hash + 1)),
-        })
+        !anchors(resolved).has(decodeURIComponent(url.slice(hash + 1)))
       )
         throw new ProjectCheckFailure({
           code: "BROKEN_SECTION_LINK",

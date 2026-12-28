@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { documentReferences, headingsOf, reaches } from "./document-links.ts";
+import { anchorsOf, documentReferences } from "./document-links.ts";
 import { parseMarkdown } from "./markdown.mjs";
 
 const folders = new Set(["docs", "scripts"]);
@@ -8,40 +8,39 @@ const read = (file: string, text: string) =>
   documentReferences(file, text, folders);
 
 test("gives each heading the anchor GitHub gives it", () => {
+  const anchors = (text: string) => [...anchorsOf(parseMarkdown(text))];
   assert.deepEqual(
-    headingsOf(
-      parseMarkdown(
-        "# A `code` Title\n\n## Inbound: Commands, and Edits\n\n## 시험 데이터\n\n## Same\n\n### Same\n\n```\n# not a heading\n```\n"
-      )
+    anchors(
+      "# A `code` Title\n\n## Inbound: Commands, and Edits\n\n## 시험 데이터\n\n## Same\n\n### Same\n\n```\n# not a heading\n```\n"
     ),
-    {
-      titles: new Set([
-        "A code Title",
-        "Inbound: Commands, and Edits",
-        "시험 데이터",
-        "Same",
-      ]),
-      anchors: new Set([
-        "a-code-title",
-        "inbound-commands-and-edits",
-        "시험-데이터",
-        "same",
-        "same-1",
-      ]),
-    }
+    [
+      "a-code-title",
+      "inbound-commands-and-edits",
+      "시험-데이터",
+      "same",
+      "same-1",
+    ]
   );
+  // 번호를 붙인 앵커가 다른 제목의 앵커와 겹치면 번호를 더 올린다.
+  assert.deepEqual(anchors("# A\n\n# A-1\n\n# A\n\n# A\n"), [
+    "a",
+    "a-1",
+    "a-2",
+    "a-3",
+  ]);
 });
 
 test("reads the documents a comment points to, with the line of each", () => {
   assert.deepEqual(
     read(
       "scripts/a.ts",
-      "const a = 1; // docs/a.md#one\n/**\n * 앞줄\n * (RULES.md#two-words).\n */\nfunction f() {\n  // docs/b.md › Some Part, 그 뒤\n}\n// docs/c.md\n"
+      "const a = 1; // docs/a.md#one\n/**\n * 앞줄\n * (RULES.md#two-words).\n */\nfunction f() {\n  // docs/b.md › Some Part, docs/d.md#gone을\n}\n// docs/c.md\n"
     ),
     [
       { line: 1, path: "docs/a.md", anchor: "one" },
       { line: 4, path: "RULES.md", anchor: "two-words" },
-      { line: 7, path: "docs/b.md", section: "Some Part, 그 뒤" },
+      { line: 7, path: "docs/b.md", byTitle: true },
+      { line: 7, path: "docs/d.md", anchor: "gone을" },
       { line: 9, path: "docs/c.md" },
     ]
   );
@@ -70,27 +69,4 @@ test("leaves text that is not a reference to a repository document", () => {
     "// AGENTS.md\n",
   ])
     assert.deepEqual(read("scripts/a.ts", text), [], text);
-});
-
-test("tells whether the document has the section", () => {
-  const headings = headingsOf(
-    parseMarkdown("# Time\n\n## Saved Runs\n\n## 시간\n")
-  );
-  for (const present of [
-    {},
-    { anchor: "time" },
-    { anchor: "saved-runs를" },
-    { anchor: "시간" },
-    { section: "Saved Runs의 차례" },
-    { section: "Time)." },
-  ])
-    assert.equal(reaches(headings, present), true, JSON.stringify(present));
-  for (const gone of [
-    { anchor: "times" },
-    { anchor: "시간을" },
-    { anchor: "제품" },
-    { section: "Timeline" },
-    { section: "Runs" },
-  ])
-    assert.equal(reaches(headings, gone), false, JSON.stringify(gone));
 });

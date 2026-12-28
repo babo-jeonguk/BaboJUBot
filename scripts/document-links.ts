@@ -5,19 +5,13 @@ import { commentsIn, fileFormat } from "./comment-scanners.ts";
 import { type parseMarkdown, visit } from "./markdown.mjs";
 import { codeFormatNames } from "./test-files.mjs";
 
-/** 문서의 제목들. `anchors`는 GitHub가 붙이는 앵커(겹치면 `-1`, `-2`…)다. */
-export type Headings = {
-  titles: ReadonlySet<string>;
-  anchors: ReadonlySet<string>;
-};
-
 /** 주석이 가리킨 문서 하나. `path`는 저장소 루트부터 적은 경로다. */
 export type DocumentReference = {
   line: number;
   path: string;
   anchor?: string;
-  /** `문서 › 절` 뒤에 이어진 글. 절 이름은 이 글의 앞부분이다. */
-  section?: string;
+  /** 절을 `문서 › 제목`으로 적었다. 제목이 어디서 끝나는지 읽을 수 없는 꼴이다. */
+  byTitle?: true;
 };
 
 type Textual = { type: string; value?: string; children?: Textual[] };
@@ -30,19 +24,21 @@ const slug = (title: string) =>
     .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "")
     .replaceAll(" ", "-");
 
-export function headingsOf(tree: ReturnType<typeof parseMarkdown>): Headings {
-  const titles = new Set<string>();
+/** 문서의 제목들이 갖는, GitHub가 붙이는 앵커. 이미 준 앵커와 겹치면 겹치지 않을 때까지 번호를 올린다. */
+export function anchorsOf(
+  tree: ReturnType<typeof parseMarkdown>
+): ReadonlySet<string> {
   const anchors = new Set<string>();
-  const seen = new Map<string, number>();
+  const last = new Map<string, number>();
   visit(tree, "heading", (node) => {
-    const title = textOf(node);
-    const base = slug(title);
-    const before = seen.get(base) ?? 0;
-    seen.set(base, before + 1);
-    titles.add(title);
-    anchors.add(before === 0 ? base : `${base}-${before}`);
+    const base = slug(textOf(node));
+    let number = last.get(base) ?? 0;
+    let anchor = base;
+    while (anchors.has(anchor)) anchor = `${base}-${++number}`;
+    last.set(base, number);
+    anchors.add(anchor);
   });
-  return { titles, anchors };
+  return anchors;
 }
 
 type Comment = { line: number; text: string };
@@ -83,10 +79,11 @@ function commentTexts(file: string, text: string): Comment[] {
 }
 
 const reference =
-  /(?<![\w./:-])((?:[\w.-]+\/)*[\w.-]+\.md)(?:#([\p{L}\p{M}\p{N}\p{Pc}-]+)|\s+›\s+([^\n]+))?/gu;
+  /(?<![\w./:-])((?:[\w.-]+\/)*[\w.-]+\.md)(?:#([\p{L}\p{M}\p{N}\p{Pc}-]+)|\s*(›))?/gu;
 
 /**
- * 절이나 앵커 없이 파일 이름만 적은 것은 꼴을 말하는 것일 수 있어(`AGENTS.md`, `skills/<name>/SKILL.md`), 저장소의 최상위 폴더에서 시작할 때만 읽는다.
+ * 앵커 없이 파일 이름만 적은 것은 꼴을 말하는 것일 수 있어(`AGENTS.md`, `skills/<name>/SKILL.md`), 저장소의 최상위 폴더에서 시작할 때만
+ * 읽는다. 앵커는 정확히 같아야 하므로 바로 붙여 쓴 조사도 앵커로 읽힌다.
  */
 export function documentReferences(
   file: string,
@@ -96,11 +93,11 @@ export function documentReferences(
   if (!text.includes(".md")) return [];
   return commentTexts(file, text).flatMap((comment) =>
     [...comment.text.matchAll(reference)].flatMap((match) => {
-      const [, target = "", anchor, section] = match;
+      const [, target = "", anchor, title] = match;
       const [top = ""] = target.split("/");
       if (
         anchor === undefined &&
-        section === undefined &&
+        title === undefined &&
         !(target.includes("/") && topFolders.has(top))
       )
         return [];
@@ -110,28 +107,9 @@ export function documentReferences(
           line: comment.line + before.split("\n").length - 1,
           path: path.posix.normalize(target),
           ...(anchor === undefined ? {} : { anchor }),
-          ...(section === undefined ? {} : { section }),
+          ...(title === undefined ? {} : { byTitle: true as const }),
         },
       ];
     })
   );
 }
-
-/** 앵커에 바로 붙은 조사(`#time을`)는 앵커가 아니다. */
-const withoutParticle = (anchor: string) =>
-  anchor.replace(/(?<=[^\p{Script=Hangul}])\p{Script=Hangul}+$/u, "");
-
-/** 이 자리가 그 문서에 있는 절을 가리키는가. */
-export const reaches = (
-  { titles, anchors }: Headings,
-  { anchor, section }: Pick<DocumentReference, "anchor" | "section">
-) =>
-  (anchor === undefined ||
-    anchors.has(anchor) ||
-    anchors.has(withoutParticle(anchor))) &&
-  (section === undefined ||
-    [...titles].some(
-      (title) =>
-        section.startsWith(title) &&
-        !/^[\p{Script=Latin}\p{N}]/u.test(section.slice(title.length))
-    ));

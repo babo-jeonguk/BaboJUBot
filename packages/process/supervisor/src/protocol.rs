@@ -1,6 +1,6 @@
 //! The control channel between the server and the supervisor. Every message, in both directions, is one netstring
 //! (<https://cr.yp.to/proto/netstrings.txt>), so no value inside a message can split or forge another.
-//! Messages, their order and the shared test files: docs/providers.md › Supervisor.
+//! Messages, their order and the shared test files: docs/providers.md#supervisor.
 
 use crate::attempt::Failures;
 use crate::leftover::{

@@ -241,23 +241,38 @@ ownedTest(
     );
     fs.writeFileSync(
       path.join(fixture, "code.ts"),
-      "// docs/features.md#saved-runs, docs/features.md › Saved Runs의 차례.\nexport const text = 'docs/gone.md#gone';\n"
+      "// docs/features.md#saved-runs, docs/features.md의 차례.\nexport const text = 'docs/gone.md#gone';\n"
     );
     await runChecker(owner, fixture, 4);
 
+    const section = "BROKEN_SECTION_LINK";
+    /** @type {{ file: string, link: string, url?: string, code: "BROKEN_SECTION_LINK" | "SECTION_BY_TITLE" | "BROKEN_LOCAL_LINK" }[]} */
     const cases = [
-      ["code.ts", "// docs/features.md#gone\n", "BROKEN_SECTION_LINK"],
-      ["code.ts", "// docs/features.md › Gone\n", "BROKEN_SECTION_LINK"],
-      ["code.ts", "// docs/gone.md\n", "BROKEN_LOCAL_LINK"],
-      ["run.sh", "# docs/features.md#gone\n", "BROKEN_SECTION_LINK"],
-      ["a.md", "[절](docs/features.md#gone)\n", "BROKEN_SECTION_LINK"],
-      ["b.md", "[절](#gone)\n", "BROKEN_SECTION_LINK"],
+      { file: "code.ts", link: "docs/features.md#gone", code: section },
+      { file: "code.ts", link: "docs/features.md#saved-runs의", code: section },
+      {
+        file: "code.ts",
+        link: "docs/features.md › Saved Runs",
+        url: "docs/features.md",
+        code: "SECTION_BY_TITLE",
+      },
+      { file: "code.ts", link: "docs/gone.md", code: "BROKEN_LOCAL_LINK" },
+      { file: "run.sh", link: "docs/features.md#gone", code: section },
+      { file: "a.md", link: "docs/features.md#gone", code: section },
+      { file: "b.md", link: "#gone", code: section },
+      { file: "c.md", link: "docs/features.md#saved-runs을", code: section },
     ];
-    for (const [file = "", text = "", code] of cases) {
+    /** @type {Record<string, (link: string) => string>} */
+    const written = {
+      ".ts": (link) => `// ${link}\n`,
+      ".sh": (link) => `# ${link}\n`,
+      ".md": (link) => `[절](${link})\n`,
+    };
+    for (const { file, link, url = link, code } of cases) {
       const target = path.join(fixture, file);
       const before = file === "code.ts" ? fs.readFileSync(target) : undefined;
+      const text = written[path.extname(file)]?.(link) ?? "";
       fs.writeFileSync(target, text);
-      const url = text.replace(/^(\/\/|#) |^\[절\]\(|\)?\n$/g, "");
       const detail = {
         file: path.join(fs.realpathSync(fixture), file),
         line: 1,
@@ -268,11 +283,7 @@ ownedTest(
         {
           code: 1,
           stdout: "",
-          stderr: renderFailure(
-            code === "BROKEN_LOCAL_LINK"
-              ? { code, ...detail }
-              : { code: "BROKEN_SECTION_LINK", ...detail }
-          ),
+          stderr: renderFailure({ code, ...detail }),
         },
         text
       );
@@ -319,6 +330,15 @@ const failureLines = {
       url: "docs/a.md#gone",
     },
     text: "Link to a section the document does not have /repo/scripts/a.ts:5: docs/a.md#gone",
+  },
+  SECTION_BY_TITLE: {
+    detail: {
+      code: "SECTION_BY_TITLE",
+      file: "/repo/scripts/a.ts",
+      line: 6,
+      url: "docs/a.md",
+    },
+    text: "Section named by its title /repo/scripts/a.ts:6: docs/a.md › …. Write its anchor: docs/a.md#section.",
   },
   LINK_TO_IGNORED: {
     detail: {

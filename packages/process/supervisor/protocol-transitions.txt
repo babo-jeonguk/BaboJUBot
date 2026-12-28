@@ -1,5 +1,5 @@
 # Control channel order: the messages each phase accepts, the phase after them, and whole sequences both readers check.
-# Line kinds: docs/providers.md › Supervisor.
+# Line kinds: docs/providers.md#supervisor.
 transition hello hello starting
 transition hello other-protocol done
 transition starting ok running
