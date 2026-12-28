@@ -7,8 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { ownedTreeRun } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { makeFifo } from "@babojubot/process/fifo";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
@@ -30,19 +29,7 @@ const folder = () =>
   owner.within(owner.make("babojubot-files-"), "PIPE_WRITERS_FIXTURE");
 
 async function makePipe(pipe: string) {
-  expect(
-    await ownedTreeRun(
-      owner,
-      {
-        command: ["mkfifo"],
-        args: [pipe],
-        cwd: process.cwd(),
-        env: process.env,
-        limitMs: stageTierMs.step,
-      },
-      "the pipe"
-    )
-  ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
+  await makeFifo(owner, pipe);
 }
 
 const holdOpen = (open: () => number, what: string) =>

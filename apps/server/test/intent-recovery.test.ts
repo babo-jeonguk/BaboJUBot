@@ -1622,10 +1622,8 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       body: result,
     });
     expect(
-      (await api.events(org.id))
-        .slice(0, (await api.events(org.id)).length - eventsBefore)
-        .map((e) => e.type)
-    ).not.toContain("tool.refused");
+      (await api.events(org.id)).slice(eventsBefore).map((e) => e.type)
+    ).toEqual([]);
   });
 });
 

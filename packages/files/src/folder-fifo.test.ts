@@ -1,9 +1,6 @@
-import { closeSync, constants, openSync } from "node:fs";
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { hasErrorCode } from "@babojubot/contracts";
-import { ownedTreeRun } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { makeFifo, releaseReaderAtClose } from "@babojubot/process/fifo";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { inFolder } from "./index.ts";
@@ -48,19 +45,7 @@ describe("reaching a name inside folders others can change", () => {
         owner.make("babojubot-folder-"),
         "FOLDER_FIFO_FOLDER"
       );
-      expect(
-        await ownedTreeRun(
-          owner,
-          {
-            command: ["mkfifo"],
-            args: [path.join(root, "data")],
-            cwd: process.cwd(),
-            env: process.env,
-            limitMs: stageTierMs.step,
-          },
-          "the FIFO in place of a folder"
-        )
-      ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
+      await makeFifo(owner, path.join(root, "data"));
       let used = false;
       expect(
         await owner.step("FOLDER_FIFO_REACH", () =>
@@ -97,28 +82,8 @@ describe("reaching a name inside folders others can change", () => {
         )
       );
       const fifo = path.join(root, "data", "fifo.db");
-      expect(
-        await ownedTreeRun(
-          owner,
-          {
-            command: ["mkfifo"],
-            args: [fifo],
-            cwd: process.cwd(),
-            env: process.env,
-            limitMs: stageTierMs.step,
-          },
-          "the FIFO inside the folder"
-        )
-      ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
-      // 열기가 멈춰 있으면 정리의 첫 동기 단계가 쓰는 쪽으로 한 번 열어 풀어 준다. 읽는 쪽이 없으면(이미 끝남) ENXIO다. 놓기 단계에
-      // 두면 정리가 먼저 멈춘 열기의 끝을 기다리다 확인하지 못하고, 그 뒤 풀린 열기의 handle은 아무도 닫지 않는다.
-      owner.atClose(() => {
-        try {
-          closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
-        } catch (error) {
-          if (!hasErrorCode("ENXIO")(error)) throw error;
-        }
-      });
+      await makeFifo(owner, fifo);
+      releaseReaderAtClose(owner, fifo);
       expect(await openedIn(root, ["data"], "link.db")).toEqual({
         state: "reached",
         value: "not-regular",

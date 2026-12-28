@@ -363,6 +363,11 @@ describe("planApprovalDecision for add_worker", () => {
       workers: [],
       decidedWorkers: null,
       copies: [],
+      wake: {
+        agentId: "lead-1",
+        kind: "approval_decision",
+        approvalId: "ap-1",
+      },
     });
     expect(plan.event.payload).toMatchObject({ createdAgentIds: [] });
   });

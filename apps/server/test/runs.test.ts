@@ -854,7 +854,7 @@ describe("run activity", () => {
         activity: {
           type: "org_tool",
           tool: "get_run_context",
-          summary: expect.any(String),
+          summary: "실행 맥락 조회: 깨우기 1개, 대화 1개",
         },
       },
       {
@@ -862,7 +862,7 @@ describe("run activity", () => {
         activity: {
           type: "org_tool",
           tool: "send_message",
-          summary: expect.any(String),
+          summary: "Lead 대화에 답장 (2자)",
         },
       },
     ]);

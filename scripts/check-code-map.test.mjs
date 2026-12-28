@@ -16,6 +16,8 @@ import {
   renderProblems,
 } from "./check-code-map.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const repository = fileURLToPath(new URL("..", import.meta.url));
 const area = "docs/agents/code-map/area.md";
 /** @typedef {import("./check-code-map.mjs").Scope} Scope */
@@ -45,6 +47,7 @@ function writeFiles(root, files) {
   }
 }
 
+/** @param {TieredOwner} owner */
 async function problemsOf(owner, files) {
   const root = await owner.within(
     owner.make("babojubot-code-map-"),

@@ -252,8 +252,7 @@ it("keeps the end of the error output for the caller", async () => {
   const { exit } = await run(
     `process.stderr.write("x".repeat(20000) + "the real reason");`
   );
-  expect(exit.stderr.endsWith("the real reason")).toBe(true);
-  expect(exit.stderr.length).toBeLessThanOrEqual(8192);
+  expect(exit.stderr).toBe(`${"x".repeat(20000)}the real reason`.slice(-8192));
 });
 
 describe("runProbe", () => {

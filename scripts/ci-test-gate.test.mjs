@@ -114,12 +114,10 @@ function runGate({
   if (summary) env.GITHUB_STEP_SUMMARY = summary;
   // Windows child processes may need the system root to load runtime DLLs.
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
-  for (const [name, expression] of Object.entries(step.env)) {
-    // 실패 이유 조회용 토큰. 시험에서는 비워 조회 없이 판정만 본다.
-    if (name === "GITHUB_TOKEN") {
-      assert.equal(expression, "${{ github.token }}");
-      continue;
-    }
+  // 실패 이유 조회용 토큰. 시험에서는 비워 조회 없이 판정만 본다.
+  const { GITHUB_TOKEN: token, ...bindings } = step.env;
+  assert.equal(token, "${{ github.token }}");
+  for (const [name, expression] of Object.entries(bindings)) {
     if (name === "NODE_OPTIONS") {
       assert.equal(expression, "");
       env[name] = expression;
@@ -506,9 +504,13 @@ test("lets an agent run the whole verification on a branch or an exact commit by
   assert.match(workflow.concurrency.group, /inputs\.sha/);
   // 모든 job이 지정한 SHA를 받는다(없으면 이벤트의 기본 commit).
   for (const [name, job] of Object.entries(workflow.jobs))
-    for (const step of job.steps ?? [])
-      if (step.uses?.startsWith("actions/checkout@"))
-        assert.equal(step.with?.ref, "${{ inputs.sha }}", `${name} checkout`);
+    assert.deepEqual(
+      (job.steps ?? [])
+        .filter((step) => step.uses?.startsWith("actions/checkout@"))
+        .map((step) => step.with?.ref),
+      ["${{ inputs.sha }}"],
+      `${name} checkout`
+    );
   // 지정한 값이 짧은 SHA나 브랜치 이름이면 다른 commit을 검증한 것으로 보이지 않게 실패한다. 나머지 job은 changes 뒤에 돈다.
   const verify = workflow.jobs.changes.steps.find((step) =>
     /git rev-parse HEAD/.test(step.run ?? "")

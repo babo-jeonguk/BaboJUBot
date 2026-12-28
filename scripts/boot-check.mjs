@@ -30,6 +30,7 @@ const readyLinePattern =
   /^BaboJUBot server on (https?:\/\/[^\s)]+) \(embedded Postgres [^\r\n]*\)\r?$/;
 
 // stdout은 판정되는 결과 줄만 받고, 실행마다 바뀌는 진단(pid·출력 꼬리·작업 폴더 안내)은 stderr로 간다.
+/** @param {import("./boot-check-output.ts").BootCheckResult} result */
 const report = (result) => process.stdout.write(render([result]));
 const note = (text) => console.error(text);
 

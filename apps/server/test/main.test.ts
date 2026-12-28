@@ -385,7 +385,7 @@ it.each(stopRequests)(
     const { code } = await waitExit(child);
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(1);
-    // 시한 타이머의 진단 한 줄이 출력 전부다. 걸린 초만 빼고 받은 정지 요청·시한·닫던 단계를 견준다(CODING_STANDARDS.md#시간).
+    // 시한 타이머의 진단 한 줄이 출력 전부다. 걸린 초만 빼고 받은 정지 요청·시한·닫던 단계를 견준다(CODING_STANDARDS.md#time).
     expect(stderrLines(child)).toEqual([expect.any(String), ""]);
     const ms: unknown = expect.toSatisfy(
       (value) => Number.isFinite(value) && Number(value) >= 0,

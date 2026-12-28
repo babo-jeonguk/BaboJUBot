@@ -25,9 +25,12 @@ import {
 import { BootCheckFailure } from "./boot-check-output.ts";
 import { combinedFailure } from "@babojubot/contracts";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const sigterm = { code: "SIGNAL", signal: "SIGTERM" };
 const stepStopped = (step) => ({ code: "STEP_STOPPED", step, stop: sigterm });
 
+/** @param {TieredOwner} owner */
 const flow = (owner, ops) =>
   owner.step("BOOT_CHECK_FLOW", () => runBootCheckFlow(ops));
 
@@ -532,6 +535,7 @@ test("gives up after the stop grace when a step never finishes", () => {
   );
 });
 
+/** @param {TieredOwner} owner */
 function fakeRun(owner, overrides = {}) {
   const events = [];
   const reports = [];

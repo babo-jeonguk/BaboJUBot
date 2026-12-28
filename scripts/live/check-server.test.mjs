@@ -14,7 +14,12 @@ import {
   withCheckServer,
 } from "./check-server.mjs";
 
-/** `owner`가 있으면 서버가 제품 폴더를 받는 순간 그 폴더의 지우기를 시험의 소유자에게 맡긴다(닫기가 실패해 폴더가 남는 시험). */
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
+/**
+ * `owner`가 있으면 서버가 제품 폴더를 받는 순간 그 폴더의 지우기를 시험의 소유자에게 맡긴다(닫기가 실패해 폴더가 남는 시험).
+ * @param {string[]} [failing] @param {TieredOwner} [owner]
+ */
 function resources(failing = [], owner) {
   const closed = [];
   const opened = {};
@@ -159,9 +164,12 @@ ownedTest(
   }
 );
 
+/** @typedef {{ clock: ReturnType<typeof manualClock>, held: ReturnType<TieredOwner["gate"]> }} Held */
+
 /**
  * 끝나지 않는 일이 `held`에 닿고 그 상한 타이머가 걸리면 `beforeLimit`으로 그때까지의 일을 본 뒤 시계로 상한을 지나게 하고, 그 확인의
  * 거절을 받는다. 확인이 먼저 끝나면 그 끝으로 바로 실패한다.
+ * @param {TieredOwner} owner @param {Held["clock"]} clock @param {() => Promise<unknown>} run @param {Held["held"]} held
  */
 async function timedOut(owner, clock, run, held, ms, beforeLimit) {
   const checking = owner.acquire(run, "ends by itself", "the check");

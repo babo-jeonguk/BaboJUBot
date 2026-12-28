@@ -1,6 +1,6 @@
 # Control channel netstrings, read by the TS (src/supervised.ts) and Rust (src/protocol.rs) tests. Before a row's bytes
 # stands what they say: a refusal, a start and boot, a reason, steps, or a place, id and name in hex (`-` for none).
-# Line kinds: docs/providers.md › Supervisor.
+# Line kinds: docs/providers.md#supervisor.
 ok - 303a2c
 ok 7374617274 353a73746172742c
 ok 68656c6c6f20776f726c6421 31323a68656c6c6f20776f726c64212c

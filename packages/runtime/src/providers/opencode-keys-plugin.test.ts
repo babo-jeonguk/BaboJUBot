@@ -48,7 +48,6 @@ type Editor = {
 /** 제품이 써 넣는 plugin이 내보내는 것. */
 type Plugin = {
   default: { setup: (ctx: unknown) => Promise<(() => void) | undefined> };
-  callKey: (context: CallContext) => string;
 };
 
 const toolCallSchema = z.object({
@@ -170,7 +169,7 @@ async function loadPlugin(
   );
   const { execute: send } = tools.get("organization_send_message")!;
   assert(typeof send === "function");
-  return { tools, permissions, send, callKey: plugin.callKey };
+  return { tools, permissions, send };
 }
 
 const context = (id: string, messageID = "msg-1"): CallContext => ({
@@ -195,13 +194,10 @@ describe("OpenCode organization call key plugin", () => {
     const held = folders.gate();
     const allChecking = folders.signal();
     let checks = 0;
-    const { tools, permissions, send, callKey } = await loadPlugin(
-      server.url,
-      () => {
-        if (++checks === 3) allChecking.fire();
-        return held.wait(new AbortController().signal);
-      }
-    );
+    const { tools, permissions, send } = await loadPlugin(server.url, () => {
+      if (++checks === 3) allChecking.fire();
+      return held.wait(new AbortController().signal);
+    });
     const calls = [
       context("call_a"),
       context("call_b"),
@@ -228,8 +224,12 @@ describe("OpenCode organization call key plugin", () => {
     const keys = server.captured.map(
       (x) => x.body.params._meta["idempotency-key"]
     );
-    expect(new Set(keys).size).toBe(3);
-    expect(keys[0]).toBe(callKey(context("call_a")));
+    // `oc1:`과 [세션, 메시지, 호출] JSON의 SHA-256. 제품 함수로 셈하지 않고 적어, 신원 하나를 빠뜨린 키를 가린다.
+    expect(keys).toEqual([
+      "oc1:ebdbb3a1c5fdd3e3ad780a175fcc3a3fb0af5a2fdf540ccec83f9ec1e2f8b23b",
+      "oc1:8f60424afdebab9799af9776748f4452c49dc1d8e815e30dbf1a8e11cdf00930",
+      "oc1:b481117a05ed45c30d1894c895b0fdc575b39b073a99cc824928a7c10b454376",
+    ]);
     for (const { headers, body } of server.captured) {
       expect(body.method).toBe("tools/call");
       expect(body.params.name).toBe("send_message");
@@ -257,7 +257,7 @@ describe("OpenCode organization call key plugin", () => {
       content: [{ type: "text", text: "{}" }],
     }));
     const refusal = new Error("permission refused");
-    const { send, callKey } = await loadPlugin(server.url, async (request) => {
+    const { send } = await loadPlugin(server.url, async (request) => {
       if ((request as { source: { id: string } }).source.id === "refused")
         throw refusal;
     });
@@ -277,7 +277,9 @@ describe("OpenCode organization call key plugin", () => {
     );
     expect(
       server.captured.map((x) => x.body.params._meta["idempotency-key"])
-    ).toEqual([callKey(context("allowed"))]);
+    ).toEqual([
+      "oc1:9ae93c61522c32767efefc567d29f1b6c35d2786e2360bd1c492c846169e3f36",
+    ]);
   });
 
   it("refuses to send without a call identity and turns an error result into a tool error", async () => {

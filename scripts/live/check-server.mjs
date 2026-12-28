@@ -5,6 +5,8 @@ import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import { folderRemoval, observeWithin } from "@babojubot/process/test-cleanup";
 
+/** @import { Clock } from "@babojubot/process" */
+
 /**
  * 제품의 열기·시작에는 시한이 없어 셀 수 없는 몫이라 도구가 정한 값이다. 덮는 것: 사람이 돌리는 컴퓨터에서 내장 Postgres의 첫 시작
  * (바이너리 준비 포함)까지의 정상 길.
@@ -33,7 +35,7 @@ const reportLate = (/** @type {unknown} */ failure) =>
   console.error("a check cleanup failed after its time limit:", failure);
 
 // 제품의 여닫기는 멈출 수 없어 상한까지만 본다. 상한 뒤에 난 거절은 던질 곳이 없어 원인만 알린다.
-/** @template T @param {import("@babojubot/process").Clock} timers @param {() => T | Promise<T>} run @param {number} ms @param {CheckServerTimeoutCode} code */
+/** @template T @param {Clock} timers @param {() => T | Promise<T>} run @param {number} ms @param {CheckServerTimeoutCode} code */
 function withinLimit(timers, run, ms, code) {
   let passed = false;
   const work = (async () => run())();
@@ -46,7 +48,19 @@ function withinLimit(timers, run, ms, code) {
   });
 }
 
-/** 서버가 시작됐고 서버와 DB의 닫기가 모두 끝났을 때만 폴더를 지운다. 그 밖에는 아직 쓰는 것이 있을 수 있어 남긴다. */
+/** @typedef {{ close: () => Promise<void> }} Closing */
+
+/**
+ * @template {Closing} D @template {Closing} S @typedef CheckServerOptions
+ * @type {{ prefix: string, openDatabase: () => Promise<D>, timers?: Clock, startServer: StartWith<D, S> }}
+ */
+
+/** @template D, S @typedef {(started: { database: D, workspace: string }) => Promise<S>} StartWith */
+
+/**
+ * @template {Closing} D @template {Closing} S @template T
+ * @param {CheckServerOptions<D, S>} options @param {(opened: { workspace: string, database: D, server: S }) => T | Promise<T>} check
+ */
 export async function withCheckServer(
   { prefix, openDatabase, startServer, timers = realClock },
   check
@@ -58,7 +72,9 @@ export async function withCheckServer(
     "DATABASE_NOT_OPENED"
   );
   // DB가 열린 뒤에 만들어, DB가 열리지 않은 실패가 폴더를 남기지 않게 한다.
+  /** @type {{ workspace: string, server: S } | undefined} */
   let started;
+  /** @type {T | undefined} */
   let result;
   const failures = await attemptEach([
     async () => {
@@ -74,14 +90,18 @@ export async function withCheckServer(
     },
   ]);
   const closeFailures = await attemptEach([
-    () =>
-      started &&
-      withinLimit(
-        timers,
-        () => started.server.close(),
-        checkCloseMs,
-        "SERVER_NOT_CLOSED"
-      ),
+    () => {
+      const server = started?.server;
+      return (
+        server &&
+        withinLimit(
+          timers,
+          () => server.close(),
+          checkCloseMs,
+          "SERVER_NOT_CLOSED"
+        )
+      );
+    },
     () =>
       withinLimit(
         timers,
@@ -90,6 +110,7 @@ export async function withCheckServer(
         "DATABASE_NOT_CLOSED"
       ),
   ]);
+  // 서버가 시작됐고 서버와 DB의 닫기가 모두 끝났을 때만 폴더를 지운다. 그 밖에는 아직 쓰는 것이 있을 수 있어 남긴다.
   const removeFolder = async () => {
     if (!started || closeFailures.length) return;
     const removal = folderRemoval(started.workspace, {

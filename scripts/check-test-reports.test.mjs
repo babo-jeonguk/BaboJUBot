@@ -30,7 +30,7 @@ import { codeFormatPattern } from "./test-files.mjs";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const at = (file) => path.join(root, file);
 
-/** @typedef {{ status: string, meta?: { missingNeed?: unknown, cases?: unknown } }} Row */
+/** @typedef {{ status: string, failureMessages?: string[], meta?: { missingNeed?: unknown, cases?: unknown } }} Row */
 
 /** @param {Record<string, (string | Row)[]>} files */
 function report(files) {
@@ -336,6 +336,26 @@ const rejected = [
     ],
   },
   {
+    name: "a test that passed after failing (Vitest's retry)",
+    entries: {
+      server: report({
+        [a]: [
+          { status: "passed", failureMessages: [] },
+          { status: "passed", failureMessages: ["AssertionError"] },
+        ],
+      }),
+    },
+    lines: ["server: 1 files, 2 tests, 2 passed, 0 skipped, 0 todo, 0 failed"],
+    problems: [
+      {
+        code: "PASSED_AFTER_FAILURE",
+        suite: "server",
+        file: a,
+        test: "group case 1",
+      },
+    ],
+  },
+  {
     name: "an unknown status",
     entries: { server: report({ [a]: ["passed", "disabled"] }) },
     lines: ["server: 1 files, 2 tests, 1 passed, 0 skipped, 0 todo, 0 failed"],
@@ -489,6 +509,15 @@ const problemLines = {
       test: "group case",
     },
     text: "server: unfinished (todo): apps/server/test/a.test.ts › group case; write the test out or leave it in an issue",
+  },
+  PASSED_AFTER_FAILURE: {
+    problem: {
+      code: "PASSED_AFTER_FAILURE",
+      suite: "server",
+      file: a,
+      test: "group case",
+    },
+    text: "server: passed only after failing: apps/server/test/a.test.ts › group case; find what failed instead of running it again",
   },
   TEST_STATUS_UNKNOWN: {
     problem: {

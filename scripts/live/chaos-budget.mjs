@@ -181,6 +181,7 @@ export function readBudget(file) {
   return text === null ? null : orIfUnreadable(() => JSON.parse(text), null);
 }
 
+/** @returns {{ ok: true } | { ok: false, reason: string }} */
 export function claimLiveRun(ledger, budget, { runId, connection, now }) {
   if (!budget) {
     ledger.append({ kind: "refused", scene: null, runId, reason: "no_budget" });
@@ -247,6 +248,19 @@ function writeNewSecretFile(file, content) {
   closeSync(fd);
 }
 
+/** 확인이 실패했거나(없음) 준비를 모르면 시작하지 않는다. @param {import("@babojubot/contracts").ProviderReadinessCheck | undefined} check */
+function isReady(check) {
+  switch (check?.status) {
+    case "ready":
+      return true;
+    case "unknown":
+    case "not_ready":
+    case undefined:
+      return false;
+  }
+}
+
+/** @param {string} reason @returns {import("@babojubot/contracts").RunResult} */
 const refusal = (reason) => ({
   stopReason: "failed",
   error: `Chaos harness did not start the live run (${reason.replaceAll("_", " ")}).`,
@@ -255,7 +269,11 @@ const refusal = (reason) => ({
   nextSession: null,
 });
 
-/** 지침은 시험용 지침 하나로 바꾸지만 지침 bundle 버전은 그대로라 세션 재개 규칙은 제품 그대로다. */
+/**
+ * 지침은 시험용 지침 하나로 바꾸지만 지침 bundle 버전은 그대로라 세션 재개 규칙은 제품 그대로다.
+ * @param {import("@babojubot/contracts").ProviderConnection} connection
+ * @returns {import("@babojubot/contracts").ProviderConnection}
+ */
 export function gateConnection(
   connection,
   { live, ledgerFile, budgetFile, tokenDir, controlFile, brief, wrote }
@@ -278,12 +296,14 @@ export function gateConnection(
     );
   const inner = connection.adapter;
   let readyUntil = 0;
+  /** @type {import("@babojubot/contracts").RuntimeAdapter} */
   const adapter = {
     ...inner,
     async execute(request, ctl) {
       const runId = request.identity.runId;
       const budget = readBudget(budgetFile);
       if (live) {
+        /** @type {import("@babojubot/contracts").ProviderReadinessCheck | undefined} */
         let ready = { status: "ready", reason: null };
         /** 준비 확인이 던진 실패의 code. 거절 기록에 남겨 실행 뒤에도 원인을 읽는다. */
         let readinessFailure = null;
@@ -298,7 +318,7 @@ export function gateConnection(
               );
             }
           );
-          if (ready?.status === "ready") readyUntil = Date.now() + readyReuseMs;
+          if (isReady(ready)) readyUntil = Date.now() + readyReuseMs;
         }
         if (ctl.signal.aborted) {
           ledger.append({
@@ -315,7 +335,7 @@ export function gateConnection(
           };
         }
         // OpenCode의 준비됨은 무료 모델이 있다는 뜻이다. 모델을 정하지 않은 실행은 그 무료 모델을 고른다.
-        if (ready?.status !== "ready") {
+        if (!isReady(ready)) {
           ledger.append({
             kind: "refused",
             scene: budget?.scene ?? null,
@@ -384,7 +404,8 @@ export function gateConnection(
       }
     },
   };
-  if (inner.steer)
+  const steer = inner.steer;
+  if (steer)
     adapter.steer = async (message) => {
       if (control().injectSteerRejection) {
         ledger.append({
@@ -402,8 +423,9 @@ export function gateConnection(
       }
       let outcome = "thrown";
       try {
-        outcome = await inner.steer(message);
-        return outcome;
+        const given = await steer(message);
+        outcome = given;
+        return given;
       } finally {
         ledger.append({
           kind: "steer",

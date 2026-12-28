@@ -6056,6 +6056,171 @@ const noBareOrganizationCreation = {
   },
 };
 
+/** 값을 견주는 짝일 뿐 부르는 자리에서 던지지 않는 것(`expect.any(…)`). */
+const matcherMakers = new Set([
+  "any",
+  "anything",
+  "arrayContaining",
+  "objectContaining",
+  "stringContaining",
+  "stringMatching",
+  "closeTo",
+  "not",
+]);
+const makesMatcher = (call, sourceCode) =>
+  expectOrigins.some((origin) => {
+    const name = originName(sourceCode, call.callee) ?? "";
+    const [method = ""] = name.slice(origin.length + 1).split(".");
+    return name.startsWith(`${origin}.`) && matcherMakers.has(method);
+  });
+
+/** 시험 함수가 표나 fixture를 받는 메서드. 거기 담은 함수의 실패는 러너가 시험의 실패로 읽는다. */
+const runnerTables = new Set(["each", "for", "extend"]);
+
+/**
+ * 이런 부름에 넘긴 객체는 대역이 아니다: 시험 표와 fixture, 단언, `Object`의 메서드, 매개변수로 받은 함수(시험 도움이 시험의 콜백에 건네는
+ * 도구라 그 안의 실패는 시험으로 간다).
+ */
+const takesNoDouble = (call, sourceCode) => {
+  if (isAssertion(call, sourceCode)) return true;
+  if (
+    call.callee.type === "Identifier" &&
+    bindingOf(sourceCode, call.callee)?.defs[0]?.type === "Parameter"
+  )
+    return true;
+  const origin = originOf(sourceCode.getScope(call.callee), call.callee);
+  if (origin?.global === "Object") return true;
+  if (!origin || !runnerTables.has(origin.path.at(-1) ?? "")) return false;
+  let path = origin.path.slice(0, -1);
+  while (titleModifiers.has(path.at(-1) ?? "")) path = path.slice(0, -1);
+  return isTestOrGroup({ ...origin, path });
+};
+
+/**
+ * 한 파일 안에서 부름에 넘긴 객체를 본다. 못 보는 것: 함수가 돌려준 대역, 클래스 대역, 객체가 아닌 콜백, 매개변수로 받은 함수에 넘긴
+ * 객체, `Object`의 메서드로 감싼 객체, 별칭을 거치거나 다른 파일에 있는 단언 도움. 이 파일의 사례 실행기에 넘긴 단언 표는 거절한다.
+ */
+const noAssertionInDouble = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "assert in the test body, not inside a double the code under test calls",
+    },
+    schema: [],
+    messages: {
+      inDouble:
+        "대역의 함수 안에서 단언합니다. 이 실패는 시험이 아니라 대역을 부른 제품 코드로 던져져, 제품이 오류로 처리하거나 로그로 남기면 시험은 통과합니다. 대역은 받은 값을 기록만 하고, 기록한 값을 시험 본문에서 단언하세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const calledFunction = (node) => {
+      if (node?.type !== "Identifier") return undefined;
+      const def = bindingOf(sourceCode, node)?.defs[0];
+      if (def?.type === "FunctionName") return def.node;
+      return def?.type === "Variable" && isFunction(def.node.init)
+        ? def.node.init
+        : undefined;
+    };
+    const known = new Map();
+    /** 이 함수를 부르면 단언하는가. 안에 정의만 한 함수는 세지 않는다. */
+    const asserts = (fn) => {
+      if (!known.has(fn)) {
+        known.set(fn, false);
+        let found = false;
+        walkBody(fn, (node) => {
+          found ||= node.type === "CallExpression" && failsHere(node);
+        });
+        known.set(fn, found);
+      }
+      return known.get(fn);
+    };
+    const failsHere = (call) => {
+      if (isAssertion(call, sourceCode)) return !makesMatcher(call, sourceCode);
+      const called = calledFunction(call.callee);
+      return called !== undefined && asserts(called);
+    };
+    /** 값이 담긴 채로 부름의 인수에 닿는가. */
+    const handedOver = (value, seen = new Set()) => {
+      let node = value;
+      for (let { parent } = node; ; node = parent, parent = node.parent)
+        switch (parent.type) {
+          case "Property":
+            if (parent.value !== node) return false;
+            break;
+          case "ObjectExpression":
+          case "ArrayExpression":
+          case "SpreadElement":
+          case "ConditionalExpression":
+          case "LogicalExpression":
+          case "TSAsExpression":
+          case "TSSatisfiesExpression":
+          case "TSNonNullExpression":
+            break;
+          case "CallExpression":
+          case "NewExpression":
+            return (
+              parent.arguments.includes(node) &&
+              !takesNoDouble(parent, sourceCode)
+            );
+          case "VariableDeclarator":
+            return (
+              parent.init === node &&
+              parent.id.type === "Identifier" &&
+              sourceCode.getDeclaredVariables(parent).some((variable) => {
+                if (seen.has(variable)) return false;
+                seen.add(variable);
+                return variable.references.some(
+                  (reference) =>
+                    reference.isRead() && handedOver(reference.identifier, seen)
+                );
+              })
+            );
+          default:
+            return false;
+        }
+    };
+    /** `vi.fn(함수)`·`mock.fn(함수)`가 감싼 함수도 대역의 함수다. */
+    const functionIn = (value) => {
+      const node = unwrapped(value);
+      if (node?.type === "CallExpression" && methodOf(node) === "fn")
+        return functionIn(node.arguments[0]);
+      return isFunction(node) ? node : undefined;
+    };
+    const reported = new Set();
+    const report = (node) => {
+      if (reported.has(node)) return;
+      reported.add(node);
+      context.report({ node, messageId: "inDouble" });
+    };
+    return {
+      "ObjectExpression > Property"(property) {
+        const fn = functionIn(property.value);
+        const named = calledFunction(property.value);
+        const failing = [];
+        if (fn)
+          walkAll(fn, (node) => {
+            if (node.type === "CallExpression" && failsHere(node))
+              failing.push(node);
+          });
+        else if (named && asserts(named)) failing.push(property.value);
+        if (failing.length > 0 && handedOver(property.parent))
+          // `expect(…).toBe(…)`는 안쪽 `expect(…)`도 단언으로 읽힌다. 바깥 하나만 알린다.
+          failing
+            .filter(
+              (node) =>
+                !failing.some(
+                  (other) => other !== node && contains(other, node)
+                )
+            )
+            .forEach(report);
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "babojubot-tests" },
   rules: {
@@ -6094,5 +6259,6 @@ export default {
     "no-bare-file-call": noBareFileCall,
     "no-bare-playwright-test": noBarePlaywrightTest,
     "no-bare-organization-creation": noBareOrganizationCreation,
+    "no-assertion-in-double": noAssertionInDouble,
   },
 };

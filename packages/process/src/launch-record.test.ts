@@ -3,7 +3,11 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import { launchTree, type TreeIdentity } from "./launch.ts";
-import { recordFile, StartWithheldFailure } from "./supervised.ts";
+import {
+  bootIdPattern,
+  recordFile,
+  StartWithheldFailure,
+} from "./supervised.ts";
 import { testFolders } from "./test-folders.ts";
 import { entryState } from "./test-support.ts";
 import { reportAfter } from "./test-tiers.ts";
@@ -73,7 +77,10 @@ it("starts the program only once its record is saved, with what the supervisor t
       pid: tree.pid,
       lease: tree.lease,
       start: await tree.supervisorStart,
-      boot: process.platform === "win32" ? undefined : expect.any(String),
+      boot:
+        process.platform === "win32"
+          ? undefined
+          : expect.stringMatching(bootIdPattern),
     },
   ]);
   expect(saved[0]!.start).toMatch(/^\d+$/);

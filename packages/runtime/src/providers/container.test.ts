@@ -72,11 +72,11 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
+import { makeFifo } from "@babojubot/process/fifo";
 import {
   acquireListener,
   lifelineHolder,
   neverAborted,
-  ownedTreeRun,
   reportAfter,
 } from "@babojubot/process/test-cleanup";
 import {
@@ -598,7 +598,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
         : []
     );
     expect(valuesOf(args, "--cap-drop")).toEqual(["ALL"]);
-    expect(valuesOf(args, "--security-opt")).toContain("no-new-privileges");
+    expect(valuesOf(args, "--security-opt")).toEqual(["no-new-privileges"]);
     // 바깥과 조직 도구는 이 실행 시도의 중계 폴더(읽기만)로만 닿는다.
     expect(valuesOf(args, "--network")).toEqual(["none"]);
     expect(args).not.toContain("--publish");
@@ -1200,16 +1200,15 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const run = runCall(calls);
     expect(run.args).not.toContain("--publish");
     expect(run.env).toMatchObject({ BABOJUBOT_INBOUND_PORT: "4096" });
-    expect(run.args.slice(run.args.indexOf(image) + 1)).toEqual(
-      expect.arrayContaining([
-        "opencode",
-        "serve",
-        "--hostname",
-        "0.0.0.0",
-        "--port",
-        "4096",
-      ])
-    );
+    expect(run.args.slice(run.args.indexOf(image) + 1)).toEqual([
+      "opencode",
+      "serve",
+      "--stdio",
+      "--hostname",
+      "0.0.0.0",
+      "--port",
+      "4096",
+    ]);
     expect(removed(calls, nameOf(run))).toBe(true);
   });
 });
@@ -1272,9 +1271,17 @@ describe(
       expect(refused.error).toContain(leftLogin);
     });
 
-    it("does not start an isolated OpenCode attempt over a login list it cannot read", async () => {
+    it("ends an isolated OpenCode attempt at a login list it cannot read, before it asks for a model", async () => {
+      const catalog = path.join(
+        await folders.within(
+          folders.make("babojubot-container-catalog-"),
+          "CONTAINER_FOLDER"
+        ),
+        "catalog.json"
+      );
+      await folders.step("CONTAINER_IO", () => writeFile(catalog, "{}"));
       const env = await setup({
-        opencode: fake("opencode-simulator.mjs"),
+        opencode: [...fake("opencode-simulator.mjs"), "--catalog", catalog],
       });
       const data = path.join(
         env.root,
@@ -1304,6 +1311,7 @@ describe(
         error:
           "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.",
       });
+      expect(entryState(`${catalog}.asked`)).toBe("absent");
     });
 
     it.each([
@@ -1742,19 +1750,7 @@ describe(
           await folders.step("CONTAINER_IO", () =>
             mkdir(path.dirname(config), { recursive: true })
           );
-          expect(
-            await ownedTreeRun(
-              folders,
-              {
-                command: ["mkfifo"],
-                args: [config],
-                cwd: process.cwd(),
-                env: process.env,
-                limitMs: stageTierMs.step,
-              },
-              "the fifo"
-            )
-          ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
+          await makeFifo(folders, config);
         },
         "path",
       ],
@@ -2426,19 +2422,7 @@ describe(
           await folders.step("CONTAINER_IO", () =>
             mkdir(path.join(data, "opencode"), { recursive: true })
           );
-          expect(
-            await ownedTreeRun(
-              folders,
-              {
-                command: ["mkfifo"],
-                args: [path.join(data, "opencode", "opencode.db")],
-                cwd: process.cwd(),
-                env: process.env,
-                limitMs: stageTierMs.step,
-              },
-              "the fifo"
-            )
-          ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
+          await makeFifo(folders, path.join(data, "opencode", "opencode.db"));
         },
         "notRegular",
       ],
@@ -2449,19 +2433,7 @@ describe(
           await folders.step("CONTAINER_IO", () =>
             mkdir(data, { recursive: true })
           );
-          expect(
-            await ownedTreeRun(
-              folders,
-              {
-                command: ["mkfifo"],
-                args: [path.join(data, "opencode")],
-                cwd: process.cwd(),
-                env: process.env,
-                limitMs: stageTierMs.step,
-              },
-              "the fifo"
-            )
-          ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
+          await makeFifo(folders, path.join(data, "opencode"));
         },
         "path",
       ],

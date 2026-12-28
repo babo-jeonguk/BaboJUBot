@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { combinedParts } from "@babojubot/contracts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -20,6 +21,8 @@ import {
   cleanUpScene,
   serverKillWaitMs,
 } from "./chaos-server.mjs";
+
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
 
 const rejectionOf = (promise) =>
   promise.then(
@@ -66,6 +69,7 @@ function fakeTree({
   };
 }
 
+/** @param {TieredOwner} owner */
 async function serverOn(
   owner,
   { readyMs = 60_000, prepare = async () => {}, launch }
@@ -113,7 +117,10 @@ ownedTest(
   }
 );
 
-/** 준비 줄까지 낸 서버. */
+/**
+ * 준비 줄까지 낸 서버.
+ * @param {TieredOwner} owner
+ */
 async function readyServer(owner) {
   const fake = fakeTree();
   const { server } = await serverOn(owner, {
@@ -593,7 +600,7 @@ test("stops every server tree when the server does not stop, without touching wh
 });
 
 ownedTest(
-  "a chaos server that cannot start prints the whole error and ends with 1",
+  "a chaos server that cannot start prints the code and file of the failure and ends with 1",
   "quick",
   async (owner) => {
     const folder = await owner.within(
@@ -610,6 +617,15 @@ ownedTest(
       { status: result.status, signal: result.signal, stdout: result.stdout },
       { status: 1, signal: null, stdout: "" }
     );
-    assert.match(result.stderr, /^ {2}code: 'ENOENT',$/m);
+    // 오류를 어떤 모양으로 적는지는 Node의 몫이다. 도구가 정한 것은 머리말과, 실패의 code와 파일이 나간다는 것이다.
+    assert.ok(
+      result.stderr.startsWith("[chaos-server] start failed "),
+      result.stderr
+    );
+    for (const property of [
+      `code: ${inspect("ENOENT")}`,
+      `path: ${inspect(missing)}`,
+    ])
+      assert.ok(result.stderr.includes(property), result.stderr);
   }
 );

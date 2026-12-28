@@ -364,7 +364,11 @@ describe("goal and initial research approval", () => {
     for (const copy of own.copies)
       expect(copy.content).toBe(library(copy.source));
     const other = await instructions(b.id, b.lead.id);
-    expect(other.copies.map((c) => c.id)).not.toContain(own.copies[0]!.id);
+    expect(other.copies.map((c) => c.path)).toEqual(
+      own.copies.map((c) => c.path)
+    );
+    const ownIds = new Set(own.copies.map((c) => c.id));
+    expect(other.copies.filter((c) => ownIds.has(c.id))).toEqual([]);
 
     expect(
       await get(

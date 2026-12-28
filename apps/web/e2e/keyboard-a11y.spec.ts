@@ -830,13 +830,11 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   );
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(`/orgs/${org.id}/dashboard`);
-  // 칸마다 숨은 안내가 하나씩 있다. 본문 영역에 하나 이상 있으면 된다.
-  await expect(
-    page
-      .getByRole("main")
-      .getByRole("status")
-      .filter({ hasText: "불러오는 중…" })
-  ).not.toHaveCount(0);
+  // 요약을 따로 기다리는 칸마다 숨은 안내가 하나씩 있다.
+  for (const name of ["지표", "14일 차트", "실행 중인 에이전트", "최근 활동"])
+    await expect(
+      page.getByRole("region", { name, exact: true }).getByRole("status")
+    ).toHaveText("불러오는 중…");
 });
 
 /**

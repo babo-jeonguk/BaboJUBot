@@ -28,6 +28,8 @@ import {
   times,
 } from "./lint-rule-testing.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
@@ -36,7 +38,10 @@ const lint = ruleLinter(repository);
 const configured = new ESLint({ cwd: repository });
 const { idsOf, reportedAs } = lintIdentifiers(lint);
 
-/** 저장소의 소스 파일 하나의 지금 내용. */
+/**
+ * 저장소의 소스 파일 하나의 지금 내용.
+ * @param {TieredOwner} owner
+ */
 const sourceOf = (owner, file) =>
   owner.step("SCRIPT_SOURCE_READ", () =>
     readFile(path.join(repository, file), "utf8")
@@ -66,38 +71,75 @@ const folderRemovals = {
   "fsp.rmdir": `import fsp from "node:fs/promises";\nawait fsp.rmdir("dir");\n`,
 };
 
-const removalRules = ["no-restricted-syntax"];
+const removalRules = ["product/folder-removal"];
+const removalOf = (messageId) =>
+  diagnostic("product/folder-removal", messageId);
 
 for (const [shape, code] of Object.entries(folderRemovals))
   test(`test code may not remove a folder by ${shape}`, async () => {
+    for (const place of testPlaces)
+      await reportedAs(code, place, removalRules, [removalOf("raw")], place);
+  });
+
+const removerUses = [
+  { module: "node:fs", name: "rmSync", options: ", { recursive: true }" },
+  { module: "node:fs", name: "rm", options: ", { recursive: true }, done" },
+  {
+    module: "node:fs/promises",
+    name: "rm",
+    options: ", { force: true, recursive: true }",
+  },
+  { module: "node:fs", name: "rmdirSync", options: "" },
+  { module: "node:fs/promises", name: "rmdir", options: "" },
+];
+
+for (const { module, name, options } of removerUses)
+  test(`no way of reaching ${module}'s ${name} hides a folder removal`, async () => {
+    for (const { shape, code, same } of accessShapes({
+      value: { module, path: [name] },
+      use: (ref) => `${ref}("dir"${options});\n`,
+    }))
+      await reportedAs(
+        code,
+        "scripts/lint-sample.test.mjs",
+        removalRules,
+        same ? [removalOf("raw")] : [],
+        shape
+      );
+    await reportedAs(
+      `import * as fs from "${module}";\nfs["${name}"]("dir"${options});\n`,
+      "scripts/lint-sample.test.mjs",
+      removalRules,
+      [removalOf("raw")],
+      "a written key"
+    );
+  });
+
+test("a removal whose target cannot be read where it is written is refused", async () => {
+  for (const code of [
+    `import { rm } from "node:fs/promises";\nconst options = { recursive: true };\nawait rm("dir", options);\n`,
+    `import { rm } from "node:fs/promises";\nawait rm("dir", { ...options });\n`,
+    `import { rm } from "node:fs/promises";\nawait rm("dir", { [key]: true });\n`,
+    `import { rm } from "node:fs/promises";\nawait rm(...args);\n`,
+    `import { rmSync } from "node:fs";\nretry(rmSync);\n`,
+    `import { rmSync } from "node:fs";\nexport const tools = { rmSync };\n`,
+    `import fs from "node:fs";\nexport const tools = { remove: fs.rmSync };\n`,
+    `import fs from "node:fs";\nfs.rmSync.call(fs, "dir", { recursive: true });\n`,
+  ])
     for (const place of testPlaces)
       await reportedAs(
         code,
         place,
         removalRules,
-        [restricted(restrictedSyntax.testFolders.removal)],
-        place
+        [removalOf("unreadable")],
+        `${place}: ${code}`
       );
-  });
-
-test("test code may not import a remover from fs under another name", async () => {
-  for (const code of [
-    `import { rm as remove } from "node:fs/promises";\nawait remove("dir", { recursive: true });\n`,
-    `import { rmSync as wipe } from "fs";\nwipe("dir", { recursive: true });\n`,
-    `import { rmdir as drop } from "node:fs";\ndrop("dir", () => {});\n`,
-  ])
-    await reportedAs(
-      code,
-      "apps/server/test/lint-sample.test.ts",
-      removalRules,
-      [restricted(restrictedSyntax.testFolders.renamedImport)],
-      code
-    );
 });
 
 const releaseRemovals = {
   "removeFolder in an acquire release": `import { removeFolder } from "@babojubot/process/remove-folder";\nowner.acquire(\n  () => make(),\n  (folder, deadline) => deadline.within(removeFolder(folder), "FOLDER"),\n  "a folder"\n);\n`,
   "removeFolderWithin in an acquire release": `import { removeFolderWithin } from "@babojubot/process/test-cleanup";\nowner.acquire(\n  () => make(),\n  async (folder) => {\n    await removeFolderWithin(folder, { retries: 5 });\n  },\n  "a folder"\n);\n`,
+  "removeFolder under another name in an own cleanup": `import { removeFolder as drop } from "@babojubot/process/remove-folder";\nowner["own"](() => drop(dir), "a folder");\n`,
   "removeFolder in an own cleanup": `import { removeFolder } from "@babojubot/process/remove-folder";\nowner.own(async () => {\n  await removeFolder(dir);\n}, "a folder");\n`,
 };
 
@@ -108,7 +150,7 @@ for (const [shape, code] of Object.entries(releaseRemovals))
         code,
         place,
         removalRules,
-        [restricted(restrictedSyntax.testFolders.inRelease)],
+        [removalOf("inRelease")],
         place
       );
   });
@@ -131,7 +173,9 @@ test("test code may remove files, use recursive elsewhere and call removeFolder"
     `import { rm } from "node:fs/promises";\nawait rm("file");\nawait rm("file", { force: true });\n`,
     `import fs from "node:fs";\nfs.rmSync("file", { force: true });\n`,
     `import { cp, mkdir, readdir } from "node:fs/promises";\nawait mkdir("dir", { recursive: true });\nawait cp("a", "b", { recursive: true });\nawait readdir("dir", { recursive: true });\n`,
-    `import { rm } from "node:fs/promises";\nimport { rm as other } from "./elsewhere.mjs";\nawait rm("file");\nawait other("x");\n`,
+    `import { rm } from "node:fs/promises";\nimport { rm as other } from "./elsewhere.mjs";\nawait rm("file");\nawait other("x", { recursive: true });\n`,
+    `import { rm as remove } from "node:fs/promises";\nawait remove("file", { force: true });\n`,
+    `import fs from "node:fs";\nfs.rm("file", () => {});\n`,
     `import { removeFolder } from "@babojubot/process/remove-folder";\nawait removeFolder("dir");\nawait removeFolder("dir", { retries: 10, retryDelayMs: 200 });\n`,
   ];
   for (const code of allowed)
@@ -171,12 +215,7 @@ test("every restricted syntax entry has its own message and is what the config a
     messages.filter((message, index) => messages.indexOf(message) !== index),
     []
   );
-  const testEntries = [
-    ...Object.values(restrictedSyntax.testFolders),
-    ...Object.values(restrictedSyntax.fixtures),
-  ];
-  const scriptEntries = Object.values(restrictedSyntax.scriptFolders);
-  const serverEntries = Object.values(restrictedSyntax.afterCommit);
+  const testEntries = Object.values(restrictedSyntax.fixtures);
   const runtimeEntries = Object.values(restrictedSyntax.runtimeLaunch);
   const processEntries = Object.values(restrictedSyntax.processPackageLaunch);
   /** @type {Array<[string, object[]]>} */
@@ -193,9 +232,7 @@ test("every restricted syntax entry has its own message and is what the config a
     ...[
       ...scriptPlaces,
       ".agents/skills/reference-first/scripts/lint-sample.mjs",
-    ].map(placeWith(scriptEntries)),
-    ["apps/server/src/lint-sample.ts", serverEntries],
-    ...[
+      "apps/server/src/lint-sample.ts",
       "apps/server/src/after-commit.ts",
       "apps/server/src/dispatcher.ts",
       "apps/server/src/readiness.ts",
@@ -243,26 +280,12 @@ test("every restricted syntax entry has its own message and is what the config a
 
 for (const [shape, code] of Object.entries(folderRemovals))
   test(`a script may not remove a folder by ${shape}`, async () => {
-    for (const place of scriptPlaces)
-      await reportedAs(
-        code,
-        place,
-        removalRules,
-        [restricted(restrictedSyntax.scriptFolders.removal)],
-        place
-      );
+    for (const place of [
+      ...scriptPlaces,
+      ".agents/skills/reference-first/scripts/lint-sample.mjs",
+    ])
+      await reportedAs(code, place, removalRules, [removalOf("raw")], place);
   });
-
-test("a script may not import a remover from fs under another name", async () => {
-  for (const place of scriptPlaces)
-    await reportedAs(
-      `import { rm as remove } from "node:fs/promises";\nawait remove("dir", { recursive: true });\n`,
-      place,
-      removalRules,
-      [restricted(restrictedSyntax.scriptFolders.renamedImport)],
-      place
-    );
-});
 
 test("a script may not remove a folder inside an owner's release", async () => {
   for (const place of scriptPlaces)
@@ -270,7 +293,7 @@ test("a script may not remove a folder inside an owner's release", async () => {
       releaseRemovals["removeFolderWithin in an acquire release"],
       place,
       removalRules,
-      [restricted(restrictedSyntax.scriptFolders.inRelease)],
+      [removalOf("inRelease")],
       place
     );
 });
@@ -286,6 +309,59 @@ test("a script may remove files and call removeFolderWithin", async () => {
       [],
       place
     );
+});
+
+const inDoubleRules = ["tests/no-assertion-in-double"];
+const doubleHead = `import assert from "node:assert/strict";\nimport { expect, it, vi } from "vitest";\nimport { work } from "./work.ts";\n`;
+
+test("test code may not assert inside a double it hands to the code under test", async () => {
+  const hidden = {
+    "a method": `await work({ send(x) { expect(x).toBe(1); } });\n`,
+    "an arrow": `await work({ send: async (x) => { assert.equal(x, 1); } });\n`,
+    "a helper named like a test": `import { serveTest } from "./support.ts";\nawait serveTest({ send: (x) => expect(x).toBe(1) });\n`,
+    "a nested object": `await work(1, { tools: [{ send: (x) => expect(x).toBe(1) }] });\n`,
+    "a constructor": `new work.Server({ send: (x) => expect(x).toBe(1) });\n`,
+    "a wrapped function": `await work({ send: vi.fn((x) => { expect(x).toBe(1); }) });\n`,
+    "a function inside the double's": `await work({ send: (x) => x.map((y) => expect(y).toBe(1)) });\n`,
+    "a branch of the value": `await work({ ...(on ? { send: (x) => expect(x).toBe(1) } : {}) });\n`,
+    "a double kept in a variable": `const fake = { send: (x) => expect(x).toBe(1) };\nawait work({ tools: fake });\n`,
+    "a variable put in another": `const fake = { send: (x) => expect(x).toBe(1) };\nconst deps = { fake };\nawait work(deps);\n`,
+    "a helper that asserts": `function check(x) { expect(x).toBe(1); }\nawait work({ send: (x) => { check(x); } });\n`,
+    "a helper behind a helper": `const check = (x) => assert.equal(x, 1);\nconst both = (x) => { check(x); };\nawait work({ send: (x) => both(x) });\n`,
+    "a helper as the method": `const check = (x) => { assert.equal(x, 1); };\nawait work({ send: check });\n`,
+  };
+  for (const [shape, code] of Object.entries(hidden))
+    for (const place of testPlaces)
+      await reportedAs(
+        doubleHead + code,
+        place,
+        inDoubleRules,
+        [diagnostic(inDoubleRules[0], "inDouble")],
+        `${place}: ${shape}`
+      );
+});
+
+test("test code may assert where the failure reaches the test", async () => {
+  const reaching = {
+    "what a double recorded": `const sent = [];\nawait work({ send: (x) => { sent.push(x); } });\nexpect(sent).toEqual([1]);\n`,
+    "a matcher a double returns": `await work({ send: () => expect.any(String), list: () => expect.not.arrayContaining([1]) });\n`,
+    "a table of cases": `it.each([{ check: (x) => expect(x).toBe(1) }])("t", ({ check }) => check(1));\n`,
+    "a table of a group run in parallel": `it.concurrent.each([{ check: (x) => expect(x).toBe(1) }])("t", ({ check }) => check(1));\n`,
+    "a fixture": `it.extend({ one: async ({}, use) => { await use(1); expect(1).toBe(1); } });\n`,
+    "a table in a variable": `const cases = [{ check: (x) => expect(x).toBe(1) }];\nit.each(cases)("t", ({ check }) => check(1));\nfor (const { check } of cases) check(1);\n`,
+    "a table by name": `const cases = { one: (x) => expect(x).toBe(1) };\nfor (const [, check] of Object.entries(cases)) check(1);\n`,
+    "tools handed to the test's callback": `const withTools = async (use) => { await use({ steer: () => { assert.ok(1); } }); };\n`,
+    "a callback that is not an object": `await work((x) => { expect(x).toBe(1); });\n`,
+    "an object the test calls itself": `await work({ send: () => 1 });\nconst later = { check: (x) => expect(x).toBe(1) };\nlater.check(1);\n`,
+    "another expect": `const mine = { expect: (x) => x };\nawait work({ send: (x) => mine.expect(x) });\n`,
+  };
+  for (const [shape, code] of Object.entries(reaching))
+    for (const place of testPlaces)
+      assert.deepEqual(
+        await lint(doubleHead + code, place, inDoubleRules),
+        [],
+        `${place}: ${shape}`
+      );
 });
 
 const sleep = "await new Promise((resolve) => setTimeout(resolve, 50));\n";

@@ -218,7 +218,7 @@ describe("IsolationGate", () => {
     await owner.end(off);
   });
 
-  // 남은 폴더를 지울지는 이 답이 정한다. Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 묻지 않는다(docs/providers.md 격리 실행).
+  // 남은 폴더를 지울지는 이 답이 정한다. Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 묻지 않는다(docs/providers.md#isolated-execution).
   it.each([
     {
       platform: "win32",
@@ -263,7 +263,7 @@ describe("IsolationGate", () => {
     }
   );
 
-  // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md 격리 실행).
+  // Windows는 Docker 격리를 지원하지 않는다(docs/providers.md#isolated-execution).
   it("treats isolation as unavailable on Windows without asking Docker, and starts no run", async () => {
     const asked: string[] = [];
     const docker: DockerEnvironment = {

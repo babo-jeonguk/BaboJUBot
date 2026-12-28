@@ -165,7 +165,9 @@ describe("manualClock whenScheduled", () => {
     const clock = manualClock();
     clock.advance(10);
     clock.setTimeout(() => {}, 20);
+    clock.advance(5);
     await owner.step("TEST_SUPPORT_SCHEDULED", () => clock.whenScheduled(20));
+    expect(clock.scheduled()).toEqual([20]);
   });
 });
 

@@ -27,6 +27,10 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureCode } from "@babojubot/contracts";
+import { fakeDeclarations } from "@babojubot/runtime/testing";
+import { gatedRun } from "./test-fixtures/gated-run.ts";
+
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
 
 // CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 권한 거부 시험을 필수로 정한다.
 const readsDenied = unreadableByMode();
@@ -38,16 +42,10 @@ const budget = {
   deadlineAt: Date.now() + 3_600_000,
 };
 
-const request = {
-  identity: { runId: "run-1" },
-  access: { token: "token-1" },
-  instructions: [],
-  context: {},
-  previousSession: null,
-  wakeReasons: [],
-  model: null,
-};
-
+/**
+ * @param {TieredOwner} owner
+ * @param {import("@babojubot/contracts").RuntimeAdapter["checkReadiness"]} [readiness]
+ */
 async function withGate(owner, prepare, check, readiness) {
   const dir = await owner.within(
     owner.make("babojubot-chaos-gate-"),
@@ -74,8 +72,10 @@ async function withGate(owner, prepare, check, readiness) {
   const connection = gateConnection(
     {
       id: "live",
+      label: "live",
+      models: [],
       adapter: {
-        capabilities: {},
+        ...fakeDeclarations(),
         checkReadiness:
           readiness ?? (async () => ({ status: "ready", reason: null })),
         steer: async () => "accepted",
@@ -106,7 +106,10 @@ async function withGate(owner, prepare, check, readiness) {
   const gated = () =>
     owner.acquire(
       (signal) =>
-        connection.adapter.execute(request, { signal, emit: async () => {} }),
+        connection.adapter.execute(gatedRun(1), {
+          signal,
+          emit: async () => {},
+        }),
       "ends by itself",
       "the gated run",
       { cancel: { endMs: stageTierMs.step } }
@@ -118,7 +121,16 @@ async function withGate(owner, prepare, check, readiness) {
     tokenFile,
     ledger,
     heard,
-    steer: () => connection.adapter.steer({ runId: "run-1" }),
+    steer: () => {
+      const { steer } = connection.adapter;
+      assert.ok(steer);
+      return steer({
+        runId: "run-1",
+        messageId: "message-1",
+        conversationId: "conversation-1",
+        body: "더할 말",
+      });
+    },
   });
 }
 

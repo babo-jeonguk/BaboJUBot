@@ -20,7 +20,7 @@ class CallIdentityMissing extends Error {
   }
 }
 
-export function callKey(context) {
+function callKey(context) {
   const parts = [context?.sessionID, context?.messageID, context?.id];
   if (!parts.every((part) => typeof part === "string" && part.length > 0))
     throw new CallIdentityMissing();

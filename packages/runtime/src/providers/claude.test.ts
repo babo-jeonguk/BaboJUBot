@@ -67,8 +67,13 @@ it("reports a missing program without exposing credentials or raw process errors
     }),
     "PROVIDER_EXECUTE"
   );
-  expect(result.stopReason).toBe("failed");
-  expect(JSON.stringify(result)).not.toContain("private-run-token");
+  expect(result).toEqual({
+    stopReason: "failed",
+    error: "프로바이더를 실행하지 못했습니다.",
+    summary: null,
+    usage: null,
+    nextSession: null,
+  });
 });
 it("finishes a duplex stream, normalizes missing usage and publishes no raw content", async () => {
   const root = await home();
@@ -98,9 +103,9 @@ it("finishes a duplex stream, normalizes missing usage and publishes no raw cont
     costUsd: 0.02,
   });
   expect(result.nextSession?.id).toBe("session-one");
-  expect(JSON.stringify(activities)).not.toMatch(
-    /private thinking|private raw input|private-run-token/
-  );
+  expect(activities).toEqual([
+    { type: "progress", text: "프로바이더가 작업을 시작했습니다." },
+  ]);
 });
 it("interrupts through the protocol and deletes attempt credentials after process exit", async () => {
   const root = await home();
@@ -155,33 +160,25 @@ it("delivers steering to the active stream and rejects unknown and finished runs
       "CLAUDE_STEER"
     )
   ).toBe("rejected");
+  const steered: { unknownRun: string; activeRun: string }[] = [];
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
       emit: async () => {
-        expect(
-          await folders.within(
-            required(
-              provider.adapter,
-              "steer"
-            )({
-              ...message,
-              runId: crypto.randomUUID(),
-            }),
+        const steer = required(provider.adapter, "steer");
+        steered.push({
+          unknownRun: await folders.within(
+            steer({ ...message, runId: crypto.randomUUID() }),
             "CLAUDE_STEER"
-          )
-        ).toBe("rejected");
-        expect(
-          await folders.within(
-            required(provider.adapter, "steer")(message),
-            "CLAUDE_STEER"
-          )
-        ).toBe("accepted");
+          ),
+          activeRun: await folders.within(steer(message), "CLAUDE_STEER"),
+        });
       },
     }),
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("completed");
+  expect(steered).toEqual([{ unknownRun: "rejected", activeRun: "accepted" }]);
   expect(
     await folders.within(
       required(provider.adapter, "steer")(message),
@@ -1017,7 +1014,7 @@ it("cancels a run that is waiting for a background command", async () => {
     "PROVIDER_EXECUTE"
   );
   // 백그라운드 명령을 기다리는 중에 취소했다. 그 명령은 끝나지 않으므로 취소가 기다림을 끊지 않았다면 실행이 끝나지 않고
-  // 시험 시한에 걸린다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#시간).
+  // 시험 시한에 걸린다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#time).
   expect(cancelled).toBe(true);
   expect(result.stopReason).toBe("cancelled");
 });

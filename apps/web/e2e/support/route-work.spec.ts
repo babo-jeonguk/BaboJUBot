@@ -86,9 +86,7 @@ test("a handler that failed before answering is reported with the handler that d
   expect(limits[0]!.inProgress.map(({ what }) => what)).toEqual([
     `the probe routes: the handler of GET ${probe}/stuck`,
   ]);
-  expect(limits[1]!.waiting.map(({ code }) => code)).toEqual([
-    "WEB_ROUTE_DETACH",
-  ]);
+  expect(limits[1]!.waiting).toEqual([{ code: "WEB_ROUTE_DETACH" }]);
 });
 
 test("opening the gate answers the held request and every later one, and leaves the page's other routes in place", async ({

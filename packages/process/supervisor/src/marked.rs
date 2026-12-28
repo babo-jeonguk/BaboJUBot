@@ -1,5 +1,5 @@
 //! Programs that carry this run's marker, found also after they left its tree (a new session, `systemd-run`).
-//! Matching, safe signaling and unverified programs: docs/providers.md › Linux and macOS New-Session Cleanup.
+//! Matching, safe signaling and unverified programs: docs/providers.md#linux-and-macos-new-session-cleanup.
 
 use crate::leftover::{OsFailure, StopFailure};
 

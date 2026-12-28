@@ -60,6 +60,8 @@ import { bodyTierMs, stageTierMs } from "@babojubot/process/test-tiers";
 import { testedRound } from "./support.ts";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import { openClusterEnd } from "@babojubot/db/cluster-end";
+import { fakeDeclarations } from "@babojubot/runtime/testing";
+import { gatedRun } from "../../../scripts/live/test-fixtures/gated-run.ts";
 
 const owner = testFolders({ tier: "system" });
 
@@ -219,7 +221,7 @@ describe("chaos harness environment", () => {
 describe("chaos harness budget gate", () => {
   /**
    * @param {object} budget
-   * @param {{ status: string, reason: string | null }} [readiness]
+   * @param {Awaited<ReturnType<import("@babojubot/contracts").RuntimeAdapter["checkReadiness"]>>} [readiness]
    */
   async function gated(budget, readiness = { status: "ready", reason: null }) {
     const dir = await owner.within(owner.make("chaos-gate-"), "CHAOS_FOLDER");
@@ -234,8 +236,10 @@ describe("chaos harness budget gate", () => {
     const connection = gateConnection(
       {
         id: "live",
+        label: "live",
+        models: [],
         adapter: {
-          capabilities: {},
+          ...fakeDeclarations(),
           checkReadiness: async () => readiness,
           async execute(request) {
             const file = path.join(dir, `${request.identity.runId}.token`);
@@ -257,18 +261,7 @@ describe("chaos harness budget gate", () => {
       { live: true, brief: "brief", wrote: () => {}, ...files }
     );
     const run = (n, signal = new AbortController().signal) =>
-      connection.adapter.execute(
-        {
-          identity: { runId: `run-${n}` },
-          access: { token: `token-${n}` },
-          instructions: [],
-          context: {},
-          previousSession: null,
-          wakeReasons: [],
-          model: null,
-        },
-        { signal, emit: async () => {} }
-      );
+      connection.adapter.execute(gatedRun(n), { signal, emit: async () => {} });
     return { dir, run, seen, ledger: createLedger(files.ledgerFile) };
   }
 
@@ -381,8 +374,10 @@ describe("chaos harness budget gate", () => {
     const connection = gateConnection(
       {
         id: "live",
+        label: "live",
+        models: [],
         adapter: {
-          capabilities: {},
+          ...fakeDeclarations(),
           async checkReadiness(signal) {
             controller.abort({ type: "cancel", reason: "owner_interrupt" });
             return signal.aborted
@@ -398,18 +393,10 @@ describe("chaos harness budget gate", () => {
       { live: true, brief: "brief", wrote: () => {}, ...files }
     );
     const result = await owner.step("CHAOS_GATE_RUN_ONE", () =>
-      connection.adapter.execute(
-        {
-          identity: { runId: "run-1" },
-          access: { token: "token-1" },
-          instructions: [],
-          context: {},
-          previousSession: null,
-          wakeReasons: [],
-          model: null,
-        },
-        { signal: controller.signal, emit: async () => {} }
-      )
+      connection.adapter.execute(gatedRun(1), {
+        signal: controller.signal,
+        emit: async () => {},
+      })
     );
     expect(result.stopReason).toBe("cancelled");
     expect(executed).toBe(false);
@@ -476,7 +463,13 @@ describe("chaos harness verdicts", () => {
       finished(1, "server_restart", [10]),
       started(2, [10]),
     ]);
-    expect(good.checks.every((c) => c.outcome === "passed")).toBe(true);
+    /** @type {(judged: { checks: { name: string, outcome: string }[] }) => string[][]} */
+    const outcomes = ({ checks }) => checks.map((c) => [c.name, c.outcome]);
+    expect(outcomes(good)).toEqual([
+      ["old_run_ended_once_by_server_restart", "passed"],
+      ["wakes_requeued_once", "passed"],
+      ["one_new_run_received_requeued_wakes", "passed"],
+    ]);
     expect(good.newRunId).toBe(uuid(2));
     const twice = restart([
       started(1, [10]),
@@ -485,16 +478,16 @@ describe("chaos harness verdicts", () => {
       started(2, [10]),
       started(3, [10]),
     ]);
-    expect(twice.checks.map((c) => c.outcome)).toEqual([
-      "failed",
-      "passed",
-      "failed",
+    expect(outcomes(twice)).toEqual([
+      ["old_run_ended_once_by_server_restart", "failed"],
+      ["wakes_requeued_once", "passed"],
+      ["one_new_run_received_requeued_wakes", "failed"],
     ]);
     const lost = restart([started(1, [10]), finished(1, "server_restart", [])]);
-    expect(lost.checks.map((c) => c.outcome)).toEqual([
-      "passed",
-      "failed",
-      "failed",
+    expect(outcomes(lost)).toEqual([
+      ["old_run_ended_once_by_server_restart", "passed"],
+      ["wakes_requeued_once", "failed"],
+      ["one_new_run_received_requeued_wakes", "failed"],
     ]);
   });
 
@@ -563,13 +556,16 @@ describe("chaos harness verdicts", () => {
       ["accepted_then_killed_steer_reaches_run_after_restart", "failed"],
       ["steer_in_flight_when_killed_is_not_lost", "failed"],
     ]);
-    for (const c of steerKillChecks({
-      source: "live",
-      ...hit,
-      acceptedBeforeKill: false,
-    }))
-      if (c.outcome === "not_run")
-        expect(c.reason).toBe("강제 종료 전에 끼워 넣기가 수락되지 않음");
+    expect(
+      steerKillChecks({
+        source: "live",
+        ...hit,
+        acceptedBeforeKill: false,
+      }).map((c) => [c.outcome, c.reason])
+    ).toEqual([
+      ["not_run", "강제 종료 전에 끼워 넣기가 수락되지 않음"],
+      ["passed", null],
+    ]);
   });
 
   it("judges a steer only by what the provider was asked", () => {
@@ -811,7 +807,6 @@ describe("chaos harness on a fake connection", () => {
         postgresEnd = watchClusterEnd(owner, {
           dataDir: homePostgres(ctx.home),
         });
-        expect(postgresEnd()).toMatchObject({ why: "held" });
         held.fire();
         await stopWait(ctx.signal);
       },
@@ -826,10 +821,11 @@ describe("chaos harness on a fake connection", () => {
       cap: stageTierMs.boot,
       unless: run,
     });
-    clock.advance(limits.sceneMs);
-    const { summary } = await owner.within(run, "CHAOS_RUN");
     if (home === undefined || postgresEnd === undefined)
       throw new Error("the scene did not run");
+    expect(postgresEnd()).toMatchObject({ why: "held" });
+    clock.advance(limits.sceneMs);
+    const { summary } = await owner.within(run, "CHAOS_RUN");
     const [scene] = summary.scenes;
     expect({
       outcome: scene.outcome,

@@ -1,4 +1,4 @@
-// `no-restricted-syntax`는 설정 블록끼리 덮어써서 서버·runtime의 기존 금지와 함께 걸 수 없으므로 규칙으로 둔다.
+// `no-restricted-syntax`는 설정 블록끼리 덮어써서 runtime·시험의 기존 금지와 함께 걸 수 없으므로 규칙으로 둔다.
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
@@ -10,6 +10,7 @@ import {
   extend,
   importSites,
   keyName,
+  methodOf,
   moduleName,
   originName,
   originOf,
@@ -686,6 +687,9 @@ export const processLaunchers = new Map([
   ["ownedTreeRun", "ownerOption"],
 ]);
 export const processNonLaunchers = [
+  "FifoNotMade",
+  "makeFifo",
+  "releaseReaderAtClose",
   "prepareSupervisor",
   "supervisorEndMs",
   "treeStopLimitMs",
@@ -3673,6 +3677,183 @@ const noDotDotPrefix = {
   },
 };
 
+/** rm·rmSync는 recursive일 때만 폴더를 지우고(파일 지우기는 허용), rmdir·rmdirSync는 옵션 없이도 빈 폴더를 지운다. */
+const entryRemovers = new Map([
+  ["module:fs:rm", "recursive"],
+  ["module:fs:rmSync", "recursive"],
+  ["module:fs/promises:rm", "recursive"],
+  ["module:fs:rmdir", "always"],
+  ["module:fs:rmdirSync", "always"],
+  ["module:fs/promises:rmdir", "always"],
+]);
+const folderHelpers = new Set(["removeFolder", "removeFolderWithin"]);
+/** 소유자가 자원을 놓을 때 부르는 함수의 인자 자리. */
+const releaseArgument = new Map([
+  ["acquire", 1],
+  ["own", 0],
+]);
+
+/** rm의 옵션이 폴더 지우기를 말하는가. 이 자리에서 읽을 수 없으면 undefined. */
+function removesRecursively(args) {
+  if (args.some((each) => each.type === "SpreadElement")) return undefined;
+  const options = args[1] && unwrap(args[1]);
+  if (options === undefined || isFunction(options)) return false;
+  if (options.type !== "ObjectExpression") return undefined;
+  const names = options.properties.map((each) =>
+    each.type === "Property" ? keyName(each) : undefined
+  );
+  if (names.includes("recursive")) return true;
+  return names.includes(undefined) ? undefined : false;
+}
+
+const folderRemoval = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "remove a folder only through removeFolder, outside an owner's release",
+    },
+    schema: [],
+    messages: {
+      raw: "폴더를 fs로 바로 지웁니다. 시험은 removeFolder(@babojubot/process/remove-folder)로, 스크립트는 상한이 있는 removeFolderWithin(@babojubot/process/test-cleanup)으로 지웁니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다.",
+      unreadable:
+        "fs의 지우기 함수가 파일을 지우는지 폴더를 지우는지 이 자리에서 읽을 수 없습니다. 파일이면 그 자리에서 옵션을 적어 부르고(`rm(file, { force: true })`), 폴더면 removeFolder·removeFolderWithin으로 지우세요.",
+      inRelease:
+        '소유자의 놓기 안에서 폴더를 지우면 그 폴더를 쓰던 일의 끝 확인과 폴더 단계(FOLDER_REMOVE, 폴더 지우기 상한, 실패의 folder 필드)를 건너뜁니다. 지울 폴더는 make·adopt나 "remove folder"·removeFolders 놓기로 소유자에 맡기고, 다른 정리와 따로 지워야 하면 그 획득을 separateCleanup을 쓰는 도움 안에서 합니다(예: acquireRunFolder).',
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const outermost = (node) => {
+      let value = node;
+      while (
+        wrappers.has(value.parent.type) &&
+        value.parent.type !== "AwaitExpression"
+      )
+        value = value.parent;
+      return value;
+    };
+    const judge = (node) => {
+      const removes = entryRemovers.get(originName(sourceCode, node) ?? "");
+      if (removes === undefined) return;
+      const value = outermost(node);
+      const { parent } = value;
+      if (parent.type === "TSTypeQuery" || parent.type === "TSQualifiedName")
+        return;
+      // const로 붙인 다른 이름은 그 이름을 쓰는 자리에서 판정한다.
+      if (
+        parent.type === "VariableDeclarator" &&
+        parent.parent.kind === "const" &&
+        parent.id.type === "Identifier"
+      )
+        return;
+      if (parent.type !== "CallExpression" || parent.callee !== value) {
+        context.report({ node, messageId: "unreadable" });
+        return;
+      }
+      const folder =
+        removes === "always" || removesRecursively(parent.arguments);
+      if (folder === false) return;
+      context.report({
+        node: parent,
+        messageId: folder ? "raw" : "unreadable",
+      });
+    };
+    const helperName = (callee) => {
+      const origin = originOf(sourceCode.getScope(callee), callee);
+      return (
+        origin?.path.at(-1) ??
+        (callee.type === "Identifier" ? callee.name : undefined)
+      );
+    };
+    const inRelease = (node) =>
+      sourceCode.getAncestors(node).some((each) => {
+        if (!isFunction(each)) return false;
+        const at = releaseArgument.get(methodOf(each.parent) ?? "");
+        return at !== undefined && each.parent.arguments[at] === each;
+      });
+    return {
+      MemberExpression: judge,
+      CallExpression(node) {
+        if (folderHelpers.has(helperName(node.callee) ?? "") && inRelease(node))
+          context.report({ node, messageId: "inRelease" });
+      },
+      "Program:exit"() {
+        for (const scope of sourceCode.scopeManager.scopes)
+          for (const { identifier, init } of scope.references)
+            if (identifier.type === "Identifier" && !init) judge(identifier);
+      },
+    };
+  },
+};
+
+/** 저장 결과를 알리고 촉진하는 메서드와 그것을 선언한 파일. */
+const commitEffects = [
+  {
+    file: /[\\/]apps[\\/]server[\\/]src[\\/]event-hub\.ts$/,
+    names: new Set(["publish", "publishSettingsChanged"]),
+  },
+  {
+    file: /[\\/]apps[\\/]server[\\/]src[\\/]dispatcher\.ts$/,
+    names: new Set(["cancel", "kick", "kickOrganization", "kickProvider"]),
+  },
+];
+
+/**
+ * 이름이 아니라 선언으로 가린다: 좁힌 형(`Pick`)과 다른 이름으로 받은 값의 메서드도 같은 선언이다. 같은 메서드를 새로 선언한 구조적
+ * 형(`{ publish(): void }`)으로 받은 값은 보지 못한다.
+ */
+const afterCommitOnly = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "publish events and wake runs only as the after-commit effects of a stored result",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      direct:
+        "저장 결과의 commit 뒤 할 일(알림, 실행 취소·촉진)을 바로 부릅니다. 저장 결과에 담아 applyAfterCommit으로 적용합니다.",
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("product/after-commit-only");
+    const checker = services.program.getTypeChecker();
+    const isEffect = (property) =>
+      (property?.declarations ?? []).some((declaration) =>
+        commitEffects.some(
+          ({ file, names }) =>
+            names.has(property.name) &&
+            file.test(declaration.getSourceFile().fileName)
+        )
+      );
+    /** 계산한 이름은 그 형의 어느 메서드든 될 수 있다고 보고 거절한다. 이름을 그 자리에 적으면 판정한다. */
+    const judge = (node, holder, name) => {
+      const type = checker.getNonNullableType(
+        checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(holder))
+      );
+      const reached =
+        name === undefined
+          ? checker.getPropertiesOfType(type)
+          : [checker.getPropertyOfType(type, name)];
+      if (reached.some(isEffect)) context.report({ node, messageId: "direct" });
+    };
+    return {
+      MemberExpression(node) {
+        if (node.property.type !== "PrivateIdentifier")
+          judge(node, node.object, propertyName(node));
+      },
+      "ObjectPattern > Property": (node) =>
+        judge(node, node.parent, keyName(node)),
+    };
+  },
+};
+
 export default {
   rules: {
     "no-history-comment": noHistoryComment,
@@ -3708,5 +3889,7 @@ export default {
     "no-hand-poll": noHandPoll,
     "no-global-timer": noGlobalTimer,
     "no-dot-dot-prefix": noDotDotPrefix,
+    "folder-removal": folderRemoval,
+    "after-commit-only": afterCommitOnly,
   },
 };

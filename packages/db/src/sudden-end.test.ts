@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
-import pg from "pg";
+import { failureCode } from "@babojubot/contracts";
 import { describe, expect, it } from "vitest";
 import {
   databaseChildren,
@@ -89,17 +89,20 @@ async function openIn({ dataDir }: TestCluster, finish = "") {
   };
 }
 
-/** Postgres가 끝나며 끊은 질의의 거절. Postgres가 답한 오류면 관리자 종료(57P01)뿐이고, 아니면 연결이 답 없이 닫힌 것이다. */
-function expectCutByEnd(refusal: unknown) {
-  if (refusal instanceof pg.DatabaseError)
-    expect(refusal).toMatchObject({ code: "57P01" });
-}
+/** Postgres가 끝나며 끊은 질의의 거절: 관리자 종료 답(57P01), 또는 소켓이 끊긴 오류. */
+const cutCodes = ["57P01", "ECONNRESET", "ECONNABORTED", "EPIPE"];
+/** 답 없이 닫힌 연결에 pg가 내는 오류에는 code가 없다. 그 연결이 `error`로 알린 바로 그 오류인지로 가린다. */
+const announcedCut = "the error the connection itself announced";
 
 /** 서버가 아닌 프로그램의 연결 하나. 바쁘면 질의가 도는 것을 Postgres가 답할 때까지 기다린다. `cut`은 연결과 그 질의가 끊긴 것을 본다. */
 async function connectionOf(url: string, busy: boolean) {
+  let announced: Error | undefined;
   const connection = owner.acquire(
     () => {
       const opened = testConnection(url);
+      opened.client.once("error", (error) => {
+        announced = error;
+      });
       cutWithPostgres(opened, "another program's connection");
       return opened;
     },
@@ -127,7 +130,11 @@ async function connectionOf(url: string, busy: boolean) {
   });
   return {
     cut: async () => {
-      expectCutByEnd(await owner.rejection(working, "DATABASE_QUERY"));
+      const refused = await owner.rejection(working, "DATABASE_QUERY");
+      const code = failureCode(refused);
+      expect([...cutCodes, announcedCut]).toContain(
+        code === "Error" && refused === announced ? announcedCut : code
+      );
       await cutOff();
     },
   };

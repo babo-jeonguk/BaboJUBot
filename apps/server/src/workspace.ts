@@ -286,7 +286,7 @@ export class Workspaces {
     const extension = path.extname(name).toLowerCase();
     let content = "";
     let format: ArtifactSnapshot["format"] = "binary";
-    // 확장자는 에이전트가 지은 파일 이름에서 온다. 일반 객체로 찾지 않고 Map으로 찾는다(CODING_STANDARDS.md#제품-코드).
+    // 확장자는 에이전트가 지은 파일 이름에서 온다. 일반 객체로 찾지 않고 Map으로 찾는다(CODING_STANDARDS.md#product-code).
     const binaryTypes = new Map([
       [".pdf", "application/pdf"],
       [".png", "image/png"],

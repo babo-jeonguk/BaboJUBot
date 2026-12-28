@@ -879,7 +879,7 @@ describe("an Event stream subscription", () => {
     await round.cleanup("passed")();
   });
 
-  it("is closed by its owner's cleanup, which confirms the close", async () => {
+  it("is cut by its owner's cleanup", async () => {
     const round = testedRound(owner, realClock, "quick");
     const { peer } = await subscribed(round.owner);
     const peerClosed = owner.observe(peer, "close");

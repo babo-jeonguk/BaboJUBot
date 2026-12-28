@@ -109,21 +109,23 @@ it("accepts steering only after the expected turn acknowledgment", async () => {
     body: "추가 검증",
   };
   expect(provider.adapter.capabilities.steer).toBe(true);
+  const steered: string[] = [];
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
       emit: async () => {
-        expect(
+        steered.push(
           await folders.within(
             required(provider.adapter, "steer")(message),
             "CODEX_STEER"
           )
-        ).toBe("accepted");
+        );
       },
     }),
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("completed");
+  expect(steered).toEqual(["accepted"]);
   expect(
     await folders.within(
       required(provider.adapter, "steer")(message),

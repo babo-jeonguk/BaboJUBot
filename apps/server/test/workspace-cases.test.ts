@@ -241,6 +241,19 @@ const shortName = (target: string) =>
     { BABO_TARGET: target }
   );
 
+/** Windows가 답한, 그 경로가 놓인 볼륨의 파일 시스템 이름. 네트워크 경로에는 답하지 않는다. */
+const volumeType = (target: string) =>
+  run(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$ErrorActionPreference = 'Stop'; (Get-Volume -FilePath $env:BABO_TARGET).FileSystemType",
+    ],
+    { BABO_TARGET: target }
+  );
+
 const lacks = await volumeFeatures();
 type LinkFeature = "symlink" | "hardLink" | "junction";
 /** 기능을 만들지 못한 이유에 따라 이 사례를 적용 불가(FAT32의 링크 등) 또는 미검증으로 남기고 건너뛴다. */
@@ -494,16 +507,7 @@ it("ENV identifies the file system under test", async (context) => {
   );
   let fileSystem = process.env.BABOJUBOT_FILES_FS ?? "unknown";
   if (windows && process.env[requireWindowsShortNames] === "1") {
-    const volume = await run(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$ErrorActionPreference = 'Stop'; (Get-Volume -FilePath $env:BABO_TARGET).FileSystemType",
-      ],
-      { BABO_TARGET: path.join(shared, "a.md") }
-    );
+    const volume = await volumeType(path.join(shared, "a.md"));
     if (!volume.ok || !volume.output)
       throw new Error(`Get-Volume for ${filesBase()}: ${volume.output}`);
     fileSystem = volume.output;
@@ -1148,6 +1152,9 @@ it("C25 registers Korean names and treats NFC and NFD the way the file system do
   const opened = await folders.step("WORKSPACE_CASES_READ_CHECK", () =>
     osOpen(path.join(shared, requested))
   );
+  expect(opened).toEqual(
+    typeof opened === "string" ? "A:한글" : { refused: "ENOENT" }
+  );
   expect(await got(requested)).toEqual(
     typeof opened === "string" ? "A:한글" : { refused: "file_not_found" }
   );
@@ -1630,6 +1637,76 @@ it("C35 refuses a Windows junction leading out and follows one inside", async (c
   note(context, "C35", "pass", detail);
 });
 
+/** 폴더 하나만 대소문자를 가리게 할 수 없는 볼륨. 그 밖의 볼륨에서 명령이 실패하면 준비가 틀린 것이다. */
+const withoutCaseSensitiveFolders = new Set(["FAT", "FAT32", "exFAT"]);
+/** `\\서버\공유`. `\\?\`와 `\\.\`로 시작하는 경로는 이 컴퓨터의 볼륨일 수 있어 볼륨에 묻는다. */
+const uncShare = /^\\\\[^\\?.][^\\]*\\[^\\]/;
+/** 대소문자를 가릴 수 있는 볼륨에서 그렇게 만들지 못했다. 명령의 답과 볼륨의 답을 싣는다. */
+class CaseSensitivityUnset extends Error {
+  override readonly name = "CaseSensitivityUnset";
+  readonly code = "CASE_SENSITIVITY_UNSET";
+  readonly detail: { folder: string; set: Ran; volume: Ran | undefined };
+  constructor(detail: CaseSensitivityUnset["detail"]) {
+    super(
+      `could not make ${detail.folder} case-sensitive: ${detail.set.output} (volume: ${detail.volume?.output ?? "not asked"})`
+    );
+    this.detail = detail;
+  }
+}
+type CaseSensitiveFolder = { set: true } | { set: false; reason: string };
+/** 폴더를 대소문자를 가리게 한 결과. 볼륨이 못 한다는 근거(네트워크 경로, FAT 계열)가 있을 때만 적용 불가로 읽고, 아니면 던진다. */
+function caseSensitiveFolder(
+  folder: string,
+  set: Ran,
+  volume?: Ran
+): CaseSensitiveFolder {
+  if (set.ok) return { set: true };
+  if (uncShare.test(folder)) return { set: false, reason: "네트워크 경로" };
+  if (volume?.ok && withoutCaseSensitiveFolders.has(volume.output))
+    return { set: false, reason: volume.output };
+  throw new CaseSensitivityUnset({ folder, set, volume });
+}
+it("counts a case-sensitive folder as n/a only on a volume known to lack it", () => {
+  const failed = { ok: false, output: "failed (1): x" };
+  const on = (output: string, ok = true) => ({ ok, output });
+  expect(caseSensitiveFolder("C:\\v", on(""))).toEqual({ set: true });
+  expect(caseSensitiveFolder("Y:\\v", failed, on("FAT32"))).toEqual({
+    set: false,
+    reason: "FAT32",
+  });
+  expect(caseSensitiveFolder("\\\\localhost\\v", failed)).toEqual({
+    set: false,
+    reason: "네트워크 경로",
+  });
+  for (const [folder, volume] of [
+    ["C:\\v", on("NTFS")],
+    ["C:\\v", on("")],
+    ["C:\\v", on("FAT32", false)],
+    ["C:\\v", undefined],
+    ["\\\\?\\C:\\v", on("NTFS")],
+    ["\\\\.\\C:\\v", on("NTFS")],
+  ] as const)
+    expect(() => caseSensitiveFolder(folder, failed, volume)).toThrow(
+      failureOf(CaseSensitivityUnset, {
+        code: "CASE_SENSITIVITY_UNSET",
+        detail: { folder, set: failed, volume },
+      })
+    );
+});
+const makeCaseSensitive = async (folder: string) => {
+  const set = await run("fsutil.exe", [
+    "file",
+    "setCaseSensitiveInfo",
+    folder,
+    "enable",
+  ]);
+  return caseSensitiveFolder(
+    folder,
+    set,
+    set.ok ? undefined : await volumeType(folder)
+  );
+};
+
 const flip = (name: string) =>
   [...name]
     .map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()))
@@ -1678,18 +1755,16 @@ it("C36 matches the working folder part with its exact case and names inside the
         bytes: Buffer.from("A:a.md").toString("base64"),
       },
     });
-  else expect(ofInside).toEqual(refusal("file_not_found"));
+  else {
+    expect(opened).toEqual({ refused: "ENOENT" });
+    expect(ofInside).toEqual(refusal("file_not_found"));
+  }
   // Windows는 폴더 하나만 대소문자를 가리게 할 수 있다(NTFS).
   if (windows) {
     const folder = path.join(shared, "cs");
     await folders.step("WORKSPACE_CASES_PREPARE", () => mkdir(folder));
-    const set = await run("fsutil.exe", [
-      "file",
-      "setCaseSensitiveInfo",
-      folder,
-      "enable",
-    ]);
-    if (set.ok) {
+    const sensitive = await makeCaseSensitive(folder);
+    if (sensitive.set) {
       await folders.step("WORKSPACE_CASES_PREPARE", async () => {
         await writeFile(path.join(folder, "note.md"), "A:lower");
         await writeFile(path.join(folder, "NOTE.md"), "A:upper");
@@ -1702,23 +1777,17 @@ it("C36 matches the working folder part with its exact case and names inside the
         ["cs\\Note.md", { refused: "file_not_found" }],
       ]);
       details.push("대소문자 구분 폴더 확인");
-    } else
-      details.push(
-        `대소문자 구분 폴더: 적용 불가(${set.output.split("\n")[0]})`
-      );
+    } else details.push(`대소문자 구분 폴더: 적용 불가(${sensitive.reason})`);
   }
   // F4 그대로: 대소문자를 가리는 부모 폴더에 `organizations`와 `Organizations`가 따로 있으면 대소문자만 다른 표기는
   // 다른 폴더다. 그 폴더의 파일은 운영체제가 열어도 작업 폴더 밖으로 거부한다.
   const parent = await realScratch(folders, "bjc-cs-");
-  const sensitive = windows
-    ? await run("fsutil.exe", [
-        "file",
-        "setCaseSensitiveInfo",
-        parent,
-        "enable",
-      ])
-    : { ok: lacks.caseSensitive, output: "대소문자 무시 볼륨" };
-  if (sensitive.ok) {
+  const sensitive: CaseSensitiveFolder = windows
+    ? await makeCaseSensitive(parent)
+    : lacks.caseSensitive
+      ? { set: true }
+      : { set: false, reason: "대소문자 무시 볼륨" };
+  if (sensitive.set) {
     const mine = path.join(parent, "organizations", A, "shared");
     const twin = path.join(parent, "Organizations", A, "shared");
     await folders.step("WORKSPACE_CASES_PREPARE", async () => {
@@ -1751,9 +1820,7 @@ it("C36 matches the working folder part with its exact case and names inside the
     ).toEqual(refusal("path_outside_folder"));
     details.push("대소문자 구분 부모 폴더의 다른 대소문자 폴더 거부(F4)");
   } else
-    details.push(
-      `F4 대소문자 구분 부모 폴더: 적용 불가(${sensitive.output.split("\n")[0]})`
-    );
+    details.push(`F4 대소문자 구분 부모 폴더: 적용 불가(${sensitive.reason})`);
   note(
     context,
     "C36",

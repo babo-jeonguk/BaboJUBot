@@ -1481,7 +1481,7 @@ describe("the credential relay with runs that overlap", () => {
     await held.started(0);
     cancel.abort();
     held.release(0);
-    expect(await request).not.toBe(200);
+    expect(await request).toBe("cut");
     // 확인 요청이 상류의 답까지 받은 다음에 판정한다: 중계가 그보다 먼저 시작한 전송은 그 사이에 상류에 닿는다.
     expect(await statusOf(url, relay.grant(scope()).token, "probe")).toBe(200);
     expect(arrived(up.seen)).toEqual(["probe"]);
@@ -1692,7 +1692,7 @@ describe("the credential relay with runs that overlap", () => {
     held.release(0);
     expect((await first).status).toBe(503);
     held.release(1);
-    expect(await second).not.toBe(200);
+    expect(await second).toBe("cut");
     expect(up.seen.map((request) => request.url)).toEqual([
       "/base/v1/rejected",
     ]);

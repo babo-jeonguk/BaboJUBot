@@ -247,17 +247,14 @@ describe("container mount grants", needs("docker-isolation"), () => {
 
   it("accepts only private attempt folders and plain files inside them", async () => {
     const attempt = await attemptDir();
-    await fs(() => writeFile(path.join(attempt, "mcp.json"), "{}"));
-    const ok = launch({
-      attempt,
-      files: [
-        {
-          source: path.join(attempt, "mcp.json"),
-          target: path.join(workspace().cwd, ".agents", "mcp.json"),
-        },
-      ],
-    });
-    expect(ok.mounts.some((m) => m.path === attempt && !m.writable)).toBe(true);
+    const source = path.join(attempt, "mcp.json");
+    const target = path.join(workspace().cwd, ".agents", "mcp.json");
+    await fs(() => writeFile(source, "{}"));
+    const ok = launch({ attempt, files: [{ source, target }] });
+    expect(ok.mounts.filter((m) => m.source.startsWith(attempt))).toEqual([
+      { source: attempt, path: attempt, writable: false },
+      { source, path: target, writable: false },
+    ]);
 
     await fs(() => chmod(attempt, 0o755));
     expect(refusal(() => launch({ attempt }))).toBe("mount_attempt");

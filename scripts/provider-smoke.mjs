@@ -8,6 +8,7 @@ import {
   createKiroProvider,
   createGrokProvider,
   createCursorProvider,
+  prepareRunSupervisor,
 } from "@babojubot/runtime";
 import {
   conversationPageSchema,
@@ -28,6 +29,9 @@ import {
 } from "./live/live-check-failure.ts";
 import { runsSettled } from "./live/runs-settled.ts";
 import { afterOutput } from "./exit-after-output.ts";
+
+/** @import { DatabaseHandle } from "@babojubot/db" */
+/** @import { RunningServer } from "@babojubot/server" */
 const [provider, consent] = process.argv.slice(2);
 const factories = {
   claude: createClaudeProvider,
@@ -70,10 +74,13 @@ const connection = factories[provider]({
     : {}),
 });
 const controller = new AbortController();
+// 준비 확인도 프로그램을 띄운다. 감독 실행기는 서버 시작이 준비하므로 그 전에는 직접 준비한다.
+await prepareRunSupervisor();
 const ready = await connection.adapter.checkReadiness(controller.signal);
 console.log("readiness:", ready);
 if (ready.status === "not_ready") process.exit(await afterOutput(1));
 const work = createServerWork();
+/** @param {{ database: DatabaseHandle, workspace: string }} started */
 const startSmokeServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
@@ -109,7 +116,10 @@ const startSmokeServer = ({ database, workspace }) =>
     ],
   });
 
-/** 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다. */
+/**
+ * 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 한다.
+ * @param {{ database: DatabaseHandle, server: RunningServer }} opened
+ */
 async function smoke({ database, server }) {
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
@@ -122,6 +132,7 @@ async function smoke({ database, server }) {
 
 const readMs = 10_000;
 
+/** @param {DatabaseHandle} database @param {RunningServer} server */
 async function check(database, server) {
   /** @param {string} what @param {string} route @param {RequestInit} init */
   const ask = async (what, route, init) => {
