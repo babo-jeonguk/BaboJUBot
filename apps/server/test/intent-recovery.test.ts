@@ -1821,13 +1821,17 @@ describe("file artifact preparation outside the locks and its settlement through
       const { org, task, held, api, db } = await heldLead("같은 키 경쟁 조직");
       const input = await fileOf(held, task.id, "경쟁.md", "# 승자 내용");
       const reader = holdReads(async () => {
-        if (ending === "a general exception") throw new Error("reader crashed");
-        if (ending === "a refusal value")
-          return { ok: false, refusal: "file_not_found" };
-        throw new WorkspaceIdentityError({
-          code: "MARK_MISMATCH",
-          file: "workspace-identity.json",
-        });
+        switch (ending) {
+          case "a general exception":
+            throw new Error("reader crashed");
+          case "a refusal value":
+            return { ok: false, refusal: "file_not_found" };
+          case "an organization folder identity error":
+            throw new WorkspaceIdentityError({
+              code: "MARK_MISMATCH",
+              file: "workspace-identity.json",
+            });
+        }
       });
       const loser = api.sendTool(
         held.access.token,
