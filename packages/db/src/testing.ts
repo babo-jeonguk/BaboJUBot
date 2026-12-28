@@ -1212,8 +1212,9 @@ export class QueueFailure extends Error {
 }
 
 /**
- * 일들을 겹친다: 행을 쥔 채 하나씩 시작해 정말 줄에 선 것을 보고 다음을 시작하며, 모두 선 뒤 놓는다. 그래서 행은 받은 차례로 넘어간다.
- * 결과를 받은 차례로 돌려준다. 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다.
+ * 일들을 겹친다: 행을 쥔 채 하나씩 시작해 정말 줄에 선 것을 보고 다음을 시작하며, 모두 선 뒤 놓는다. 결과는 받은 차례로 돌려준다.
+ * 차례가 정해지는 것은 첫 일의 첫 잠금뿐이다. 앞선 일이 행을 고치면 뒤의 차례가 바뀔 수 있고, 한 일의 다음 잠금은 줄을 앞지를 수 있다.
+ * 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다.
  */
 export async function queuedOn<T extends readonly unknown[]>(
   owner: Pick<TieredOwner, "acquire" | "gate" | "step" | "wait" | "within">,
