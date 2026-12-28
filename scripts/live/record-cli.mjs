@@ -204,11 +204,11 @@ const outputCloseMs = 10_000;
 /** 트리가 끝났으니 출력을 쥔 프로그램은 없어 곧 닫힌다(공용 실행 `runTree`와 같은 판단). */
 const outputClosed = () =>
   Promise.all(
-    [child.stdout, child.stderr].map((stream) =>
-      stream.closed
-        ? undefined
-        : once(stream, "close", { signal: AbortSignal.timeout(outputCloseMs) })
-    )
+    [child.stdout, child.stderr]
+      .filter((stream) => !stream.closed)
+      .map((stream) =>
+        once(stream, "close", { signal: AbortSignal.timeout(outputCloseMs) })
+      )
   ).then(
     () => true,
     (error) => {

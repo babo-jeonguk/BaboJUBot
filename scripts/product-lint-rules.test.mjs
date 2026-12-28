@@ -595,6 +595,23 @@ test("product code handles the failure of every promise it starts", async () => 
     );
 });
 
+const thenableRule = ["@typescript-eslint/await-thenable"];
+
+test("code awaits only what can settle later", async () => {
+  const idle = `const read = () => 1;\nexport const run = async () => await read();\n`;
+  const settling = `${asyncWork}export const run = async () => await work();\n`;
+  for (const place of [...productPlaces, ...toolPlaces, ...testPlaces]) {
+    await reportedAs(
+      idle,
+      place,
+      thenableRule,
+      [diagnostic("@typescript-eslint/await-thenable", "await")],
+      place
+    );
+    assert.deepEqual(await lint(settling, place, thenableRule), [], place);
+  }
+});
+
 const misusedRule = ["@typescript-eslint/no-misused-promises"];
 
 test("product code does not pass an async function where the result is dropped", async () => {

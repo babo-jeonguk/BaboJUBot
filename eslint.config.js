@@ -744,6 +744,7 @@ export default defineConfig([
     rules: {
       "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/await-thenable": "error",
       "@typescript-eslint/no-deprecated": "error",
       "product/no-assertion-on-parsed-data": "error",
       "product/sync-command-timeout": "error",
@@ -801,6 +802,7 @@ export default defineConfig([
         { ignoreVoid: false },
       ],
       "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/await-thenable": "error",
       "@typescript-eslint/no-deprecated": "error",
       "product/named-failure": "error",
     },
