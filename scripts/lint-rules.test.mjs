@@ -5371,7 +5371,7 @@ for (const [shape, [code, expected]] of Object.entries(fetchShapes))
 const timeoutRule = ["tests/no-playwright-timeout-override"];
 const timeoutOf = (messageId) =>
   diagnostic("tests/no-playwright-timeout-override", messageId);
-const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter, type StageDeadline } from "@babojubot/process/test-cleanup";\nimport { stageTierMs } from "@babojubot/process/test-support";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
+const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter, type StageDeadline } from "@babojubot/process/test-cleanup";\nimport { stageTierMs } from "@babojubot/process/test-support";\nimport { requestLimitMs } from "@babojubot/process/test-tiers";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
 const timeoutTests = [
   "apps/web/e2e/home.spec.ts",
   "apps/web/e2e/support/tiered-owner-run/in-stage.check.ts",
@@ -5410,8 +5410,13 @@ const timeoutShapes = {
     ["given"],
     ["untiered"],
   ],
-  "a share of what is left of a deadline, by name": [
-    `const share = deadline.remainingMs() / 4;\nawait request.get("/", { timeout: share });\n`,
+  "what is left of a deadline, which can be 0": [
+    `await request.get("/", { timeout: deadline.remainingMs() });\nconst share = deadline.remainingMs() / 4;\nawait request.get("/", { timeout: share });\n`,
+    ["given", "given"],
+    ["untiered", "untiered"],
+  ],
+  "a share of the request limit of a deadline, by name": [
+    `const share = requestLimitMs(deadline) / 4;\nawait request.get("/", { timeout: share });\n`,
     ["given"],
     [],
   ],

@@ -15,7 +15,7 @@ import {
   type StageDeadline,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
-import { insideStepMs } from "@babojubot/process/test-tiers";
+import { insideStepMs, requestLimitMs } from "@babojubot/process/test-tiers";
 import {
   stateOnEvent,
   type OrganizationRequest,
@@ -95,7 +95,7 @@ const byId = (a: BusyOrganization, b: BusyOrganization) =>
 /** 공용 서버를 비어 있지 않게 하는 조직 모두. 단계와 도는 실행은 서버가 한 transaction으로 읽는다. */
 async function busyOrganizations(request: StateReader, limit: Limit) {
   const { organizations } = await answered(
-    request.get("/api/overview", { timeout: limit.remainingMs() }),
+    request.get("/api/overview", { timeout: requestLimitMs(limit) }),
     200,
     overviewSchema
   );
@@ -143,7 +143,7 @@ const stopped = (
     async ({ organizationId }) => {
       const response = await request.post(
         `/api/organizations/${organizationId}/stop`,
-        { data: {}, timeout: limit.remainingMs() }
+        { data: {}, timeout: requestLimitMs(limit) }
       );
       // 목록을 읽은 뒤 최종 완료된 조직은 이미 닫혔다.
       if (response.status() === 409)
@@ -172,7 +172,7 @@ async function runsEnded(
     await boundedBy(
       (signal) =>
         stateOnEvent(
-          (path) => request.get(path, { timeout: limit.remainingMs() }),
+          (path) => request.get(path, { timeout: requestLimitMs(limit) }),
           organizationId,
           async (get) => {
             const running = await get(

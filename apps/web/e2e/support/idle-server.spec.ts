@@ -338,6 +338,43 @@ test("a run that outlives the stop, an unreadable organization and one that ende
   );
 });
 
+// Playwright에서 시한 0은 시한 없음이다.
+test("a request sent when its share of the cleanup is spent still has a limit", async ({
+  page,
+  owner,
+}) => {
+  const made = await createSettledOrganization(owner, page, "늦게 멈춘 조직");
+  const overview = await overviewOf(page.request);
+  const clock = manualClock();
+  const { request } = standIn(page.request, overview, [made], {
+    stopped: () =>
+      reply(200, organizationSchema, { ...made, stage: "stopped" }),
+    running: () => reply(200, runSummaryListSchema, []),
+    after: { stage: "stopped", running: 0 },
+  });
+  const limits: (number | undefined)[] = [];
+  let reads = 0;
+  const rounds = testedRoundsOn(owner, clock, "process");
+  await keepServerIdle(
+    rounds.owner,
+    {
+      async get(path, options) {
+        const response = await request.get(path, options);
+        // 둘째 읽기, 곧 멈출 조직을 찾는 데 몫을 모두 쓴다.
+        if (reads++ === 1) clock.advance(insideStepMs);
+        return response;
+      },
+      post(path, options) {
+        limits.push(options.timeout);
+        return request.post(path, options);
+      },
+    },
+    clock
+  );
+  await rounds.finish("passed");
+  expect(limits).toEqual([1]);
+});
+
 test("only the refusal that the organization is already closed counts as closed", async ({
   page,
   owner,

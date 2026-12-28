@@ -5480,7 +5480,7 @@ const noPlaywrightTimeoutOverride = {
       given:
         "시험이 Playwright에 시한(`{{name}}`)을 넘깁니다. 시험 칸은 티어의 소유자가, 조작·이동·단언의 상한은 설정이 정합니다. 시한을 빼세요. 서버의 상태는 조직의 Event로(`organizationState`) 기다립니다.",
       untiered:
-        "Playwright에 넘기는 시한(`{{name}}`)이 티어 모듈에서 온 값인지 읽을 수 없습니다. `stageTierMs`·`reportAfter`·단계 기한의 `remainingMs()`처럼 @babojubot/process가 준 값이나 그것을 나눈 값을 그 자리에서 읽히게 넘기세요.",
+        "Playwright에 넘기는 시한(`{{name}}`)이 티어 모듈에서 온 값인지 읽을 수 없습니다. `stageTierMs`·`reportAfter`처럼 @babojubot/process가 준 값이나 그것을 나눈 값을 그 자리에서 읽히게 넘기세요. 단계 기한의 `remainingMs()`는 0이 될 수 있고 0은 시한 없음이므로 `requestLimitMs(deadline)`로 바꿔 넘기세요.",
       stretched:
         "시험의 시한을 `{{name}}`으로 바꿉니다. 시험 칸은 티어의 소유자가 정하고, 바꾸면 그 시험은 정리에서 거절됩니다. 오래 걸리는 시험은 티어를 올리거나 나누세요.",
       endless:
@@ -5503,6 +5503,8 @@ const noPlaywrightTimeoutOverride = {
         return node.operator === "/" && fromTier(node.left);
       if (node.type === "CallExpression")
         return (
+          // 남은 시간은 0이 될 수 있고 Playwright에서 0은 시한 없음이다.
+          calleeName(node) !== "remainingMs" &&
           declaredIn(types.declarationOf(node), processFile) &&
           node.arguments.every(
             (each) => !types.isNumber(each) || fromTier(each)

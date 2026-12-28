@@ -8,6 +8,7 @@ import {
   nodeTestMs,
   ownerCleanupMs,
   reportAfter,
+  requestLimitMs,
   runnerTestMs,
   stageTierMs,
   suiteSetupMs,
@@ -20,6 +21,12 @@ import { failureOf } from "./failure-of-support.ts";
 import { preparingProcessMs } from "./test-cleanup.ts";
 
 const everyTier = (): TierName[] => ["quick", "process", "system"];
+
+it("never turns what is left of a deadline into 0, which Playwright takes as no limit", () => {
+  expect(
+    [30_000, 0.5, 0].map((left) => requestLimitMs({ remainingMs: () => left }))
+  ).toEqual([30_000, 1, 1]);
+});
 
 it("holds the chosen tier values", () => {
   expect(bodyTierMs).toEqual({
@@ -176,6 +183,7 @@ it("exports derived limits but not the margin through the tier entry", () => {
     "insideStepMs",
     "nodeTestMs",
     "ownerCleanupMs",
+    "requestLimitMs",
     "runnerTestMs",
     "stageTierMs",
     "suiteContextVariable",
