@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { spawn, type ChildProcess } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
@@ -10,7 +10,11 @@ import {
 } from "@babojubot/process/test-support";
 import { bodyTierMs } from "@babojubot/process/test-tiers";
 import { z } from "zod";
-import { runEndedLine, testBeganLine } from "./playwright-stage-lines.ts";
+import {
+  runEndedLine,
+  stepBeganLine,
+  testBeganLine,
+} from "./playwright-stage-lines.ts";
 
 const annotationsSchema = z.array(
   z.object({ type: z.string(), description: z.string().optional() })
@@ -119,17 +123,37 @@ export async function runPlaywright(
     /** 이 실행의 폴더(`folder`) 안의 자리를 넘길 때 함수로 준다. */
     env?: (folder: string) => Record<string, string>;
     args?: string[];
+    /** CI 러너처럼 이 명령을 적은 파일을 `bash -e`로 돌려 띄운다. 셸이 자리를 내주지 않으면 자식은 Playwright가 아니라 그 셸이다. */
+    step?: { command: string; cwd: string };
+    /** 안쪽 시험의 본문이 첫 `test.step`을 시작한 뒤에 한 번 부른다. */
+    stepBegan?: (child: ChildProcess) => void;
   }
 ) {
-  const { config, prefix, env = () => ({}), args = [] } = options;
+  const {
+    config,
+    prefix,
+    env = () => ({}),
+    args = [],
+    step,
+    stepBegan,
+  } = options;
   const folder = await owner.within(
     owner.make("babojubot-inner-run-"),
     "PLAYWRIGHT_CHILD_FOLDER"
   );
   const reportFile = path.join(folder, "report.json");
+  const script = path.join(folder, "step.sh");
+  if (step !== undefined)
+    await owner.step("PLAYWRIGHT_CHILD_FOLDER", () =>
+      writeFile(script, `${step.command} "$@"\n`)
+    );
+  const [program, ...first] =
+    step === undefined
+      ? [process.execPath, cli, "test"]
+      : ["bash", "-e", script];
   const child = owner.ownChild(() =>
-    spawn(process.execPath, [cli, "test", "--config", config, ...args], {
-      cwd: path.dirname(config),
+    spawn(program!, [...first, "--config", config, ...args], {
+      cwd: step?.cwd ?? path.dirname(config),
       env: runEnv(prefix, {
         ...env(folder),
         [`${prefix}REPORT`]: reportFile,
@@ -142,20 +166,29 @@ export async function runPlaywright(
   for (const stream of [child.stdout, child.stderr])
     stream.on("data", (chunk: Buffer) => (output += String(chunk)));
   const lines = new OutputLines(child);
-  const began = lineMatching(testBeganLine);
+  const testBegan = lineMatching(testBeganLine);
   const ended = lineMatching(runEndedLine);
   // 단계마다 자기 관찰을 쓴다: 기다림이 끝나면 그 관찰의 듣기를 떼므로 다음 단계가 다시 쓰지 못한다.
   const closed = () => owner.observe(child, "close");
   const started = owner.observe(lines, "line", {
-    until: (args) => began(args) || ended(args),
+    until: (line) => testBegan(line) || ended(line),
   });
+  const stepped =
+    stepBegan &&
+    owner.observe(lines, "line", { until: lineMatching(stepBeganLine) });
   const finished = owner.observe(lines, "line", { until: ended });
-  const closes = [closed(), closed(), closed()] as const;
+  const closes = [closed(), closed(), closed(), closed()] as const;
   try {
     await owner.wait(started, "PLAYWRIGHT_CHILD_READY", {
       cap: stageTierMs.boot,
       unless: closes[0],
     });
+    if (stepped) {
+      await owner.wait(stepped, "PLAYWRIGHT_CHILD_READY", {
+        unless: closes[3],
+      });
+      stepBegan(child);
+    }
     await owner.wait(finished, "PLAYWRIGHT_CHILD_TEST", {
       cap: bodyTierMs.process,
       unless: closes[1],
@@ -168,7 +201,7 @@ export async function runPlaywright(
         )
       )
     );
-    return { code, output, folder, report };
+    return { code, output, folder, report, reportFile };
   } catch (failure) {
     throw new Error(
       `the inner Playwright run did not run to its end. Output so far:\n${output}`,

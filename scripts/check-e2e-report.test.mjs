@@ -17,7 +17,8 @@ import { stageTierMs } from "@babojubot/process/test-support";
 
 /**
  * @typedef {{ file: string, title: string, status: string, expectedStatus: string,
- *   annotations?: { type: string, description?: string }[] }} Case
+ *   annotations?: { type: string, description?: string }[],
+ *   results?: { status: string, duration: number }[] }} Case
  */
 
 /** @typedef {{ current: number, total: number }} Shard */
@@ -57,6 +58,7 @@ function report(tests, { errors = [], shard } = {}) {
           status: t.status,
           expectedStatus: t.expectedStatus,
           annotations: t.annotations ?? [],
+          results: t.results ?? [],
         },
       ],
     });
@@ -210,14 +212,52 @@ const rejected = [
     os: "windows",
     summary: { total: 4, passed: 3, failed: 0, flaky: 0, skipped: 1 },
     skips: [`${helper} › ${helperTitle}: ${helperReason}`],
+    problems: [{ code: "TESTS_NOT_STARTED", count: 1 }],
+  },
+  {
+    name: "a test left to run that ended as skipped",
+    tests: [
+      ...allPassing(),
+      {
+        ...passing("home.spec.ts", "b"),
+        status: "skipped",
+        results: [{ status: "skipped", duration: 0 }],
+      },
+    ],
+    summary: { total: 5, passed: 4, failed: 0, flaky: 0, skipped: 1 },
+    skips: ["home.spec.ts › b: "],
     problems: [
       {
         code: "UNEXPECTED_SKIP",
-        file: helper,
-        title: helperTitle,
-        os: "windows",
-        reasons: [helperReason],
+        file: "home.spec.ts",
+        title: "b",
+        os: "linux",
+        reasons: [],
       },
+    ],
+  },
+  {
+    name: "a run cut while a test ran, with the tests it never started",
+    tests: [
+      ...allPassing(),
+      {
+        ...passing("home.spec.ts", "b"),
+        status: "skipped",
+        results: [{ status: "interrupted", duration: 5606 }],
+      },
+      { ...passing("home.spec.ts", "c"), status: "skipped" },
+      { ...passing("home.spec.ts", "d"), status: "skipped" },
+    ],
+    summary: { total: 7, passed: 4, failed: 0, flaky: 0, skipped: 3 },
+    skips: ["home.spec.ts › b: ", "home.spec.ts › c: ", "home.spec.ts › d: "],
+    problems: [
+      {
+        code: "TEST_INTERRUPTED",
+        file: "home.spec.ts",
+        title: "b",
+        ranMs: 5606,
+      },
+      { code: "TESTS_NOT_STARTED", count: 2 },
     ],
   },
   {
@@ -580,6 +620,19 @@ const problemLines = {
   TEST_FLAKY: {
     problem: { code: "TEST_FLAKY", file: "home.spec.ts", title: "b" },
     text: "flaky: home.spec.ts › b",
+  },
+  TEST_INTERRUPTED: {
+    problem: {
+      code: "TEST_INTERRUPTED",
+      file: "home.spec.ts",
+      title: "b",
+      ranMs: 5606,
+    },
+    text: "interrupted: home.spec.ts › b (had run for 5606 ms, cleanup included, when the run was cut)",
+  },
+  TESTS_NOT_STARTED: {
+    problem: { code: "TESTS_NOT_STARTED", count: 2 },
+    text: "not started before the run ended: 2 tests",
   },
   UNEXPECTED_SKIP: {
     problem: {
