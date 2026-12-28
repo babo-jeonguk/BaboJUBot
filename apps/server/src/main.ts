@@ -198,7 +198,8 @@ async function shutdown(reason: string): Promise<never> {
     );
     process.exit(await afterOutput(1, "urgent"));
   };
-  setTimeout(() => void endLate(), shutdownDeadlineMs).unref();
+  // 프로세스를 붙든다: 닫기가 손잡이 없이 멈춰도 진단 없이 0으로 끝나지 않는다.
+  setTimeout(() => void endLate(), shutdownDeadlineMs);
   const ok = await closeStarted(
     startup,
     // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다.

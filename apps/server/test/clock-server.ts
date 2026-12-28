@@ -62,7 +62,7 @@ const stop = () => {
   };
   setTimeout(() => {
     endLate().catch(breakFake);
-  }, deadlineMs).unref();
+  }, deadlineMs);
   // 서버와 DB를 제품 진입점과 같은 순서로 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 실패 코드로 끝낸다.
   void closeStarted(startup, reportFailedStep).then(
     async (ok) => process.exit(await afterOutput(ok ? 0 : 1)),
