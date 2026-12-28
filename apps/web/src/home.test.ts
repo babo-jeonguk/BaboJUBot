@@ -227,7 +227,8 @@ test("the Lead's question names the oldest open decision", () => {
 });
 
 test("activity time reads as just now, minutes, hours, yesterday, days, then a date after a week", () => {
-  const now = Date.parse("2026-10-27T12:00:00Z");
+  // 날짜는 보는 사람의 시간대로 적힌다.
+  const now = new Date(2026, 9, 27, 12).getTime();
   const ago = (ms: number) => new Date(now - ms).toISOString();
   const minute = 60_000;
   expect(relativeTime(ago(20_000), now)).toBe("방금");
