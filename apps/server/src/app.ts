@@ -286,16 +286,18 @@ export async function startServer({
   const stopRelayWatch: (() => void)[] = [];
   const connectionOf = (id: string) =>
     connections.find((connection) => connection.id === id);
-  let url = "";
+  let listening: { url: string; port: number } | undefined;
+  const heard = () =>
+    listening ?? invariantBroken("the server does not listen yet");
   const protectedPorts = () => [
-    Number(new URL(url).port),
+    heard().port,
     ...(isolation?.protectedPorts ?? []),
   ];
   const gate = new IsolationGate({
     docker: isolation?.docker,
     protectedPorts,
     readIsolated: async () => (await readProviderDefaults(db)).isolated,
-    hostUrl: () => url,
+    hostUrl: () => heard().url,
     lateWork,
   });
   const readiness = new ReadinessMonitor({
@@ -1316,8 +1318,11 @@ export async function startServer({
       server.once("error", reject);
       server.listen(port, host, resolve);
     });
-    const address = server.address() as net.AddressInfo;
-    url = `http://${authority({ host: reachable(address.address), port: address.port })}`;
+    const { address, port: heardPort } = server.address() as net.AddressInfo;
+    listening = {
+      url: `http://${authority({ host: reachable(address), port: heardPort })}`,
+      port: heardPort,
+    };
     // 감독 실행기를 준비하지 못해도 서버는 뜨고, 실행 시도는 띄우지 않고 그 이유로 실패한다.
     // 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
     await prepareRunSupervisor();
@@ -1352,7 +1357,7 @@ export async function startServer({
   }
 
   return {
-    url,
+    url: heard().url,
     progress: () =>
       stopStep === undefined
         ? "running"
