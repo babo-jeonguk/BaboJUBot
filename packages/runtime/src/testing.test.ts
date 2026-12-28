@@ -37,6 +37,9 @@ const script = `
     const cause = error.cause;
     process.stderr.write("@failure " + JSON.stringify({
       class: error.constructor.name,
+      code: error.code,
+      method: error.method,
+      url: error.url,
       causeClass: cause instanceof Error ? cause.constructor.name : typeof cause,
       causeMessage: cause instanceof Error ? cause.message : String(cause),
     }) + "\\n");
@@ -75,7 +78,7 @@ const monitorEvents = (stderr: string) =>
     .split("\n")
     .filter((line) => line.startsWith("@failure "))
     .map((line) => JSON.parse(line.slice("@failure ".length)) as unknown);
-const processingFailurePrefix = "Error: 가짜 HTTP 서버가";
+const processingFailurePrefix = "FakeServerFailure: 가짜 HTTP 서버가";
 const processingFailureLines = (stderr: string) =>
   stderr.split("\n").filter((line) => line.startsWith(processingFailurePrefix));
 
@@ -167,14 +170,14 @@ it("answers a failed fake-server handler with a 500 and reports the failure as a
   expect(await fake.ended()).toBe(1);
   expect(monitorEvents(fake.stderr())).toEqual([
     {
-      class: "Error",
+      class: "FakeServerFailure",
+      code: "FAKE_SERVER_HANDLER_FAILED",
+      method: "GET",
+      url: "/fail",
       causeClass: "Error",
       causeMessage: "handler broke",
     },
   ]);
-  expect(fake.stderr()).toContain(
-    "가짜 HTTP 서버가 GET /fail을 처리하지 못했다"
-  );
 });
 
 it("still reports a handler failure that comes after the client left before the reply", async () => {
@@ -191,14 +194,14 @@ it("still reports a handler failure that comes after the client left before the 
   expect(await fake.ended()).toBe(1);
   expect(monitorEvents(fake.stderr())).toEqual([
     {
-      class: "Error",
+      class: "FakeServerFailure",
+      code: "FAKE_SERVER_HANDLER_FAILED",
+      method: "GET",
+      url: "/fail-after-leave",
       causeClass: "Error",
       causeMessage: "handler broke after the client left",
     },
   ]);
-  expect(fake.stderr()).toContain(
-    "가짜 HTTP 서버가 GET /fail-after-leave을 처리하지 못했다"
-  );
 });
 
 it("does not report the client's own cancellation while the handler reads the request", async () => {

@@ -74,6 +74,19 @@ export const writes =
       ? tool === "send_message"
       : step.do === "call" && step.tool === tool;
 
+/** 가짜 서버의 처리기가 요청 하나에 답하지 못했다. */
+export class FakeServerFailure extends Error {
+  override readonly name = "FakeServerFailure";
+  readonly code = "FAKE_SERVER_HANDLER_FAILED";
+  readonly method: string | undefined;
+  readonly url: string | undefined;
+  constructor({ method, url }: IncomingMessage, options: { cause: Error }) {
+    super(`가짜 HTTP 서버가 ${method} ${url}을 처리하지 못했다`, options);
+    this.method = method;
+    this.url = url;
+  }
+}
+
 /**
  * 처리기가 실패하면 요청한 쪽에는 500이나 연결 끊기로, 러너에는 응답이 닫힌 뒤 잡히지 않은 오류로 알린다. 시험 대상이 500을 넘겨도 가짜 서버의 고장이 묻히지 않는다.
  * 요청한 쪽이 다 보내기 전에 끊어 요청 스트림이 낸 오류(`req.errored` 그 자체)는 요청한 쪽이 고른 취소라 러너에 알리지 않는다.
@@ -94,10 +107,7 @@ export function answering(
         if (reported) return;
         reported = true;
         setImmediate(() => {
-          throw new Error(
-            `가짜 HTTP 서버가 ${req.method} ${req.url}을 처리하지 못했다`,
-            { cause: failure }
-          );
+          throw new FakeServerFailure(req, { cause: failure });
         });
       };
       if (res.destroyed) return report();

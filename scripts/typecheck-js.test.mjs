@@ -261,11 +261,25 @@ ownedTest(
     git(folder, "add", ".");
     rmSync(path.join(folder, "deleted.mjs"));
     assert.deepEqual(
-      diagnosticsOf(folder).map(({ file, diagnostics }) => [
+      diagnosticsOf(folder).map(({ file, diagnostics }) => ({
         file,
-        diagnostics.map(({ code }) => code),
-      ]),
-      [["tsconfig.json", [6053, 6053]]]
+        // 컴파일러는 없는 파일의 이름을 글에만 적는다.
+        missing: diagnostics.map(({ code, messageText }) => ({
+          code,
+          name: /[\w-]+\.mjs/.exec(
+            ts.flattenDiagnosticMessageText(messageText, "\n")
+          )?.[0],
+        })),
+      })),
+      [
+        {
+          file: "tsconfig.json",
+          missing: [
+            { code: 6053, name: "deleted.mjs" },
+            { code: 6053, name: "never.mjs" },
+          ],
+        },
+      ]
     );
   }
 );

@@ -687,6 +687,9 @@ export const processLaunchers = new Map([
   ["ownedTreeRun", "ownerOption"],
 ]);
 export const processNonLaunchers = [
+  "FifoNotMade",
+  "makeFifo",
+  "releaseReaderAtClose",
   "prepareSupervisor",
   "supervisorEndMs",
   "treeStopLimitMs",

@@ -72,11 +72,11 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "@babojubot/process/lifelines";
+import { makeFifo } from "@babojubot/process/fifo";
 import {
   acquireListener,
   lifelineHolder,
   neverAborted,
-  ownedTreeRun,
   reportAfter,
 } from "@babojubot/process/test-cleanup";
 import {
@@ -1742,19 +1742,7 @@ describe(
           await folders.step("CONTAINER_IO", () =>
             mkdir(path.dirname(config), { recursive: true })
           );
-          expect(
-            await ownedTreeRun(
-              folders,
-              {
-                command: ["mkfifo"],
-                args: [config],
-                cwd: process.cwd(),
-                env: process.env,
-                limitMs: stageTierMs.step,
-              },
-              "the fifo"
-            )
-          ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
+          await makeFifo(folders, config);
         },
         "path",
       ],
@@ -2426,19 +2414,7 @@ describe(
           await folders.step("CONTAINER_IO", () =>
             mkdir(path.join(data, "opencode"), { recursive: true })
           );
-          expect(
-            await ownedTreeRun(
-              folders,
-              {
-                command: ["mkfifo"],
-                args: [path.join(data, "opencode", "opencode.db")],
-                cwd: process.cwd(),
-                env: process.env,
-                limitMs: stageTierMs.step,
-              },
-              "the fifo"
-            )
-          ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
+          await makeFifo(folders, path.join(data, "opencode", "opencode.db"));
         },
         "notRegular",
       ],
@@ -2449,19 +2425,7 @@ describe(
           await folders.step("CONTAINER_IO", () =>
             mkdir(data, { recursive: true })
           );
-          expect(
-            await ownedTreeRun(
-              folders,
-              {
-                command: ["mkfifo"],
-                args: [path.join(data, "opencode")],
-                cwd: process.cwd(),
-                env: process.env,
-                limitMs: stageTierMs.step,
-              },
-              "the fifo"
-            )
-          ).toEqual({ code: 0, signal: null, stdout: "", stderr: "" });
+          await makeFifo(folders, path.join(data, "opencode"));
         },
         "path",
       ],

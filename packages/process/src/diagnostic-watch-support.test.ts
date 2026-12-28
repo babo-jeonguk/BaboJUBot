@@ -151,7 +151,8 @@ describe("watchDiagnostics", () => {
         event: `watch.${when}`,
       })),
     });
-    expect(run.stdout).toContain("received 3");
+    // 가려지지 않은 앞뒤 진단 두 줄 다음에 이 줄 하나만 있다.
+    expect(run.stdout.split("\n").slice(2)).toEqual(["received 3", ""]);
   });
 
   it("puts the console back at the cleanup, after what was acquired later is released", async () => {

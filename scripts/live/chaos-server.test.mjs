@@ -6,6 +6,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
+import { inspect } from "node:util";
 import { combinedParts } from "@babojubot/contracts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -616,6 +617,26 @@ ownedTest(
       { status: result.status, signal: result.signal, stdout: result.stdout },
       { status: 1, signal: null, stdout: "" }
     );
-    assert.match(result.stderr, /^ {2}code: 'ENOENT',$/m);
+    // 오류의 글·스택·속성이 모두 나간다. 스택의 줄은 Node 판마다 다르다.
+    const [first = "", ...rest] = result.stderr.trimEnd().split("\n");
+    const at = rest.findIndex((line) => !line.startsWith("    at "));
+    assert.ok(at > 0, result.stderr);
+    assert.deepEqual(
+      {
+        first,
+        properties: rest
+          .slice(at)
+          .filter((line) => !line.startsWith("  errno: ")),
+      },
+      {
+        first: `[chaos-server] start failed Error: ENOENT: no such file or directory, open '${missing}'`,
+        properties: [
+          "  code: 'ENOENT',",
+          "  syscall: 'open',",
+          `  path: ${inspect(missing)}`,
+          "}",
+        ],
+      }
+    );
   }
 );

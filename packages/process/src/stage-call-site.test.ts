@@ -206,7 +206,9 @@ it("points at the end of an acquisition when the test's budget ends in its relea
   clock.advance(500);
   const failure = await timeoutOf(waiting);
   expect(failure.budget).toBe("test");
-  expect(failure.waiting.map(({ code }) => code)).toEqual(["RELEASE"]);
+  expect(failure.waiting).toEqual([
+    { code: "RELEASE", what: "a slow release" },
+  ]);
   expect(framesOf(failure)[0]).toBe("endsAcquired");
   release.end();
   await finish("failed");
@@ -260,8 +262,8 @@ it("points at the only wait of a round under test when the budget around it ends
   outerClock.advance(bodyTierMs.quick);
   const failure = await timeoutOf(waiting);
   expect(failure.budget).toBe("test");
-  expect(failure.waiting.map(({ code }) => code)).toEqual([
-    "TESTED_ROUND_WAIT",
+  expect(failure.waiting).toEqual([
+    { code: "TESTED_ROUND_WAIT", what: "CALL_SITE_STAGE" },
   ]);
   expect(framesOf(failure)[0]).toBe("throughStep");
   never.end();

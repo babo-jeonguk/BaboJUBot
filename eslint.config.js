@@ -264,6 +264,7 @@ const processEntries = {
     "@babojubot/process/call-arming",
     "@babojubot/process/fake-program",
     "@babojubot/process/fake-end",
+    "@babojubot/process/fifo",
     "@babojubot/process/fs-swap",
     "@babojubot/process/swap-race",
     "@babojubot/process/test-tiers",

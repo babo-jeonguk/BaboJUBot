@@ -1,15 +1,12 @@
-import { closeSync, constants, openSync } from "node:fs";
 import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { hasErrorCode } from "@babojubot/contracts";
-import { ownedTreeRun } from "@babojubot/process/test-cleanup";
+import { makeFifo, releaseReaderAtClose } from "@babojubot/process/fifo";
 import {
   fileLinks,
   insideFolder,
   watchDiagnostics,
   realPlace,
-  stageTierMs,
 } from "@babojubot/process/test-support";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { claudeSessionCost, claudeSessionFacts } from "./claude-transcript.ts";
@@ -231,34 +228,8 @@ describe.each(readers)(
           mkdir(projects, { recursive: true })
         );
         const fifo = path.join(projects, `${session}.jsonl`);
-        const made = await ownedTreeRun(
-          folders,
-          {
-            command: ["mkfifo"],
-            args: [fifo],
-            cwd: process.cwd(),
-            env: process.env,
-            limitMs: stageTierMs.step,
-          },
-          "the mkfifo command"
-        );
-        expect(made).toEqual({
-          code: 0,
-          signal: null,
-          stdout: "",
-          stderr: "",
-        });
-        // 읽기는 그 일 자체를 정리에 등록한 뒤 시작한다. 열기가 멈춰 있으면 정리의 첫 단계가 쓰는 쪽으로 한 번 열어 풀어 주고(읽는
-        // 쪽이 없으면, 이미 끝났으면 ENXIO), 그 읽기가 끝나기를 확인한 뒤에만 폴더를 지운다.
-        folders.atClose(() => {
-          try {
-            closeSync(
-              openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
-            );
-          } catch (error) {
-            if (!hasErrorCode("ENXIO")(error)) throw error;
-          }
-        });
+        await makeFifo(folders, fifo);
+        releaseReaderAtClose(folders, fifo);
         expect(
           await folders.step(
             "CLAUDE_TRANSCRIPT_READ",
