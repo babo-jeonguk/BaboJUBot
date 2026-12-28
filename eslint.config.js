@@ -259,10 +259,15 @@ const contractsProductEntries = [
   "@babojubot/contracts/diagnostic",
 ];
 const processEntries = {
-  product: ["@babojubot/process", "@babojubot/process/remove-folder"],
+  product: [
+    "@babojubot/process",
+    "@babojubot/process/after-output",
+    "@babojubot/process/remove-folder",
+  ],
   // `test-cleanup`은 사고 재현 스크립트가 쓰는 프로세스 확인·정리다.
   scripts: [
     "@babojubot/process",
+    "@babojubot/process/after-output",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
     // 모델이 띄운 명령은 장면의 자식이 아니어서, 장면은 그 명령이 쥔 연결로만 끝을 안다(scene-commands.ts).
@@ -273,6 +278,7 @@ const processEntries = {
   ],
   tests: [
     "@babojubot/process",
+    "@babojubot/process/after-output",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
     "@babojubot/process/lifelines",
@@ -893,6 +899,7 @@ export default defineConfig([
     files: [`**/*.${codeFormats}`],
     plugins: { product: productRules },
     rules: {
+      "product/exit-after-output": "error",
       "product/no-computed-in": "error",
       "product/no-file-url-pathname": "error",
     },

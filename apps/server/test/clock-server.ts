@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { openEphemeralDatabase } from "@babojubot/db";
+import { afterOutput } from "@babojubot/process/after-output";
+import { breakFake } from "@babojubot/process/fake-end";
 import { createFakeProviders } from "@babojubot/runtime";
 import { startServer } from "../src/app.ts";
 import { createServerWork } from "../src/server-work.ts";
@@ -53,17 +55,19 @@ let stopping = false;
 const stop = () => {
   if (stopping) return;
   stopping = true;
-  // 정리가 시한을 넘기면 끝낸다.
-  setTimeout(() => {
+  const endLate = async () => {
     console.error(`[clock-server] shutdown did not finish in ${deadlineMs}ms`);
-    process.exit(1);
+    process.exit(await afterOutput(1, "urgent"));
+  };
+  setTimeout(() => {
+    endLate().catch(breakFake);
   }, deadlineMs).unref();
   // 서버와 DB를 제품 진입점과 같은 순서로 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 실패 코드로 끝낸다.
   void closeStarted(startup, reportFailedStep).then(
-    (ok) => process.exit(ok ? 0 : 1),
-    (error: unknown) => {
+    async (ok) => process.exit(await afterOutput(ok ? 0 : 1)),
+    async (error: unknown) => {
       console.error("[clock-server] shutdown failed", error);
-      process.exit(1);
+      process.exit(await afterOutput(1));
     }
   );
 };

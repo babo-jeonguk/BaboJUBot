@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { failureMessage, invariantBroken } from "@babojubot/contracts";
+import { afterOutput } from "@babojubot/process/after-output";
 import {
   changedFiles,
   checkoutRoot,
@@ -133,14 +134,33 @@ function parseArgs(argv: string[]): Options {
   return options;
 }
 
+type Refusal =
+  | { code: "USAGE"; usage: ChangeUsage }
+  | { code: "PROBLEMS"; problems: ChangeProblem[] };
+
+const refusalText = (refusal: Refusal) =>
+  refusal.code === "USAGE"
+    ? renderUsage(refusal.usage)
+    : renderProblems(refusal.problems);
+
+/** The check's answer when the change does not pass; the command below prints it and ends. */
+class ChangeRefused extends Error {
+  override readonly name = "ChangeRefused";
+  readonly code: Refusal["code"];
+  readonly detail: Refusal;
+  constructor(detail: Refusal) {
+    super(refusalText(detail));
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 function usage(refused: ChangeUsage): never {
-  process.stderr.write(renderUsage(refused));
-  process.exit(2);
+  throw new ChangeRefused({ code: "USAGE", usage: refused });
 }
 
 function fail(problems: ChangeProblem[]): never {
-  process.stderr.write(renderProblems(problems));
-  process.exit(1);
+  throw new ChangeRefused({ code: "PROBLEMS", problems });
 }
 
 /** The working tree, the index (a staged edit may be undone in the tree) and the new files, each against `base`. */
@@ -205,7 +225,7 @@ function checkChange(
   return files;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+function command() {
   const options = parseArgs(process.argv.slice(2));
   const root = checkoutRoot(process.cwd());
   const head = headCommit({ root });
@@ -219,4 +239,14 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   for (const command of options.test) runTest(root, command);
   const files = checkChange(root, base, allowed, reported);
   process.stdout.write(renderOk(files.length, options.test.length));
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  try {
+    command();
+  } catch (error) {
+    if (!(error instanceof ChangeRefused)) throw error;
+    process.stderr.write(refusalText(error.detail));
+    process.exit(await afterOutput(error.code === "USAGE" ? 2 : 1));
+  }
 }

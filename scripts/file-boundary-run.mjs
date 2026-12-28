@@ -3,7 +3,7 @@ import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { GitFailure, headCommit } from "./git.ts";
 import {
   keptReport,

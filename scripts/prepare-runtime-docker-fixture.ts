@@ -12,7 +12,7 @@ import {
   prepareDockerFixture,
   removeDockerFixture,
 } from "@babojubot/runtime/docker-fixture";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { StoppedBySignal } from "./stopped-by-signal.ts";
 
 const usage =

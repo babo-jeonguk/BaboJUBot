@@ -1414,6 +1414,26 @@ const productOriginCases = [
     value,
     use: (r) => `try {\n  ${r}(42, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
   })),
+  ...[
+    { global: "process", path: ["exit"] },
+    { module: "node:process", path: ["exit"] },
+    { global: "process", path: ["reallyExit"] },
+  ].map((value) => ({
+    rule: "product/exit-after-output",
+    id: diagnostic("product/exit-after-output", "exit"),
+    value,
+    use: (r) => `${r}(1);\n`,
+  })),
+  {
+    rule: "product/exit-after-output",
+    id: diagnostic("product/exit-after-output", "exit"),
+    value: {
+      module: "@babojubot/process/after-output",
+      path: ["afterOutput"],
+    },
+    use: (r) => `process.exit(await ${r}(0));\n`,
+    kept: true,
+  },
   {
     rule: "product/sync-command-timeout",
     id: diagnostic("product/sync-command-timeout", "missing"),
@@ -1545,6 +1565,100 @@ test("every product rule that judges by origin sees its value through every acce
         wrong.push(`${rule} ${shape} (${JSON.stringify(found)}): ${code}`);
     }
   assert.deepEqual(wrong, []);
+});
+
+const exitRule = ["product/exit-after-output"];
+const exitRefused = [diagnostic("product/exit-after-output", "exit")];
+const afterOutputImport = `import { afterOutput } from "@babojubot/process/after-output";\n`;
+
+test("a process ends only by handing process.exit the awaited code of afterOutput", async () => {
+  const places = [
+    "apps/server/src/main.ts",
+    "packages/runtime/src/providers/process.ts",
+    "packages/db/src/client.test.ts",
+    "packages/runtime/test-fixtures/replay.mjs",
+    "scripts/provider-live.mjs",
+    ".agents/scripts/run-worker.ts",
+    "apps/web/e2e/fixtures.ts",
+    "docker/runner/relay.mjs",
+    "vitest.config.ts",
+  ];
+  for (const place of places) {
+    for (const code of [
+      `process.exit(await afterOutput(0));`,
+      `process.exit(await afterOutput(1, "urgent"));`,
+      `process.exit(await afterOutput(({ stdout }) => (stdout ? 0 : 4)));`,
+      `process.exitCode = await afterOutput(0);`,
+    ])
+      assert.deepEqual(
+        await lint(`${afterOutputImport}${code}\n`, place, exitRule),
+        [],
+        `${place}: ${code}`
+      );
+    assert.deepEqual(
+      await idsOf("process.exit(1);\n", place, exitRule),
+      exitRefused,
+      place
+    );
+  }
+  for (const code of [
+    `process.exit();`,
+    `process.exit(0);`,
+    `process.exit(afterOutput(0));`,
+    `process.exit((await afterOutput(0)) || 1);`,
+    `process.exit(await afterOutput(0), await afterOutput(1));`,
+    `const code = await afterOutput(0);\nprocess.exit(code);`,
+    `const end = process.exit;\nend(await afterOutput(0));`,
+    `const { exit } = process;\nexit(await afterOutput(0));`,
+    `process.exit.call(process, await afterOutput(0));`,
+    `process.exit.bind(process);`,
+    `new Promise(process.exit);`,
+    `run({ end: process.exit });`,
+    `process.reallyExit(await afterOutput(0));`,
+    `import { exit } from "node:process";\nexit(await afterOutput(0));`,
+    `export { exit } from "node:process";`,
+    `export { reallyExit } from "process";`,
+  ])
+    assert.deepEqual(
+      await idsOf(
+        `${afterOutputImport}${code}\n`,
+        "scripts/provider-live.mjs",
+        exitRule
+      ),
+      exitRefused,
+      code
+    );
+});
+
+test("only the helper of the process package counts as afterOutput", async () => {
+  const exits = (/** @type {string} */ from) =>
+    `import { afterOutput } from "${from}";\nprocess.exit(await afterOutput(0));\n`;
+  assert.deepEqual(
+    await lint(
+      exits("../src/after-output.ts"),
+      "packages/process/test-fixtures/fake-end.ts",
+      exitRule
+    ),
+    []
+  );
+  for (const from of [
+    "./after-output.ts",
+    "@babojubot/process",
+    "after-output",
+  ])
+    assert.deepEqual(
+      await idsOf(exits(from), "scripts/provider-live.mjs", exitRule),
+      exitRefused,
+      from
+    );
+  assert.deepEqual(
+    await idsOf(
+      `const afterOutput = async (code) => code;\nprocess.exit(await afterOutput(0));\n`,
+      "scripts/provider-live.mjs",
+      exitRule
+    ),
+    exitRefused
+  );
 });
 
 const gitRule = ["product/git-through-one-module"];

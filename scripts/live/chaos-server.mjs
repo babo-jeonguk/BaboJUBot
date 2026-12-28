@@ -26,7 +26,7 @@ import {
   runsLeft,
   sharedVariables,
 } from "@babojubot/runtime";
-import { afterOutput } from "../exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { launchAfterPrepare } from "../server-launch.ts";
 import { exitFields, watchOutput } from "../server-output.ts";
 

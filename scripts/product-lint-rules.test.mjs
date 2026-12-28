@@ -1696,7 +1696,7 @@ test("a switch over a union in tests and scripts handles every member", async ()
   for (const place of [
     "apps/server/test/support.ts",
     "packages/db/src/client.test.ts",
-    "scripts/exit-after-output.ts",
+    "scripts/javascript-files.ts",
   ])
     assert.deepEqual(
       await idsOf(missing, place, [

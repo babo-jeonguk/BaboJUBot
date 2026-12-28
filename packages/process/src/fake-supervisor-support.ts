@@ -3,6 +3,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { Socket } from "node:net";
+import { breakFake } from "../test-fixtures/fake-end.ts";
+import { afterOutput } from "./after-output.ts";
 import {
   isBoolean,
   isEither,
@@ -126,7 +128,14 @@ function run(config: FakeSupervisor) {
   const reader = new MessageReader();
   const say = (text: string, then?: () => void) =>
     control.write(encodeMessage(text), then);
-  const broke = () => process.exit(protocolBreakExit);
+  let ending = false;
+  /** 끝이 정해지면 같은 조각에 든 다음 메시지도 처리하지 않는다. */
+  const end = (code: number) => {
+    ending = true;
+    const leave = async () => process.exit(await afterOutput(code, "urgent"));
+    leave().catch(breakFake);
+  };
+  const broke = () => end(protocolBreakExit);
   const { termLog } = config;
   if (termLog) process.on("SIGTERM", () => appendFileSync(termLog, "TERM\n"));
   say(config.hello ?? `babojubot-supervisor ${supervisorProtocol} - -`);
@@ -154,7 +163,7 @@ function run(config: FakeSupervisor) {
     if (config.ending.kind === "after-answering")
       control.end((error?: Error | null) => {
         if (error) throw error;
-        process.exit(0);
+        end(0);
       });
   };
   const requested = (message: string) => {
@@ -173,22 +182,23 @@ function run(config: FakeSupervisor) {
       : undefined;
     if (grace === undefined || !isWholeNumber(grace)) return broke();
     phase = "stopping";
-    const { ending } = config;
-    switch (ending.kind) {
+    const answered = config.ending;
+    switch (answered.kind) {
       case "after-answering":
         return broke();
       case "stop-unanswered":
         return;
       case "when-stopped": {
-        const [last, ...before] = ending.replies.toReversed();
+        const [last, ...before] = answered.replies.toReversed();
         for (const reply of before.toReversed()) say(reply);
         say(last!, () =>
-          setTimeout(() => process.exit(ending.exitCode), ending.lingerMs)
+          setTimeout(() => end(answered.exitCode), answered.lingerMs)
         );
       }
     }
   };
   const take = (message: string) => {
+    if (ending) return;
     // 대표를 멈추라는 요청은 시작 뒤에 받되 이 가짜는 아무것도 끄지 않는다.
     const toLeader = message === "interrupt" || message === "kill-leader";
     switch (phase) {
@@ -210,7 +220,7 @@ function run(config: FakeSupervisor) {
     }
     for (const message of messages) take(message);
   });
-  control.on("end", () => process.exit(1));
+  control.on("end", () => end(1));
 }
 
 if (import.meta.main) {

@@ -10,7 +10,7 @@ import {
   untrackedFiles,
 } from "./git.ts";
 import { addedJavaScript, isJavaScript, refusal } from "./javascript-files.ts";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { plan, repositoryAt } from "./verify-plan.ts";
 import {
   advance,
@@ -97,14 +97,8 @@ export class VerifyUsage extends Error {
   }
 }
 
-/**
- * @param {VerifyFailure} failure
- * @returns {Promise<number>}
- */
-async function fail(failure) {
-  console.error(failureText(failure));
-  return afterOutput(2);
-}
+/** @param {VerifyFailure} failure */
+const tell = (failure) => console.error(failureText(failure));
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   /** @type {string | undefined} */
@@ -139,12 +133,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     root = checkoutRoot(process.cwd());
   } catch (error) {
-    process.exit(
-      await fail({
-        code: "NOT_A_REPOSITORY",
-        cause: error,
-      })
-    );
+    tell({
+      code: "NOT_A_REPOSITORY",
+      cause: error,
+    });
+    process.exit(await afterOutput(2));
   }
 
   const place = { root };
@@ -152,13 +145,12 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
     base = chooseBase(place, baseOption);
   } catch (error) {
-    process.exit(
-      await fail({
-        code: "BASE_UNCOMPARABLE",
-        base: baseOption ?? "origin/main",
-        cause: error,
-      })
-    );
+    tell({
+      code: "BASE_UNCOMPARABLE",
+      base: baseOption ?? "origin/main",
+      cause: error,
+    });
+    process.exit(await afterOutput(2));
   }
   const start = startState(place, base);
 

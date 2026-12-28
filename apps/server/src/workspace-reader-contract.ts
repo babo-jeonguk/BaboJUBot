@@ -1,5 +1,5 @@
 // 서버(workspace.ts)와 고정한 폴더에서 읽는 별도 프로세스(workspace-reader.ts)가 함께 쓰는 값. 읽는 프로세스는 이 파일과
-// @babojubot/files만 가져온다(서버의 DB·실행 모듈을 싣지 않는다).
+// @babojubot/files, 끝내는 도움(@babojubot/process/after-output)만 가져온다(서버의 DB·실행 모듈을 싣지 않는다).
 import { fileURLToPath } from "node:url";
 
 export const identityFile = "workspace-identity.json";

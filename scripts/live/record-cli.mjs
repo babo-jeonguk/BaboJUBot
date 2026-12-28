@@ -5,6 +5,7 @@ import http from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
+import { afterOutput } from "@babojubot/process/after-output";
 import {
   failureCode,
   InvariantBroken,
@@ -17,7 +18,7 @@ if (directory === undefined || program === undefined) {
   console.error(
     "Usage: node scripts/live/record-cli.mjs <recording folder> <program> [arguments...]"
   );
-  process.exit(2);
+  process.exit(await afterOutput(2));
 }
 const startedAt = Date.now();
 const log = createWriteStream(
@@ -178,17 +179,6 @@ child.stdout.on("data", (chunk) => {
     }
   });
 });
-/**
- * 넘긴 출력을 모두 쓴 뒤에 이행한다. POSIX의 파이프 쓰기는 비동기라 `process.exit()`가 아직 쓰지 못한 출력을 버린다(Node 문서
- * process `A note on process I/O`·`process.exit()`). 빈 쓰기의 콜백은 앞선 쓰기가 끝난 뒤에 온다. 쓰지 못했으면 false다.
- */
-const flushed = () =>
-  Promise.all(
-    [process.stdout, process.stderr].map(
-      (stream) =>
-        new Promise((resolve) => stream.write("", (error) => resolve(!error)))
-    )
-  ).then((results) => results.every(Boolean));
 const logEnded = () =>
   new Promise((resolve) => log.end((error) => resolve(error ?? undefined)));
 async function exitAfterLog(code) {
@@ -197,8 +187,11 @@ async function exitAfterLog(code) {
     process.stderr.write(
       `[record-cli] the recording could not be written (${failureCode(error)})\n`
     );
-  const written = await flushed();
-  process.exit(error || !written ? 1 : code);
+  process.exit(
+    await afterOutput(({ stdout, stderr }) =>
+      error || !stdout || !stderr ? 1 : code
+    )
+  );
 }
 const outputCloseMs = 10_000;
 /** 트리가 끝났으니 출력을 쥔 프로그램은 없어 곧 닫힌다(공용 실행 `runTree`와 같은 판단). */

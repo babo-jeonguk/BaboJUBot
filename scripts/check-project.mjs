@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 
 import { anchorsOf, documentReferences } from "./document-links.ts";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { ignores, repositoryFiles } from "./git.ts";
 import {
   ignoredDotFolderPattern,

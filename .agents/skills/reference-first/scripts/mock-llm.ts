@@ -10,6 +10,7 @@ import {
   invariantBroken,
   orIfUnreadable,
 } from "@babojubot/contracts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { field, isObject, listField } from "../../../scripts/json-field.ts";
 
 const USAGE =
@@ -35,32 +36,52 @@ const HELP = [
   "the rule; a request that is not a JSON object with a list of messages with roles answers 400, as the API does.",
 ].join("\n");
 
-const args = process.argv.slice(2);
-if (args.includes("--help")) {
-  console.log(HELP);
-  process.exit(0);
+class BadArgument extends Error {
+  override name = "BadArgument";
+  readonly code = "BAD_ARGUMENT";
 }
 
-function badArgument(message: string): never {
-  console.error(`bad argument: ${message}\n${USAGE}`);
-  process.exit(2);
+function readArguments(args: string[]) {
+  const options = new Map<string, string>();
+  for (let i = 0; i < args.length; i += 2) {
+    const name = args[i] ?? "";
+    const value = args[i + 1];
+    if (!["--port", "--rules", "--log"].includes(name))
+      throw new BadArgument(name);
+    if (value === undefined || value === "")
+      throw new BadArgument(`${name} needs a value`);
+    if (options.has(name)) throw new BadArgument(`${name} given twice`);
+    options.set(name, value);
+  }
+  const portText = options.get("--port") ?? "8787";
+  const port = Number(portText);
+  if (!/^\d+$/.test(portText) || port > 65_535)
+    throw new BadArgument(`--port ${portText} is not a port (0-65535)`);
+  return {
+    port,
+    rulesPath: options.get("--rules"),
+    logPath: options.get("--log"),
+  };
 }
 
-const options = new Map<string, string>();
-for (let i = 0; i < args.length; i += 2) {
-  const name = args[i] ?? "";
-  const value = args[i + 1];
-  if (!["--port", "--rules", "--log"].includes(name)) badArgument(name);
-  if (value === undefined || value === "") badArgument(`${name} needs a value`);
-  if (options.has(name)) badArgument(`${name} given twice`);
-  options.set(name, value);
+/** The arguments the server runs with, or the exit code of a call that only prints. */
+function start(args: string[]) {
+  if (args.includes("--help")) {
+    console.log(HELP);
+    return { exitCode: 0 };
+  }
+  try {
+    return readArguments(args);
+  } catch (error) {
+    if (!(error instanceof BadArgument)) throw error;
+    console.error(`bad argument: ${error.message}\n${USAGE}`);
+    return { exitCode: 2 };
+  }
 }
-const portText = options.get("--port") ?? "8787";
-const port = Number(portText);
-if (!/^\d+$/.test(portText) || port > 65_535)
-  badArgument(`--port ${portText} is not a port (0-65535)`);
-const rulesPath = options.get("--rules");
-const logPath = options.get("--log");
+
+const started = start(process.argv.slice(2));
+if ("exitCode" in started) process.exit(await afterOutput(started.exitCode));
+const { port, rulesPath, logPath } = started;
 const MODEL = "mock-model";
 
 interface Rule {

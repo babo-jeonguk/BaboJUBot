@@ -8,7 +8,7 @@ import { exitCodeOf, runChaos, writeEvidence } from "./live/chaos-run.mjs";
 import { preflight, readinessProgram } from "./live/chaos-preflight.ts";
 import { scrubEnvironment } from "./live/chaos-server.mjs";
 import { scenes } from "./live/chaos-scenes.mjs";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { installUserInterrupt } from "./live/chaos-interrupt.ts";
 
 const repoRoot = path.resolve(

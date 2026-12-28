@@ -28,7 +28,7 @@ import {
   readAnswer,
 } from "./live/live-check-failure.ts";
 import { runsSettled } from "./live/runs-settled.ts";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 /** @import { DatabaseHandle } from "@babojubot/db" */
 /** @import { RunningServer } from "@babojubot/server" */

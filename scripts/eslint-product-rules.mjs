@@ -739,6 +739,7 @@ export const processLaunchers = new Map([
   ["ownedTreeRun", "ownerOption"],
 ]);
 export const processNonLaunchers = [
+  "afterOutput",
   "FifoNotMade",
   "makeFifo",
   "releaseReaderAtClose",
@@ -1002,6 +1003,32 @@ function signalsInText(sourceCode, node, seen = new Set()) {
   }
 }
 
+/** `process`의 함수를 얻는 자리마다 그 이름의 판정을 부른다: 꺼내 쓰기, 가져오기, 다시 내보내기, 구조 분해. 다른 이름을 거친 것도 얻은 자리에서 한 번 걸린다. */
+const processReferences = (sourceCode, judges) => {
+  const judgeOf = (node) =>
+    judges.get(
+      (originName(sourceCode, node) ?? "").replace(/^global:process\./, "")
+    );
+  return {
+    MemberExpression(node) {
+      judgeOf(node)?.(node);
+    },
+    ImportSpecifier(node) {
+      judgeOf(node.local)?.(node);
+    },
+    ExportSpecifier(node) {
+      const { source } = node.parent;
+      if (source && /^(?:node:)?process$/.test(source.value))
+        judges.get(node.local.name ?? node.local.value)?.(node);
+    },
+    VariableDeclarator(node) {
+      if (node.id.type !== "ObjectPattern") return;
+      for (const variable of sourceCode.getDeclaredVariables(node))
+        judgeOf(variable.identifiers[0])?.(node);
+    },
+  };
+};
+
 /**
  * 부르는 모양이 아니라 `kill`을 얻는 자리를 본다: 신호 0, 자기 자신, 이름을 바꾸거나 넘긴 것도 같다. 알려진 한계: 실행하며 만든 글, 변수로
  * 받은 명령, 지역 도움에 넘긴 글은 따라가지 않으며 리뷰가 본다.
@@ -1024,30 +1051,9 @@ const noNumberSignal = {
   },
   create(context) {
     const { sourceCode } = context;
-    const kill = (node) =>
-      originName(sourceCode, node) === "global:process.kill";
     const signal = (node) => context.report({ node, messageId: "signal" });
     return {
-      MemberExpression(node) {
-        if (kill(node)) signal(node);
-      },
-      ImportSpecifier(node) {
-        if (kill(node.local)) signal(node);
-      },
-      ExportSpecifier(node) {
-        const { source } = node.parent;
-        if (
-          source &&
-          (node.local.name ?? node.local.value) === "kill" &&
-          /^(?:node:)?process$/.test(source.value)
-        )
-          signal(node);
-      },
-      VariableDeclarator(node) {
-        if (node.id.type !== "ObjectPattern") return;
-        for (const variable of sourceCode.getDeclaredVariables(node))
-          if (kill(variable.identifiers[0])) signal(node);
-      },
+      ...processReferences(sourceCode, new Map([["kill", signal]])),
       CallExpression(node) {
         const { callee, arguments: args } = node;
         const kind = launcherKind(context, callee);
@@ -1066,6 +1072,57 @@ const noNumberSignal = {
           signal(node);
       },
     };
+  },
+};
+
+const afterOutputFile = "packages/process/src/after-output";
+/** 알려진 한계: 자식에게 넘기는 프로그램 글 안의 `process.exit()`과 계산한 이름은 보지 않으며 리뷰가 본다. */
+const exitAfterOutput = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "end the process only once its output has gone through, in one shape",
+    },
+    schema: [],
+    messages: {
+      exit: '`process.exit()`은 파이프로 이어진 표준 출력·오류에 아직 쓰지 못한 출력을 버립니다. `process.exit(await afterOutput(코드))`(@babojubot/process/after-output) 모양으로만 끝내세요. 막힌 출력을 기다릴 수 없는 비상 종료는 `afterOutput(코드, "urgent")`입니다. 저장소의 모듈을 가져올 수 없는 프로그램은 `process.exitCode`를 정하고 붙드는 것을 놓아 스스로 끝나게 합니다. 다른 이름을 붙이거나 함수로 넘기지 않습니다.',
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const isAfterOutput = (callee) => {
+      const origin = originOf(sourceCode.getScope(callee), callee);
+      return (
+        origin?.module !== undefined &&
+        origin.path.join(".") === "afterOutput" &&
+        targetOf(context.filename, origin.module)?.file === afterOutputFile
+      );
+    };
+    const exits = (node) => {
+      const { parent } = node;
+      const [code, ...rest] =
+        parent.type === "CallExpression" && parent.callee === node
+          ? parent.arguments
+          : [];
+      if (
+        code?.type === "AwaitExpression" &&
+        rest.length === 0 &&
+        code.argument.type === "CallExpression" &&
+        isAfterOutput(code.argument.callee)
+      )
+        return;
+      context.report({ node, messageId: "exit" });
+    };
+    const refused = (node) => context.report({ node, messageId: "exit" });
+    return processReferences(
+      sourceCode,
+      new Map([
+        ["exit", exits],
+        ["reallyExit", refused],
+      ])
+    );
   },
 };
 
@@ -3679,6 +3736,7 @@ export default {
     "package-entry-only": packageEntryOnly,
     "no-failure-collecting": noFailureCollecting,
     "no-number-signal": noNumberSignal,
+    "exit-after-output": exitAfterOutput,
     "no-pg-ctl-run": noPgCtlRun,
     "no-bare-error": noBareError,
     "named-failure": namedFailure,

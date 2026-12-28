@@ -15,6 +15,7 @@ import {
   destinationSchema,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { afterOutput } from "@babojubot/process/after-output";
 import {
   createConnection,
   createDockerEnvironment,
@@ -116,13 +117,17 @@ const fakeProviderSettings = fakeProviderSettingsSchema.parse(
 const shutdownDeadlineMs = readShutdownDeadline(
   env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS
 );
-let stopping: Promise<void> | undefined;
+let stopping: Promise<never> | undefined;
 onStopRequest(process, (reason) => {
   stopping ??= shutdown(reason);
 });
 
 const startup = start();
-const { server, label } = await startup;
+const { server, label } = await startup.catch((error: unknown) => {
+  // 멈추는 중이면 시작의 실패는 shutdown이 원인 코드로 알리고 끝낸다. 여기서 던지면 그 문구가 그대로 나간다.
+  if (stopping) return stopping;
+  throw error;
+});
 if (server)
   process.stdout.write(
     `BaboJUBot server on ${server.url} (${label}, product folder ${productHome})\n`
@@ -169,9 +174,9 @@ async function start() {
   }
 }
 
-async function shutdown(reason: string) {
+async function shutdown(reason: string): Promise<never> {
   let closing: (() => ClosingPlace) | undefined;
-  setTimeout(() => {
+  const endLate = async () => {
     diagnostic(
       "error",
       "server.shutdown-timeout",
@@ -184,8 +189,9 @@ async function shutdown(reason: string) {
         },
       }
     );
-    process.exit(1);
-  }, shutdownDeadlineMs).unref();
+    process.exit(await afterOutput(1, "urgent"));
+  };
+  setTimeout(() => void endLate(), shutdownDeadlineMs).unref();
   const ok = await closeStarted(
     startup,
     // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다.
@@ -204,7 +210,7 @@ async function shutdown(reason: string) {
     },
     (where) => (closing = where)
   );
-  process.exit(ok ? 0 : 1);
+  process.exit(await afterOutput(ok ? 0 : 1));
 }
 
 /** Node 타이머는 1ms 미만이나 2147483647ms 초과를 1ms로 바꾸므로 그 범위의 정수만 받는다. */

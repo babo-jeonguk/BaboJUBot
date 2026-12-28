@@ -4,7 +4,7 @@ import {
   createOpenCodeProvider,
   prepareRunSupervisor,
 } from "@babojubot/runtime";
-import { afterOutput } from "../exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 const [home, limitMs] = process.argv.slice(2);
 if (home === undefined || limitMs === undefined)

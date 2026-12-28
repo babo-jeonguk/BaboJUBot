@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./after-output": "./src/after-output.ts",
     "./recovery": "./src/recovery.ts",
     "./remove-folder": "./src/remove-folder.ts",
     "./test-cleanup": "./src/test-cleanup.ts",

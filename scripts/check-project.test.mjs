@@ -64,7 +64,6 @@ async function createFixture(owner) {
     "scripts/check-project.mjs",
     "scripts/comment-scanners.ts",
     "scripts/document-links.ts",
-    "scripts/exit-after-output.ts",
     "scripts/git.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",

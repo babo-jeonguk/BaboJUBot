@@ -3,7 +3,7 @@
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { orIfUnreadable } from "@babojubot/contracts";
-import { afterOutput } from "../exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { LiveCheckFailure } from "./live-check-failure.ts";
 
 const [provider, output, ...directories] = process.argv.slice(2);

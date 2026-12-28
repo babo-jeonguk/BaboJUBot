@@ -21,7 +21,7 @@ import {
   unknownSuiteMessage,
 } from "./test-suites.ts";
 import { repositoryFiles } from "./git.ts";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 

@@ -7,7 +7,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 export const caseIds = [
   ...Array.from({ length: 37 }, (_, i) => `C${String(i + 1).padStart(2, "0")}`),

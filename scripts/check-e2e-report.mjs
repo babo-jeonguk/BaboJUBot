@@ -8,7 +8,7 @@ import {
   skipProblems,
 } from "@babojubot/process/test-needs";
 import { codeFormats } from "./test-files.mjs";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { textField } from "../.agents/scripts/json-field.ts";
 
 /** CI는 Linux job과 Windows shard job에서 E2E를 돈다. */

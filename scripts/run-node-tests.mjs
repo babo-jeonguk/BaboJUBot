@@ -16,7 +16,7 @@ import {
   reportFolder,
   testSuites,
 } from "./test-suites.ts";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 /** @import { SuiteContext } from "@babojubot/process/test-tiers" */
 

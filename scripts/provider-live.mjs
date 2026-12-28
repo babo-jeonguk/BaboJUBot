@@ -43,7 +43,7 @@ import {
   usageFacts,
   verdict,
 } from "./live/provider-scenes.mjs";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 /** @import { DatabaseHandle } from "@babojubot/db" */
 /** @import { RunningServer } from "@babojubot/server" */
