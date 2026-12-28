@@ -1,4 +1,5 @@
 // `no-restricted-syntax`는 설정 블록끼리 덮어써서 runtime·시험의 기존 금지와 함께 걸 수 없으므로 규칙으로 둔다.
+import { METHODS } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import path from "node:path";
@@ -3690,9 +3691,38 @@ const commitEffects = [
 ];
 
 /**
- * 이름이 아니라 선언으로 가린다: 좁힌 형(`Pick`)과 다른 이름으로 받은 값의 메서드도 같은 선언이다. 같은 메서드를 새로 선언한 구조적
- * 형(`{ publish(): void }`)으로 받은 값은 보지 못한다.
+ * 읽은 속성을 이름이 아니라 선언으로 가린다: 좁힌 형(`Pick`)과 다른 이름으로 받은 값의 메서드도 같은 선언이다. 같은 메서드를 새로
+ * 선언한 구조적 형(`{ publish(): void }`)으로 받은 값은 보지 못한다.
  */
+function membersByDeclaration(context, rule, matches, messageId) {
+  const services = context.sourceCode.parserServices;
+  if (!services?.program) throw new NeedsTypeInformation(rule);
+  const checker = services.program.getTypeChecker();
+  const isMatch = (property) =>
+    (property?.declarations ?? []).some((declaration) =>
+      matches(property.name, declaration)
+    );
+  /** 계산한 이름은 그 형의 어느 메서드든 될 수 있다고 보고 거절한다. 이름을 그 자리에 적으면 판정한다. */
+  const judge = (node, holder, name) => {
+    const type = checker.getNonNullableType(
+      checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(holder))
+    );
+    const reached =
+      name === undefined
+        ? checker.getPropertiesOfType(type)
+        : [checker.getPropertyOfType(type, name)];
+    if (reached.some(isMatch)) context.report({ node, messageId });
+  };
+  return {
+    MemberExpression(node) {
+      if (node.property.type !== "PrivateIdentifier")
+        judge(node, node.object, propertyName(node));
+    },
+    "ObjectPattern > Property": (node) =>
+      judge(node, node.parent, keyName(node)),
+  };
+}
+
 const afterCommitOnly = {
   meta: {
     /** @type {"problem"} */
@@ -3708,39 +3738,54 @@ const afterCommitOnly = {
         "저장 결과의 commit 뒤 할 일(알림, 실행 취소·촉진)을 바로 부릅니다. 저장 결과에 담아 applyAfterCommit으로 적용합니다.",
     },
   },
-  create(context) {
-    const services = context.sourceCode.parserServices;
-    if (!services?.program)
-      throw new NeedsTypeInformation("product/after-commit-only");
-    const checker = services.program.getTypeChecker();
-    const isEffect = (property) =>
-      (property?.declarations ?? []).some((declaration) =>
+  create: (context) =>
+    membersByDeclaration(
+      context,
+      "product/after-commit-only",
+      (name, declaration) =>
         commitEffects.some(
           ({ file, names }) =>
-            names.has(property.name) &&
-            file.test(declaration.getSourceFile().fileName)
-        )
-      );
-    /** 계산한 이름은 그 형의 어느 메서드든 될 수 있다고 보고 거절한다. 이름을 그 자리에 적으면 판정한다. */
-    const judge = (node, holder, name) => {
-      const type = checker.getNonNullableType(
-        checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(holder))
-      );
-      const reached =
-        name === undefined
-          ? checker.getPropertiesOfType(type)
-          : [checker.getPropertyOfType(type, name)];
-      if (reached.some(isEffect)) context.report({ node, messageId: "direct" });
-    };
-    return {
-      MemberExpression(node) {
-        if (node.property.type !== "PrivateIdentifier")
-          judge(node, node.object, propertyName(node));
-      },
-      "ObjectPattern > Property": (node) =>
-        judge(node, node.parent, keyName(node)),
-    };
+            names.has(name) && file.test(declaration.getSourceFile().fileName)
+        ),
+      "direct"
+    ),
+};
+
+/** Express가 경로에 처리 함수를 거는 메서드. `use`는 조립이 쓰므로 뺀다. */
+const routeMethods = new Set([
+  ...METHODS.map((method) => method.toLowerCase()),
+  "all",
+  "route",
+]);
+/** 그 메서드를 선언한 형. 같은 파일의 `Request`·`Response`에도 `get`이 있다. */
+const routeHolders = new Set(["Application", "IRouter", "IRoute"]);
+
+const noOwnExpressRoute = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "register HTTP routes only in the modules that own a list of routes",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      own: "Express에 경로를 바로 겁니다. 사용자 경로의 거부 시험은 owner-routes.ts의 목록으로 빠진 경로를 가리므로, 목록에 줄을 더하고 `owner.on(…)`으로 거세요.",
+    },
   },
+  create: (context) =>
+    membersByDeclaration(
+      context,
+      "product/no-own-express-route",
+      (name, declaration) =>
+        routeMethods.has(name) &&
+        routeHolders.has(declaration.parent.name?.text) &&
+        /[\\/]@types[\\/]express-serve-static-core[\\/]/.test(
+          declaration.getSourceFile().fileName
+        ),
+      "own"
+    ),
 };
 
 export default {
@@ -3781,5 +3826,6 @@ export default {
     "no-dot-dot-prefix": noDotDotPrefix,
     "folder-removal": folderRemoval,
     "after-commit-only": afterCommitOnly,
+    "no-own-express-route": noOwnExpressRoute,
   },
 };

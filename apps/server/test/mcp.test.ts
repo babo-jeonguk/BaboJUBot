@@ -7,12 +7,15 @@ import {
   orgTools,
 } from "@babojubot/contracts";
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import http from "node:http";
 import {
   initializeReplySchema,
   toolListReplySchema,
   toolReplySchema,
 } from "./mcp-replies.ts";
 import { answered } from "@babojubot/contracts/testing";
+import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { scriptedAgents, serverHelpers, calls } from "./scenarios.ts";
@@ -24,6 +27,8 @@ declare module "@babojubot/process/test-support" {
     MCP_LEAD_HELD: Record<string, never>;
     /** 작업자 실행 시도가 시험의 붙잡기(gate)에 닿기까지. */
     MCP_WORKER_HELD: Record<string, never>;
+    /** `Host`를 정해 보낸 요청이 답의 상태를 받기까지. */
+    MCP_HOST_ANSWERED: Record<string, never>;
   }
 }
 
@@ -32,6 +37,31 @@ const owner = testFolders({ tier: "process" });
 function helpers(t: ServedTest) {
   return serverHelpers(() => t);
 }
+
+/** `Host`를 정해 보낸 MCP 요청의 상태. fetch는 `Host`를 바꾸지 못한다. */
+const pingAs = (t: ServedTest, token: string, host: string) =>
+  owner.step(
+    "MCP_HOST_ANSWERED",
+    async (signal) => {
+      const request = http.request(`${t.baseUrl}/api/tools/mcp`, {
+        method: "POST",
+        headers: {
+          host,
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        signal,
+      });
+      request.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }));
+      const [response] = (await once(request, "response", { signal })) as [
+        http.IncomingMessage,
+      ];
+      response.resume();
+      return response.statusCode;
+    },
+    { cancel: { endMs: stageTierMs.step } }
+  );
+
 it("authenticates MCP requests and exposes the same catalog and stage refusal as HTTP", async () => {
   const gate = owner.gate();
   let token = "";
@@ -64,6 +94,13 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
     status: 401,
     body: { error: { code: "invalid_token" } },
   });
+  expect(
+    await t.request("POST", "/api/tools/mcp", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+    })
+  ).toEqual({ status: 401, body: { error: { code: "invalid_token" } } });
   const list = answered(await rpc("tools/list"), 200, toolListReplySchema);
   expect(
     list.result.tools.some((tool) => tool.name === "get_run_context")
@@ -89,6 +126,9 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
     status: 403,
     body: { error: { code: "forbidden" } },
   });
+  const { host } = new URL(t.baseUrl);
+  expect(await pingAs(t, token, host)).toBe(200);
+  expect(await pingAs(t, token, "outside.example")).toBe(403);
   answered(
     await rpc("tools/call", { name: "get_run_context", arguments: {} }),
     200,

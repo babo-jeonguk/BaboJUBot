@@ -142,6 +142,15 @@ declare module "@babojubot/process/test-support" {
 
 /** 시험이 조회 하나를 고르는 표. 이름으로 고르지 않고 쓰인 열이 이 표의 것인지로 가린다. */
 export { wakes } from "./schema.ts";
+export {
+  expectStored,
+  storedEventIds,
+  storedRows,
+  StoredRowsFailure,
+  type ExpectedRow,
+  type StoredRows,
+  type UnexpectedChange,
+} from "./stored-rows-support.ts";
 
 /** 시험이 내장 Postgres를 놓는 상한: 정지 한 번에 보고 여유를 더한다. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
 export const embeddedReleaseMs = reportAfter(

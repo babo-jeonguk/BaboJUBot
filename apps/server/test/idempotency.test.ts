@@ -6,7 +6,7 @@ import {
 } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { scriptedAgents, serverHelpers } from "./scenarios.ts";
+import { capturingTokens, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -28,16 +28,8 @@ function helpers(t: ServedTest) {
 describe("idempotency key on write tools", () => {
   it("creates a task once for the same key and refuses the key for another input or tool", async () => {
     const agents = scriptedAgents();
-    const tokens = new Map<string, string>();
-    const t = await serveTest(owner, {
-      runtime: {
-        ...agents.runtime,
-        execute(request, control) {
-          tokens.set(request.identity.agentId, request.access.token);
-          return agents.runtime.execute(request, control);
-        },
-      },
-    });
+    const capture = capturingTokens(agents.runtime);
+    const t = await serveTest(owner, { runtime: capture.runtime });
     const { say, researching } = helpers(t);
     const org = await researching(agents, "같은 호출 키 조직");
     await t.drain();
@@ -45,7 +37,7 @@ describe("idempotency key on write tools", () => {
     agents.queue(org.lead.id, { steps: [{ do: "hold", until: gate.wait }] });
     await say(org.id, "기다려");
     await owner.wait(gate.arrived, "IDEMPOTENCY_RUN_HELD");
-    const token = tokens.get(org.lead.id)!;
+    const token = capture.tokenOf(org.lead.id);
 
     const call = (
       method: string,

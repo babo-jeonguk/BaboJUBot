@@ -72,11 +72,13 @@ export const ownerFacingFieldNote = "Write in Korean.";
 /** 칸이 없는 본문(`z.object({})`)의 타입 `Record<string, never>`를 빈 객체로 본다. 경로 변수와 합칠 수 있게 한다. */
 type NoIndex<T> = string extends keyof T ? Record<never, never> : T;
 
-type PathParams<P extends string> = P extends `${string}:${infer N}/${infer R}`
-  ? N | PathParams<`/${R}`>
-  : P extends `${string}:${infer N}`
-    ? N
-    : never;
+/** 경로에 적은 변수(`:id`)의 이름. */
+export type PathParams<P extends string> =
+  P extends `${string}:${infer N}/${infer R}`
+    ? N | PathParams<`/${R}`>
+    : P extends `${string}:${infer N}`
+      ? N
+      : never;
 
 type OrgToolLine<
   P extends string,

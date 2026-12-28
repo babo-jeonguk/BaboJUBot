@@ -52,7 +52,6 @@ import {
   type ChannelAnswer,
   type ChannelReplyResult,
   type ChannelResponse,
-  type ChannelRoute,
   type Health,
   type NotificationChannel,
   type ProviderConnection,
@@ -138,6 +137,7 @@ import {
   type Outcome,
 } from "./after-commit.ts";
 import { channelInlet } from "./channel-replies.ts";
+import { channelRoutes } from "./channel-routes.ts";
 import { RunDispatcher } from "./dispatcher.ts";
 import { EventHub } from "./event-hub.ts";
 import {
@@ -148,6 +148,7 @@ import {
 import { HeartbeatScheduler } from "./heartbeat.ts";
 import { IsolationGate, relayResearch } from "./isolation.ts";
 import { NotificationRelay } from "./notifications.ts";
+import { registerOwnerRoutes } from "./owner-routes.ts";
 import { ownerRefusalResponses, type OwnerRefusal } from "./problems.ts";
 import { createProviderRegistry } from "./providers.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
@@ -162,6 +163,7 @@ import {
 import { createRunRequestAssembler } from "./run-request.ts";
 import { orgToolsRouter } from "./tools.ts";
 import { createUserActions } from "./user-actions.ts";
+import { serveWebFiles } from "./web-files.ts";
 
 /** JSON은 한 글자를 최대 6바이트(`\uXXXX`)로 적으므로 가장 큰 계약 본문의 6배에 여유를 둔다. 크기 검사는 Zod 계약이 맡는다. */
 export const jsonBodyLimitBytes =
@@ -468,16 +470,17 @@ export async function startServer({
     },
   });
 
-  app.get("/api/health", (_req, res) => {
+  const owner = registerOwnerRoutes(app);
+  owner.on("GET /api/health", (_req, res) => {
     const health: Health = { ok: true };
     res.json(health);
   });
 
-  app.get("/api/organizations", async (_req, res) => {
+  owner.on("GET /api/organizations", async (_req, res) => {
     res.json(await listOrganizations(db));
   });
 
-  app.post("/api/organizations", async (req, res) => {
+  owner.on("POST /api/organizations", async (req, res) => {
     const input = parseInput(res, createOrganizationInputSchema, req.body);
     if (!input) return;
     const lead = input.lead ?? (await readProviderDefaults(db)).leadDefault;
@@ -494,17 +497,17 @@ export async function startServer({
     respond(res, await complete(insertOrganizationCreation(db, creation)), 201);
   });
 
-  app.get("/api/providers", async (_req, res) => {
+  owner.on("GET /api/providers", async (_req, res) => {
     res.json(await registry.settings(db));
   });
 
-  app.post("/api/providers/readiness", (_req, res) => {
+  owner.on("POST /api/providers/readiness", (_req, res) => {
     gate.invalidate();
     readiness.checkAll();
     res.status(202).json({});
   });
 
-  app.post("/api/providers/:providerId/readiness", async (req, res) => {
+  owner.on("POST /api/providers/:providerId/readiness", async (req, res) => {
     if (!registry.has(req.params.providerId)) return notFound(res);
     gate.invalidate();
     await readiness.check(req.params.providerId);
@@ -512,12 +515,12 @@ export async function startServer({
   });
 
   /** 확인하는 일은 목록이 정한다: 요청은 무엇을 확인할지 고르지 못한다. */
-  app.post("/api/providers/cleanup/recheck", async (_req, res) => {
+  owner.on("POST /api/providers/cleanup/recheck", async (_req, res) => {
     const { unconfirmed } = await cleanupList.recheck();
     res.json({ settings: await registry.settings(db), unconfirmed });
   });
 
-  app.put("/api/providers/defaults", async (req, res) => {
+  owner.on("PUT /api/providers/defaults", async (req, res) => {
     const input = parseInput(res, updateProviderDefaultsInputSchema, req.body);
     if (!input) return;
     for (const choice of [input.leadDefault, input.workerDefault]) {
@@ -529,7 +532,7 @@ export async function startServer({
   });
 
   /** 진행 중인 실행 시도는 그대로이고 다음 실행 시도부터 따른다. 실행 환경이 바뀌므로 준비 확인을 다시 시작한다. */
-  app.put("/api/providers/isolation", async (req, res) => {
+  owner.on("PUT /api/providers/isolation", async (req, res) => {
     const input = parseInput(res, updateIsolationInputSchema, req.body);
     if (!input) return;
     await complete(updateIsolation(db, input.isolated));
@@ -538,7 +541,7 @@ export async function startServer({
     res.json(await registry.settings(db));
   });
 
-  app.put("/api/providers/:providerId/limit", async (req, res) => {
+  owner.on("PUT /api/providers/:providerId/limit", async (req, res) => {
     if (!registry.has(req.params.providerId)) return notFound(res);
     const input = parseInput(res, updateProviderLimitInputSchema, req.body);
     if (!input) return;
@@ -548,69 +551,64 @@ export async function startServer({
     res.json(await registry.settings(db));
   });
 
-  app.get("/api/overview", async (_req, res) => {
+  owner.on("GET /api/overview", async (_req, res) => {
     res.json(await getOverview(db, now()));
   });
 
-  app.get("/api/inbox", async (_req, res) => {
+  owner.on("GET /api/inbox", async (_req, res) => {
     res.json(await listInbox(db));
   });
 
-  app.put("/api/organizations/:id/inbox/:kind/:sourceId", async (req, res) => {
-    const kind = inboxItemKindSchema.safeParse(req.params.kind);
-    if (!kind.success) return refuseOwner(res, "not_found");
-    const input = parseInput(res, updateInboxItemInputSchema, req.body);
-    if (!input) return;
-    respond(
-      res,
-      await complete(
-        updateInboxItem(
-          db,
-          req.params.id,
-          kind.data,
-          req.params.sourceId,
-          input
+  owner.on(
+    "PUT /api/organizations/:id/inbox/:kind/:sourceId",
+    async (req, res) => {
+      const kind = inboxItemKindSchema.safeParse(req.params.kind);
+      if (!kind.success) return refuseOwner(res, "not_found");
+      const input = parseInput(res, updateInboxItemInputSchema, req.body);
+      if (!input) return;
+      respond(
+        res,
+        await complete(
+          updateInboxItem(
+            db,
+            req.params.id,
+            kind.data,
+            req.params.sourceId,
+            input
+          )
         )
-      )
-    );
-  });
+      );
+    }
+  );
 
-  app.get("/api/notifications", async (_req, res) => {
+  owner.on("GET /api/notifications", async (_req, res) => {
     res.json(await listOutbox(db));
   });
 
-  // 채널 adapter의 경로(webhook·가짜 채널 화면 등)는 `/api/channels/<채널 이름>` 아래다. adapter가 받기를 시작할 때 건다.
-  const channelRouter = express.Router();
-  app.use(`/api/channels/${encodeURIComponent(channel.name)}`, channelRouter);
-  const channelRoute =
-    (route: ChannelRoute): express.RequestHandler =>
-    async (req, res) => {
-      const { status, body } = await route({
-        params: req.params as Record<string, string>,
-        headers: req.headers,
-        body: req.body,
-      });
-      res.status(status).json(body);
-    };
+  const channelApi = channelRoutes();
+  app.use(
+    `/api/channels/${encodeURIComponent(channel.name)}`,
+    channelApi.router
+  );
 
-  app.get("/api/organizations/:id", async (req, res) => {
+  owner.on("GET /api/organizations/:id", async (req, res) => {
     const org = await findOrganization(db, req.params.id);
     if (!org) return notFound(res);
     res.json(org);
   });
 
-  app.get("/api/organizations/:id/network-policy", async (req, res) => {
+  owner.on("GET /api/organizations/:id/network-policy", async (req, res) => {
     const policy = await readNetworkPolicy(db, req.params.id);
     if (!policy) return notFound(res);
     res.json(policy);
   });
-  app.put("/api/organizations/:id/network-policy", async (req, res) => {
+  owner.on("PUT /api/organizations/:id/network-policy", async (req, res) => {
     const input = parseInput(res, updateNetworkPolicyInputSchema, req.body);
     if (!input) return;
     respond(res, await complete(updateNetworkPolicy(db, req.params.id, input)));
   });
 
-  app.put("/api/organizations/:id/approval-policy", async (req, res) => {
+  owner.on("PUT /api/organizations/:id/approval-policy", async (req, res) => {
     const input = parseInput(res, updateApprovalPolicyInputSchema, req.body);
     if (!input) return;
     respond(
@@ -623,7 +621,7 @@ export async function startServer({
     parseInput(res, emptyCommandInputSchema, req.body ?? {}) !== undefined;
 
   for (const command of organizationCommands)
-    app.post(`/api/organizations/:id/${command}`, async (req, res) => {
+    owner.on(`POST /api/organizations/:id/${command}`, async (req, res) => {
       if (!emptyCommand(req, res)) return;
       respond(
         res,
@@ -632,8 +630,8 @@ export async function startServer({
     });
 
   for (const command of agentCommands)
-    app.post(
-      `/api/organizations/:id/agents/:agentId/${command}`,
+    owner.on(
+      `POST /api/organizations/:id/agents/:agentId/${command}`,
       async (req, res) => {
         if (!emptyCommand(req, res)) return;
         respond(
@@ -645,8 +643,8 @@ export async function startServer({
       }
     );
 
-  app.put(
-    "/api/organizations/:id/agents/:agentId/heartbeat",
+  owner.on(
+    "PUT /api/organizations/:id/agents/:agentId/heartbeat",
     async (req, res) => {
       const input = parseInput(res, updateHeartbeatInputSchema, req.body);
       if (!input) return;
@@ -661,8 +659,8 @@ export async function startServer({
     }
   );
 
-  app.put(
-    "/api/organizations/:id/agents/:agentId/provider",
+  owner.on(
+    "PUT /api/organizations/:id/agents/:agentId/provider",
     async (req, res) => {
       const input = parseInput(res, providerChoiceSchema, req.body);
       if (!input) return;
@@ -677,7 +675,7 @@ export async function startServer({
     }
   );
 
-  app.patch("/api/organizations/:id/agents/:agentId", async (req, res) => {
+  owner.on("PATCH /api/organizations/:id/agents/:agentId", async (req, res) => {
     const input = parseInput(res, updateAgentProfileInputSchema, req.body);
     if (!input) return;
     respond(
@@ -688,7 +686,7 @@ export async function startServer({
     );
   });
 
-  app.get("/api/organizations/:id/dashboard", async (req, res) => {
+  owner.on("GET /api/organizations/:id/dashboard", async (req, res) => {
     const timeZone = timeZoneSchema.safeParse(
       queryString(req.query.timeZone) ?? "UTC"
     );
@@ -706,7 +704,7 @@ export async function startServer({
     res.json(result.dashboard);
   });
 
-  app.get("/api/organizations/:id/events", async (req, res) => {
+  owner.on("GET /api/organizations/:id/events", async (req, res) => {
     if (!(await findOrganization(db, req.params.id))) return notFound(res);
     res.json(
       await listOrganizationEvents(db, req.params.id, {
@@ -725,11 +723,11 @@ export async function startServer({
     return conversation && { org, conversation };
   };
   const listChatMessages = async (
-    req: express.Request,
+    req: express.Request<{ id: string }>,
     res: express.Response,
     conversationId?: string
   ) => {
-    const chat = await findChat(String(req.params.id), conversationId);
+    const chat = await findChat(req.params.id, conversationId);
     if (!chat) return notFound(res);
     const query = conversationPageQuerySchema.safeParse(req.query);
     const page =
@@ -752,20 +750,20 @@ export async function startServer({
     res.json(page);
   };
   const listChatQueue = async (
-    req: express.Request,
+    req: express.Request<{ id: string }>,
     res: express.Response,
     conversationId?: string
   ) => {
-    const chat = await findChat(String(req.params.id), conversationId);
+    const chat = await findChat(req.params.id, conversationId);
     if (!chat) return notFound(res);
     res.json(await listQueuedMessages(db, chat.org.id, chat.conversation.id));
   };
   const sendChatMessage = async (
-    req: express.Request,
+    req: express.Request<{ id: string }>,
     res: express.Response,
     conversationId?: string
   ) => {
-    const chat = await findChat(String(req.params.id), conversationId);
+    const chat = await findChat(req.params.id, conversationId);
     if (!chat) return refuseOwner(res, "not_found");
     const input = parseInput(res, sendOwnerMessageInputSchema, req.body);
     if (!input) return;
@@ -777,12 +775,12 @@ export async function startServer({
     );
   };
 
-  app.get("/api/organizations/:id/conversations", async (req, res) => {
+  owner.on("GET /api/organizations/:id/conversations", async (req, res) => {
     if (!(await findOrganization(db, req.params.id))) return notFound(res);
     res.json(await listConversations(db, req.params.id));
   });
 
-  app.post("/api/organizations/:id/conversations", async (req, res) => {
+  owner.on("POST /api/organizations/:id/conversations", async (req, res) => {
     const org = await findOrganization(db, req.params.id);
     if (!org || !findLead(org.agents)) return refuseOwner(res, "not_found");
     const input = parseInput(res, sendOwnerMessageInputSchema, req.body);
@@ -790,23 +788,23 @@ export async function startServer({
     respond(res, await actions.sendOwnerMessage(org, "new", input), 201);
   });
 
-  app.get(
-    "/api/organizations/:id/conversations/:conversationId/messages",
+  owner.on(
+    "GET /api/organizations/:id/conversations/:conversationId/messages",
     (req, res) => listChatMessages(req, res, req.params.conversationId)
   );
 
-  app.get(
-    "/api/organizations/:id/conversations/:conversationId/queued-messages",
+  owner.on(
+    "GET /api/organizations/:id/conversations/:conversationId/queued-messages",
     (req, res) => listChatQueue(req, res, req.params.conversationId)
   );
 
-  app.post(
-    "/api/organizations/:id/conversations/:conversationId/messages",
+  owner.on(
+    "POST /api/organizations/:id/conversations/:conversationId/messages",
     (req, res) => sendChatMessage(req, res, req.params.conversationId)
   );
 
-  app.put(
-    "/api/organizations/:id/conversations/:conversationId/read",
+  owner.on(
+    "PUT /api/organizations/:id/conversations/:conversationId/read",
     async (req, res) => {
       const input = parseInput(res, markConversationReadInputSchema, req.body);
       if (!input) return;
@@ -822,21 +820,21 @@ export async function startServer({
   );
 
   // 기본 대화. 대화 경로가 생기기 전의 조회·보내기와 같다.
-  app.get("/api/organizations/:id/messages", (req, res) =>
+  owner.on("GET /api/organizations/:id/messages", (req, res) =>
     listChatMessages(req, res)
   );
 
-  app.get("/api/organizations/:id/queued-messages", (req, res) =>
+  owner.on("GET /api/organizations/:id/queued-messages", (req, res) =>
     listChatQueue(req, res)
   );
 
-  app.post("/api/organizations/:id/messages", (req, res) =>
+  owner.on("POST /api/organizations/:id/messages", (req, res) =>
     sendChatMessage(req, res)
   );
 
   for (const path of ["edit", "withdraw", "send-now"] as const)
-    app.post(
-      `/api/organizations/:id/messages/:messageId/${path}`,
+    owner.on(
+      `POST /api/organizations/:id/messages/:messageId/${path}`,
       async (req, res) => {
         const { id, messageId } = req.params;
         let result;
@@ -867,7 +865,7 @@ export async function startServer({
     );
 
   // `?status=running`은 최근 목록과 달리 진행 중 실행 시도를 모두 돌려준다(대시보드의 실행 중·취소 정리 중 개수).
-  app.get("/api/organizations/:id/runs", async (req, res) => {
+  owner.on("GET /api/organizations/:id/runs", async (req, res) => {
     if (!(await findOrganization(db, req.params.id))) return notFound(res);
     res.json(
       req.query.status === "running"
@@ -878,20 +876,20 @@ export async function startServer({
     );
   });
 
-  app.get("/api/organizations/:id/runs/:runId", async (req, res) => {
+  owner.on("GET /api/organizations/:id/runs/:runId", async (req, res) => {
     const run = await findRunDetail(db, req.params.id, req.params.runId);
     if (!run) return notFound(res);
     res.json(run);
   });
 
-  app.get("/api/organizations/:id/agents/:agentId", async (req, res) => {
+  owner.on("GET /api/organizations/:id/agents/:agentId", async (req, res) => {
     const agent = await findAgentDetail(db, req.params.id, req.params.agentId);
     if (!agent) return notFound(res);
     res.json(agent);
   });
 
-  app.get(
-    "/api/organizations/:id/agents/:agentId/instructions",
+  owner.on(
+    "GET /api/organizations/:id/agents/:agentId/instructions",
     async (req, res) => {
       const found = await findAgentInstructions(
         db,
@@ -903,14 +901,16 @@ export async function startServer({
     }
   );
 
-  const copyRef = (req: express.Request) => ({
-    organizationId: String(req.params.id),
-    agentId: String(req.params.agentId),
-    copyId: String(req.params.copyId),
+  const copyRef = ({
+    params,
+  }: express.Request<{ id: string; agentId: string; copyId: string }>) => ({
+    organizationId: params.id,
+    agentId: params.agentId,
+    copyId: params.copyId,
   });
 
-  app.put(
-    "/api/organizations/:id/agents/:agentId/instructions/:copyId",
+  owner.on(
+    "PUT /api/organizations/:id/agents/:agentId/instructions/:copyId",
     async (req, res) => {
       const input = parseInput(res, editInstructionCopyInputSchema, req.body);
       if (!input) return;
@@ -921,8 +921,8 @@ export async function startServer({
     }
   );
 
-  app.get(
-    "/api/organizations/:id/agents/:agentId/instructions/:copyId/revisions",
+  owner.on(
+    "GET /api/organizations/:id/agents/:agentId/instructions/:copyId/revisions",
     async (req, res) => {
       const list = await listInstructionRevisions(db, copyRef(req));
       if (!list) return notFound(res);
@@ -930,8 +930,8 @@ export async function startServer({
     }
   );
 
-  app.get(
-    "/api/organizations/:id/agents/:agentId/instructions/:copyId/revisions/:number",
+  owner.on(
+    "GET /api/organizations/:id/agents/:agentId/instructions/:copyId/revisions/:number",
     async (req, res) => {
       const number = /^[1-9]\d*$/.test(req.params.number)
         ? Number(req.params.number)
@@ -942,25 +942,25 @@ export async function startServer({
     }
   );
 
-  app.get("/api/organizations/:id/flow-template", async (req, res) => {
+  owner.on("GET /api/organizations/:id/flow-template", async (req, res) => {
     const template = await findFlowTemplate(db, req.params.id);
     if (!template) return notFound(res);
     res.json(template);
   });
 
-  app.get("/api/organizations/:id/tasks", async (req, res) => {
+  owner.on("GET /api/organizations/:id/tasks", async (req, res) => {
     if (!(await findOrganization(db, req.params.id))) return notFound(res);
     res.json(await listTasks(db, req.params.id));
   });
 
-  app.get("/api/organizations/:id/tasks/:taskId", async (req, res) => {
+  owner.on("GET /api/organizations/:id/tasks/:taskId", async (req, res) => {
     const task = await findTaskDetail(db, req.params.id, req.params.taskId);
     if (!task) return notFound(res);
     res.json(task);
   });
 
-  app.post(
-    "/api/organizations/:id/tasks/:taskId/comments",
+  owner.on(
+    "POST /api/organizations/:id/tasks/:taskId/comments",
     async (req, res) => {
       const input = parseInput(res, addTaskCommentInputSchema, req.body);
       if (!input) return;
@@ -980,86 +980,86 @@ export async function startServer({
     }
   );
 
-  app.get("/api/organizations/:id/artifacts", async (req, res) => {
+  owner.on("GET /api/organizations/:id/artifacts", async (req, res) => {
     if (!(await findOrganization(db, req.params.id))) return notFound(res);
     res.json(await listArtifacts(db, req.params.id));
   });
 
-  app.get("/api/organizations/:id/artifacts/:artifactId", async (req, res) => {
-    const artifact = await findArtifact(
-      db,
-      req.params.id,
-      req.params.artifactId
-    );
-    if (!artifact) return notFound(res);
-    res.json(artifact);
-  });
+  owner.on(
+    "GET /api/organizations/:id/artifacts/:artifactId",
+    async (req, res) => {
+      const artifact = await findArtifact(
+        db,
+        req.params.id,
+        req.params.artifactId
+      );
+      if (!artifact) return notFound(res);
+      res.json(artifact);
+    }
+  );
 
-  app.get("/api/organizations/:id/research-map", async (req, res) => {
+  owner.on("GET /api/organizations/:id/research-map", async (req, res) => {
     if (!(await findOrganization(db, req.params.id))) return notFound(res);
     res.json(await getResearchMap(db, req.params.id));
   });
 
-  app.get("/api/organizations/:id/research-nodes/:nodeId", async (req, res) => {
-    const node = await findResearchNodeDetail(
-      db,
-      req.params.id,
-      req.params.nodeId
-    );
-    if (!node) return notFound(res);
-    res.json(node);
-  });
+  owner.on(
+    "GET /api/organizations/:id/research-nodes/:nodeId",
+    async (req, res) => {
+      const node = await findResearchNodeDetail(
+        db,
+        req.params.id,
+        req.params.nodeId
+      );
+      if (!node) return notFound(res);
+      res.json(node);
+    }
+  );
 
   const mapEdit =
-    <S extends z.ZodType>(
+    <S extends z.ZodType, P extends { id: string }>(
       schema: S,
-      command: (input: z.infer<S>, req: express.Request) => MapCommand,
+      command: (input: z.infer<S>, params: P) => MapCommand,
       status = 200
-    ): express.RequestHandler =>
+    ): express.RequestHandler<P> =>
     async (req, res) => {
       const input = parseInput(res, schema, req.body ?? {});
       if (input === undefined) return;
       respond(
         res,
         await complete(
-          editResearchMap(
-            db,
-            String(req.params.id),
-            command(input, req),
-            source
-          )
+          editResearchMap(db, req.params.id, command(input, req.params), source)
         ),
         status
       );
     };
-  const nodeId = (req: express.Request) => String(req.params.nodeId);
 
-  app.post(
-    "/api/organizations/:id/research-nodes",
+  owner.on(
+    "POST /api/organizations/:id/research-nodes",
     mapEdit(
       createResearchNodeInputSchema,
       (input) => ({ op: "create_node", input }),
       201
     )
   );
-  app.patch(
-    "/api/organizations/:id/research-nodes/:nodeId",
-    mapEdit(updateResearchNodeInputSchema, (input, req) => ({
+  owner.on(
+    "PATCH /api/organizations/:id/research-nodes/:nodeId",
+    mapEdit(updateResearchNodeInputSchema, (input, { nodeId }) => ({
       op: "update_node",
-      nodeId: nodeId(req),
+      nodeId,
       input,
     }))
   );
-  app.post(
-    "/api/organizations/:id/research-nodes/:nodeId/parent",
-    mapEdit(changeResearchNodeParentInputSchema, (input, req) => ({
+  owner.on(
+    "POST /api/organizations/:id/research-nodes/:nodeId/parent",
+    mapEdit(changeResearchNodeParentInputSchema, (input, { nodeId }) => ({
       op: "change_parent",
-      nodeId: nodeId(req),
+      nodeId,
       parentNodeId: input.parentNodeId,
     }))
   );
-  app.post(
-    "/api/organizations/:id/research-links",
+  owner.on(
+    "POST /api/organizations/:id/research-links",
     mapEdit(
       addResearchLinkInputSchema,
       (input) => ({ op: "add_link", input }),
@@ -1067,31 +1067,34 @@ export async function startServer({
     )
   );
   for (const op of ["discard_node", "restore_node"] as const)
-    app.post(
-      `/api/organizations/:id/research-nodes/:nodeId/${op === "discard_node" ? "discard" : "restore"}`,
-      mapEdit(emptyCommandInputSchema, (_input, req) => ({
+    owner.on(
+      `POST /api/organizations/:id/research-nodes/:nodeId/${op === "discard_node" ? "discard" : "restore"}`,
+      mapEdit(emptyCommandInputSchema, (_input, { nodeId }) => ({
         op,
-        nodeId: nodeId(req),
+        nodeId,
       }))
     );
 
-  app.get("/api/organizations/:id/approvals", async (req, res) => {
+  owner.on("GET /api/organizations/:id/approvals", async (req, res) => {
     if (!(await findOrganization(db, req.params.id))) return notFound(res);
     res.json(await listApprovals(db, req.params.id));
   });
 
-  app.get("/api/organizations/:id/approvals/:approvalId", async (req, res) => {
-    const approval = await findApproval(
-      db,
-      req.params.id,
-      req.params.approvalId
-    );
-    if (!approval) return notFound(res);
-    res.json(approval);
-  });
+  owner.on(
+    "GET /api/organizations/:id/approvals/:approvalId",
+    async (req, res) => {
+      const approval = await findApproval(
+        db,
+        req.params.id,
+        req.params.approvalId
+      );
+      if (!approval) return notFound(res);
+      res.json(approval);
+    }
+  );
 
-  app.post(
-    "/api/organizations/:id/approvals/:approvalId/decision",
+  owner.on(
+    "POST /api/organizations/:id/approvals/:approvalId/decision",
     async (req, res) => {
       const input = parseInput(res, decideApprovalInputSchema, req.body);
       if (!input) return;
@@ -1106,23 +1109,26 @@ export async function startServer({
     }
   );
 
-  app.get("/api/organizations/:id/results", async (req, res) => {
+  owner.on("GET /api/organizations/:id/results", async (req, res) => {
     if (!(await findOrganization(db, req.params.id))) return notFound(res);
     res.json(await listResultSubmissions(db, req.params.id));
   });
 
-  app.get("/api/organizations/:id/results/:submissionId", async (req, res) => {
-    const submission = await findResultSubmission(
-      db,
-      req.params.id,
-      req.params.submissionId
-    );
-    if (!submission) return notFound(res);
-    res.json(submission);
-  });
+  owner.on(
+    "GET /api/organizations/:id/results/:submissionId",
+    async (req, res) => {
+      const submission = await findResultSubmission(
+        db,
+        req.params.id,
+        req.params.submissionId
+      );
+      if (!submission) return notFound(res);
+      res.json(submission);
+    }
+  );
 
-  app.post(
-    "/api/organizations/:id/results/:submissionId/decision",
+  owner.on(
+    "POST /api/organizations/:id/results/:submissionId/decision",
     async (req, res) => {
       const input = parseInput(res, decideResultInputSchema, req.body);
       if (!input) return;
@@ -1137,15 +1143,11 @@ export async function startServer({
     }
   );
 
+  owner.finish();
+
   app.use("/api", (_req, res) => notFound(res));
 
-  if (webDistDir && fs.existsSync(webDistDir)) {
-    app.use(express.static(webDistDir));
-    // 경로를 `root`로 넘겨야 설치 경로의 점 폴더(`.worktrees`·`~/.local`)를 숨김 파일로 보고 거절하지 않는다.
-    app.get("/{*path}", (_req, res) =>
-      res.sendFile("index.html", { root: webDistDir })
-    );
-  }
+  if (webDistDir && fs.existsSync(webDistDir)) serveWebFiles(app, webDistDir);
 
   app.use(serverErrors);
 
@@ -1330,10 +1332,7 @@ export async function startServer({
         db,
         actions,
       }),
-      routes: {
-        get: (path, route) => channelRouter.get(path, channelRoute(route)),
-        post: (path, route) => channelRouter.post(path, channelRoute(route)),
-      },
+      routes: channelApi.routes,
     });
   } catch (error) {
     // 연 것을 끈 뒤에만 거절해, 거절을 받은 쪽이 끄기가 끝났음을 알게 한다.

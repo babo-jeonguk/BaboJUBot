@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   conversationMessageSchema,
   eventListSchema,
@@ -17,6 +18,8 @@ import {
   serveTest,
 } from "./support.ts";
 import { testFolders } from "@babojubot/process/testing";
+import { relayIdentityHeaders } from "@babojubot/runtime";
+import { idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -455,6 +458,142 @@ it.each(["expired", "stopped", "ordinary-run"] as const)(
     expect(calls).toBe(0);
   }
 );
+it("does not compact a session of a completed organization", async () => {
+  const agents = scriptedAgents();
+  let now = new Date("2026-01-01T00:00:00Z");
+  const targets: string[] = [];
+  const t = await serveTest(owner, {
+    now: () => now,
+    runtime: {
+      ...agents.runtime,
+      capabilities: { ...agents.runtime.capabilities, precompact: true },
+      async execute(input, control) {
+        return {
+          ...(await agents.runtime.execute(input, control)),
+          nextSession: { id: "saved" },
+          sessionMaintenance: {
+            tokens: 400000,
+            lastRequestAt: now.toISOString(),
+            ttlMs: 3600000,
+          },
+        };
+      },
+      async precompact(input) {
+        targets.push(input.organizationId);
+        return { ok: true, nextSession: input.session };
+      },
+    },
+  });
+  const { researching, complete } = serverHelpers(() => t);
+  const org = await researching(agents, "완료할 조직");
+  const open = await researching(agents, "열린 조직");
+  await complete(agents, org);
+  await t.drain();
+  now = new Date("2026-01-01T00:54:00Z");
+  await t.tickCompactions();
+  expect(targets).toEqual([open.id]);
+});
+it("takes a maintenance token only at /mcp, over its own organization's relay, while its lease runs", async () => {
+  const { createScriptedRuntime } = await import("@babojubot/runtime");
+  const inner = createScriptedRuntime({ select: () => idle });
+  let now = new Date("2026-01-01T00:00:00Z"),
+    token = "",
+    savesSession = false;
+  const began = owner.signal();
+  const done = owner.gate();
+  const t = await serveTest(owner, {
+    now: () => now,
+    runtime: {
+      ...inner,
+      capabilities: { ...inner.capabilities, precompact: true },
+      async execute(input, control) {
+        return {
+          ...(await inner.execute(input, control)),
+          ...(savesSession && {
+            nextSession: { id: "saved" },
+            sessionMaintenance: {
+              tokens: 400000,
+              lastRequestAt: now.toISOString(),
+              ttlMs: 3600000,
+            },
+          }),
+        };
+      },
+      async precompact(input) {
+        token = input.access.token;
+        began.fire();
+        await done.wait(neverAborted);
+        return { ok: true, nextSession: input.session };
+      },
+    },
+  });
+  const createOrganization = async (name: string) => {
+    const org = answered(
+      await t.request("POST", "/api/organizations", {
+        name,
+        goal: "검증",
+        completionCriteria: "확인",
+      }),
+      201,
+      organizationDetailSchema
+    );
+    await t.drain();
+    const [run] = answered(
+      await t.request("GET", `/api/organizations/${org.id}/runs`),
+      200,
+      runSummaryListSchema
+    );
+    return { id: org.id, runId: run!.id };
+  };
+  // 저장된 세션이 없는 조직은 압축하지 않는다.
+  const other = await createOrganization("다른 조직");
+  savesSession = true;
+  const org = await createOrganization("정비 토큰");
+  now = new Date("2026-01-01T00:54:00Z");
+  const tick = t.startCompactionTick();
+  await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
+
+  const listOver = (relay: Record<string, string>) =>
+    t.request(
+      "POST",
+      "/api/tools/mcp",
+      { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      { authorization: `Bearer ${token}`, ...relay }
+    );
+  const forbidden = { status: 403, body: { error: { code: "forbidden" } } };
+  const invalid = { status: 401, body: { error: { code: "invalid_token" } } };
+  const own = { [relayIdentityHeaders.organization]: org.id };
+  answered(await listOver(own), 200, toolListReplySchema);
+  expect(await t.tool(token, "GET", "/run-context")).toEqual(forbidden);
+  for (const [what, relay] of [
+    ["another organization", { [relayIdentityHeaders.organization]: other.id }],
+    [
+      "an unknown organization",
+      { [relayIdentityHeaders.organization]: randomUUID() },
+    ],
+    [
+      "a run of the organization",
+      { ...own, [relayIdentityHeaders.run]: org.runId },
+    ],
+    [
+      "another organization's run",
+      { ...own, [relayIdentityHeaders.run]: other.runId },
+    ],
+    ["an unknown run", { ...own, [relayIdentityHeaders.run]: randomUUID() }],
+  ] as const)
+    expect([what, await listOver(relay)]).toEqual([what, invalid]);
+
+  // 조직이 닫히면 압축이 끝나기 전에도 임대는 끝난 것이다.
+  answered(
+    await t.request("POST", `/api/organizations/${org.id}/stop`),
+    200,
+    organizationSchema
+  );
+  expect(await listOver(own)).toEqual(forbidden);
+  done.open();
+  await owner.within(tick, "SERVER_COMPACTION_TICK");
+  expect(await listOver(own)).toEqual(invalid);
+});
 it("uses spare provider capacity for another organization while one compaction is still running", async () => {
   const { createScriptedRuntime } = await import("@babojubot/runtime");
   const inner = createScriptedRuntime();

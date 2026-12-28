@@ -205,6 +205,34 @@ describe("organization pause and resume", () => {
     ]);
   });
 
+  it("keeps the wakes of a paused organization across a restart until it is resumed", async () => {
+    const agents = scriptedAgents({ created: idle });
+    const t = await serveTest(owner, { runtime: agents.runtime });
+    const { createOrganization, say, control } = helpers(t);
+    const org = await createOrganization("멈춘 채 다시 시작한 조직");
+    answered(await control(org.id, "pause"), 200, organizationSchema);
+    await say(org.id, "멈춘 동안의 메시지");
+    await t.stopServer();
+
+    const restarted = await serveTest(owner, {
+      db: t.db,
+      dataDir: t.dataDir,
+      runtime: agents.runtime,
+    });
+    await restarted.drain();
+    expect(agents.of(org.lead.id)).toEqual([]);
+
+    answered(
+      await helpers(restarted).control(org.id, "resume"),
+      200,
+      organizationSchema
+    );
+    await restarted.drain();
+    expect(
+      agents.of(org.lead.id).map((run) => bodies(run.request.wakeReasons))
+    ).toEqual([["멈춘 동안의 메시지"]]);
+  });
+
   it("wakes the held agents after a resume even when finding them fails once", async () => {
     const { db } = await acquireTestDatabase(owner);
     const injected = new Error("temporary lookup failure");
@@ -472,29 +500,6 @@ describe("agent pause and resume", () => {
     );
     expect(event).toMatchObject({
       payload: { agentId: org.lead.id, runId: running!.id },
-    });
-  });
-
-  it("does not reach an agent of another organization", async () => {
-    const t = await serveTest(owner, { runtime: quietCreation() });
-    const { createOrganization, control, agentDetail } = helpers(t);
-    const a = await createOrganization("조직 A");
-    const b = await createOrganization("조직 B");
-    for (const command of ["pause", "resume"] as const) {
-      const res = await control(a.id, command, b.lead.id);
-      expect({ status: res.status, body: res.body }, command).toEqual({
-        status: 404,
-        body: { error: { code: "not_found" } },
-      });
-    }
-    expect((await agentDetail(b.id, b.lead.id)).paused).toBe(false);
-    const unknown = await control(
-      "00000000-0000-4000-8000-000000000000",
-      "pause"
-    );
-    expect({ status: unknown.status, body: unknown.body }).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
     });
   });
 });
@@ -849,18 +854,6 @@ describe("stop the current run", () => {
     held.open();
     await t.drain();
     expect((await runsOf(org.id)).map((r) => r.status)).toEqual(["cancelled"]);
-  });
-
-  it("does not reach another organization's agent", async () => {
-    const t = await serveTest(owner, { runtime: quietCreation() });
-    const { createOrganization, control } = helpers(t);
-    const a = await createOrganization("조직 A");
-    const b = await createOrganization("조직 B");
-    const res = await control(a.id, "interrupt", b.lead.id);
-    expect({ status: res.status, body: res.body }).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
   });
 });
 

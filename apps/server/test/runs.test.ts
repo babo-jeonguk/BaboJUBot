@@ -19,6 +19,7 @@ import {
   createScriptedRuntime,
   leadReplyScript,
   type Script,
+  relayIdentityHeaders,
 } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -707,87 +708,44 @@ describe("organization tools", () => {
     }
   );
 
-  it("treats another organization's records as nonexistent and takes no organization selector", async () => {
+  it("refuses a token over the relay of another organization or another run", async () => {
     const gate = owner.gate();
     const capture = tokenCapture(gate);
     const t = await serveTest(owner, {
       runtime: quietCreation(capture.runtime),
     });
-    const { createOrganization, say, conversation, runs } = helpers(t);
-    // B의 실행 시도를 먼저 끝내 두고(첫 실행 시도만 멈춘다) A의 실행 시도를 멈춰 둔다.
-    const b = await createOrganization("조직 B");
-    await say(b.id, "B의 비밀 메시지");
-    gate.open();
-    await t.drain();
-    const bMessage = (await conversation(b.id))[0]!;
-    const [bRun] = await runs(b.id);
-    const holdA = owner.gate();
-    capture.hold(holdA);
-    const a = await createOrganization("조직 A");
-    const tokenA = await heldRun(say, a.id, capture.tokens, holdA);
-    const streamB = await t.subscribe({
-      kind: "organization",
-      organizationId: b.id,
-    });
-
-    const foreign = await t.tool(tokenA, "GET", `/messages/${bMessage.id}`);
-    const missing = await t.tool(
-      tokenA,
-      "GET",
-      `/messages/${crypto.randomUUID()}`
-    );
-    expect(foreign).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-    expect(missing).toEqual(foreign);
-    const malformed = await t.tool(tokenA, "GET", "/messages/nope");
-    expect({ status: malformed.status, body: malformed.body }).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-    const ownA = (await conversation(a.id))[0]!;
-    expect(
+    const { createOrganization, say } = helpers(t);
+    const runIds = async (orgId: string) =>
       answered(
-        await t.tool(tokenA, "GET", `/messages/${ownA.id}`),
+        await t.request("GET", `/api/organizations/${orgId}/runs`),
         200,
-        orgTools.get_message.output
-      )
-    ).toMatchObject({ id: ownA.id });
-
-    const context = answered(
-      await t.tool(tokenA, "GET", "/run-context"),
-      200,
-      orgTools.get_run_context.output
-    );
-    expect(context).toHaveProperty("identity.organizationId", a.id);
-    expect(JSON.stringify(context)).not.toContain("B의 비밀 메시지");
-
-    for (const [key, value] of [
-      ["organizationId", b.id],
-      ["agentId", b.lead.id],
-    ] as const) {
-      const res = await t.tool(tokenA, "POST", "/messages", {
-        body: "x",
-        [key]: value,
+        runSummaryListSchema
+      ).map(({ id }) => id);
+    const other = await createOrganization("다른 조직");
+    const org = await createOrganization("중계 조직");
+    const token = await heldRun(say, org.id, capture.tokens, gate);
+    const [run, endedRun] = await runIds(org.id);
+    const [otherRun] = await runIds(other.id);
+    const over = (organizationId: string, runId: string) =>
+      t.request("GET", "/api/tools/run-context", undefined, {
+        authorization: `Bearer ${token}`,
+        [relayIdentityHeaders.organization]: organizationId,
+        [relayIdentityHeaders.run]: runId,
       });
-      expect(res).toMatchObject({
-        status: 422,
-        body: { error: { code: "invalid_input" } },
-      });
-    }
-    expect(await conversation(b.id)).toHaveLength(2);
-    const foreignRun = await t.request(
-      "GET",
-      `/api/organizations/${a.id}/runs/${bRun!.id}`
-    );
-    expect({ status: foreignRun.status, body: foreignRun.body }).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-    await streamB.expectNoEvents();
-    await owner.end(streamB);
-    holdA.open();
+    answered(await over(org.id, run!), 200, orgTools.get_run_context.output);
+    for (const [what, organizationId, runId] of [
+      ["another organization and its run", other.id, otherRun!],
+      ["another organization", other.id, run!],
+      ["an unknown organization", crypto.randomUUID(), run!],
+      ["another organization's run", org.id, otherRun!],
+      ["another run of the organization", org.id, endedRun!],
+      ["an unknown run", org.id, crypto.randomUUID()],
+    ] as const)
+      expect([what, await over(organizationId, runId)]).toEqual([
+        what,
+        { status: 401, body: { error: { code: "invalid_token" } } },
+      ]);
+    gate.open();
   });
 });
 

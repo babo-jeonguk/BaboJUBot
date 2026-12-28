@@ -4,7 +4,6 @@ import {
   orgTools,
   type OrgToolMethod,
   type OrgToolName,
-  type RuntimeAdapter,
   approvalSchema,
   approvalSummaryListSchema,
   organizationDetailSchema,
@@ -14,6 +13,7 @@ import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
+  capturingTokens,
   goal,
   idle,
   initialRequest,
@@ -85,18 +85,8 @@ const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
 it("serves each organization tool at its method and path, and nothing else there", async () => {
   const agents = scriptedAgents();
-  const runs = new Map<string, { runId: string; token: string }>();
-  const runtime: RuntimeAdapter = {
-    ...agents.runtime,
-    execute(request, control) {
-      runs.set(request.identity.agentId, {
-        runId: request.identity.runId,
-        token: request.access.token,
-      });
-      return agents.runtime.execute(request, control);
-    },
-  };
-  const t = await serveTest(owner, { runtime });
+  const capture = capturingTokens(agents.runtime);
+  const t = await serveTest(owner, { runtime: capture.runtime });
   const { get, say, eventsOf } = helpers(t);
   // 목표를 받기 전에 만든 조직이라 Lead가 목표를 적는 단계(`목표 설정`)부터 시작한다.
   const org = await owner.step("TOOL_ROUTES_STATE_WRITE", () =>
@@ -106,7 +96,7 @@ it("serves each organization tool at its method and path, and nothing else there
   agents.queue(org.lead.id, { steps: [{ do: "hold", until: gate.wait }] });
   await say(org.id, "목표를 정해 주세요");
   await owner.wait(gate.arrived, "TOOL_ROUTES_LEAD_HELD");
-  const { runId, token } = runs.get(org.lead.id)!;
+  const { runId, token } = capture.runOf(org.lead.id);
 
   const ids: Record<string, string> = {};
   const pathOf = (tool: OrgToolName) =>

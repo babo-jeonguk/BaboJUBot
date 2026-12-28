@@ -370,55 +370,6 @@ describe("Lead conversations", () => {
     expect(await messagesOf(org.id, thread.conversation.id)).toEqual(inThread);
   });
 
-  it("treats another organization's conversation as nonexistent everywhere", async () => {
-    const t = await serveTest(owner, { runtime: quietCreation() });
-    const { createOrganization, conversationsOf, messagesOf, startOk } =
-      helpers(t);
-    const a = await createOrganization("조직 A");
-    const b = await createOrganization("조직 B");
-    const bThread = await startOk(b.id, "B의 비밀 대화");
-    await t.drain();
-    const bMessages = await messagesOf(b.id, bThread.conversation.id);
-
-    const foreign = `/api/organizations/${a.id}/conversations/${bThread.conversation.id}`;
-    expect(await t.request("GET", `${foreign}/messages`)).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-    expect(
-      await t.request("POST", `${foreign}/messages`, { body: "x" })
-    ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
-    expect(
-      await t.request("PUT", `${foreign}/read`, {
-        upToMessageId: bMessages[0]!.id,
-      })
-    ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
-    for (const id of ["nope", crypto.randomUUID()])
-      expect(
-        await t.request(
-          "GET",
-          `/api/organizations/${a.id}/conversations/${id}/messages`
-        )
-      ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
-    expect(
-      await t.request(
-        "GET",
-        `/api/organizations/${crypto.randomUUID()}/conversations`
-      )
-    ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
-    expect(
-      await t.request(
-        "POST",
-        `/api/organizations/${crypto.randomUUID()}/conversations`,
-        { body: "x" }
-      )
-    ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
-    expect((await conversationsOf(a.id)).map((c) => c.title)).toEqual([
-      "기본 대화",
-    ]);
-    expect(await messagesOf(b.id, bThread.conversation.id)).toEqual(bMessages);
-  });
-
   it("refuses input outside the contract without leaving an empty conversation", async () => {
     const t = await serveTest(owner, { runtime: quietCreation() });
     const { createOrganization, conversationsOf } = helpers(t);

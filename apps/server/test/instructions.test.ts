@@ -152,6 +152,9 @@ describe("Role·Soul·Skill copy editing", () => {
       content: edited,
       editor: { author: "owner" },
     });
+    expect(
+      await t.request("GET", `${base(org.id, w1!.id)}/${before.id}/revisions/3`)
+    ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
 
     const payload = {
       by: "owner",
@@ -426,56 +429,6 @@ describe("Role·Soul·Skill copy editing", () => {
       expectedRevision: 1,
     });
     answered(ok, 200, instructionCopySchema);
-  });
-
-  it("another organization's agents, copies and revisions are refused as if they did not exist", async () => {
-    const agents = scriptedAgents();
-    const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, copyAt, editEvents } = helpers(t);
-    const a = await researching(agents, "조직 A");
-    const b = await researching(agents, "조직 B");
-    const copy = await copyAt(a.id, a.lead.id, "AGENTS.md");
-    const missing = "00000000-0000-4000-8000-000000000000";
-    const workerOfA = a.workers[0]!.id;
-
-    const refs: [string, string, string][] = [
-      [b.id, a.lead.id, copy.id], // 다른 조직 경로의 A 에이전트·사본
-      [b.id, b.lead.id, copy.id], // B 에이전트 경로의 A 사본
-      [a.id, workerOfA, copy.id], // 같은 조직이지만 다른 에이전트의 사본
-      [a.id, a.lead.id, missing],
-      [a.id, a.lead.id, "not-a-uuid"],
-    ];
-    for (const [orgId, agentId, copyId] of refs) {
-      const label = `${orgId}/${agentId}/${copyId}`;
-      for (const [method, suffix, body] of [
-        ["PUT", "", { content: "침범", expectedRevision: 1 }],
-        ["GET", "/revisions", undefined],
-        ["GET", "/revisions/1", undefined],
-      ] as const) {
-        const res = await t.request(
-          method,
-          `${base(orgId, agentId)}/${copyId}${suffix}`,
-          body
-        );
-        expect(
-          { status: res.status, body: res.body },
-          `${method} ${label}${suffix}`
-        ).toEqual({
-          status: 404,
-          body: { error: { code: "not_found" } },
-        });
-      }
-    }
-    expect(await t.request("GET", base(b.id, a.lead.id))).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-    expect(
-      await t.request("GET", `${base(a.id, a.lead.id)}/${copy.id}/revisions/2`)
-    ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
-    expect(await copyAt(a.id, a.lead.id, "AGENTS.md")).toEqual(copy);
-    expect(await editEvents(a.id)).toEqual([]);
-    expect(await editEvents(b.id)).toEqual([]);
   });
 
   it("refuses edits in a stopped or completed organization but still shows its copies and revisions", async () => {

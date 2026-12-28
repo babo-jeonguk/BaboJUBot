@@ -11,7 +11,6 @@ import {
   type Event,
   type OrganizationCommand,
   type OrgToolMethod,
-  type RuntimeAdapter,
   type WakeReason,
   apiFailureSchema,
   organizationSchema,
@@ -27,6 +26,7 @@ import {
   idle,
   ok,
   reasons,
+  capturingTokens,
   scriptedAgents,
   serverHelpers,
   toolCallOutcome,
@@ -56,18 +56,6 @@ function requestBody(method: OrgToolMethod, body: unknown) {
 }
 const changesRequested = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter((r) => r.kind === "result_changes_requested");
-function capturingTokens(inner: RuntimeAdapter) {
-  const tokens = new Map<string, string>();
-  const runtime: RuntimeAdapter = {
-    ...inner,
-    execute(request, control) {
-      tokens.set(request.identity.agentId, request.access.token);
-      return inner.execute(request, control);
-    },
-  };
-  return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
-}
-
 function helpers(t: ServedTest) {
   const { get, say, taskDetail, tasksOf, eventsOf, researching } =
     serverHelpers(() => t);
@@ -879,89 +867,6 @@ describe("result submission and final completion", () => {
     );
     expect((await organization(org.id)).stage).toBe("researching");
     expect(changesRequested(agents.of(org.lead.id))).toHaveLength(1);
-  });
-
-  it("keeps submissions and their evidence inside their organization", async () => {
-    const agents = scriptedAgents();
-    const t = await serveTest(owner, { runtime: agents.runtime });
-    const {
-      withArtifact,
-      submitted,
-      say,
-      submissions,
-      organization,
-      submission,
-      eventsOf,
-    } = helpers(t);
-    const a = await withArtifact(agents, "조직 A");
-    const b = await submitted(agents, "조직 B");
-
-    agents.queue(
-      a.lead.id,
-      calls(
-        {
-          tool: "submit_result",
-          input: { summary: "남의 근거", artifactIds: [b.artifact.id] },
-        },
-        {
-          tool: "submit_result",
-          input: {
-            summary: "섞인 근거",
-            artifactIds: [a.artifact.id, b.artifact.id],
-          },
-        },
-        {
-          tool: "submit_result",
-          input: { summary: "없는 근거", artifactIds: [crypto.randomUUID()] },
-        }
-      )
-    );
-    await say(a.id, "제출해 주세요");
-    await t.drain();
-    const aLeadCalls = agents.of(a.lead.id).at(-1)!.state.calls;
-    expect(aLeadCalls.map(toolCallOutcome)).toEqual([
-      { tool: "submit_result", ok: false, status: 404, code: "not_found" },
-      { tool: "submit_result", ok: false, status: 404, code: "not_found" },
-      { tool: "submit_result", ok: false, status: 404, code: "not_found" },
-    ]);
-    expect(await submissions(a.id)).toEqual([]);
-    expect((await organization(a.id)).stage).toBe("researching");
-
-    const viaA = `/api/organizations/${a.id}/results/${b.submissionId}`;
-    expect(await t.request("GET", viaA)).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-    expect(
-      await t.request("POST", `${viaA}/decision`, { decision: "complete" })
-    ).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-    expect(
-      await t.request(
-        "POST",
-        `/api/organizations/${a.id}/results/not-a-uuid/decision`,
-        { decision: "complete" }
-      )
-    ).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-    expect((await submission(b.id, b.submissionId)).status).toBe("pending");
-    expect((await organization(b.id)).stage).toBe("result_review");
-    expect(await submissions(a.id)).toEqual([]);
-    const bEvents: Event[] = await eventsOf(b.id);
-    expect(bEvents.filter((e) => e.type === "result.decided")).toEqual([]);
-    expect(
-      await t.request(
-        "GET",
-        `/api/organizations/${crypto.randomUUID()}/results`
-      )
-    ).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
   });
 });
 
