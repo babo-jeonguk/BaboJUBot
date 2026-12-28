@@ -91,6 +91,21 @@ const productPlaces = Object.freeze([
   "sample",
 ]);
 
+const trackedFiles = () =>
+  execFileSync("git", ["ls-files", "-z"], {
+    timeout: stageTierMs.step,
+    killSignal: "SIGKILL",
+    cwd: repository,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter(Boolean);
+/** 선언만 있는 파일(`.d.ts`)은 도는 코드가 없어 뺀다. */
+const codeInRepository = () =>
+  trackedFiles().filter(
+    (file) => /\.[cm]?[jt]sx?$/.test(file) && !file.endsWith(".d.ts")
+  );
+
 const rulesOf = async (file) =>
   (await eslint.calculateConfigForFile(file))?.rules ?? {};
 const isError = (setting) =>
@@ -140,19 +155,7 @@ test("every E2E file format gets the screen rules", async () => {
 });
 
 test("every test file reads a reply through its entry and waits for no bare turn, and every TypeScript one gives unknown data a shape before reading it", async () => {
-  const tests = execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: repository,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(
-      (file) =>
-        /\.[cm]?[jt]sx?$/.test(file) &&
-        isTestFile(file) &&
-        !file.endsWith(".d.ts")
-    );
+  const tests = codeInRepository().filter(isTestFile);
   assert.ok(tests.length > 0);
   const gaps = [];
   for (const file of tests) {
@@ -185,6 +188,25 @@ test("every development script format gets the script rules", async () => {
     ]),
     []
   );
+});
+
+test("every code file that is not a test gets the failure rules, wherever it lies", async () => {
+  const gaps = new Set();
+  for (const file of codeInRepository()) {
+    if (isTestFile(file) || (await eslint.isPathIgnored(file))) continue;
+    const set = await rulesOf(file);
+    for (const rule of [
+      "product/no-ignored-error",
+      "product/no-silent-exit-status",
+      "product/no-bare-error",
+      "product/named-failure",
+      "product/sync-command-timeout",
+      "@typescript-eslint/no-floating-promises",
+    ])
+      if (!isError(set[rule])) gaps.add(file);
+  }
+  // 이미지에 이 파일 하나만 들어가 저장소의 도움을 쓰지 못한다.
+  assert.deepEqual([...gaps], ["docker/runner/relay.mjs"]);
 });
 
 /** 타입 정보는 디스크에 있는 파일만 받으므로 설정의 스크립트 glob마다 실제 파일 하나씩 본다. */
@@ -235,19 +257,11 @@ const notForFakes = {
 };
 
 test("every fake program gets the rules of the development scripts", async () => {
-  const fakes = execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: repository,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(
-      (file) =>
-        matches(file, fakeProgramsAmongTests) ||
-        (matches(file, fakePrograms) && !isTestFile(file))
-    )
-    .filter((file) => !file.endsWith(".d.ts"));
+  const fakes = codeInRepository().filter(
+    (file) =>
+      matches(file, fakeProgramsAmongTests) ||
+      (matches(file, fakePrograms) && !isTestFile(file))
+  );
   for (const folder of [
     ".agents/",
     "apps/server/",
@@ -742,23 +756,15 @@ function valueStrings(value) {
 test("format lists and format globs are built from codeFormats", () => {
   // 형식 목록은 scripts/test-files.mjs의 codeFormats 하나다. 손으로 적은 형식 목록·glob은 형식이 빠진 사본이 되어 확장자만 바꾸면
   // 규칙·검사 밖이 된다. 시험 파일의 표본 이름·입력은 형식 목록이 아니어서 보지 않는다. agent 정의(.opencode)는 머리말(YAML)의 권한 경로를 본다.
-  const files = execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: repository,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(Boolean)
-    .filter(
-      (file) =>
-        !path.matchesGlob(file, `**/*.{test,spec}.${codeFormats}`) &&
-        (/^(?:scripts|\.agents|\.github|\.opencode)\//.test(file) ||
-          !file.includes("/") ||
-          /(?:^|\/)(?:tsconfig[^/]*\.json|package\.json|(?:vitest|playwright)[^/]*\.config\.[^/]+)$/.test(
-            file
-          ))
-    );
+  const files = trackedFiles().filter(
+    (file) =>
+      !path.matchesGlob(file, `**/*.{test,spec}.${codeFormats}`) &&
+      (/^(?:scripts|\.agents|\.github|\.opencode)\//.test(file) ||
+        !file.includes("/") ||
+        /(?:^|\/)(?:tsconfig[^/]*\.json|package\.json|(?:vitest|playwright)[^/]*\.config\.[^/]+)$/.test(
+          file
+        ))
+  );
   const found = [];
   for (const file of files) {
     const text = readFileSync(path.join(repository, file), "utf8");

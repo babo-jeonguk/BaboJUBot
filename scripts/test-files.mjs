@@ -32,8 +32,10 @@ export const testFiles = [
   `packages/db/src/{testing,test-cluster}.${codeFormats}`,
 ];
 
+/** Node의 glob은 `**`로 점으로 시작하는 폴더(.agents)를 찾지 않아, 그 점을 떼고 견준다. */
 export function isTestFile(file) {
-  return testFiles.some((pattern) => path.matchesGlob(file, pattern));
+  const plain = file.replaceAll(/(^|\/)\./g, "$1");
+  return testFiles.some((pattern) => path.matchesGlob(plain, pattern));
 }
 
 /** 시험이 자식으로 띄우거나 시험에 입력으로 주는 가짜 프로그램. Node의 glob은 `**`로 점으로 시작하는 폴더를 찾지 않아 .agents를 따로 적는다. */

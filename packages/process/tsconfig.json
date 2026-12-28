@@ -1,4 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["src", "test-fixtures", "vitest.config.*", "vitest.*.config.*"]
+  "include": [
+    "src",
+    "supervisor/*",
+    "test-fixtures",
+    "vitest.config.*",
+    "vitest.*.config.*"
+  ]
 }

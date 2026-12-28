@@ -66,6 +66,10 @@ const scriptFiles = [
   `scripts/**/*.${codeFormats}`,
   `.agents/scripts/*.${codeFormats}`,
   `.agents/skills/*/scripts/*.${codeFormats}`,
+  // 제품과 시험 폴더 밖에서 빌드·러너·lint를 정하는 파일.
+  `*.${codeFormats}`,
+  `{apps,packages}/*/*.${codeFormats}`,
+  `packages/process/supervisor/*.${codeFormats}`,
 ];
 const scriptIgnores = [...testFiles, ...fakePrograms];
 // 가짜 프로그램은 시험이 아니라 프로그램이라 스크립트의 규칙을 받는다.
@@ -114,6 +118,16 @@ const testProgram = new RegExp(
   `\\.(?:${testSuffixes.join("|")})\\.${codeFormatPattern}$`
 );
 const testPrograms = typedTestFiles.filter((file) => testProgram.test(file));
+class SetupFileMissing extends Error {
+  name = "SetupFileMissing";
+  code = "SETUP_FILE_MISSING";
+  /** @param {string} config @param {string} file */
+  constructor(config, file) {
+    super(`${config}: setup file ${file} could not be found`);
+    this.config = config;
+    this.file = file;
+  }
+}
 /** 설정을 실행하지 않고 구문 트리로 읽는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). */
 function runnerSetupFiles() {
   const configs = globSync(`**/vitest*.config.${codeFormats}`, {
@@ -138,8 +152,7 @@ function runnerSetupFiles() {
             .map((format) => `${target}.${format}`)
             .find((each) => existsSync(path.join(import.meta.dirname, each)))
         : undefined;
-      if (!found)
-        throw new Error(`${config}: setup file ${value} could not be found`);
+      if (!found) throw new SetupFileMissing(config, value);
       return found;
     });
   });
@@ -1029,6 +1042,20 @@ export default defineConfig([
             "@babojubot/db": ["@babojubot/db", "@babojubot/db/admin"],
           },
           why: "runtime·프로세스 바탕의 내부 파일이나 다른 입구에 기대면 그 패키지 안을 바꿀 때 스크립트가 함께 깨지고, 그 모양이 다른 스크립트로 퍼집니다.",
+        },
+      ],
+    },
+  },
+  {
+    // 모든 Vitest 설정이 펼치는 공용 설정은 그 설정들처럼 시험 입구의 형을 쓴다.
+    files: ["vitest.reports.ts"],
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        {
+          packages: { "@babojubot/process": processEntries.tests },
+          why: "프로세스 바탕의 내부 파일에 기대면 그 패키지 안을 바꿀 때 모든 시험 설정이 함께 깨집니다.",
         },
       ],
     },

@@ -22,13 +22,23 @@ const failsOnCloseTimeout = {
   },
 };
 
+/** 다른 러너의 스위트를 Vitest 설정에 적었다. */
+class NotVitestSuite extends Error {
+  override readonly name = "NotVitestSuite";
+  readonly code = "NOT_VITEST_SUITE";
+  readonly suite: string;
+  constructor(suite: string) {
+    super(`test suite ${suite} is not a Vitest suite`);
+    this.suite = suite;
+  }
+}
+
 export function suiteTest<Reporter>(
   name: string,
   defaults: Defaults<Reporter>
 ) {
   const suite = suiteNamed(name);
-  if (suite.runner !== "vitest")
-    throw new Error(`test suite ${name} is not a Vitest suite`);
+  if (suite.runner !== "vitest") throw new NotVitestSuite(name);
   const folder = reportFolder(name);
   // 설정의 시험·hook 시한은 소유자 없는 시험의 몫이다. 소유자를 쓰는 파일은 `testFolders({ tier })`가 제 티어 시한으로 바꾼다.
   const limits =
