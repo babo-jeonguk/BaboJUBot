@@ -60,6 +60,8 @@ import { bodyTierMs, stageTierMs } from "@babojubot/process/test-tiers";
 import { testedRound } from "./support.ts";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import { openClusterEnd } from "@babojubot/db/cluster-end";
+import { fakeDeclarations } from "@babojubot/runtime/testing";
+import { gatedRun } from "../../../scripts/live/test-fixtures/gated-run.ts";
 
 const owner = testFolders({ tier: "system" });
 
@@ -219,7 +221,7 @@ describe("chaos harness environment", () => {
 describe("chaos harness budget gate", () => {
   /**
    * @param {object} budget
-   * @param {{ status: string, reason: string | null }} [readiness]
+   * @param {Awaited<ReturnType<import("@babojubot/contracts").RuntimeAdapter["checkReadiness"]>>} [readiness]
    */
   async function gated(budget, readiness = { status: "ready", reason: null }) {
     const dir = await owner.within(owner.make("chaos-gate-"), "CHAOS_FOLDER");
@@ -234,8 +236,10 @@ describe("chaos harness budget gate", () => {
     const connection = gateConnection(
       {
         id: "live",
+        label: "live",
+        models: [],
         adapter: {
-          capabilities: {},
+          ...fakeDeclarations(),
           checkReadiness: async () => readiness,
           async execute(request) {
             const file = path.join(dir, `${request.identity.runId}.token`);
@@ -257,18 +261,7 @@ describe("chaos harness budget gate", () => {
       { live: true, brief: "brief", wrote: () => {}, ...files }
     );
     const run = (n, signal = new AbortController().signal) =>
-      connection.adapter.execute(
-        {
-          identity: { runId: `run-${n}` },
-          access: { token: `token-${n}` },
-          instructions: [],
-          context: {},
-          previousSession: null,
-          wakeReasons: [],
-          model: null,
-        },
-        { signal, emit: async () => {} }
-      );
+      connection.adapter.execute(gatedRun(n), { signal, emit: async () => {} });
     return { dir, run, seen, ledger: createLedger(files.ledgerFile) };
   }
 
@@ -381,8 +374,10 @@ describe("chaos harness budget gate", () => {
     const connection = gateConnection(
       {
         id: "live",
+        label: "live",
+        models: [],
         adapter: {
-          capabilities: {},
+          ...fakeDeclarations(),
           async checkReadiness(signal) {
             controller.abort({ type: "cancel", reason: "owner_interrupt" });
             return signal.aborted
@@ -398,18 +393,10 @@ describe("chaos harness budget gate", () => {
       { live: true, brief: "brief", wrote: () => {}, ...files }
     );
     const result = await owner.step("CHAOS_GATE_RUN_ONE", () =>
-      connection.adapter.execute(
-        {
-          identity: { runId: "run-1" },
-          access: { token: "token-1" },
-          instructions: [],
-          context: {},
-          previousSession: null,
-          wakeReasons: [],
-          model: null,
-        },
-        { signal: controller.signal, emit: async () => {} }
-      )
+      connection.adapter.execute(gatedRun(1), {
+        signal: controller.signal,
+        emit: async () => {},
+      })
     );
     expect(result.stopReason).toBe("cancelled");
     expect(executed).toBe(false);
@@ -476,7 +463,11 @@ describe("chaos harness verdicts", () => {
       finished(1, "server_restart", [10]),
       started(2, [10]),
     ]);
-    expect(good.checks.every((c) => c.outcome === "passed")).toBe(true);
+    expect(good.checks.map((c) => c.outcome)).toEqual([
+      "passed",
+      "passed",
+      "passed",
+    ]);
     expect(good.newRunId).toBe(uuid(2));
     const twice = restart([
       started(1, [10]),
@@ -571,7 +562,7 @@ describe("chaos harness verdicts", () => {
       }).map((c) => [c.outcome, c.reason])
     ).toEqual([
       ["not_run", "강제 종료 전에 끼워 넣기가 수락되지 않음"],
-      ["passed", undefined],
+      ["passed", null],
     ]);
   });
 

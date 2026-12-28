@@ -28,6 +28,7 @@ import {
 } from "@babojubot/process/test-support";
 import { failureCode } from "@babojubot/contracts";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
+import { gatedRun } from "./test-fixtures/gated-run.ts";
 
 /** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
 
@@ -39,35 +40,6 @@ const budget = {
   maxLiveRuns: 5,
   sceneMaxRuns: 5,
   deadlineAt: Date.now() + 3_600_000,
-};
-
-const organizationId = "00000000-0000-4000-8000-000000000001";
-const agentId = "00000000-0000-4000-8000-000000000002";
-/** @type {import("@babojubot/contracts").RunRequest} */
-const request = {
-  identity: { organizationId, agentId, runId: "run-1" },
-  access: { toolsBaseUrl: "http://127.0.0.1:1", token: "token-1" },
-  instructions: [],
-  instructionsBundleVersion: null,
-  context: {
-    organization: {
-      id: organizationId,
-      name: "gate",
-      stage: "researching",
-      goal: null,
-      completionCriteria: null,
-      approvalPolicy: { addWorker: false, publishToGitHub: false },
-    },
-    agent: { id: agentId, role: "lead", name: "Lead" },
-    team: [],
-    conversations: [],
-    conversation: [],
-    researchFlow: null,
-  },
-  workspace: null,
-  previousSession: null,
-  wakeReasons: [],
-  model: null,
 };
 
 /**
@@ -134,7 +106,10 @@ async function withGate(owner, prepare, check, readiness) {
   const gated = () =>
     owner.acquire(
       (signal) =>
-        connection.adapter.execute(request, { signal, emit: async () => {} }),
+        connection.adapter.execute(gatedRun(1), {
+          signal,
+          emit: async () => {},
+        }),
       "ends by itself",
       "the gated run",
       { cancel: { endMs: stageTierMs.step } }
