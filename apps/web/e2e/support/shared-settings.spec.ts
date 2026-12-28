@@ -4,13 +4,8 @@ import { fileURLToPath } from "node:url";
 import { expect, type APIRequestContext } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { entryState } from "@babojubot/process/test-support";
-import { z } from "zod";
 import { test } from "./owner.ts";
-import {
-  resultsOf,
-  runPlaywright,
-  type ReportedResult,
-} from "./playwright-run.ts";
+import { cleanupFailures, resultsOf, runPlaywright } from "./playwright-run.ts";
 import { entriesOf, type Entry } from "./shared-settings-run/fixture.ts";
 import { readSettings } from "./shared-settings.ts";
 
@@ -50,16 +45,6 @@ async function runCheck(owner: TieredOwner, file: string, baseURL: string) {
 /** 기록 가운데 안쪽 시험이 일부러 낸 실패(fixture.ts). */
 const failuresIn = (log: Entry[]) =>
   log.filter(({ step }) => step === "failed on purpose");
-
-const roundSchema = z.object({ failures: z.array(z.string()) });
-
-/** 안쪽 시험의 회차(본문 뒤의 정리)가 낸 실패의 식별 값(owner.ts의 `test-round` 기록). */
-const cleanupFailures = ({ annotations }: ReportedResult) =>
-  annotations
-    .filter(({ type }) => type === "test-round")
-    .flatMap(
-      ({ description }) => roundSchema.parse(JSON.parse(description!)).failures
-    );
 
 async function expectSettingsAsBefore(
   request: APIRequestContext,

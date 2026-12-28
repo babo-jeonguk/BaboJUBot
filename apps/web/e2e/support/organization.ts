@@ -14,7 +14,6 @@ import {
   organizationDetailSchema,
   organizationSchema,
   runDetailSchema,
-  runEnded,
   runSummaryListSchema,
   startConversationResultSchema,
   taskCommentSchema,
@@ -22,10 +21,8 @@ import {
   type ConversationMessage,
   type CreateOrganizationInput,
 } from "@babojubot/contracts";
-import { realClock } from "@babojubot/process";
 import {
   awaitedLater,
-  boundedBy,
   readOnEvent,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
@@ -37,8 +34,6 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 조직을 만들 때 시작한 첫 실행이 완료되기까지. */
     WEB_FIRST_RUN_COMPLETED: Record<string, never>;
-    /** 조직을 멈춘 뒤 붙잡은 실행이 모두 끝나기까지. */
-    WEB_HELD_RUNS_ENDED: Record<string, never>;
     /** 실행 하나나 실행 중인 수가 정한 상태가 되기까지. */
     WEB_RUN_STATE: Record<string, never>;
     /** 승인 요청이 정한 수나 상태가 되기까지. */
@@ -230,7 +225,7 @@ type OrganizationGet = <S extends z.ZodType>(
  * 읽기에 답한 서버를 구독한다: 읽기와 구독이 서로 다른 서버를 볼 수 없다. 멈춘 뒤에는 새 요청을 시작하지 않으므로, `read`가 차례로 여러
  * 번 읽어도 멈춘 뒤에 남는 것은 돌던 요청 하나뿐이다.
  */
-async function stateOnEvent<T>(
+export async function stateOnEvent<T>(
   ask: (path: string) => Promise<StateResponse>,
   organizationId: string,
   read: (get: OrganizationGet) => Promise<T>,
@@ -356,82 +351,9 @@ export function initialTasksCompleted(
   );
 }
 
-type HeldRunsDetail =
-  | { code: "RUNS_LEFT"; organizationId: string; runIds: string[]; ms: number }
-  | { code: "RUNS_UNREAD"; organizationId: string; ms: number };
-
-function heldRunsMessage(detail: HeldRunsDetail) {
-  const within = `멈춘 뒤 ${detail.ms}ms 안에`;
-  switch (detail.code) {
-    case "RUNS_LEFT":
-      return `조직 ${detail.organizationId}의 실행 ${detail.runIds.join(", ")}이 ${within} 끝나지 않았다`;
-    case "RUNS_UNREAD":
-      return `조직 ${detail.organizationId}의 실행을 ${within} 읽지 못했다`;
-  }
-}
-
-/** 시험이 붙잡은 실행이 조직을 멈춘 뒤에도 정리의 몫 안에 끝나지 않았거나, 끝났는지 읽지 못했다. */
-export class HeldRunsFailure extends Error {
-  override readonly name = "HeldRunsFailure";
-  readonly code: HeldRunsDetail["code"];
-  readonly detail: HeldRunsDetail;
-  constructor(detail: HeldRunsDetail) {
-    super(heldRunsMessage(detail));
-    this.code = detail.code;
-    this.detail = detail;
-  }
-}
-
-/**
- * 가짜 프로바이더의 실행을 붙잡는 손잡이. 붙잡은 실행은 저절로 끝나지 않고 공용 서버의 동시 실행 칸을 쥐므로, 시험이 어디서 끝나든 조직을
- * 멈추고 실행이 끝났는지 보는 일을 붙잡기 전에 소유자에 맡긴다.
- */
-export function heldRuns(
-  owner: Pick<TieredOwner, "own">,
-  request: OrganizationRequest,
-  organizationId: string
-) {
+/** 가짜 프로바이더의 실행을 붙잡는 손잡이. 붙잡은 실행은 저절로 끝나지 않고, 시험이 끝난 뒤의 멈춤이 끝낸다(idle-server.ts). */
+export function heldRuns(request: OrganizationRequest, organizationId: string) {
   const api = `/api/organizations/${organizationId}`;
-  // 멈춤, 끝을 기다리기, 마지막으로 돌던 읽기가 한 몫씩 쓴다. 몫을 하나 더 나눠, 셋이 모두 다 써도 놓기의 시한보다 먼저 끝나고
-  // 남은 실행의 ID가 드러난다.
-  const share = stageTierMs.step / 4;
-  owner.own(async (deadline) => {
-    const stopped = await deadline.within(
-      request.post(`${api}/stop`, { data: {}, timeout: share }),
-      "WEB_ORGANIZATION_STATE"
-    );
-    await answered(stopped, 200, organizationSchema);
-    let left: string[] | undefined;
-    await deadline.within(
-      boundedBy(
-        (signal) =>
-          stateOnEvent(
-            (path) => request.get(path, { timeout: share }),
-            organizationId,
-            async (get) => {
-              const runs = await get("/runs", runSummaryListSchema);
-              left = runs.filter((r) => !runEnded(r.status)).map((r) => r.id);
-              return left;
-            },
-            (runIds) => runIds.length === 0,
-            signal
-          ),
-        {
-          ms: share,
-          timers: realClock,
-          expired: () =>
-            new HeldRunsFailure({
-              organizationId,
-              ms: share,
-              ...(left === undefined
-                ? { code: "RUNS_UNREAD" }
-                : { code: "RUNS_LEFT", runIds: left }),
-            }),
-        }
-      ),
-      "WEB_HELD_RUNS_ENDED"
-    );
-  }, `stopping the runs held in organization ${organizationId}`);
   const hold = async (body: string) => {
     await toldLead(request, organizationId, body);
   };

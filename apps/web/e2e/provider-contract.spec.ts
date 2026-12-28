@@ -101,7 +101,7 @@ test("the composer draws steer only for a Lead run whose provider can steer, and
     "끼워 넣기 없는 조직",
     "fake-2"
   );
-  await heldRuns(owner, page.request, steerless.id).holdLead();
+  await heldRuns(page.request, steerless.id).holdLead();
   await openWithLiveEvents(owner, page, `/orgs/${steerless.id}/chat`);
   const input = page.getByLabel("Lead에게 보낼 메시지");
   const interrupt = page.getByRole("button", { name: "중단하고 보내기" });
@@ -119,7 +119,7 @@ test("the composer draws steer only for a Lead run whose provider can steer, and
     "끼워 넣기 조직",
     "fake"
   );
-  await heldRuns(owner, page.request, steering.id).holdLeadUntilSteered();
+  await heldRuns(page.request, steering.id).holdLeadUntilSteered();
   await openWithLiveEvents(owner, page, `/orgs/${steering.id}/chat`);
   await expect(page.getByRole("button", { name: "실행 중단" })).toBeVisible();
   await input.fill("이 방향으로 가 주세요");

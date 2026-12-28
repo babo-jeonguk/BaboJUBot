@@ -189,3 +189,15 @@ export function resultsOf(suites: ReportedSuite[] | undefined): {
     ...resultsOf(suite.suites),
   ]);
 }
+
+const roundsSchema = z.array(z.object({ failures: z.array(z.string()) }));
+
+/** 안쪽 시험의 회차(본문 뒤의 정리)가 낸 실패의 식별 값(owner.ts의 `test-round` 기록). */
+export const cleanupFailures = ({ annotations }: ReportedResult) =>
+  roundsSchema
+    .parse(
+      annotations
+        .filter(({ type }) => type === "test-round")
+        .map(({ description }): unknown => JSON.parse(description!))
+    )
+    .flatMap(({ failures }) => failures);
