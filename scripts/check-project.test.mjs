@@ -241,7 +241,7 @@ ownedTest(
     );
     fs.writeFileSync(
       path.join(fixture, "code.ts"),
-      "// docs/features.md#saved-runs, docs/features.md의 차례.\nexport const text = 'docs/gone.md#gone';\n"
+      "// docs/features.md#saved-runs, docs/features.md의 차례, docs/features.md.\n// docs/features.md#saved-runs.\nexport const text = 'docs/gone.md#gone';\n"
     );
     await runChecker(owner, fixture, 4);
 
@@ -250,6 +250,13 @@ ownedTest(
     const cases = [
       { file: "code.ts", link: "docs/features.md#gone", code: section },
       { file: "code.ts", link: "docs/features.md#saved-runs의", code: section },
+      {
+        file: "code.ts",
+        link: "docs/features.md#saved-runs%2Dgone",
+        code: section,
+      },
+      { file: "code.ts", link: "docs/features.md#%EA%B0%80", code: section },
+      { file: "code.ts", link: "docs/features.md#", code: section },
       {
         file: "code.ts",
         link: "docs/features.md › Saved Runs",

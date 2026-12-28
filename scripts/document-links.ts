@@ -79,11 +79,11 @@ function commentTexts(file: string, text: string): Comment[] {
 }
 
 const reference =
-  /(?<![\w./:-])((?:[\w.-]+\/)*[\w.-]+\.md)(?:#([\p{L}\p{M}\p{N}\p{Pc}-]+)|\s*(›))?/gu;
+  /(?<![\w./:-])((?:[\w.-]+\/)*[\w.-]+\.md)(?:#([\p{L}\p{M}\p{N}\p{Pc}%-]*)|\s*(›))?/gu;
 
 /**
  * 앵커 없이 파일 이름만 적은 것은 꼴을 말하는 것일 수 있어(`AGENTS.md`, `skills/<name>/SKILL.md`), 저장소의 최상위 폴더에서 시작할 때만
- * 읽는다. 앵커는 정확히 같아야 하므로 바로 붙여 쓴 조사도 앵커로 읽힌다.
+ * 읽는다. 앵커는 적은 그대로 같아야 하므로 바로 붙여 쓴 조사, `%`로 바꿔 적은 글자, 빈 앵커도 앵커로 읽는다.
  */
 export function documentReferences(
   file: string,

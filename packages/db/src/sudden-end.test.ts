@@ -131,8 +131,9 @@ async function connectionOf(url: string, busy: boolean) {
   return {
     cut: async () => {
       const refused = await owner.rejection(working, "DATABASE_QUERY");
+      const code = failureCode(refused);
       expect([...cutCodes, announcedCut]).toContain(
-        refused === announced ? announcedCut : failureCode(refused)
+        code === "Error" && refused === announced ? announcedCut : code
       );
       await cutOff();
     },
