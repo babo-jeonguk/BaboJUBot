@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
+  apiFailureSchema,
   approvalSchema,
   approvalSummaryListSchema,
   attemptAll,
-  conversationSummaryListSchema,
+  isOrgToolRead,
   organizationDetailSchema,
   organizationSchema,
   orgToolNames,
@@ -11,20 +12,23 @@ import {
   providerSettingsSchema,
   resultSubmissionSchema,
   resultSubmissionSummaryListSchema,
-  splitOrgToolInput,
   type LifecycleStage,
   type OrgToolInput,
   type OrgToolName,
   type ToolRefusalReason,
 } from "@babojubot/contracts";
-import { answered, type Reply } from "@babojubot/contracts/testing";
-import {
-  expectStored,
-  insertLegacyOrganization,
-  type ExpectedRow,
-} from "@babojubot/db/testing";
+import { answered } from "@babojubot/contracts/testing";
+import { expectStored, type ExpectedRow } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
+import {
+  callOk,
+  callTool,
+  refusalScene,
+  researchRecords,
+  type Caller,
+  type ResearchRecord,
+} from "./refusal-scene.ts";
 import {
   announcedEvents,
   fieldOf,
@@ -36,24 +40,8 @@ import {
   strangers,
   type Sample,
 } from "./refusals.ts";
-import {
-  capturingTokens,
-  goal,
-  idle,
-  initialRequest,
-  scriptedAgents,
-  serverHelpers,
-} from "./scenarios.ts";
-import { serveTest, type ServedTest } from "./support.ts";
-
-declare module "@babojubot/process/test-support" {
-  interface StageCodes {
-    /** 시험이 DB에 예전 조직을 직접 넣는 문장 하나가 끝나기까지. */
-    TOOL_REFUSALS_LEGACY_WRITE: Record<string, never>;
-    /** 실행 시도가 시험의 붙잡기(gate)에 닿기까지. */
-    TOOL_REFUSALS_RUN_HELD: Record<string, never>;
-  }
-}
+import { goal, idle, initialRequest } from "./scenarios.ts";
+import type { ServedTest } from "./support.ts";
 
 // 조직 도구마다 거부를 보는 표. 새 도구는 줄이 없으면 typecheck가 실패한다. 기대값은 여기에 적고 제품의 판정에서 셈하지 않는다.
 // HTTP로만 돈다: MCP는 같은 처리를 지나고, 거부의 종류마다 그 겉모양은 mcp.test.ts가 본다.
@@ -61,22 +49,7 @@ declare module "@babojubot/process/test-support" {
 const owner = testFolders({ tier: "process" });
 
 type RecordName =
-  | "conversation"
-  | "message"
-  | "caller"
-  | "peer"
-  | "task"
-  | "finishedTask"
-  | "linkedTask"
-  | "unlinkedTask"
-  | "artifact"
-  | "figure"
-  | "problem"
-  | "orphan"
-  | "branch"
-  | "child"
-  | "spare"
-  | "discarded";
+  "conversation" | "message" | "caller" | "peer" | ResearchRecord;
 type Records = Record<RecordName, string>;
 const its = (name: RecordName) => new RecordRef(name);
 
@@ -376,13 +349,6 @@ const movesStage: readonly OrgToolName[] = [
   "submit_result",
 ];
 
-type Caller = {
-  organizationId: string;
-  agentId: string;
-  runId: string;
-  token: string;
-};
-
 const refusedCall = (
   { organizationId, agentId, runId }: Caller,
   tool: OrgToolName,
@@ -440,56 +406,6 @@ const validInput = (tool: OrgToolName, records: Partial<Records>) =>
     ({ name }) => records[name] ?? randomUUID()
   );
 
-async function scene() {
-  const agents = scriptedAgents();
-  const capture = capturingTokens(agents.runtime);
-  const t = await serveTest(owner, { runtime: capture.runtime });
-  const helpers = serverHelpers(() => t);
-  const hold = (agentId: string) => {
-    const gate = owner.gate();
-    agents.queue(agentId, { steps: [{ do: "hold", until: gate.wait }] });
-    return gate;
-  };
-  const heldRun = async (
-    organizationId: string,
-    agentId: string,
-    wake: () => Promise<unknown>
-  ) => {
-    const gate = hold(agentId);
-    await wake();
-    await owner.wait(gate.arrived, "TOOL_REFUSALS_RUN_HELD");
-    const caller: Caller = {
-      organizationId,
-      agentId,
-      ...capture.runOf(agentId),
-    };
-    return { caller, gate };
-  };
-  return { agents, t, helpers, heldRun };
-}
-
-function callTool(
-  t: ServedTest,
-  { token }: Caller,
-  tool: OrgToolName,
-  input: unknown
-): Promise<Reply> {
-  const { method } = orgTools[tool];
-  const { path, rest } = splitOrgToolInput(
-    tool,
-    input as Record<string, unknown>
-  );
-  switch (method) {
-    case "GET": {
-      const query = new URLSearchParams(rest as Record<string, string>);
-      return t.tool(token, method, query.size ? `${path}?${query}` : path);
-    }
-    case "POST":
-    case "PATCH":
-      return t.tool(token, method, path, rest);
-  }
-}
-
 /** 옳은 입력은 성공하고 그 도구의 계약대로 답한다. */
 async function expectSuccess(
   t: ServedTest,
@@ -521,77 +437,22 @@ async function expectRefusal(
   expectStored(call, before, after, expected.stored);
 }
 
-const conversationOf = async (
-  { get }: ReturnType<typeof serverHelpers>,
-  orgId: string
-) =>
-  (
-    await get(
-      `/api/organizations/${orgId}/conversations`,
-      conversationSummaryListSchema
-    )
-  )[0]!.id;
-
-/** `연구 진행` 조직에 표가 가리키는 기록을 부르는 쪽의 도구로 만든다. */
-async function prepareRecords(
+/** 계약 밖의 입력이라 거절되고, 저장에는 아무것도 남지 않는다. */
+async function expectRejectedInput(
   t: ServedTest,
   caller: Caller,
-  known: Pick<Records, "peer" | "conversation" | "message">
-): Promise<Records> {
-  const made = async <K extends OrgToolName>(tool: K, input: OrgToolInput<K>) =>
-    answered(
-      await callTool(t, caller, tool, input),
-      tools[tool].success,
-      orgTools[tool].output
-    ) as { id: string };
-  const task = async (title: string, researchNodeId?: string) =>
-    (
-      await made("create_task", {
-        title,
-        assigneeAgentId: caller.agentId,
-        ...(researchNodeId && { researchNodeId }),
-      })
-    ).id;
-  const node = async (
-    kind: "problem" | "hypothesis" | "experiment",
-    parentNodeId?: string
-  ) =>
-    (
-      await made("create_research_node", {
-        kind,
-        title: kind,
-        ...(parentNodeId && { parentNodeId }),
-      })
-    ).id;
-  const problem = await node("problem");
-  const discarded = await node("experiment", problem);
-  await made("discard_research_node", { nodeId: discarded });
-  const taskId = await task("작업");
-  const artifact = async (title: string) =>
-    (
-      await made("record_artifact", {
-        taskId,
-        title,
-        format: "text",
-        content: title,
-      })
-    ).id;
-  return {
-    ...known,
-    caller: caller.agentId,
-    problem,
-    discarded,
-    task: taskId,
-    finishedTask: await task("끝낼 작업"),
-    linkedTask: await task("다른 노드로 옮길 작업", problem),
-    unlinkedTask: await task("노드에서 뗄 작업", problem),
-    artifact: await artifact("보고서"),
-    figure: await artifact("그림"),
-    orphan: await node("hypothesis"),
-    branch: await node("hypothesis"),
-    child: await node("experiment", problem),
-    spare: await node("experiment", problem),
-  };
+  tool: OrgToolName,
+  { what, input }: { what: string; input: unknown }
+) {
+  const before = await readStored(owner, t);
+  const { status, body } = await callTool(t, caller, tool, input);
+  const call = `${tool} with ${what}`;
+  expect([call, status, apiFailureSchema.parse(body).error.code]).toEqual([
+    call,
+    422,
+    "invalid_input",
+  ]);
+  expectStored(call, before, await readStored(owner, t));
 }
 
 /** 이 단계에서 거절할 도구를 모두 부른 뒤 성공할 도구를 부른다. */
@@ -640,6 +501,24 @@ async function expectStage(
     .toSorted(
       (a, b) => Number(movesStage.includes(a)) - Number(movesStage.includes(b))
     );
+  // 읽기 도구는 계약에 없는 칸을 읽지 않는다.
+  await attemptAll(
+    open
+      .filter((tool) => !isOrgToolRead(tool))
+      .flatMap((tool) =>
+        ["organizationId", "agentId"].map(
+          (field) => () =>
+            expectRejectedInput(t, caller, tool, {
+              what: `a ${field} to act for`,
+              input: {
+                ...(validInput(tool, records) as object),
+                [field]: randomUUID(),
+              },
+            })
+        )
+      ),
+    `${stage}에서 조직이나 에이전트를 고르는 칸의 거부가 다르다`
+  );
   for (const tool of open) await expectSuccess(t, caller, tool, records);
 }
 
@@ -656,19 +535,17 @@ it.each(orgToolNames)(
 );
 
 it("answers every tool by the stage of the organization, from goal setting to final completion", async () => {
-  const { agents, t, helpers, heldRun } = await scene();
+  const { agents, t, helpers, heldRun, legacyOrganization, conversationOf } =
+    await refusalScene(owner);
   const { get, say } = helpers;
-  // 제품은 이제 목표 없이 조직을 만들지 않으므로 `목표 설정`은 예전 조직으로만 닿는다.
-  const org = await owner.step("TOOL_REFUSALS_LEGACY_WRITE", () =>
-    insertLegacyOrganization(t.db, "단계 조직")
-  );
+  const org = await legacyOrganization("단계 조직");
   const announced = await announcedEvents(owner, t);
   let message = "";
   const lead = await heldRun(org.id, org.lead.id, async () => {
     message = (await say(org.id, "목표를 정해 주세요")).id;
   });
   const known = {
-    conversation: await conversationOf(helpers, org.id),
+    conversation: await conversationOf(org.id),
     message,
     caller: org.lead.id,
   };
@@ -697,17 +574,10 @@ it("answers every tool by the stage of the organization, from goal setting to fi
   );
   const peer = team.find((a) => a.role === "worker")!.id;
   // 메시지를 받을 작업자도 붙잡아, 그 실행 시도가 견주는 저장을 바꾸지 않게 한다.
-  const worker = await heldRun(org.id, peer, async () => {
-    answered(
-      await callTool(t, caller, "message_agent", {
-        recipientAgentId: peer,
-        body: "준비",
-      }),
-      201,
-      orgTools.message_agent.output
-    );
-  });
-  const records = await prepareRecords(t, caller, { ...known, peer });
+  const worker = await heldRun(org.id, peer, () =>
+    callOk(t, caller, "message_agent", { recipientAgentId: peer, body: "준비" })
+  );
+  const records = { ...known, peer, ...(await researchRecords(t, caller)) };
   await expectStage(t, caller, "researching", records);
   await t.deliverNotifications();
   await expectStage(t, caller, "result_review", records);
@@ -736,7 +606,7 @@ it("answers every tool by the stage of the organization, from goal setting to fi
 
 describe.each(["paused", "stopped"] as const)("%s", (stage) => {
   it("refuses the token of the run that it cancelled for every tool", async () => {
-    const { agents, t, helpers, heldRun } = await scene();
+    const { agents, t, helpers, heldRun } = await refusalScene(owner);
     const org = await helpers.researching(agents, "멈춘 조직");
     const lead = await heldRun(org.id, org.lead.id, () =>
       helpers.say(org.id, "일")
@@ -755,7 +625,8 @@ describe.each(["paused", "stopped"] as const)("%s", (stage) => {
 });
 
 it("refuses another organization's records as unknown ones, and Lead tools to a worker", async () => {
-  const { agents, t, helpers, heldRun } = await scene();
+  const { agents, t, helpers, heldRun, conversationOf } =
+    await refusalScene(owner);
   // 두 조직에서 둘씩 붙잡는 실행 시도가 기본 동시 실행 수를 넘는다.
   answered(
     await t.request("PUT", "/api/providers/fake/limit", {
@@ -774,21 +645,19 @@ it("refuses another organization's records as unknown ones, and Lead tools to a 
       message = (await helpers.say(id, "일")).id;
     });
     const peer = workers[0]!.id;
-    const worker = await heldRun(id, peer, async () => {
-      answered(
-        await callTool(t, held.caller, "message_agent", {
-          recipientAgentId: peer,
-          body: "준비",
-        }),
-        201,
-        orgTools.message_agent.output
-      );
-    });
-    const records = await prepareRecords(t, worker.caller, {
-      conversation: await conversationOf(helpers, id),
+    const worker = await heldRun(id, peer, () =>
+      callOk(t, held.caller, "message_agent", {
+        recipientAgentId: peer,
+        body: "준비",
+      })
+    );
+    const records = {
+      conversation: await conversationOf(id),
       message,
+      caller: peer,
       peer: lead.id,
-    });
+      ...(await researchRecords(t, worker.caller)),
+    };
     return { lead: held, worker, records };
   };
   const a = await staffed(own);
@@ -812,6 +681,30 @@ it("refuses another organization's records as unknown ones, and Lead tools to a 
       );
     }),
     "이 조직에 없는 기록의 거부가 다르다"
+  );
+  await attemptAll(
+    orgToolNames.flatMap((tool) => {
+      const caller = callers[tools[tool].roles];
+      const input = validInput(tool, a.records) as Record<string, unknown>;
+      return orgTools[tool].params.map(
+        (param) => () =>
+          expectRefusal(
+            t,
+            caller,
+            tool,
+            {
+              what: `a malformed ${param}`,
+              input: { ...input, [param]: "not-a-uuid" },
+            },
+            {
+              status: 404,
+              code: "not_found",
+              stored: whenNotFound(caller, tool),
+            }
+          )
+      );
+    }),
+    "형식이 틀린 ID의 거부가 다르다"
   );
 
   const worker = a.worker.caller;
