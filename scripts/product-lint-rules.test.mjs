@@ -869,6 +869,8 @@ test("product and test code do not drop an error without naming it", async () =>
     "an underscored catch variable": `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (_error) {\n    return undefined;\n  }\n}\n`,
     "an underscored .catch parameter": `export const read = (work: Promise<string>) => work.catch((_error: unknown) => "");\n`,
     "an underscored .then rejection parameter": `export const read = (work: Promise<string>) => work.then(undefined, (_error: unknown) => "");\n`,
+    "a catch that throws another error without the cause": `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch {\n    throw new Error("unreadable");\n  }\n}\n`,
+    "a .catch handler that throws another error without the cause": `export const read = (work: Promise<string>) => work.catch(() => {\n  throw new Error("unreadable");\n});\n`,
     "a bracketed .catch handler without a parameter": `export const read = (work: Promise<string>) => work["catch"](() => "");\n`,
   };
   const droppedAs = {
@@ -881,6 +883,8 @@ test("product and test code do not drop an error without naming it", async () =>
     "an underscored catch variable": "underscore",
     "an underscored .catch parameter": "underscore",
     "an underscored .then rejection parameter": "underscore",
+    "a catch that throws another error without the cause": "unnamed",
+    "a .catch handler that throws another error without the cause": "unnamed",
     "a bracketed .catch handler without a parameter": "unnamed",
   };
   for (const place of [...productPlaces, ...testPlaces])
@@ -896,9 +900,6 @@ test("product and test code do not drop an error without naming it", async () =>
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (error) {\n    if (error instanceof SyntaxError) return undefined;\n    throw error;\n  }\n}\n`,
     `export const read = (work: Promise<string>) =>\n  work.catch((error: unknown) => {\n    console.warn("read failed", error);\n    return "";\n  });\n`,
     `export const read = (work: Promise<string>) =>\n  work.then(\n    (text) => text,\n    (error: unknown) => {\n      throw new Error("read failed", { cause: error });\n    }\n  );\n`,
-    // 다른 오류를 던지는 한 문장뿐인 처리는 버리는 것이 아니다.
-    `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch {\n    throw new Error("unreadable");\n  }\n}\n`,
-    `export const read = (work: Promise<string>) =>\n  work.catch(() => {\n    throw new Error("unreadable");\n  });\n`,
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (_error) {\n    throw new Error("unreadable", { cause: _error });\n  }\n}\n`,
     `import { orIfUnreadable, settled } from "@babojubot/contracts";\nexport const read = (text: string) => orIfUnreadable((): unknown => JSON.parse(text), undefined);\nexport const wait = (work: Promise<string>) => settled(work);\nexport const trim = (work: Promise<string>) => work.then((text) => text.trim());\n`,
   ];
@@ -1125,6 +1126,7 @@ test("product and test code do not drop the error an error listener or an error-
     "an execFile callback that ignores the error": `import { execFile } from "node:child_process";\nexport const ask = (resolve) => execFile("ps", [], { timeout: 1000 }, (error, stdout) => resolve(stdout));\n`,
     "a server close callback without a parameter": `export const stop = (server) => new Promise((resolve) => server.close(() => resolve()));\n`,
     "a pipeline callback without a parameter": `import { pipeline } from "node:stream";\nexport const copy = (from, to, done) => pipeline(from, to, () => done());\n`,
+    "an error listener that throws another error without the cause": `export const watch = (socket) => socket.on("error", () => {\n  throw new Error("socket failed");\n});\n`,
     "a stream end callback without a parameter": `export const finish = (log, code) => log.end(() => process.exit(code));\n`,
   };
   const droppedAs = {
@@ -1137,6 +1139,7 @@ test("product and test code do not drop the error an error listener or an error-
     "an execFile callback that ignores the error": "unused",
     "a server close callback without a parameter": "unnamed",
     "a pipeline callback without a parameter": "unnamed",
+    "an error listener that throws another error without the cause": "unnamed",
     "a stream end callback without a parameter": "unnamed",
   };
   for (const place of [...productPlaces, ...testPlaces])
@@ -1151,8 +1154,7 @@ test("product and test code do not drop the error an error listener or an error-
     `export const listen = (server, reject) => server.once("error", reject);\n`,
     `export const stop = (server) => new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));\n`,
     `import { execFile } from "node:child_process";\nexport const ask = (resolve, reject) => execFile("ps", [], { timeout: 1000 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));\n`,
-    // 다른 오류를 던지는 한 문장뿐인 처리, 오류가 아닌 이벤트, 오류를 넘기지 않는 콜백은 보지 않는다.
-    `export const watch = (socket) => socket.on("error", () => {\n  throw new Error("socket failed");\n});\n`,
+    // 오류가 아닌 이벤트, 오류를 넘기지 않는 콜백은 보지 않는다.
     `export const watch = (socket, done) => socket.on("close", () => done());\n`,
     `export const start = (server, ready) => server.listen(0, "127.0.0.1", () => ready());\n`,
     `export const close = (db) => db.close();\n`,

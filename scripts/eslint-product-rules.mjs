@@ -247,18 +247,10 @@ const functionTypes = new Set([
   "FunctionExpression",
 ]);
 
-function onlyThrows(body) {
-  return (
-    body.type === "BlockStatement" &&
-    body.body.length === 1 &&
-    body.body[0].type === "ThrowStatement"
-  );
-}
-
 /** `catch` 절은 `{ params, body, scope: 절 }`로 넘긴다. */
 function droppedError(context, fn) {
   const [param] = fn.params;
-  if (!param) return onlyThrows(fn.body) ? undefined : "unnamed";
+  if (!param) return "unnamed";
   if (param.type !== "Identifier") return undefined;
   const used = context.sourceCode
     .getDeclaredVariables(fn.scope ?? fn)
@@ -330,7 +322,7 @@ const noIgnoredError = {
     },
     schema: [],
     messages: {
-      unnamed: `오류를 받지 않고 버리면 왜 버리는지 보이지 않습니다. 오류를 받아 검사하거나 다시 던지세요. ${ignoredErrorGuide}`,
+      unnamed: `오류를 받지 않고 버리면 왜 버리는지 보이지 않습니다. 오류를 받아 검사하거나, 원인(cause)으로 넘겨 던지세요. ${ignoredErrorGuide}`,
       underscore: `\`_\`를 붙여 쓰지 않는 오류도 버리는 것입니다. 오류를 받아 검사하거나 다시 던지세요. ${ignoredErrorGuide}`,
       unused: `오류를 받고도 쓰지 않으면 버리는 것입니다. 오류를 검사하거나 원인을 남기거나 다시 던지세요. ${ignoredErrorGuide}`,
     },
