@@ -1,12 +1,23 @@
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
+import { planOrganizationCreation } from "@babojubot/core";
 import { sql } from "drizzle-orm";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
-import { acquireTestDatabase, lockWaiters, lockWaiting } from "./testing.ts";
+import type { Database } from "./client.ts";
+import { insertOrganizationCreation } from "./organizations.ts";
+import { lockOrganization } from "./rows.ts";
+import {
+  acquireTestDatabase,
+  lockWaiters,
+  lockWaiting,
+  queuedOn,
+} from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
+    /** 시험 DB에 질의하는 단계. */
+    DATABASE_QUERY: Record<string, never>;
     /** 잠금을 쥔 트랜잭션이 자기 backend의 번호를 알리기까지. */
     LOCK_TAKEN: Record<string, never>;
     /** 시험이 띄운 질의가 잠금을 기다리기까지. */
@@ -79,4 +90,106 @@ it("counts the connections that wait for the chosen lock, and waits for exactly 
   await owner.within(holding, "LOCK_WORK_ENDED");
   await owner.within(first, "LOCK_WORK_ENDED");
   await owner.within(second, "LOCK_WORK_ENDED");
+});
+
+it("does not count a connection that waits in another database", async () => {
+  const { db } = await acquireTestDatabase(owner);
+  const other = await acquireTestDatabase(owner);
+  const key = randomInt(1, 2 ** 31 - 1);
+  const unlock = owner.gate();
+  const holding = owner.acquire(
+    () =>
+      other.db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(${key})`);
+        await unlock.wait(neverAborted);
+      }),
+    "ends by itself",
+    "the transaction holding the lock"
+  );
+  await owner.wait(unlock.arrived, "LOCK_TAKEN", { unless: holding });
+  const waiter = owner.acquire(
+    () => other.db.execute(sql`select pg_advisory_xact_lock(${key})`),
+    "ends by itself",
+    "the waiter in the other database"
+  );
+  await lockWaiting(owner, "LOCK_WAITED", other.db, { count: 1 });
+  expect(
+    await owner.step("LOCK_WAITERS_COUNTED", () => lockWaiters(db, {}))
+  ).toBe(0);
+  unlock.open();
+  await owner.within(holding, "LOCK_WORK_ENDED");
+  await owner.within(waiter, "LOCK_WORK_ENDED");
+});
+
+async function storedOrganization(db: Database) {
+  const creation = planOrganizationCreation(
+    { name: "조직", goal: "목표", lead: { provider: "fake", model: null } },
+    { files: [] },
+    { newId: randomUUID, now: () => new Date() }
+  );
+  await owner.step("DATABASE_QUERY", () =>
+    insertOrganizationCreation(db, creation)
+  );
+  return creation.agents[0]!.organizationId;
+}
+
+const lockedName = (db: Database, organization: string) =>
+  owner.step("DATABASE_QUERY", () =>
+    db.transaction(
+      async (tx) => (await lockOrganization(tx, organization))?.name
+    )
+  );
+
+it("hands the held row over in the order the works were given and answers in that order", async () => {
+  const { db } = await acquireTestDatabase(owner);
+  const organization = await storedOrganization(db);
+  const taken: string[] = [];
+  const takes = (work: string) => async () => {
+    await owner.step("DATABASE_QUERY", () =>
+      db.transaction(async (tx) => {
+        await lockOrganization(tx, organization);
+        taken.push(work);
+      })
+    );
+    return work;
+  };
+  expect(
+    await queuedOn(owner, db, { organization }, [
+      takes("first"),
+      takes("second"),
+      takes("third"),
+    ])
+  ).toEqual(["first", "second", "third"]);
+  expect(taken).toEqual(["first", "second", "third"]);
+});
+
+it("names the work that ended without waiting, with its refusal, and lets the waiting ones go", async () => {
+  const { db } = await acquireTestDatabase(owner);
+  const organization = await storedOrganization(db);
+  const waits = () => lockedName(db, organization);
+  await expect(
+    queuedOn(owner, db, { organization }, [waits, () => Promise.resolve()])
+  ).rejects.toMatchObject({
+    name: "QueueFailure",
+    detail: { code: "ENDED_UNQUEUED", work: 1 },
+  });
+  const refusal = new Error("refused before the lock");
+  await expect(
+    queuedOn(owner, db, { organization }, [() => Promise.reject(refusal)])
+  ).rejects.toMatchObject({
+    name: "QueueFailure",
+    detail: { code: "ENDED_UNQUEUED", work: 0 },
+    cause: refusal,
+  });
+  // 놓인 행은 다시 잠긴다.
+  expect(await waits()).toBe("조직");
+});
+
+it("refuses to queue on a row that does not exist", async () => {
+  const { db } = await acquireTestDatabase(owner);
+  const row = { organization: randomUUID() };
+  await expect(queuedOn(owner, db, row, [])).rejects.toMatchObject({
+    name: "QueueFailure",
+    detail: { code: "NO_ROW", row },
+  });
 });

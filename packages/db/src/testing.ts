@@ -29,6 +29,7 @@ import {
 } from "@babojubot/process/run-folder";
 import { runSuiteSetup } from "@babojubot/process/testing";
 import {
+  neverAborted,
   pollFor,
   treeStopLimitMs,
   reportAfter,
@@ -84,6 +85,8 @@ import {
   agents,
   conversations,
   organizations,
+  providerDefaults,
+  providerLimits,
   runs,
   toolOperations,
 } from "./schema.ts";
@@ -125,6 +128,12 @@ declare module "@babojubot/process/test-support" {
     FAST_STOP_HELD: Record<string, never>;
     /** 시험용 Postgres 연결을 닫는 단계. */
     CLIENT_CLOSE: Record<string, never>;
+    /** 일들을 줄 세울 행을 쥐기까지(`queuedOn`). */
+    QUEUE_ROW_HELD: Record<string, never>;
+    /** 시작한 일이 줄에 서기까지. */
+    QUEUE_JOINED: Record<string, never>;
+    /** 줄 세운 행을 놓기까지. */
+    QUEUE_ROW_RELEASED: Record<string, never>;
   }
 }
 
@@ -1147,20 +1156,119 @@ export function lockWaiting(
   db: Database,
   { count, ...waiters }: LockWaiters & { count?: number } = {}
 ): Promise<number> {
-  return owner.step(
+  return waitingSeen(owner, stage, async () => {
+    const waiting = await lockWaiters(db, waiters);
+    return (count === undefined ? waiting > 0 : waiting === count)
+      ? waiting
+      : undefined;
+  });
+}
+
+const waitingSeen = <T>(
+  owner: Pick<TieredOwner, "step">,
+  stage: Parameters<TieredOwner["step"]>[0],
+  look: () => Promise<T | undefined>
+) =>
+  owner.step(
     stage,
-    (signal) =>
-      pollFor(
-        async () => {
-          const waiting = await lockWaiters(db, waiters);
-          return (count === undefined ? waiting > 0 : waiting === count)
-            ? waiting
-            : undefined;
-        },
-        { intervalMs: 20, signal, timers: realClock }
-      ),
+    (signal) => pollFor(look, { intervalMs: 20, signal, timers: realClock }),
     { cancel: { endMs: stateAskEndMs } }
   );
+
+/** 제품이 쓰기를 줄 세우는 행. */
+export type QueueRow =
+  | { organization: string }
+  | { agent: string }
+  | { providerLimit: string }
+  | { providerDefault: "lead" | "worker" };
+
+function queueRow(row: QueueRow) {
+  if ("organization" in row)
+    return sql`${organizations} where ${organizations.id} = ${row.organization}`;
+  if ("agent" in row) return sql`${agents} where ${agents.id} = ${row.agent}`;
+  if ("providerLimit" in row)
+    return sql`${providerLimits} where ${providerLimits.provider} = ${row.providerLimit}`;
+  return sql`${providerDefaults} where ${providerDefaults.role} = ${row.providerDefault}`;
+}
+
+type QueueDetail =
+  { code: "NO_ROW"; row: QueueRow } | { code: "ENDED_UNQUEUED"; work: number };
+
+/** 일들을 행 하나에 줄 세우지 못했다. `work`는 행을 쥔 동안 끝나 버린 일의 번호(0부터)이고, 그 일이 거절했으면 원인은 그 거절이다. */
+export class QueueFailure extends Error {
+  override readonly name = "QueueFailure";
+  readonly code: QueueDetail["code"];
+  readonly detail: QueueDetail;
+  constructor(detail: QueueDetail, options?: ErrorOptions) {
+    super(
+      detail.code === "NO_ROW"
+        ? `there is no row to queue on: ${JSON.stringify(detail.row)}`
+        : `work ${detail.work} ended while the row was still held`,
+      options
+    );
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/**
+ * 일들을 겹친다: 행을 쥔 채 하나씩 시작해 정말 줄에 선 것을 보고 다음을 시작하며, 모두 선 뒤 놓는다. 그래서 행은 받은 차례로 넘어간다.
+ * 결과를 받은 차례로 돌려준다. 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다.
+ */
+export async function queuedOn<T extends readonly unknown[]>(
+  owner: Pick<TieredOwner, "acquire" | "gate" | "step" | "wait" | "within">,
+  db: Database,
+  row: QueueRow,
+  works: { readonly [K in keyof T]: () => Promise<T[K]> }
+): Promise<T> {
+  const release = owner.gate();
+  let held = 0;
+  const holding = owner.acquire(
+    () =>
+      db.transaction(async (tx) => {
+        const { rows } = await tx.execute(
+          sql`select 1 from ${queueRow(row)} for no key update`
+        );
+        held = rows.length;
+        await release.wait(neverAborted);
+      }),
+    "ends by itself",
+    "the transaction holding the row"
+  );
+  await owner.wait(release.arrived, "QUEUE_ROW_HELD", { unless: holding });
+  const started: Promise<unknown>[] = [];
+  let unqueued: QueueFailure | undefined;
+  try {
+    if (held === 0) throw new QueueFailure({ code: "NO_ROW", row });
+    for (const [work, start] of works.entries()) {
+      const ended = (options?: ErrorOptions) => {
+        unqueued ??= new QueueFailure(
+          { code: "ENDED_UNQUEUED", work },
+          options
+        );
+      };
+      const running: Promise<unknown> = start();
+      running.then(
+        () => ended(),
+        (cause: unknown) => ended({ cause })
+      );
+      started.push(running);
+      await waitingSeen(
+        owner,
+        "QUEUE_JOINED",
+        async () =>
+          (await lockWaiters(db, {})) === started.length ||
+          unqueued !== undefined ||
+          undefined
+      );
+      // 단계 안에서 던지면 부른 쪽이 받은 실패를 정리가 한 번 더 알린다.
+      if (unqueued) throw unqueued;
+    }
+  } finally {
+    release.open();
+  }
+  await owner.within(holding, "QUEUE_ROW_RELEASED");
+  return (await settledSteps(started)) as readonly unknown[] as T;
 }
 
 /** 끊은 backend가 연결 목록에서 사라지기까지. 물을 때마다 그 DB에 새 연결을 연다: 풀의 연결은 끊긴 것일 수 있다. */
