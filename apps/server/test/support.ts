@@ -24,7 +24,13 @@ import {
   testedRoundsOn,
   type TierName,
 } from "@babojubot/process/test-support";
-import { realClock, TreeStopFailure, type Clock } from "@babojubot/process";
+import {
+  createLateWork,
+  realClock,
+  TreeStopFailure,
+  type Clock,
+  type LateWork,
+} from "@babojubot/process";
 import { insideStepMs } from "@babojubot/process/test-tiers";
 import WebSocket from "ws";
 import {
@@ -180,6 +186,8 @@ export type TestServerOptions = {
   isolation?: ServerOptions["isolation"];
   /** 빌드한 화면 디렉터리. 있으면 API 밖의 경로에 SPA로 낸다. */
   webDistDir?: string;
+  /** 끝을 기다리지 않는 일의 장부. 그 상한이나 끝을 시험이 볼 때만 준다. */
+  lateWork?: LateWork;
 };
 
 /** 시험 서버(`base`)에 요청 하나를 보내고 답을 끝까지 읽는 실제 일. 상한은 이 일을 얻고 기다리는 자리가 건다(`serverCalls`). */
@@ -413,8 +421,10 @@ export type OwnedServer = Pick<
  */
 export type ServerStart = Omit<
   ServerOptions,
-  "port" | "dataDir" | "work" | "server"
+  "port" | "dataDir" | "work" | "server" | "lateWork"
 > & {
+  /** 끝을 기다리지 않는 일의 상한이나 시계를 시험이 정할 때만 준다. */
+  lateWork?: LateWork;
   /** 시험이 듣기나 요청을 직접 볼 때만 준다. 시작이 받아 닫는다. */
   server?: http.Server;
   port?: number;
@@ -640,7 +650,13 @@ export const listeningUrl = (server: http.Server) =>
 /** 서버 하나의 시작과 끄기. 들은 주소(`heard`)는 거절된 시작의 판정이 쓴다. */
 function serverRun(
   what: string,
-  { port = 0, dataDir, server = http.createServer(), ...options }: ServerStart
+  {
+    port = 0,
+    dataDir,
+    server = http.createServer(),
+    lateWork = createLateWork(),
+    ...options
+  }: ServerStart
 ) {
   // 실제 서버가 쓸 폴더(없으면 제품 기본 폴더)는 끝을 확인하지 않고 지우는 실행 단위 폴더 아래에 두지 않는다.
   const home = dataDir ?? process.env.BABOJUBOT_HOME;
@@ -659,6 +675,7 @@ function serverRun(
       const { close, ...running } = await startServer({
         ...options,
         work: watched.work,
+        lateWork,
         server,
         port,
         dataDir,

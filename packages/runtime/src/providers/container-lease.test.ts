@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { dockerArgsIn } from "../testing.ts";
-import { realClock } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { runtimeFakes } from "./fake-programs-support.ts";
@@ -44,6 +44,7 @@ async function fakeEngine(files: Record<string, string> = {}) {
     image: "babojubot-runner",
     owner: "owner-test",
     relay: attachedRelayHub(folders),
+    lateWork: createLateWork(),
   };
   const calls = () =>
     folders.step("CONTAINER_LEASE_IO", async () =>

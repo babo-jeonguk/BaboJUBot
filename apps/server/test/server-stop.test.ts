@@ -6,7 +6,12 @@ import {
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { watchDiagnostics, stageTierMs } from "@babojubot/process/test-support";
+import { createLateWork, lateWorkLimitMs } from "@babojubot/process";
+import {
+  manualClock,
+  watchDiagnostics,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { goal, quietCreation } from "./scenarios.ts";
 import {
@@ -21,6 +26,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 붙잡은 서버 처리기가 시험의 문(gate)에 닿기까지. */
     STOP_HANDLER_ENTERED: Record<string, never>;
+    /** 끄기가 남은 일을 기다리는 단계에 닿기까지. */
+    STOP_LATE_WORK_AWAITED: Record<string, never>;
     /** 끄기의 HTTP 단계가 시험의 Event stream을 끊기까지. */
     STOP_STREAM_CLOSED: Record<string, never>;
     /** 시험이 떠난 요청이 끝나기까지. */
@@ -264,6 +271,73 @@ describe("stopping the server", () => {
     const messages = arm("channel_messages", t);
     await abandon(t.baseUrl, "/api/channels/fake/messages", messages);
     await stopWhileHeld(t, messages, "GET /api/channels/fake/messages");
+  });
+
+  /** 닫기가 남은 일을 기다리는 단계에 닿은 것을 알리는 장부. 상한은 시험의 시계로 잰다. */
+  const watchedLateWork = () => {
+    const clock = manualClock();
+    const made = createLateWork({ clock });
+    const waiting = owner.signal();
+    const lateWork = {
+      ...made,
+      ended: () => {
+        waiting.fire();
+        return made.ended();
+      },
+    };
+    return { clock, lateWork, waiting: waiting.arrived };
+  };
+
+  it("waits last for work whose result was already decided", async () => {
+    const { lateWork, waiting } = watchedLateWork();
+    const t = await serveTest(owner, { lateWork });
+    const warned = watchDiagnostics(owner, "warn");
+    const work = Promise.withResolvers<void>();
+    const check = awaitedLater(lateWork.run("late check", () => work.promise));
+    const order: string[] = [];
+    const stopping = awaitedLater(
+      t.stopServer().then(() => order.push("stopped"))
+    );
+    await owner.wait(waiting, "STOP_LATE_WORK_AWAITED");
+    expect(lateWork.signal.aborted).toBe(true);
+    expect(t.stopProgress()).toBe("closing late work");
+    order.push("work ends");
+    work.resolve();
+    await check;
+    await stopping;
+    expect(order).toEqual(["work ends", "stopped"]);
+    expect(warned.seen()).toEqual([]);
+  });
+
+  it("goes on past the limit and tells once what it left", async () => {
+    const { clock, lateWork, waiting } = watchedLateWork();
+    const t = await serveTest(owner, { lateWork });
+    const warned = watchDiagnostics(owner, "warn");
+    const work = Promise.withResolvers<void>();
+    const works = awaitedLater(
+      Promise.all(
+        ["late check", "late check", "late cleanup"].map((kind) =>
+          lateWork.run(kind, () => work.promise)
+        )
+      )
+    );
+    const stopping = awaitedLater(t.stopServer());
+    await owner.wait(waiting, "STOP_LATE_WORK_AWAITED");
+    clock.advance(lateWorkLimitMs);
+    await stopping;
+    expect(warned.seen()).toEqual([
+      {
+        event: "server.late-work-left",
+        fields: {
+          left: [
+            { kind: "late check", count: 2 },
+            { kind: "late cleanup", count: 1 },
+          ],
+        },
+      },
+    ]);
+    work.resolve();
+    await works;
   });
 
   // 응답 뒤 연결을 닫지 않으면 같은 연결로 요청이 이어져 끄기의 처리기 기다리기가 끝나지 않는다.

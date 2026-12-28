@@ -14,6 +14,7 @@ import {
   type DockerEnvironment,
   type RelayHooks,
 } from "@babojubot/runtime";
+import type { LateWork } from "@babojubot/process";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { track, type ServerWork } from "./server-work.ts";
 
@@ -83,6 +84,7 @@ export class IsolationGate {
   readonly #hostUrl: () => string;
   readonly #timeoutMs: number;
   readonly #windows: boolean;
+  readonly #lateWork: LateWork;
   readonly #lifetime = new AbortController();
   #current: Promise<Safety> | undefined;
   /** 아직 없는 확인을 기다리는 실행 시도만 진행 문구를 남긴다. */
@@ -94,6 +96,7 @@ export class IsolationGate {
     protectedPorts: () => number[];
     readIsolated: () => Promise<boolean>;
     hostUrl: () => string;
+    lateWork: LateWork;
     /** 넘으면 격리 환경 없음이다. */
     timeoutMs?: number;
     platform?: NodeJS.Platform;
@@ -102,6 +105,7 @@ export class IsolationGate {
     this.#protectedPorts = options.protectedPorts;
     this.#readIsolated = options.readIsolated;
     this.#hostUrl = options.hostUrl;
+    this.#lateWork = options.lateWork;
     this.#timeoutMs = options.timeoutMs ?? isolationCheckTimeoutMs;
     this.#windows = (options.platform ?? process.platform) === "win32";
   }
@@ -153,14 +157,22 @@ export class IsolationGate {
     );
   }
 
-  /** 중계가 실패 상태면 로그인을 다시 읽어 보고, 실패할 때와 다른 로그인이 읽히면 풀어 준다(로그인을 고친 뒤의 확인이 복구 경로다). */
+  /**
+   * 중계가 실패 상태면 로그인을 다시 읽어 보고, 실패할 때와 다른 로그인이 읽히면 풀어 준다(로그인을 고친 뒤의 확인이 복구 경로다).
+   * `signal`이 멈춘 뒤에는 다음 단계를 시작하지 않는다: 기다리는 쪽이 떠났고 DB가 닫혔을 수 있다.
+   */
   async readiness(
-    target: IsolationTarget | undefined
+    target: IsolationTarget | undefined,
+    signal: AbortSignal
   ): Promise<ProviderReadinessCheck | null> {
+    const stopped = { status: "unknown", reason: "check_failed" } as const;
+    if (signal.aborted) return stopped;
     if (target?.isolatable !== true || !(await this.#readIsolated()))
       return null;
+    if (signal.aborted) return stopped;
     if (target.credentialRelay?.failed())
       await target.credentialRelay.recover();
+    if (signal.aborted) return stopped;
     const refusal = relayRefusal(target);
     if (refusal) return { status: "not_ready", reason: refusal };
     const safety = await this.check();
@@ -217,7 +229,9 @@ export class IsolationGate {
     });
     try {
       return await Promise.race([
-        this.#examine(docker, controller.signal),
+        this.#lateWork.run("isolation check", () =>
+          this.#examine(docker, controller.signal)
+        ),
         ended,
       ]);
     } finally {
@@ -308,6 +322,9 @@ export class IsolationGate {
       }
       return { status: "safe", toolsBaseUrl: containerToolsOrigin };
     } catch (error) {
+      // 멈춘 까닭 그대로면 실패가 아니다: 시한은 이미 남겼고, 관문의 닫기는 남길 것이 없다.
+      if (signal.aborted && error === signal.reason)
+        return { status: "unavailable" };
       diagnostic(
         "error",
         "isolation.safety-check-failed",

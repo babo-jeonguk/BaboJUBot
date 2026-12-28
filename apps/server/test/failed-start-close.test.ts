@@ -2,7 +2,7 @@ import http from "node:http";
 import net from "node:net";
 import type { NotificationChannel } from "@babojubot/contracts";
 import { acquireTestDatabase } from "@babojubot/db/testing";
-import { realClock } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
@@ -217,6 +217,7 @@ it("detaches everything it attached before listening when its port is already ta
           docker: ["docker"],
           image: "babojubot-runner-test",
           owner: "owner-test",
+          lateWork: createLateWork(),
           relay: {
             attach: () => void relay.attached++,
             open: () => unused("an open relay"),
@@ -296,6 +297,7 @@ it("refuses a server that was given to an earlier start, even once that start cl
     startServer({
       db: unused("db"),
       work: createServerWork(),
+      lateWork: createLateWork(),
       server,
       port: 0,
     })

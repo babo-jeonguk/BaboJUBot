@@ -5,6 +5,7 @@ import {
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import type { LateWork } from "@babojubot/process";
 import type { EventHub } from "./event-hub.ts";
 
 export const readinessCheckTimeoutMs = 30_000;
@@ -22,9 +23,11 @@ export class ReadinessMonitor {
   readonly #timeoutMs: number;
   readonly #before:
     | ((
-        connection: ProviderConnection
+        connection: ProviderConnection,
+        signal: AbortSignal
       ) => Promise<ProviderReadinessCheck | null>)
     | undefined;
+  readonly #lateWork: LateWork;
   readonly #latest = new Map<string, number>();
   /** 마지막에 시작한 확인이 끝나면 확인 중이 아니다. */
   readonly #settled = new Map<string, number>();
@@ -46,9 +49,12 @@ export class ReadinessMonitor {
     now: () => Date;
     /** 넘으면 `unknown`·`check_timeout`이다. 격리 안전 확인은 이 시간에 넣지 않는다. */
     timeoutMs?: number;
-    /** 격리를 켰는데 안전 확인을 통과하지 못했으면 준비안됨, 아니면 `null`이다. */
+    /** 결과를 먼저 정하고 떠난 확인도 여기 올라 있다. */
+    lateWork: LateWork;
+    /** 격리를 켰는데 안전 확인을 통과하지 못했으면 준비안됨, 아니면 `null`이다. `signal` 뒤에는 새 단계를 시작하지 않는다. */
     before?: (
-      connection: ProviderConnection
+      connection: ProviderConnection,
+      signal: AbortSignal
     ) => Promise<ProviderReadinessCheck | null>;
   }) {
     this.#save = options.save;
@@ -57,6 +63,7 @@ export class ReadinessMonitor {
     this.#now = options.now;
     this.#timeoutMs = options.timeoutMs ?? readinessCheckTimeoutMs;
     this.#before = options.before;
+    this.#lateWork = options.lateWork;
   }
 
   /** 마지막에 시작한 확인만 보며, 그보다 먼저 시작해 남은 확인은 보지 않는다(그 결과는 저장하지 않는다). */
@@ -123,7 +130,10 @@ export class ReadinessMonitor {
     try {
       // 격리 안전 확인은 자기 시한 안에 결과를 정한다. 연결의 확인 시한은 그 뒤의 연결 확인에만 쓴다.
       // 끄는 중이면 안전 확인을 기다리지 않는다(그 결과는 저장하지 않는다).
-      const safety = this.#before?.(connection) ?? Promise.resolve(null);
+      const safety = this.#lateWork.run(
+        "readiness check",
+        async () => this.#before?.(connection, controller.signal) ?? null
+      );
       const before = await Promise.race([
         safety,
         new Promise<"stopped">((resolve) =>
@@ -134,13 +144,15 @@ export class ReadinessMonitor {
           )
         ),
       ]);
-      if (before === "stopped") {
+      if (before === "stopped" || controller.signal.aborted) {
         reportLateFailure(connection.id, safety);
         return { status: "unknown", reason: "check_failed" };
       }
       let raw = before;
       if (raw === null) {
-        const checking = connection.adapter.checkReadiness(controller.signal);
+        const checking = this.#lateWork.run("readiness check", () =>
+          connection.adapter.checkReadiness(controller.signal)
+        );
         const checked = await Promise.race([
           checking,
           new Promise<"timeout">((resolve) => {

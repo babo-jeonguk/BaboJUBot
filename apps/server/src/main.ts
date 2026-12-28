@@ -15,6 +15,7 @@ import {
   destinationSchema,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { createLateWork, lateWorkLimitMs } from "@babojubot/process";
 import { afterOutput } from "@babojubot/process/after-output";
 import {
   createConnection,
@@ -44,7 +45,15 @@ const env = process.env;
 const productHome = path.resolve(
   env.BABOJUBOT_HOME ?? path.join(repoRoot, ".babojubot")
 );
+const shutdownDeadlineMs = readShutdownDeadline(
+  env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS
+);
+// 종료 시한이 짧으면 남은 일을 기다리는 시간도 줄여, DB를 닫을 시간을 남긴다.
+const lateWork = createLateWork({
+  limitMs: Math.min(lateWorkLimitMs, shutdownDeadlineMs / 3),
+});
 const containerSettings: ContainerSettings = {
+  lateWork,
   docker: [env.BABOJUBOT_DOCKER_COMMAND || "docker"],
   image: env.BABOJUBOT_CONTAINER_IMAGE || "babojubot-runner",
   // 연결이 없는 격리 안전 확인의 폴더도 다음 시작이 거두게 제품 폴더에 적는다.
@@ -114,9 +123,6 @@ const fakeProviderSettings = fakeProviderSettingsSchema.parse(
 
 // 요청이 여러 번 와도 정리는 한 번이다. 시작하는 동안 온 요청은 시작을 마친 뒤 같은 순서로 정리한다(서버는 띄우지 않는다).
 // 정리가 시한 안에 끝나지 않으면 1로 끝낸다.
-const shutdownDeadlineMs = readShutdownDeadline(
-  env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS
-);
 let stopping: Promise<never> | undefined;
 onStopRequest(process, (reason) => {
   stopping ??= shutdown(reason);
@@ -140,6 +146,7 @@ async function start() {
     const server = await startServer({
       db: handle.db,
       work: createServerWork(),
+      lateWork,
       server: http.createServer(),
       dataDir: productHome,
       port: Number(env.PORT ?? 3100),

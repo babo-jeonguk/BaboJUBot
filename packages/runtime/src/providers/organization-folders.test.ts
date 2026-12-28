@@ -17,7 +17,7 @@ import {
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { environmentSchema, jsonLines, runMountsIn } from "../testing.ts";
-import { folderHolds } from "@babojubot/process";
+import { createLateWork, folderHolds } from "@babojubot/process";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
@@ -205,6 +205,7 @@ async function setup() {
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay: relayHub,
+    lateWork: createLateWork(),
   };
   const requestFor = async (
     organizationId: string,

@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import type {
   ProviderConnection,
   ProviderReadinessCheck,
@@ -7,7 +8,7 @@ import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { ReadinessMonitor } from "./readiness.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { watchDiagnostics } from "@babojubot/process/test-support";
+import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 import { fakeClock, neverAborted } from "../test/support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -90,6 +91,7 @@ describe("ReadinessMonitor", () => {
       save: f.save,
       connections: f.connections,
       hub: { publishSettingsChanged() {} },
+      lateWork: createLateWork(),
       now: () => new Date("2026-10-31T00:00:00.000Z"),
     });
 
@@ -130,10 +132,14 @@ describe("ReadinessMonitor with the isolation safety check", () => {
     reason: "isolation_unavailable",
   };
   const monitorWith = (
-    before: () => Promise<ProviderReadinessCheck | null>,
+    before: (
+      connection: ProviderConnection,
+      signal: AbortSignal
+    ) => Promise<ProviderReadinessCheck | null>,
     checkReadiness: () => Promise<ProviderReadinessCheck> = async () => ready
   ) => {
     const stored = new Map<string, ProviderReadinessCheck>();
+    const lateWork = createLateWork({ clock: manualClock() });
     const connection: ProviderConnection = {
       id: "p",
       label: "P",
@@ -150,11 +156,12 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       save: async (provider, check) => stored.set(provider, check),
       connections: [connection],
       hub: { publishSettingsChanged() {} },
+      lateWork,
       now: () => new Date("2026-11-06T00:00:00.000Z"),
       timeoutMs: checkMs,
       before,
     });
-    return { monitor, stored };
+    return { monitor, stored, lateWork };
   };
 
   it("saves the safety check's own result even when it takes longer than a connection's check may", async () => {
@@ -191,10 +198,16 @@ describe("ReadinessMonitor with the isolation safety check", () => {
 
   it("closes without waiting for a safety check that is still running", async () => {
     const safetyCheckRunning = owner.signal();
-    const { monitor, stored } = monitorWith(() => {
-      safetyCheckRunning.fire();
-      return new Promise(() => {});
-    });
+    const result = owner.gate();
+    let stopped: AbortSignal | undefined;
+    const { monitor, stored, lateWork } = monitorWith(
+      async (_connection, signal) => {
+        stopped = signal;
+        safetyCheckRunning.fire();
+        await result.wait(neverAborted);
+        return null;
+      }
+    );
     const check = awaitedLater(
       owner.step("READINESS_CHECK", () => monitor.check("p"))
     );
@@ -202,6 +215,18 @@ describe("ReadinessMonitor with the isolation safety check", () => {
     await owner.step("READINESS_CLOSE", () => monitor.close());
     await check;
     expect(stored.has("p")).toBe(false);
+    // 떠난 확인은 멈추라는 신호를 받았고, 그 끝은 남은 일의 장부가 기다린다.
+    expect(stopped?.aborted).toBe(true);
+    const order: string[] = [];
+    const ended = owner.observe(
+      lateWork.ended().then((left) => order.push(`ended ${left.length}`)),
+      "the end of the late check"
+    );
+    await owner.wait(result.arrived, "READINESS_SAFETY_STARTED");
+    order.push("answers");
+    result.open();
+    await owner.wait(ended, "READINESS_CLOSE");
+    expect(order).toEqual(["answers", "ended 0"]);
   });
 
   it.each(["connection check past its limit", "safety check after a stop"])(

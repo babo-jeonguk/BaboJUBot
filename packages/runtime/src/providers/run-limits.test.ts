@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -96,6 +97,7 @@ async function container({
     image: "babojubot-runner",
     owner: "owner-test",
     relay,
+    lateWork: createLateWork(),
   };
   return {
     root,
@@ -200,6 +202,36 @@ it(
         readFile(path.join(root, "calls.jsonl"), "utf8")
       )
     ).toBe("");
+  }
+);
+
+it(
+  "leaves the end of what it opened for a program that did not launch to the late work, even once closing began",
+  needs("docker-isolation"),
+  async () => {
+    const held = folders.gate();
+    const { options } = await container({
+      mounts: [{ source: "/with,comma", path: "/workspace", writable: false }],
+      closeBy: async (close) => {
+        await held.wait(neverAborted);
+        await close();
+      },
+    });
+    const { lateWork } = options.container.settings;
+    lateWork.beginClose();
+    expect(() => startProcess(options)).toThrow(
+      failureOf(RuntimeFailure, { code: "CONTAINER_MOUNT_PATH_COMMA" })
+    );
+    const order: string[] = [];
+    const ended = folders.observe(
+      lateWork.ended().then((left) => order.push(`ended ${left.length}`)),
+      "the end of the cleanup"
+    );
+    await folders.wait(held.arrived, "RUN_LIMITS_RELAY");
+    order.push("closes");
+    held.open();
+    await folders.wait(ended, "RUN_LIMITS_RELAY");
+    expect(order).toEqual(["closes", "ended 0"]);
   }
 );
 

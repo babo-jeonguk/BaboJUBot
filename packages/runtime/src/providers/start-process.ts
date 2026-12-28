@@ -118,7 +118,10 @@ export function startProcess(options: {
   try {
     launched = launch();
   } catch (error) {
-    releaseUnlaunched(relay, lease);
+    if (container)
+      void container.settings.lateWork.run("unlaunched run cleanup", () =>
+        releaseUnlaunched(relay, lease)
+      );
     throw error;
   }
   const { record, tree } = launched;
@@ -483,29 +486,31 @@ export function startProcess(options: {
   return run;
 }
 
-/** 띄우지 못한 실행의 `done`은 없으므로 먼저 연 것을 여기서 놓는다. */
-function releaseUnlaunched(
+/** 띄우지 못한 실행의 `done`은 없으므로 먼저 연 것을 여기서 놓는다. 실패는 여기서 남기고 던지지 않는다. */
+async function releaseUnlaunched(
   relay: OpenRelay | undefined,
   lease: ContainerLease | undefined
 ) {
-  void continueAfterFailure(
-    () => relay?.close(),
-    (error) =>
-      diagnostic(
-        "error",
-        "relay.close-failed",
-        "the isolated run relay could not be closed",
-        { cause: error }
-      )
-  );
-  void continueAfterFailure(
-    () => lease?.end(),
-    (error) =>
-      diagnostic(
-        "error",
-        "provider.container-removal-deferred",
-        "a container could not be removed; it is removed at the next server start",
-        { cause: error }
-      )
-  );
+  await Promise.all([
+    continueAfterFailure(
+      async () => relay?.close(),
+      (error) =>
+        diagnostic(
+          "error",
+          "relay.close-failed",
+          "the isolated run relay could not be closed",
+          { cause: error }
+        )
+    ),
+    continueAfterFailure(
+      async () => lease?.end(),
+      (error) =>
+        diagnostic(
+          "error",
+          "provider.container-removal-deferred",
+          "a container could not be removed; it is removed at the next server start",
+          { cause: error }
+        )
+    ),
+  ]);
 }

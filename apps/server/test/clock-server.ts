@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,6 +81,7 @@ const startup = (async () => {
     const server = await startServer({
       db: handle.db,
       work: createServerWork(),
+      lateWork: createLateWork(),
       server: http.createServer(),
       port: Number(env.PORT ?? 0),
       host: env.HOST ?? "127.0.0.1",

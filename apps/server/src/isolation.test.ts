@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
@@ -23,6 +24,7 @@ import { testRunFolder } from "@babojubot/process/run-folder";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import {
   insideFolder,
+  manualClock,
   watchDiagnostics,
   stageTierMs,
 } from "@babojubot/process/test-support";
@@ -91,9 +93,13 @@ beforeEach(() => {
   }, "turning the link refusal off");
 });
 
-const ownedGate = (options: ConstructorParameters<typeof IsolationGate>[0]) =>
+type GateOptions = ConstructorParameters<typeof IsolationGate>[0];
+const ownedGate = ({
+  lateWork = createLateWork(),
+  ...options
+}: Omit<GateOptions, "lateWork"> & Partial<Pick<GateOptions, "lateWork">>) =>
   owner.acquire(
-    () => new IsolationGate(options),
+    () => new IsolationGate({ ...options, lateWork }),
     (opened, deadline) =>
       deadline.within(opened.close(), "ISOLATION_GATE_CLOSE"),
     "the isolation gate"
@@ -112,6 +118,7 @@ const unresponsive: DockerEnvironment = {
     docker: ["docker"],
     image: "babojubot-runner-test",
     owner: "owner-test",
+    lateWork: createLateWork(),
     relay: createRelayHub({
       recordHome: path.join(testRunFolder(), "relay-records"),
     }),
@@ -172,7 +179,9 @@ describe("IsolationGate", () => {
       },
     ]) {
       await expect(
-        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+        owner.step("ISOLATION_READINESS", () =>
+          gate.readiness(target, neverAborted)
+        )
       ).resolves.toEqual({
         status: "not_ready",
         reason: "credential_relay_unverified",
@@ -193,7 +202,9 @@ describe("IsolationGate", () => {
       failureOf(IsolationError, { code: "credential_relay_failed" })
     );
     await expect(
-      owner.step("ISOLATION_READINESS", () => gate.readiness(broken))
+      owner.step("ISOLATION_READINESS", () =>
+        gate.readiness(broken, neverAborted)
+      )
     ).resolves.toEqual({
       status: "not_ready",
       reason: "credential_relay_failed",
@@ -201,7 +212,9 @@ describe("IsolationGate", () => {
     expect(broken.credentialRelay.recovered).toBe(1);
     expect(asked).toEqual([]);
     state.readable = true;
-    await owner.step("ISOLATION_READINESS", () => gate.readiness(broken));
+    await owner.step("ISOLATION_READINESS", () =>
+      gate.readiness(broken, neverAborted)
+    );
     expect(state.failed).toBe(false);
     expect(asked).toEqual(["checkDaemon"]);
     const off = ownedGate({
@@ -290,7 +303,9 @@ describe("IsolationGate", () => {
       platform: "win32",
     });
     await expect(
-      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+      owner.step("ISOLATION_READINESS", () =>
+        gate.readiness(verified, neverAborted)
+      )
     ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
@@ -376,7 +391,9 @@ describe("IsolationGate", () => {
       timeoutMs: 50,
     });
     await expect(
-      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+      owner.step("ISOLATION_READINESS", () =>
+        gate.readiness(verified, neverAborted)
+      )
     ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
@@ -399,12 +416,49 @@ describe("IsolationGate", () => {
     );
   });
 
+  it("reads nothing more for a readiness once its signal stops", async () => {
+    const stop = new AbortController();
+    const broken = {
+      isolatable: true,
+      credentialRelay: relay({ verified: true, failed: true }),
+    };
+    let reads = 0;
+    let asked = 0;
+    const gate = ownedGate({
+      docker: {
+        ...unresponsive,
+        async checkDaemon() {
+          asked++;
+        },
+      },
+      protectedPorts: () => [5432],
+      readIsolated: async () => {
+        reads++;
+        stop.abort();
+        return true;
+      },
+      hostUrl: () => "http://127.0.0.1:1",
+    });
+    for (let round = 0; round < 2; round++)
+      expect(
+        await owner.step("ISOLATION_READINESS", () =>
+          gate.readiness(broken, stop.signal)
+        )
+      ).toEqual({ status: "unknown", reason: "check_failed" });
+    expect({
+      reads,
+      asked,
+      recovered: broken.credentialRelay.recovered,
+    }).toEqual({ reads: 1, asked: 0, recovered: 0 });
+  });
+
   it("ends a safety check still running when it closes and checks nothing afterwards", async () => {
     let asked = 0;
     const finished = owner.gate();
     const calledCheck = owner.signal();
     const checkEnded = owner.signal();
     let stopped: AbortSignal | undefined;
+    const order: string[] = [];
     // 받은 중단 신호를 따르지 않고 늦게 끝나는 Docker.
     const slow: DockerEnvironment = {
       ...unresponsive,
@@ -413,6 +467,7 @@ describe("IsolationGate", () => {
         stopped = signal;
         calledCheck.fire();
         await finished.wait(neverAborted);
+        order.push("checked");
         checkEnded.fire();
       },
       async probe() {
@@ -425,14 +480,17 @@ describe("IsolationGate", () => {
         };
       },
     };
+    const errors = watchDiagnostics(owner, "error");
+    const lateWork = createLateWork({ clock: manualClock() });
     const gate = ownedGate({
       docker: slow,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
+      lateWork,
     });
     const pending = owner.acquire(
-      () => gate.readiness(verified),
+      () => gate.readiness(verified, neverAborted),
       "ends by itself",
       "the readiness waiting for the daemon check"
     );
@@ -449,11 +507,21 @@ describe("IsolationGate", () => {
     expect(stopped?.reason).toEqual(
       failureOf(ServerOperationFailure, { code: "ISOLATION_GATE_CLOSED" })
     );
+    // 결과는 정했지만 확인은 아직 돈다. 서버의 닫기는 그 끝을 기다린다.
+    const ended = owner.observe(
+      lateWork.ended().then((left) => order.push(`ended ${left.length}`)),
+      "the end of the late check"
+    );
     finished.open();
     await owner.wait(checkEnded.arrived, "ISOLATION_DAEMON_CHECK_ENDED");
+    await owner.wait(ended, "ISOLATION_DAEMON_CHECK_ENDED");
+    expect(order).toEqual(["checked", "ended 0"]);
+    expect(errors.seen()).toEqual([]);
     gate.invalidate();
     await expect(
-      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+      owner.step("ISOLATION_READINESS", () =>
+        gate.readiness(verified, neverAborted)
+      )
     ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
@@ -504,7 +572,9 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
     });
     await expect(
-      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+      owner.step("ISOLATION_READINESS", () =>
+        gate.readiness(verified, neverAborted)
+      )
     ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unsafe",
@@ -545,7 +615,9 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
     });
     await expect(
-      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+      owner.step("ISOLATION_READINESS", () =>
+        gate.readiness(verified, neverAborted)
+      )
     ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
@@ -573,7 +645,9 @@ describe("IsolationGate", () => {
       hostUrl: () => "http://127.0.0.1:1",
     });
     await expect(
-      owner.step("ISOLATION_READINESS", () => gate.readiness(verified))
+      owner.step("ISOLATION_READINESS", () =>
+        gate.readiness(verified, neverAborted)
+      )
     ).resolves.toEqual({
       status: "not_ready",
       reason: "isolation_unavailable",
@@ -709,7 +783,9 @@ describe.each([
         body: { error: { code: "relay_unavailable" } },
       });
       await expect(
-        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+        owner.step("ISOLATION_READINESS", () =>
+          gate.readiness(target, neverAborted)
+        )
       ).resolves.toEqual({
         status: "not_ready",
         reason: "credential_relay_failed",
@@ -743,7 +819,9 @@ describe.each([
       // 자리를 읽어 회복하고, 회복과 배치 뒤에도 로그인은 그 자리에만 있다.
       await logIn();
       await expect(
-        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+        owner.step("ISOLATION_READINESS", () =>
+          gate.readiness(target, neverAborted)
+        )
       ).resolves.toBeNull();
       await expect(
         owner.step("ISOLATION_PLACE", () => gate.place(target))
@@ -778,7 +856,9 @@ describe.each([
       // 준비 확인은 격리 관문(중계 복구)을 먼저 보고 그다음 연결을 확인한다. 링크를 만들 수 있게 된 연결 확인이 연결 폴더 자리의 보통
       // 파일(링크를 만들 수 없던 동안 쓴 로그인)을 원본 자리로 옮기고 그 자리를 원본을 가리키는 링크로 둔다.
       await expect(
-        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+        owner.step("ISOLATION_READINESS", () =>
+          gate.readiness(target, neverAborted)
+        )
       ).resolves.toBeNull();
       await checkedReadiness(provider);
       const stored = await owner.step("ISOLATION_READ_CHECK", () =>
@@ -786,7 +866,9 @@ describe.each([
       );
       expect(stored).toBe(connection.login);
       await expect(
-        owner.step("ISOLATION_READINESS", () => gate.readiness(target))
+        owner.step("ISOLATION_READINESS", () =>
+          gate.readiness(target, neverAborted)
+        )
       ).resolves.toBeNull();
       await expect(
         owner.step("ISOLATION_PLACE", () => gate.place(target))

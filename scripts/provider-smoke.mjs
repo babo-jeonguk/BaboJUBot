@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import http from "node:http";
 import path from "node:path";
 import {
@@ -85,6 +86,7 @@ const startSmokeServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
     work,
+    lateWork: createLateWork(),
     server: http.createServer(),
     dataDir: workspace,
     port: 0,

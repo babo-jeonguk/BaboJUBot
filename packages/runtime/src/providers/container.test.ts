@@ -23,6 +23,7 @@ import {
   TreeLaunchRefused,
   realClock,
   type Clock,
+  createLateWork,
 } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -474,6 +475,7 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
     image,
     owner: "owner-test",
     relay: relayHub,
+    lateWork: createLateWork(),
   };
   const isolated = (): RunRequest => {
     const input = request();
@@ -3694,6 +3696,7 @@ describe("docker failures during container cleanup", () => {
     image,
     owner: "owner-test",
     relay: relayHub,
+    lateWork: createLateWork(),
   });
 
   it("fails leftover cleanup with the cause when the containers cannot be listed", async () => {
@@ -3898,8 +3901,8 @@ describe("docker failures during container cleanup", () => {
       () => removeContainer(failing, "babojubot-test", clock),
       reportAfter(containerRemoveMs)
     );
-    // 시도마다 다시 묻기 전에 쉰다.
-    for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
+    // 다시 시도하기 전에만 쉰다.
+    for (let attempt = 1; attempt < removeContainerAttempts; attempt++) {
       await folders.step("CONTAINER_DOCKER", () =>
         clock.whenScheduled(removeContainerPauseMs)
       );
@@ -3914,6 +3917,40 @@ describe("docker failures during container cleanup", () => {
     ]);
     expect(warned.text()).not.toContain("Cannot connect to the Docker daemon");
   });
+
+  it.each(["the server closes", "its check stops"])(
+    "wakes from its pause when %s, and still makes every attempt",
+    async (why) => {
+      const failing = failingSettings();
+      const warned = watchDiagnostics(folders, "warn");
+      const clock = manualClock();
+      const check = new AbortController();
+      let asked = 0;
+      const settings = {
+        ...failing,
+        get docker() {
+          asked++;
+          return failing.docker;
+        },
+      };
+      const removing = providers.ownCall(
+        neverAborted,
+        () => removeContainer(settings, "babojubot-test", clock, check.signal),
+        reportAfter(containerRemoveMs)
+      );
+      await folders.step("CONTAINER_DOCKER", () =>
+        clock.whenScheduled(removeContainerPauseMs)
+      );
+      if (why === "the server closes") failing.lateWork.beginClose();
+      else check.abort();
+      expect(await folders.within(removing, "CONTAINER_DOCKER")).toBe(
+        "unknown"
+      );
+      expect(asked).toBe(2 * removeContainerAttempts);
+      expect(clock.scheduled()).toEqual([]);
+      expect(warned.seen()).toHaveLength(1);
+    }
+  );
 
   it("leaves the cause when docker could not start to remove a container", async () => {
     const warned = watchDiagnostics(folders, "warn");
@@ -3980,6 +4017,7 @@ describe("a leftover container that cannot be removed", () => {
       image,
       owner: "owner-test",
       relay: relayHub,
+      lateWork: createLateWork(),
     });
     const own = <T>(call: () => Promise<T>) =>
       providers.ownCall(
@@ -4067,6 +4105,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       image,
       owner: "owner-test",
       relay: relayHub,
+      lateWork: createLateWork(),
     });
     const probed = providers.ownCall(
       neverAborted,
@@ -4107,6 +4146,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       image,
       owner: "owner-test",
       relay: relayHub,
+      lateWork: createLateWork(),
     });
     const probed = providers.ownCall(
       neverAborted,
@@ -4178,6 +4218,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       image,
       owner: "owner-test",
       relay: relayHub,
+      lateWork: createLateWork(),
     });
     expect(
       await folders.within(
@@ -4244,6 +4285,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       image,
       owner: "owner-test",
       relay: attachedRelayHub(folders),
+      lateWork: createLateWork(),
     });
     const removals = async () =>
       (await dockerCalls(root)).filter((call) => call.args[0] === "rm");
@@ -4329,6 +4371,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       image,
       owner: "owner-test",
       relay: relayHub,
+      lateWork: createLateWork(),
     });
     const failure = await folders.rejection(
       probe(environment, { blocked: [], forbidden: [] }),
@@ -4436,6 +4479,7 @@ describe(
         image,
         owner: "owner-test",
         relay: relayHub,
+        lateWork: createLateWork(),
       });
       return { root, environment };
     }
@@ -4475,6 +4519,7 @@ describe(
           image,
           owner: "owner-test",
           relay: relayHub,
+          lateWork: createLateWork(),
         });
         expect(
           await folders.rejection(
@@ -4727,6 +4772,7 @@ describe("the Docker engine check", () => {
       image,
       owner: "owner-test",
       relay: relayHub,
+      lateWork: createLateWork(),
     });
     const calls = async () =>
       (await dockerCalls(root)).map((call) => call.args);

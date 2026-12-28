@@ -1,4 +1,5 @@
 // 이 파일을 설정 파일 경로와 함께 직접 실행하면 그 자식 프로세스가 된다(`node chaos-server.mjs <설정 파일>`).
+import { createLateWork } from "@babojubot/process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -647,6 +648,7 @@ async function runChild(configFile) {
     server = await startServer({
       db: handle.db,
       work: createServerWork(),
+      lateWork: createLateWork(),
       server: http.createServer(),
       dataDir: home,
       port: 0,

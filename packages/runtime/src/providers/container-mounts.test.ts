@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import { chmodSync } from "node:fs";
 import {
   chmod,
@@ -58,6 +59,7 @@ beforeEach(async () => {
     image: "babojubot-runner",
     owner: "test",
     relay: attachedRelayHub(owner),
+    lateWork: createLateWork(),
   };
   const made = await owner.within(
     owner.make("babojubot-mounts-"),

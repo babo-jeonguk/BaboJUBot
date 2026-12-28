@@ -20,7 +20,7 @@ import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
 import { compactionTimeLimitMs, startServer } from "@babojubot/server";
 import { attemptAll, combinedFailure } from "@babojubot/contracts";
-import { realClock } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import { ownedUntil, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
 import { workWithCompactions } from "./live/compactions-now.ts";
@@ -173,6 +173,7 @@ const startLiveServer = ({ database, workspace }) => {
   return startServer({
     db: database.db,
     work: serverWork,
+    lateWork: createLateWork(),
     server: http.createServer(),
     dataDir: workspace,
     port: 0,
