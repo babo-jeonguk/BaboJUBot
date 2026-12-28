@@ -10,6 +10,7 @@ import type { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inspect } from "node:util";
 import {
   acquireTestDatabase,
   holdFastStop,
@@ -27,6 +28,7 @@ import {
 } from "@babojubot/contracts";
 import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
+import type { ServerStartRefusal } from "../src/server-start-refused.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPath } from "./path-wait.ts";
 import { requestFrom } from "./request-from.ts";
@@ -544,7 +546,7 @@ it.each(["-1", "0", "1.5", "Infinity", "2147483648", "soon"])(
     expect(code, child.stderrText()).toBe(1);
     expect(child.stdoutText()).not.toContain("BaboJUBot server on");
     expect(stderrLines(child)).toContain(
-      `ServerStartRefused: BABOJUBOT_SHUTDOWN_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2147483647, got "${value}"`
+      startRefusalLine({ code: "SHUTDOWN_DEADLINE_INVALID", value })
     );
   }
 );
@@ -561,7 +563,7 @@ it("refuses to start with an origin that is not exact, without showing the value
   expect(code, child.stderrText()).toBe(1);
   expect(child.stdoutText()).toBe("");
   expect(stderrLines(child)).toContain(
-    "ServerStartRefused: BABOJUBOT_PUBLIC_ORIGINS must list exact origins such as https://research.example separated by commas (no path, trailing slash, wildcard, user info, uppercase or default port); entry 2 is not one"
+    startRefusalLine({ code: "PUBLIC_ORIGIN_INVALID", position: 2 })
   );
   expect(child.stderrText()).not.toContain("secret");
 });
@@ -756,6 +758,10 @@ const serverUrl = (child: MainProcess) =>
 function stderrLines(child: MainProcess) {
   return child.stderrText().split(/\r?\n/);
 }
+
+/** Node가 잡히지 않은 시작 거절의 `detail`을 내는 줄. */
+const startRefusalLine = (detail: ServerStartRefusal) =>
+  `  detail: ${inspect(detail)}`;
 
 /** 끝을 기다린다. 기본은 시작을 마친 서버가 멈추기까지(`step`)이고, 시작을 함께 지나는 끝은 부른 쪽이 그 티어 값을 준다. */
 const waitExit = (child: MainProcess, cap: number = stageTierMs.step) =>
