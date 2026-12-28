@@ -156,13 +156,18 @@ export async function callOk<K extends OrgToolName>(
   );
 }
 
-/** `연구 진행` 조직에 표가 가리키는 기록을 부르는 쪽의 도구로 만든다. 작업은 모두 부르는 쪽이 맡는다. */
-export async function researchRecords(t: ServedTest, caller: Caller) {
+/** `연구 진행` 조직에 표가 가리키는 기록을 부르는 쪽의 도구로 만든다. 작업은 모두 부르는 쪽이 맡고, 글마다 조직의 이름이 있다. */
+export async function researchRecords(
+  t: ServedTest,
+  caller: Caller,
+  organizationName: string
+) {
+  const text = (about: string) => `${organizationName}의 ${about}`;
   const made = async <K extends OrgToolName>(tool: K, input: OrgToolInput<K>) =>
     ((await callOk(t, caller, tool, input)) as { id: string }).id;
   const task = (title: string, researchNodeId?: string) =>
     made("create_task", {
-      title,
+      title: text(title),
       assigneeAgentId: caller.agentId,
       ...(researchNodeId && { researchNodeId }),
     });
@@ -172,7 +177,7 @@ export async function researchRecords(t: ServedTest, caller: Caller) {
   ) =>
     made("create_research_node", {
       kind,
-      title: kind,
+      title: text(kind),
       ...(parentNodeId && { parentNodeId }),
     });
   const problem = await node("problem");
@@ -181,14 +186,14 @@ export async function researchRecords(t: ServedTest, caller: Caller) {
   const taskId = await task("작업");
   const memory = await made("write_memory", {
     scope: "organization",
-    content: "기억",
+    content: text("기억"),
   });
   const artifact = (title: string) =>
     made("record_artifact", {
       taskId,
-      title,
+      title: text(title),
       format: "text",
-      content: title,
+      content: text(title),
     });
   return {
     memory,

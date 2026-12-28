@@ -152,7 +152,7 @@ export const namesNoRecord = "names no record";
 export type Shown<N extends string> =
   readonly [N, ...N[]] | typeof namesNoRecord;
 
-/** 답이 `shows`의 자기 기록을 모두 담고, 다른 조직의 ID는 글 속에도 담지 않는다. */
+/** 답이 `shows`의 자기 기록을 모두 담고, 다른 조직의 것(`foreign`: 기록의 ID와 그 조직만의 글)은 글 속에도 담지 않는다. */
 export function expectShown<N extends string>(
   what: string,
   answer: unknown,
@@ -168,7 +168,7 @@ export function expectShown<N extends string>(
       shows === namesNoRecord
         ? []
         : shows.filter((name) => !values.has(own[name])),
-    foreign: foreign.filter((id) => text.includes(id)),
+    foreign: foreign.filter((part) => text.includes(part)),
   }).toEqual({ what, missing: [], foreign: [] });
 }
 

@@ -608,7 +608,8 @@ it("answers every tool by the stage of the organization, from goal setting to fi
   const { agents, t, helpers, heldRun, legacyOrganization, conversationOf } =
     await refusalScene(owner);
   const { get, say } = helpers;
-  const org = await legacyOrganization("단계 조직");
+  const name = "단계 조직";
+  const org = await legacyOrganization(name);
   const announced = await announcedEvents(owner, t);
   let message = "";
   const lead = await heldRun(org.id, org.lead.id, async () => {
@@ -648,7 +649,11 @@ it("answers every tool by the stage of the organization, from goal setting to fi
   const worker = await heldRun(org.id, peer, () =>
     callOk(t, caller, "message_agent", { recipientAgentId: peer, body: "준비" })
   );
-  const records = { ...known, peer, ...(await researchRecords(t, caller)) };
+  const records = {
+    ...known,
+    peer,
+    ...(await researchRecords(t, caller, name)),
+  };
   await expectStage(t, caller, "researching", records);
   await t.deliverNotifications();
   await expectStage(t, caller, "result_review", records);
@@ -707,19 +712,23 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
     providerSettingsSchema
   );
   // 붙잡은 실행 시도가 있으면 조직 만들기의 `drain`이 끝나지 않으므로 둘을 먼저 만든다.
-  const own = await helpers.researching(agents, "부르는 조직");
-  const foreign = await helpers.researching(agents, "다른 조직");
+  const researching = async (name: string) => ({
+    ...(await helpers.researching(agents, name)),
+    name,
+  });
+  const own = await researching("부르는 조직");
+  const foreign = await researching("다른 조직");
   const announced = await announcedEvents(owner, t);
-  const staffed = async ({ id, lead, workers }: typeof own) => {
+  const staffed = async ({ id, name, lead, workers }: typeof own) => {
     let message = "";
     const held = await heldRun(id, lead.id, async () => {
-      message = (await helpers.say(id, "일")).id;
+      message = (await helpers.say(id, `${name}의 일`)).id;
     });
     const peer = workers[0]!.id;
     const worker = await heldRun(id, peer, () =>
       callOk(t, held.caller, "message_agent", {
         recipientAgentId: peer,
-        body: "준비",
+        body: `${name}의 준비`,
       })
     );
     const records = {
@@ -728,7 +737,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
       message,
       caller: peer,
       peer: lead.id,
-      ...(await researchRecords(t, worker.caller)),
+      ...(await researchRecords(t, worker.caller, name)),
     };
     return { lead: held, worker, records };
   };
@@ -793,7 +802,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
       }),
     "작업자의 거부가 다르다"
   );
-  const foreignIds = Object.values(b.records);
+  const foreignParts = [...Object.values(b.records), foreign.name];
   for (const tool of orgToolNames)
     if (tools[tool].roles === "everyone")
       expectShown(
@@ -801,7 +810,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
         await expectSuccess(t, worker, tool, a.records),
         tools[tool].shows ?? [],
         a.records,
-        foreignIds
+        foreignParts
       );
 
   for (const { lead, worker } of [a, b]) {

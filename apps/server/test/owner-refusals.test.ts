@@ -779,7 +779,7 @@ async function expectRefusal(
 }
 
 type Scene = Awaited<ReturnType<typeof refusalScene>>;
-type TestOrganization = { id: string; leadId: string };
+type TestOrganization = { id: string; leadId: string; name: string };
 
 async function newOrganization(
   { helpers, legacyOrganization }: Scene,
@@ -789,7 +789,7 @@ async function newOrganization(
   switch (stage) {
     case "goal_setting": {
       const { id, lead } = await legacyOrganization(name);
-      return { id, leadId: lead.id };
+      return { id, leadId: lead.id, name };
     }
     case "planning":
     case "awaiting_approval":
@@ -799,7 +799,7 @@ async function newOrganization(
     case "completed":
     case "stopped": {
       const { id, agents } = await helpers.create(name);
-      return { id, leadId: agents[0]!.id };
+      return { id, leadId: agents[0]!.id, name };
     }
   }
 }
@@ -809,15 +809,15 @@ async function newOrganization(
  */
 async function reach(
   { agents, t, helpers, heldRun, conversationOf }: Scene,
-  { id, leadId }: TestOrganization,
+  { id, leadId, name }: TestOrganization,
   stage: LifecycleStage
 ): Promise<{ records: Partial<Records>; release: () => void }> {
   const { get, say } = helpers;
   const url = `/api/organizations/${id}`;
-  const queued = async () => (await say(id, "줄 세울 말")).id;
+  const queued = async () => (await say(id, `${name}의 줄 세울 말`)).id;
   let message = "";
   const { caller, gate } = await heldRun(id, leadId, async () => {
-    message = (await say(id, "일")).id;
+    message = (await say(id, `${name}의 일`)).id;
   });
   // 붙잡은 실행 시도가 끝난 뒤의 깨우기는 맥락만 읽고 끝난다.
   agents.queue(leadId, ...Array.from({ length: 6 }, () => idle));
@@ -873,13 +873,13 @@ async function reach(
       ...records,
       agent: team.find(({ role }) => role === "worker")!.id,
       approval: await pendingApproval(),
-      ...(await researchRecords(t, caller)),
+      ...(await researchRecords(t, caller, name)),
     };
   };
   const reviewed = async () => {
     const records = await researched();
     await callOk(t, caller, "submit_result", {
-      summary: "결과",
+      summary: `${name}의 결과`,
       artifactIds: [records.artifact],
     });
     const [submission] = await get(
@@ -1143,14 +1143,14 @@ it("refuses another organization's records as unknown ones, and reads only its o
   });
   await attemptAll(refusals, "이 조직에 없는 기록의 거부가 다르다");
 
-  const foreignIds = Object.values(b.records);
+  const foreignParts = [...Object.values(b.records), foreign.name];
   for (const line of reads)
     expectShown(
       line.route,
       await expectSuccess(t, line, a.records),
       line.shows,
       a.records,
-      "id" in line.row.path ? foreignIds : []
+      "id" in line.row.path ? foreignParts : []
     );
 
   for (const [list, schema] of [
@@ -1171,7 +1171,7 @@ it("refuses another organization's records as unknown ones, and reads only its o
       await of(a.records.lead),
       ["run"],
       a.records,
-      foreignIds
+      foreignParts
     );
     for (const agentId of [b.records.lead, randomUUID()])
       expect([list, await of(agentId)]).toEqual([list, []]);
