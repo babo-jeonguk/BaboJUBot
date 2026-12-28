@@ -2,8 +2,14 @@ import { randomUUID } from "node:crypto";
 import { apiFailureSchema } from "@babojubot/contracts";
 import type { Reply } from "@babojubot/contracts/testing";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { testFolders } from "@babojubot/process/testing";
-import { expect, it } from "vitest";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+import express from "express";
+import { describe, expect, it } from "vitest";
+import {
+  OwnerRoutesFailure,
+  ownerRoutes,
+  registerOwnerRoutes,
+} from "../src/owner-routes.ts";
 import { serveTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -104,4 +110,50 @@ it("answers HEAD where it serves GET, and every other undeclared method and path
       404,
       "not_found",
     ]);
+});
+
+describe("the owner route catalog", () => {
+  const answer = (_req: unknown, res: express.Response) => res.end();
+
+  it("refuses to finish while a route has no handler, and names it", () => {
+    const registration = registerOwnerRoutes(express());
+    const [left, ...rest] = ownerRoutes;
+    for (const route of rest) registration.on(route, answer);
+    expect(() => registration.finish()).toThrow(
+      failureOf(OwnerRoutesFailure, {
+        detail: { code: "NOT_REGISTERED", routes: [left] },
+      })
+    );
+    registration.on(left, answer);
+    registration.finish();
+  });
+
+  it("refuses a second handler for the same route", () => {
+    const registration = registerOwnerRoutes(express());
+    registration.on("GET /api/health", answer);
+    expect(() => registration.on("GET /api/health", answer)).toThrow(
+      failureOf(OwnerRoutesFailure, {
+        detail: { code: "REGISTERED_TWICE", route: "GET /api/health" },
+      })
+    );
+  });
+
+  it("takes only declared routes, and gives the handler only the variables of its own path", () => {
+    const { on } = registerOwnerRoutes(express());
+    // @ts-expect-error 목록에 없는 경로다.
+    expect(() => on("GET /api/unknown", answer)).toThrow(OwnerRoutesFailure);
+    on("GET /api/organizations/:id/tasks/:taskId", (req, res) => {
+      const { id, taskId } = req.params satisfies Record<string, string>;
+      // @ts-expect-error 이 경로에 없는 변수다.
+      res.json([id, taskId, req.params.agentId]);
+    });
+    for (const command of ["discard", "restore"] as const)
+      on(
+        `POST /api/organizations/:id/research-nodes/:nodeId/${command}`,
+        (req, res) => {
+          // @ts-expect-error 이 경로에 없는 변수다.
+          res.json([req.params.nodeId, req.params.taskId]);
+        }
+      );
+  });
 });
