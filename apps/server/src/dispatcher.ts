@@ -14,6 +14,7 @@ import {
   type WakeReason,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { pauseOn, realClock } from "@babojubot/process";
 import type { RunCancellation } from "@babojubot/core";
 import {
   appendRunActivity,
@@ -502,7 +503,7 @@ export class RunDispatcher {
           "a run could not be finished; it is tried again",
           { fields: { runId, attempt }, cause: error }
         );
-        await new Promise((r) => setTimeout(r, 100 * attempt));
+        await pauseOn(realClock, 100 * attempt, this.#recovery.signal);
       }
     }
   }
