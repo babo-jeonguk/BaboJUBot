@@ -147,11 +147,12 @@ class HttpFailure extends Error {
   readonly status: number;
   readonly code: string;
   readonly activating: boolean;
-  constructor(status: number, activating = false) {
+  constructor(status: number, activating = false, options?: ErrorOptions) {
     super(
       activating
         ? `OpenCode's plugins did not finish activating within ${pluginActivationMs} ms (HTTP ${status})`
-        : `Provider request failed (HTTP ${status})`
+        : `Provider request failed (HTTP ${status})`,
+      options
     );
     this.status = status;
     this.activating = activating;
@@ -1047,7 +1048,7 @@ export function createOpenCodeProvider(options: {
               activation.signal.aborted &&
               !lifetime.signal.aborted
             )
-              throw new HttpFailure(503, true);
+              throw new HttpFailure(503, true, { cause: error });
             throw error;
           } finally {
             release();
