@@ -23,8 +23,6 @@ declare module "@babojubot/process/test-support" {
     LOCK_TAKEN: Record<string, never>;
     /** 시험이 띄운 질의가 잠금을 기다리기까지. */
     LOCK_WAITED: Record<string, never>;
-    /** `queuedOn`이 줄에 선 일을 다시 세기까지. */
-    QUEUE_LOOKED_AGAIN: Record<string, never>;
     /** 지금 잠금을 기다리는 연결을 한 번 세는 단계. */
     LOCK_WAITERS_COUNTED: Record<string, never>;
     /** 잠금을 쥐거나 기다리던 일이 끝나기까지. */
@@ -34,11 +32,10 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-it("counts the connections that wait for the chosen lock, and waits for exactly the asked number", async () => {
-  const { db } = await acquireTestDatabase(owner);
+/** advisory lock 하나를 쥔 트랜잭션. `holder`는 그 backend의 번호다. */
+async function heldLock(db: Database) {
   const key = randomInt(1, 2 ** 31 - 1);
   const unlock = owner.gate();
-  const taken = owner.signal();
   let holder = 0;
   const holding = owner.acquire(
     () =>
@@ -47,27 +44,39 @@ it("counts the connections that wait for the chosen lock, and waits for exactly 
           sql`select pg_backend_pid() as pid, pg_advisory_xact_lock(${key})`
         );
         holder = rows[0]!.pid;
-        taken.fire();
         await unlock.wait(neverAborted);
       }),
     "ends by itself",
     "the transaction holding the lock"
   );
+  await owner.wait(unlock.arrived, "LOCK_TAKEN", { unless: holding });
+  const release = async () => {
+    unlock.open();
+    await owner.within(holding, "LOCK_WORK_ENDED");
+  };
+  return { key, holder, release };
+}
+
+const waitsForLock = (db: Database, key: number, what: string) =>
+  owner.acquire(
+    () => db.execute(sql`select pg_advisory_xact_lock(${key})`),
+    "ends by itself",
+    what
+  );
+
+it("counts the connections that wait for the chosen lock, and waits for exactly the asked number", async () => {
+  const { db } = await acquireTestDatabase(owner);
+  const { key, holder, release } = await heldLock(db);
   const order: string[] = [];
-  const waitsForLock = (what: string) => {
+  const waits = (what: string) => {
     order.push(what);
-    return owner.acquire(
-      () => db.execute(sql`select pg_advisory_xact_lock(${key})`),
-      "ends by itself",
-      what
-    );
+    return waitsForLock(db, key, what);
   };
   const counted = (waiters: Parameters<typeof lockWaiters>[1]) =>
     owner.step("LOCK_WAITERS_COUNTED", () => lockWaiters(db, waiters));
 
-  await owner.wait(taken.arrived, "LOCK_TAKEN", { unless: holding });
   expect(await counted({})).toBe(0);
-  const first = waitsForLock("the first waiter");
+  const first = waits("the first waiter");
   expect(await lockWaiting(owner, "LOCK_WAITED", db)).toBe(1);
   expect(
     await counted({
@@ -86,11 +95,10 @@ it("counts the connections that wait for the chosen lock, and waits for exactly 
   );
   // 하나만 기다릴 때 돌아오는 틀린 기다림은 이 물음보다 먼저 돌아온다.
   expect(await counted({})).toBe(1);
-  const second = waitsForLock("the second waiter");
+  const second = waits("the second waiter");
   await both;
   expect(order).toEqual(["the first waiter", "the second waiter", "2 waiting"]);
-  unlock.open();
-  await owner.within(holding, "LOCK_WORK_ENDED");
+  await release();
   await owner.within(first, "LOCK_WORK_ENDED");
   await owner.within(second, "LOCK_WORK_ENDED");
 });
@@ -98,30 +106,48 @@ it("counts the connections that wait for the chosen lock, and waits for exactly 
 it("does not count a connection that waits in another database", async () => {
   const { db } = await acquireTestDatabase(owner);
   const other = await acquireTestDatabase(owner);
-  const key = randomInt(1, 2 ** 31 - 1);
-  const unlock = owner.gate();
-  const holding = owner.acquire(
-    () =>
-      other.db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(${key})`);
-        await unlock.wait(neverAborted);
-      }),
-    "ends by itself",
-    "the transaction holding the lock"
-  );
-  await owner.wait(unlock.arrived, "LOCK_TAKEN", { unless: holding });
-  const waiter = owner.acquire(
-    () => other.db.execute(sql`select pg_advisory_xact_lock(${key})`),
-    "ends by itself",
+  const { key, release } = await heldLock(other.db);
+  const waiter = waitsForLock(
+    other.db,
+    key,
     "the waiter in the other database"
   );
   await lockWaiting(owner, "LOCK_WAITED", other.db, { count: 1 });
   expect(
     await owner.step("LOCK_WAITERS_COUNTED", () => lockWaiters(db, {}))
   ).toBe(0);
-  unlock.open();
-  await owner.within(holding, "LOCK_WORK_ENDED");
+  await release();
   await owner.within(waiter, "LOCK_WORK_ENDED");
+});
+
+it("counts a connection that the holder blocks through another waiter", async () => {
+  const { db } = await acquireTestDatabase(owner);
+  const { key, holder, release } = await heldLock(db);
+  const next = randomInt(1, 2 ** 31 - 1);
+  const between = owner.acquire(
+    () =>
+      db.transaction(async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(0, ${next})`);
+        await tx.execute(sql`select pg_advisory_xact_lock(${key})`);
+      }),
+    "ends by itself",
+    "the waiter that holds the next lock"
+  );
+  await lockWaiting(owner, "LOCK_WAITED", db, { count: 1 });
+  const last = owner.acquire(
+    () => db.execute(sql`select pg_advisory_xact_lock(0, ${next})`),
+    "ends by itself",
+    "the waiter for the next lock"
+  );
+  await lockWaiting(owner, "LOCK_WAITED", db, { count: 2 });
+  expect(
+    await owner.step("LOCK_WAITERS_COUNTED", () =>
+      lockWaiters(db, { blockedBy: holder })
+    )
+  ).toBe(2);
+  await release();
+  await owner.within(between, "LOCK_WORK_ENDED");
+  await owner.within(last, "LOCK_WORK_ENDED");
 });
 
 async function storedOrganization(db: Database) {
@@ -201,45 +227,40 @@ it("names the work that ended without waiting, with its refusal, and lets the wa
   expect(await waits()).toBe("조직");
 });
 
-it("does not take a work that waits for another lock for one that waits for the row", async () => {
+it("queues works beside a connection that waits for another lock", async () => {
   const { db } = await acquireTestDatabase(owner);
   const organization = await storedOrganization(db);
-  const key = randomInt(1, 2 ** 31 - 1);
-  const unlock = owner.gate();
-  const holding = owner.acquire(
-    () =>
-      db.transaction(async (tx) => {
-        await tx.execute(sql`select pg_advisory_xact_lock(${key})`);
-        await unlock.wait(neverAborted);
-      }),
-    "ends by itself",
-    "the transaction holding the other lock"
-  );
-  await owner.wait(unlock.arrived, "LOCK_TAKEN", { unless: holding });
-  const looked = owner.signal();
-  let looksLeft = Infinity;
-  const watched: Pick<Database, "transaction"> = {
-    transaction: (...work) => {
-      looksLeft -= 1;
-      if (looksLeft === 0) looked.fire();
-      return db.transaction(...work);
-    },
+  const { key, release } = await heldLock(db);
+  const waiter = waitsForLock(db, key, "the waiter for the other lock");
+  await lockWaiting(owner, "LOCK_WAITED", db, { count: 1 });
+  const takes = () => lockedName(db, organization);
+  expect(await queuedOn(owner, db, { organization }, [takes, takes])).toEqual([
+    "조직",
+    "조직",
+  ]);
+  await release();
+  await owner.within(waiter, "LOCK_WORK_ENDED");
+});
+
+it("refuses at once when something else waits for the row too", async () => {
+  const { db } = await acquireTestDatabase(owner);
+  const organization = await storedOrganization(db);
+  const takes = () => lockedName(db, organization);
+  const outsider: { ended?: Promise<unknown> } = {};
+  // 행을 쥔 바로 뒤, 첫 일보다 먼저 다른 연결을 줄에 세운다.
+  const wait: typeof owner.wait = async (...waited) => {
+    const held = await owner.wait(...waited);
+    outsider.ended = awaitedLater(takes());
+    await lockWaiting(owner, "LOCK_WAITED", db, { count: 1 });
+    return held;
   };
-  const queueing = awaitedLater(
-    queuedOn(owner, watched, { organization }, [
-      () => db.execute(sql`select pg_advisory_xact_lock(${key})`),
-    ])
-  );
-  await lockWaiting(owner, "LOCK_WAITED", db, { lock: "advisory", count: 1 });
-  // 셈은 앞 셈이 끝나야 다시 시작한다. 두 번 더 시작했으면 그 대기를 본 셈 하나가 끝났고, 그것을 줄로 치지 않은 것이다.
-  looksLeft = 2;
-  await owner.wait(looked.arrived, "QUEUE_LOOKED_AGAIN");
-  unlock.open();
-  await expect(queueing).rejects.toMatchObject({
+  await expect(
+    queuedOn({ ...owner, wait }, db, { organization }, [takes])
+  ).rejects.toMatchObject({
     name: "QueueFailure",
-    detail: { code: "ENDED_UNQUEUED", work: 0 },
+    detail: { code: "OTHER_WAITERS", waiting: 1, started: 0 },
   });
-  await owner.within(holding, "LOCK_WORK_ENDED");
+  expect(await outsider.ended).toBe("조직");
 });
 
 it("waits for every started work and keeps its failure when the queue could not be made", async () => {

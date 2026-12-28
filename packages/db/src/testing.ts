@@ -1103,10 +1103,7 @@ export async function whileHoldingRun(
  * 시험이 DB의 상태(잠금 대기·연결 목록)가 보일 때까지 묻는 질의 하나. `statement_timeout`은 질의 문장만 끊는다:
  * 풀 연결을 기다리거나 BEGIN·COMMIT을 하는 시간은 그 상한 밖이다.
  */
-function stateAsk<R extends Record<string, unknown>>(
-  db: Pick<Database, "transaction">,
-  query: SQL
-) {
+function stateAsk<R extends Record<string, unknown>>(db: Database, query: SQL) {
   return db.transaction(async (tx) => {
     await tx.execute(
       sql.raw(`set local statement_timeout = ${databaseLimits.catalog}`)
@@ -1130,7 +1127,7 @@ export type LockWaiters = {
 
 /** 지금 잠금을 기다리는 연결 가운데 고른 것의 수. */
 export async function lockWaiters(
-  db: Pick<Database, "transaction">,
+  db: Database,
   { lock, statement, blockedBy }: LockWaiters
 ) {
   const conditions = [
@@ -1206,20 +1203,31 @@ function queueRow(row: QueueRow) {
 }
 
 type QueueDetail =
-  { code: "NO_ROW"; row: QueueRow } | { code: "ENDED_UNQUEUED"; work: number };
+  | { code: "NO_ROW"; row: QueueRow }
+  | { code: "ENDED_UNQUEUED"; work: number }
+  | { code: "OTHER_WAITERS"; waiting: number; started: number };
 
-/** 일들을 행 하나에 줄 세우지 못했다. `work`는 행을 쥔 동안 끝나 버린 일의 번호(0부터)이고, 그 일이 거절했으면 원인은 그 거절이다. */
+const queueMessage = (detail: QueueDetail) => {
+  switch (detail.code) {
+    case "NO_ROW":
+      return `there is no row to queue on: ${JSON.stringify(detail.row)}`;
+    case "ENDED_UNQUEUED":
+      return `work ${detail.work} ended while the row was still held`;
+    case "OTHER_WAITERS":
+      return `${detail.waiting} connections wait for the row, but only ${detail.started} works have started`;
+  }
+};
+
+/**
+ * 일들을 행 하나에 줄 세우지 못했다. `work`는 행을 쥔 동안 끝나 버린 일의 번호(0부터)이고, 그 일이 거절했으면 원인은 그 거절이다.
+ * `OTHER_WAITERS`는 시작한 일이 아닌 것도 그 행을 기다린다는 뜻이다. 그것을 줄 세우기 전에 끝낸다.
+ */
 export class QueueFailure extends Error {
   override readonly name = "QueueFailure";
   readonly code: QueueDetail["code"];
   readonly detail: QueueDetail;
   constructor(detail: QueueDetail, options?: ErrorOptions) {
-    super(
-      detail.code === "NO_ROW"
-        ? `there is no row to queue on: ${JSON.stringify(detail.row)}`
-        : `work ${detail.work} ended while the row was still held`,
-      options
-    );
+    super(queueMessage(detail), options);
     this.code = detail.code;
     this.detail = detail;
   }
@@ -1232,7 +1240,7 @@ export class QueueFailure extends Error {
  */
 export async function queuedOn<T extends readonly unknown[]>(
   owner: Pick<TieredOwner, "acquire" | "gate" | "step" | "wait" | "within">,
-  db: Pick<Database, "transaction">,
+  db: Database,
   row: QueueRow,
   works: { readonly [K in keyof T]: () => Promise<T[K]> }
 ): Promise<T> {
@@ -1257,6 +1265,22 @@ export async function queuedOn<T extends readonly unknown[]>(
     if (blockedBy === undefined)
       throw new QueueFailure({ code: "NO_ROW", row });
     let unqueued: QueueFailure | undefined;
+    // 행을 쥔 동안 막힌 연결은 줄지 않으므로, 시작한 일보다 많으면 더 기다리지 않는다. 단계 안에서 던지면 정리가 한 번 더 알린다.
+    const joined = async () => {
+      let waiting = 0;
+      await waitingSeen(owner, "QUEUE_JOINED", async () => {
+        waiting = await lockWaiters(db, { blockedBy });
+        return waiting >= started.length || unqueued !== undefined || undefined;
+      });
+      if (unqueued) throw unqueued;
+      if (waiting > started.length)
+        throw new QueueFailure({
+          code: "OTHER_WAITERS",
+          waiting,
+          started: started.length,
+        });
+    };
+    await joined();
     for (const [work, start] of works.entries()) {
       const ended = (options?: ErrorOptions) => {
         unqueued ??= new QueueFailure(
@@ -1271,16 +1295,7 @@ export async function queuedOn<T extends readonly unknown[]>(
         (cause: unknown) => ended({ cause })
       );
       started.push(running);
-      await waitingSeen(
-        owner,
-        "QUEUE_JOINED",
-        async () =>
-          (await lockWaiters(db, { blockedBy })) === started.length ||
-          unqueued !== undefined ||
-          undefined
-      );
-      // 단계 안에서 던지면 부른 쪽이 받은 실패를 정리가 한 번 더 알린다.
-      if (unqueued) throw unqueued;
+      await joined();
     }
   };
   // 줄 세우기가 실패해도 시작한 일을 모두 끝까지 기다려, 부른 쪽이 도는 일이나 잃은 실패 없이 이어 가게 한다.
