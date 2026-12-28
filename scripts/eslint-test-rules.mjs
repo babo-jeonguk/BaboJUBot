@@ -6019,7 +6019,9 @@ function mayPost(options) {
   return type !== "Literal" || /^post$/i.test(String(value));
 }
 
-/** 함수가 받은 주소와 다른 이름으로 바꾼 메서드(`({ post: send }) => send(…)`)는 보지 못한다. */
+/**
+ * 함수가 받은 주소, 다른 이름으로 바꾼 메서드(`({ post: send }) => send(…)`), 끼운 값으로 끝나는 query(`?from=${x}`)는 보지 못한다.
+ */
 const noBareOrganizationCreation = {
   meta: {
     /** @type {"problem"} */
