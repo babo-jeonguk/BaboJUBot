@@ -416,6 +416,38 @@ it.each(stopRequests)(
   }
 );
 
+it(
+  "ends with a failure at its shutdown deadline even when nothing but the stuck close is left",
+  needs("signal-handling"),
+  async () => {
+    const external = await externalDatabase();
+    const closeRecord = path.join(await testFolder(), "stuck-closes.txt");
+    const child = await startMain(
+      {
+        DATABASE_URL: external.url,
+        BABOJUBOT_SHUTDOWN_TIMEOUT_MS: "2000",
+        FAIL_DATABASE_CLOSE_RECORD: closeRecord,
+        DATABASE_CLOSE_NEVER_ANSWERS: "1",
+      },
+      { preload: failDatabaseClose }
+    );
+    await child.ready();
+    child.kill("SIGTERM");
+    const { code } = await waitExit(child);
+    await outputClosed(child);
+    expect(readFileSync(closeRecord, "utf8")).toBe(
+      `pool end ${external.url}\n`
+    );
+    expect(code, child.stderrText()).toBe(1);
+    expect(diagnosticsIn(child.stderrText())).toMatchObject([
+      {
+        event: "server.shutdown-timeout",
+        fields: { reason: "SIGTERM", closing: { step: "database" } },
+      },
+    ]);
+  }
+);
+
 it("finishes its own shutdown on a stop request from the parent and leaves no temporary Postgres behind", async () => {
   const temp = await temporaryFolder();
   const clusters = ownTemporaryClusters(owner, temp.dir);

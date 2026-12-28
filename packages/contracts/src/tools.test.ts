@@ -120,6 +120,18 @@ describe("record_artifact path rule", () => {
       expect(input.safeParse({ ...base, path }).success, path).toBe(false);
   });
 
+  it("names the pattern in the refusal", () => {
+    expect(input.safeParse({ ...base, path: "a\0b" }).error?.issues).toEqual([
+      expect.objectContaining({
+        code: "invalid_format",
+        format: "regex",
+        pattern: String.raw`/^[^\x00]*$/`,
+        path: ["path"],
+        message: String.raw`Invalid string: must match pattern /^[^\x00]*$/`,
+      }),
+    ]);
+  });
+
   it("keeps the length and field-combination rules", () => {
     expect(input.safeParse({ ...base, path: "" }).success).toBe(false);
     expect(input.safeParse({ ...base, path: "a".repeat(4096) }).success).toBe(

@@ -3,7 +3,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { realClock } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import {
   awaitedLater,
@@ -519,6 +519,7 @@ function fakeDocker(
       image: "babojubot-runner-test",
       owner: "owner-test",
       relay: hub,
+      lateWork: createLateWork(),
     },
     // 데몬 확인은 자원 없이 정한 대로 답하므로 기록할 일이 없다. 깨진 데몬의 실패는 장면이 고른 것이다.
     async checkDaemon() {

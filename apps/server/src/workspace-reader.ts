@@ -12,12 +12,27 @@ import {
   invariantBroken,
 } from "@babojubot/contracts/failure";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { afterOutput } from "@babojubot/process/after-output";
 import { enterFolder, openRegularFile, sameEntry } from "@babojubot/files";
 import {
   identityFile,
   identityMaxBytes,
   readerExit,
 } from "./workspace-reader-contract.ts";
+
+/** 정해진 거절. 맨 위 한 곳(파일 끝)이 이 코드로 끝낸다. */
+class ReaderStop extends Error {
+  override readonly name = "ReaderStop";
+  readonly code = "READER_STOPPED";
+  readonly exitCode: number;
+  constructor(exitCode: number, options?: ErrorOptions) {
+    super(`the reader ends with ${exitCode}`, options);
+    this.exitCode = exitCode;
+  }
+}
+function stop(exitCode: number, cause?: unknown): never {
+  throw new ReaderStop(exitCode, { cause });
+}
 
 const bigint = { bigint: true } as const;
 const given: unknown = JSON.parse(process.argv[2] ?? "");
@@ -91,16 +106,14 @@ const inside = (absolute: string, clean: (value: string) => string) => {
   }
   return undefined;
 };
-function fail(error: unknown): never {
-  process.exit(
-    hasErrorCode("ENOENT", "ENOTDIR", "ENAMETOOLONG")(error)
-      ? readerExit.notFound
-      : hasErrorCode("EACCES", "EPERM")(error)
-        ? readerExit.unreadable
-        : hasErrorCode("ELOOP")(error)
-          ? readerExit.changed
-          : readerExit.failed
-  );
+/** 이미 정한 거절은 그대로 두고, 파일 시스템의 오류를 거절로 가린다. */
+function exitCodeOf(error: unknown): number {
+  if (error instanceof ReaderStop) return error.exitCode;
+  if (hasErrorCode("ENOENT", "ENOTDIR", "ENAMETOOLONG")(error))
+    return readerExit.notFound;
+  if (hasErrorCode("EACCES", "EPERM")(error)) return readerExit.unreadable;
+  if (hasErrorCode("ELOOP")(error)) return readerExit.changed;
+  return readerExit.failed;
 }
 /** 확인하지 못하면 표식 불일치처럼 서버 쪽 문제로 끝낸다. */
 async function server(name: string) {
@@ -118,7 +131,7 @@ async function server(name: string) {
         { cause: error }
       )
   );
-  if (!entered) process.exit(readerExit.identity);
+  if (!entered) stop(readerExit.identity);
 }
 /** 걸으며 확인한 폴더가 들어가기 전에 사라지거나 바뀌었으면 `changed`, 그 폴더에 권한이 없으면 `unreadable`이다. */
 async function into(name: string, expected: BigIntStats) {
@@ -127,7 +140,7 @@ async function into(name: string, expected: BigIntStats) {
     entered = await enterFolder(name, expected);
   } catch (error) {
     if (hasErrorCode("ENOENT", "ENOTDIR", "ELOOP")(error))
-      process.exit(readerExit.changed);
+      stop(readerExit.changed, error);
     if (hasErrorCode("EACCES", "EPERM")(error)) {
       const now = await orIfProbeFailed(
         () => lstat(name, bigint),
@@ -141,12 +154,12 @@ async function into(name: string, expected: BigIntStats) {
           )
       );
       if (now && sameEntry(expected, now) && now.isDirectory())
-        process.exit(readerExit.unreadable);
-      process.exit(readerExit.changed);
+        stop(readerExit.unreadable, error);
+      stop(readerExit.changed, error);
     }
-    fail(error);
+    throw error;
   }
-  if (!entered) process.exit(readerExit.changed);
+  if (!entered) stop(readerExit.changed);
 }
 /** 읽는 사이 줄었으면 읽은 만큼이다. */
 async function readAll(handle: FileHandle, size: bigint) {
@@ -165,58 +178,60 @@ async function readAll(handle: FileHandle, size: bigint) {
   return buffer.subarray(0, length);
 }
 
-await server(organizationId);
-const claimed = await orIfProbeFailed(
-  async () => {
-    const opened = await openRegularFile(identityFile);
-    if (typeof opened === "string") return undefined;
-    try {
-      if (opened.info.size > BigInt(identityMaxBytes)) return undefined;
-      const text = (await readAll(opened.handle, opened.info.size)).toString(
-        "utf8"
-      );
-      const parsed = orIfUnreadable((): unknown => JSON.parse(text), undefined);
-      return typeof parsed === "object" && parsed !== null
-        ? (parsed as { organizationId?: unknown }).organizationId
-        : undefined;
-    } finally {
-      await continueAfterFailure(
-        () => opened.handle.close(),
-        (error) =>
-          diagnostic(
-            "warn",
-            "reader.walk-handle-close-failed",
-            "a file handle could not be closed",
-            { cause: error }
-          )
-      );
-    }
-  },
-  undefined,
-  (error) =>
-    diagnostic(
-      "warn",
-      "reader.mark-read-failed",
-      "the folder mark could not be read",
-      { cause: error }
-    )
-);
-if (claimed !== organizationId) process.exit(readerExit.identity);
-await server("shared");
 try {
+  await server(organizationId);
+  const claimed = await orIfProbeFailed(
+    async () => {
+      const opened = await openRegularFile(identityFile);
+      if (typeof opened === "string") return undefined;
+      try {
+        if (opened.info.size > BigInt(identityMaxBytes)) return undefined;
+        const text = (await readAll(opened.handle, opened.info.size)).toString(
+          "utf8"
+        );
+        const parsed = orIfUnreadable(
+          (): unknown => JSON.parse(text),
+          undefined
+        );
+        return typeof parsed === "object" && parsed !== null
+          ? (parsed as { organizationId?: unknown }).organizationId
+          : undefined;
+      } finally {
+        await continueAfterFailure(
+          () => opened.handle.close(),
+          (error) =>
+            diagnostic(
+              "warn",
+              "reader.walk-handle-close-failed",
+              "a file handle could not be closed",
+              { cause: error }
+            )
+        );
+      }
+    },
+    undefined,
+    (error) =>
+      diagnostic(
+        "warn",
+        "reader.mark-read-failed",
+        "the folder mark could not be read",
+        { cause: error }
+      )
+  );
+  if (claimed !== organizationId) stop(readerExit.identity);
+  await server("shared");
   const dirs: BigIntStats[] = [await stat(".", bigint)];
   const done: string[] = [];
   const up = async () => {
     dirs.pop();
     done.pop();
     const parent = dirs.at(-1);
-    if (!parent || !(await enterFolder("..", parent)))
-      process.exit(readerExit.changed);
+    if (!parent || !(await enterFolder("..", parent))) stop(readerExit.changed);
   };
   let pending: string[];
   if (path.isAbsolute(requested)) {
     const fromRoot = inside(requested, typed);
-    if (!fromRoot) process.exit(readerExit.outside);
+    if (!fromRoot) stop(readerExit.outside);
     pending = fromRoot;
   } else pending = typed(requested).split(separator);
   let links = 0;
@@ -226,32 +241,27 @@ try {
     const part = pending.shift() ?? "";
     if (part === "" || part === ".") continue;
     if (part === "..") {
-      if (done.length === 0) process.exit(readerExit.outside);
+      if (done.length === 0) stop(readerExit.outside);
       await up();
       continue;
     }
     const refused = windowsName(part);
-    if (refused !== undefined) process.exit(refused);
-    let info: BigIntStats;
-    try {
-      info = await lstat(part, bigint);
-    } catch (error) {
-      fail(error);
-    }
+    if (refused !== undefined) stop(refused);
+    const info = await lstat(part, bigint);
     if (info.isSymbolicLink()) {
       links += 1;
-      if (links > 40) process.exit(readerExit.linkLoop);
+      if (links > 40) stop(readerExit.linkLoop);
       let target: string;
       try {
         target = await readlink(part);
       } catch (error) {
         if (hasErrorCode("ENOENT", "EINVAL", "ENOTDIR")(error))
-          process.exit(readerExit.changed);
-        fail(error);
+          stop(readerExit.changed, error);
+        throw error;
       }
       if (path.isAbsolute(target)) {
         const fromRoot = inside(target, lexical);
-        if (!fromRoot) process.exit(readerExit.outside);
+        if (!fromRoot) stop(readerExit.outside);
         while (done.length > 0) await up();
         pending = [...fromRoot, ...pending];
       } else pending = [...lexical(target).split(separator), ...pending];
@@ -262,21 +272,20 @@ try {
       checked = info;
       break;
     }
-    if (!info.isDirectory()) process.exit(readerExit.notFound);
+    if (!info.isDirectory()) stop(readerExit.notFound);
     await into(part, info);
     dirs.push(info);
     done.push(part);
   }
-  if (name === undefined || checked === undefined)
-    process.exit(readerExit.notFile);
-  if (!checked.isFile()) process.exit(readerExit.notFile);
+  if (name === undefined || checked === undefined) stop(readerExit.notFile);
+  if (!checked.isFile()) stop(readerExit.notFile);
   // 걸으며 확인한 그 파일을 연다. 다시 확인하면 그 사이에 사라지거나 바뀐 것을 없는 파일·다른 종류로 잘못 알린다.
   const opened = await openRegularFile(name);
   if (typeof opened === "string" || !sameEntry(checked, opened.info))
-    process.exit(readerExit.changed);
+    stop(readerExit.changed);
   try {
-    if (opened.info.size > BigInt(maxBytes)) process.exit(readerExit.tooLarge);
-    if (opened.info.nlink !== 1n) process.exit(readerExit.hardLink);
+    if (opened.info.size > BigInt(maxBytes)) stop(readerExit.tooLarge);
+    if (opened.info.nlink !== 1n) stop(readerExit.hardLink);
     process.stdout.write(
       Buffer.concat([
         Buffer.from(JSON.stringify([...done, name]) + "\n"),
@@ -296,5 +305,5 @@ try {
     );
   }
 } catch (error) {
-  fail(error);
+  process.exit(await afterOutput(exitCodeOf(error)));
 }

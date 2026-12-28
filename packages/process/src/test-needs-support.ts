@@ -20,6 +20,10 @@ const osBehaviours = {
     what: "파일 경로로 듣는 소켓",
     missingOn: ["windows"],
   },
+  "loopback-range": {
+    what: "127.0.0.1 말고도 설정 없이 듣는 127.0.0.0/8의 주소",
+    missingOn: ["macos"],
+  },
   fifo: { what: "파일 시스템의 FIFO", missingOn: ["windows"] },
   procfs: {
     what: "프로세스와 열린 파일을 보여 주는 /proc",
@@ -52,6 +56,10 @@ const osBehaviours = {
   },
   "closing-standard-input": {
     what: "프로그램이 자기 표준 입력을 닫는 것",
+    missingOn: ["windows"],
+  },
+  "unblocked-pipe-writes": {
+    what: "읽는 쪽이 늦어도 표준 출력·오류 파이프의 쓰기에서 멈추지 않는 것",
     missingOn: ["windows"],
   },
   "quotes-in-file-names": {

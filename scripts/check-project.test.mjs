@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +7,7 @@ import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import { ProjectCheckFailure, renderFailure } from "./check-project.mjs";
 
 /** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
@@ -30,7 +30,7 @@ function runCheckerOnce(owner, fixture) {
       command: [process.execPath, "scripts/check-project.mjs"],
       args: [],
       cwd: fixture,
-      env: process.env,
+      env: gitEnvironment,
       limitMs: stageTierMs.step,
     },
     "check-project.mjs"
@@ -64,12 +64,11 @@ async function createFixture(owner) {
     "scripts/check-project.mjs",
     "scripts/comment-scanners.ts",
     "scripts/document-links.ts",
-    "scripts/exit-after-output.ts",
-    "scripts/git-failure.ts",
+    "scripts/git.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
     "scripts/test-files.mjs",
-    ".agents/scripts/run-worker.ts",
+    ".agents/scripts/json-field.ts",
     ".agents/scripts/worker-permissions.ts",
     ".opencode/agents/dev-worker.md",
   ])
@@ -103,18 +102,8 @@ ownedTest(
       "[missing](./missing.md)\n\n이 폴더는 `.worktrees/other/`에 있다.\n"
     );
 
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
-    execFileSync("git", ["add", "."], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    const git = gitRepository(fixture);
+    git.add();
 
     await runChecker(owner, fixture, 4);
 
@@ -137,12 +126,7 @@ ownedTest(
     fs.rmSync(path.join(fixture, "broken link.md"));
     // index에 든 문서를 깨진 링크로 바꾸면 unstaged 수정도 읽어 실패한다.
     fs.writeFileSync(path.join(fixture, "docs/tracked.md"), "# Tracked\n");
-    execFileSync("git", ["add", "docs/tracked.md"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    git.add("docs/tracked.md");
     fs.writeFileSync(
       path.join(fixture, "docs/tracked.md"),
       "[missing](./missing.md)\n"
@@ -165,12 +149,7 @@ ownedTest(
   "process",
   async (owner) => {
     const fixture = await createFixture(owner);
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    gitRepository(fixture);
 
     fs.writeFileSync(
       path.join(fixture, "docs/code.md"),
@@ -201,12 +180,7 @@ ownedTest(
   "process",
   async (owner) => {
     const fixture = await createFixture(owner);
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    gitRepository(fixture);
     fs.writeFileSync(
       path.join(fixture, "docs/html.md"),
       '<div>\n<a/href="./missing.md">예시</a>\n</div>\n'
@@ -229,12 +203,7 @@ ownedTest(
   "process",
   async (owner) => {
     const fixture = await createFixture(owner);
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    gitRepository(fixture);
     fs.writeFileSync(
       path.join(fixture, "docs/features.md"),
       "# Features\n\n## Saved Runs\n\n[위](#features) [절](features.md#saved-runs)\n"
@@ -300,6 +269,54 @@ ownedTest(
   }
 );
 
+ownedTest(
+  "check-project fails on a worker definition that lifts a limit, however it is written",
+  "process",
+  async (owner) => {
+    const fixture = await createFixture(owner);
+    gitRepository(fixture);
+    const definition = path.join(fixture, ".opencode/agents/dev-worker.md");
+    const real = fs.readFileSync(definition, "utf8");
+    /** @type {(rule: string) => string} */
+    const adding = (rule) => real.replace(/\n---\n/, `\n  - ${rule}\n---\n`);
+    /** @type {{ text: string, detail: ProjectCheckDetail }[]} */
+    const cases = [
+      { text: "# no limits\n", detail: { code: "WORKER_NO_PERMISSIONS" } },
+      {
+        text: real.replace(/^steps: \d+$/m, "steps: 0"),
+        detail: { code: "WORKER_STEPS_UNSET" },
+      },
+      {
+        text: adding(
+          "{ action: webfetch, resource: a.example, effect: allow }"
+        ),
+        detail: { code: "WORKER_ACTION_ALLOWED", action: "webfetch" },
+      },
+      {
+        text: adding('{ action: "*", resource: "*", effect: allow }'),
+        detail: { code: "WORKER_ACTION_ALLOWED", action: "subagent" },
+      },
+      {
+        text: adding("{ action: edit, resource: package.json, effect: allow }"),
+        detail: { code: "WORKER_FILE_EDITABLE", file: "package.json" },
+      },
+    ];
+    for (const { text, detail } of cases) {
+      fs.writeFileSync(definition, text);
+      assert.deepEqual(
+        await runCheckerFailure(owner, fixture),
+        { code: 1, stdout: "", stderr: renderFailure(detail) },
+        detail.code
+      );
+    }
+    fs.writeFileSync(
+      definition,
+      adding('{ effect: deny, resource: "*", action: webfetch }')
+    );
+    await runChecker(owner, fixture, 4);
+  }
+);
+
 /** @typedef {import("./check-project.mjs").ProjectCheckDetail} ProjectCheckDetail */
 /** @type {{ [C in ProjectCheckDetail["code"]]: { detail: ProjectCheckDetail & { code: C }, text: string } }} */
 const failureLines = {
@@ -355,10 +372,6 @@ const failureLines = {
       url: "./ignored.md",
     },
     text: "Link to Git-ignored path /repo/docs/a.md:4: ./ignored.md",
-  },
-  RUN_WORKER_AGENT: {
-    detail: { code: "RUN_WORKER_AGENT" },
-    text: "run-worker.ts must pass --agent dev-worker",
   },
   WORKER_STEPS_UNSET: {
     detail: { code: "WORKER_STEPS_UNSET" },

@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -55,6 +56,7 @@ async function fakeDocker(
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay,
+    lateWork: createLateWork(),
   };
   /** `run`을 뺀 docker 명령들(지우기·확인). */
   const removals = async () =>
@@ -153,6 +155,7 @@ it("keeps the docker result of a listing that failed", async () => {
     image: "babojubot-runner-test",
     owner,
     relay,
+    lateWork: createLateWork(),
   };
   const listed = await folders
     .wait(

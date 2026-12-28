@@ -1,6 +1,6 @@
-// 서버 진입점 시험의 preload(`node --import`): 이 프로세스의 DB pool은 닫기(`end`)가 실제로 닫은 뒤 실패를 알린다.
-// `pg`의 prototype은 그대로 두고, `pg`를 가져오는 모듈(DB 패키지, drizzle)이 `Pool`만 바꾼 이 모듈을 받는다(서버가 db와 같은 판의 `pg`를 직접 둔다).
-// 실패시킨 닫기는 그 pool의 연결 주소로 `FAIL_DATABASE_CLOSE_RECORD`(그 시험 폴더의 파일)에 한 줄씩 남는다.
+// 서버 진입점 시험의 preload(`node --import`): DB pool의 닫기(`end`)는 실제로 닫은 뒤 실패하거나, `DATABASE_CLOSE_NEVER_ANSWERS`면 답하지 않는다.
+// `pg`를 가져오는 모듈은 `Pool`만 바꾼 이 모듈을 받는다(서버가 db와 같은 판의 `pg`를 직접 둔다).
+// 그 닫기는 pool의 연결 주소로 `FAIL_DATABASE_CLOSE_RECORD`(그 시험 폴더의 파일)에 한 줄씩 남는다.
 import { appendFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { FakeFault } from "@babojubot/process/fake-end";
@@ -13,6 +13,7 @@ if (!configured)
     setting: "FAIL_DATABASE_CLOSE_RECORD",
   });
 const record: string = configured;
+const neverAnswers = process.env.DATABASE_CLOSE_NEVER_ANSWERS === "1";
 
 class InjectedCloseFailure extends Error {
   override readonly name = "InjectedCloseFailure";
@@ -31,6 +32,7 @@ class Pool extends pg.Pool {
     const target = `pool end ${String(this.options.connectionString)}`;
     return super.end().then(() => {
       appendFileSync(record, `${target}\n`);
+      if (neverAnswers) return new Promise<never>(() => {});
       throw new InjectedCloseFailure();
     });
   }

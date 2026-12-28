@@ -7,15 +7,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { entryState, stageTierMs } from "@babojubot/process/test-support";
+import { entryState } from "@babojubot/process/test-support";
 import { ESLint } from "eslint";
 import { parseDocument } from "yaml";
+import { repositoryFiles, trackedFiles } from "./git.ts";
+import { gitEnvironment } from "./git-fixture.ts";
 import { LintParseFailure } from "./lint-rule-testing.mjs";
 import {
   codeFormats,
@@ -91,6 +92,12 @@ const productPlaces = Object.freeze([
   "sample",
 ]);
 
+/** 선언만 있는 파일(`.d.ts`)은 도는 코드가 없어 뺀다. */
+const codeInRepository = () =>
+  trackedFiles({ root: repository, env: gitEnvironment }).filter(
+    (file) => /\.[cm]?[jt]sx?$/.test(file) && !file.endsWith(".d.ts")
+  );
+
 const rulesOf = async (file) =>
   (await eslint.calculateConfigForFile(file))?.rules ?? {};
 const isError = (setting) =>
@@ -139,26 +146,15 @@ test("every E2E file format gets the screen rules", async () => {
   );
 });
 
-test("every test file reads a reply through its entry, and every TypeScript one gives unknown data a shape before reading it", async () => {
-  const tests = execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: repository,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(
-      (file) =>
-        /\.[cm]?[jt]sx?$/.test(file) &&
-        isTestFile(file) &&
-        !file.endsWith(".d.ts")
-    );
+test("every test file reads a reply through its entry and waits for no bare turn, and every TypeScript one gives unknown data a shape before reading it", async () => {
+  const tests = codeInRepository().filter(isTestFile);
   assert.ok(tests.length > 0);
   const gaps = [];
   for (const file of tests) {
     const set = await rulesOf(file);
     for (const rule of [
       "tests/no-unread-reply",
+      "tests/no-tick-wait",
       ...(/\.[cm]?tsx?$/.test(file)
         ? [
             "product/no-assertion-on-parsed-data",
@@ -184,6 +180,24 @@ test("every development script format gets the script rules", async () => {
     ]),
     []
   );
+});
+
+test("every code file that is not a test gets the failure rules, wherever it lies", async () => {
+  const gaps = new Set();
+  for (const file of codeInRepository()) {
+    if (isTestFile(file) || (await eslint.isPathIgnored(file))) continue;
+    const set = await rulesOf(file);
+    for (const rule of [
+      "product/no-ignored-error",
+      "product/no-silent-exit-status",
+      "product/no-bare-error",
+      "product/named-failure",
+      "product/sync-command-timeout",
+      "@typescript-eslint/no-floating-promises",
+    ])
+      if (!isError(set[rule])) gaps.add(file);
+  }
+  assert.deepEqual([...gaps], []);
 });
 
 /** 타입 정보는 디스크에 있는 파일만 받으므로 설정의 스크립트 glob마다 실제 파일 하나씩 본다. */
@@ -234,19 +248,11 @@ const notForFakes = {
 };
 
 test("every fake program gets the rules of the development scripts", async () => {
-  const fakes = execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: repository,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(
-      (file) =>
-        matches(file, fakeProgramsAmongTests) ||
-        (matches(file, fakePrograms) && !isTestFile(file))
-    )
-    .filter((file) => !file.endsWith(".d.ts"));
+  const fakes = codeInRepository().filter(
+    (file) =>
+      matches(file, fakeProgramsAmongTests) ||
+      (matches(file, fakePrograms) && !isTestFile(file))
+  );
   for (const folder of [
     ".agents/",
     "apps/server/",
@@ -595,19 +601,8 @@ ownedTest(
     // tsconfig는 JSON이라 시험 범위(codeFormats)를 가져올 수 없다. 저장소 파일과 형식마다 만든 표본으로 같은 범위인지 본다.
     const packages = packagesToSplit(repository);
     assert.ok(packages.length > 0, "no workspace package found");
-    const tracked = execFileSync(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      {
-        timeout: stageTierMs.step,
-        killSignal: "SIGKILL",
-        cwd: repository,
-        encoding: "utf8",
-      }
-    )
-      .split("\0")
-      .filter(Boolean);
-    assert.deepEqual(splitGaps(repository, packages, tracked), []);
+    const files = repositoryFiles({ root: repository, env: gitEnvironment });
+    assert.deepEqual(splitGaps(repository, packages, files), []);
     const samples = [
       ...packages.flatMap((folder) => [
         `${folder}/src/sample`,
@@ -741,23 +736,15 @@ function valueStrings(value) {
 test("format lists and format globs are built from codeFormats", () => {
   // 형식 목록은 scripts/test-files.mjs의 codeFormats 하나다. 손으로 적은 형식 목록·glob은 형식이 빠진 사본이 되어 확장자만 바꾸면
   // 규칙·검사 밖이 된다. 시험 파일의 표본 이름·입력은 형식 목록이 아니어서 보지 않는다. agent 정의(.opencode)는 머리말(YAML)의 권한 경로를 본다.
-  const files = execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: repository,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(Boolean)
-    .filter(
-      (file) =>
-        !path.matchesGlob(file, `**/*.{test,spec}.${codeFormats}`) &&
-        (/^(?:scripts|\.agents|\.github|\.opencode)\//.test(file) ||
-          !file.includes("/") ||
-          /(?:^|\/)(?:tsconfig[^/]*\.json|package\.json|(?:vitest|playwright)[^/]*\.config\.[^/]+)$/.test(
-            file
-          ))
-    );
+  const files = trackedFiles({ root: repository, env: gitEnvironment }).filter(
+    (file) =>
+      !path.matchesGlob(file, `**/*.{test,spec}.${codeFormats}`) &&
+      (/^(?:scripts|\.agents|\.github|\.opencode)\//.test(file) ||
+        !file.includes("/") ||
+        /(?:^|\/)(?:tsconfig[^/]*\.json|package\.json|(?:vitest|playwright)[^/]*\.config\.[^/]+)$/.test(
+          file
+        ))
+  );
   const found = [];
   for (const file of files) {
     const text = readFileSync(path.join(repository, file), "utf8");

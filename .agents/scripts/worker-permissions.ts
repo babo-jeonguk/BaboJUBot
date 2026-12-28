@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { numberField } from "./json-field.ts";
 
 type UnreadableDetail =
   | { code: "PERMISSIONS_MISSING" }
@@ -25,11 +26,15 @@ export class WorkerDefinitionUnreadable extends Error {
   }
 }
 
-export interface EditRule {
-  action: "edit";
-  resource: string;
+export interface PermissionRule {
+  action: RegExp;
+  resource: RegExp;
   effect: string;
-  matches: RegExp;
+  everything: boolean;
+}
+export interface WorkerDefinition {
+  steps: number | undefined;
+  rules: PermissionRule[];
 }
 
 // `*` in a pattern matches any characters, `/` included, as in OpenCode permissions.
@@ -41,7 +46,7 @@ export function matcher(pattern: string) {
   return new RegExp(`^${source}$`, "s");
 }
 
-function permissions(frontmatter: unknown) {
+function permissions(frontmatter: unknown): PermissionRule[] {
   if (
     typeof frontmatter !== "object" ||
     frontmatter === null ||
@@ -65,25 +70,37 @@ function permissions(frontmatter: unknown) {
         rule,
       });
     return {
-      action: rule.action,
-      resource: rule.resource,
+      action: matcher(rule.action),
+      resource: matcher(rule.resource),
       effect: rule.effect,
+      everything: rule.resource === "*",
     };
   });
 }
 
-/** The edit rules of a worker definition, or undefined when it has no frontmatter. */
-export function editRules(definition: string): EditRule[] | undefined {
-  const frontmatter = definition.match(/^---\n([\s\S]*?)\n---/)?.[1];
-  if (!frontmatter) return undefined;
-  return permissions(parse(frontmatter)).flatMap((rule) =>
-    rule.action === "edit"
-      ? [{ ...rule, action: "edit", matches: matcher(rule.resource) }]
-      : []
-  );
+/** The limits a worker definition sets, or undefined when it has no frontmatter. */
+export function workerDefinition(text: string): WorkerDefinition | undefined {
+  const source = text.match(/^---\n([\s\S]*?)\n---/)?.[1];
+  if (!source) return undefined;
+  const frontmatter: unknown = parse(source);
+  return {
+    steps: numberField(frontmatter, "steps"),
+    rules: permissions(frontmatter),
+  };
 }
 
 /** OpenCode applies the last rule that matches, so a later allow can reopen a denied path. */
-export function isProtected(rules: EditRule[], file: string) {
-  return rules.findLast((rule) => rule.matches.test(file))?.effect === "deny";
+export function isProtected(rules: PermissionRule[], file: string) {
+  return (
+    rules.findLast(
+      (rule) => rule.action.test("edit") && rule.resource.test(file)
+    )?.effect === "deny"
+  );
+}
+
+/** Whether the action is denied for every resource: denied as a whole, and nothing after that reopens a part. */
+export function isShut(rules: PermissionRule[], action: string) {
+  const own = rules.filter((rule) => rule.action.test(action));
+  const last = own.findLastIndex((rule) => rule.everything);
+  return last >= 0 && own.slice(last).every((rule) => rule.effect === "deny");
 }

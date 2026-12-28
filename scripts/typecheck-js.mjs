@@ -1,14 +1,14 @@
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { invariantBroken } from "@babojubot/contracts/failure";
 import ts from "typescript";
+import { repositoryFiles } from "./git.ts";
 import { isJavaScript } from "./javascript-files.ts";
 
 const repository = path.resolve(import.meta.dirname, "..");
-/** 저장소 파일 목록(git ls-files) 한 번의 상한. 이 목록을 읽는 검사(verify:changed의 `configInputs` 등)의 시한은 이 이름으로 센다. */
-export const fileListMs = 60_000;
+/** @type {import("./git.ts").GitPlace} */
+const here = { root: repository };
 
 export class ConfigUnreadable extends Error {
   name = "ConfigUnreadable";
@@ -44,29 +44,13 @@ export function isTypeScriptConfig(file) {
 const relative = (root, file) =>
   path.relative(root, file).replaceAll("\\", "/");
 
-/** git이 보는 저장소 파일(추적한 파일과 무시하지 않은 새 파일, 저장소 기준 경로). */
-function repositoryFiles(root) {
-  return execFileSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    {
-      cwd: root,
-      encoding: "utf8",
-      timeout: fileListMs,
-      killSignal: "SIGKILL",
-      maxBuffer: 64 * 1024 * 1024,
-    }
-  )
-    .split("\0")
-    .filter(Boolean);
-}
-
 /**
  * 설정은 패키지 전체를 덮으므로 git이 무시하는 파일(빌드 결과 `dist`, Rust `target`, 내려받은 모듈)은 뺀다.
  * 폴더를 하나씩 적어 빼면 새 빌드 폴더가 다시 들어온다.
  */
-export function javaScriptConfigs(root = repository) {
-  const files = repositoryFiles(root);
+export function javaScriptConfigs(place = here) {
+  const { root } = place;
+  const files = repositoryFiles(place);
   const visible = new Set(files);
   return files
     .filter(isTypeScriptConfig)
@@ -86,9 +70,10 @@ export function javaScriptConfigs(root = repository) {
 
 export { isJavaScript };
 
-export function configInputs(root = repository) {
+export function configInputs(place = here) {
+  const { root } = place;
   const inputs = new Set();
-  for (const file of repositoryFiles(root).filter(isTypeScriptConfig)) {
+  for (const file of repositoryFiles(place).filter(isTypeScriptConfig)) {
     inputs.add(file);
     // tsc -p처럼 읽은 설정은 그 JSON 구문 트리를 configFile에 두고, 거기에 extends로 읽은 파일이 적힌다.
     const source = /** @type {ts.TsConfigSourceFile | undefined} */ (
@@ -124,11 +109,12 @@ export const summaryLine = ({ errors, misowned }) =>
   `JS type check: ${errors} errors, ${misowned} JS files not in exactly one JS checking tsconfig`;
 
 /** @returns {OwnershipProblem[]} */
-export function ownershipProblems(root = repository) {
-  const javaScript = repositoryFiles(root).filter(isJavaScript);
+export function ownershipProblems(place = here) {
+  const { root } = place;
+  const javaScript = repositoryFiles(place).filter(isJavaScript);
   /** @type {Map<string, string[]>} JS 파일마다 그 파일을 고른 설정 */
   const owners = new Map(javaScript.map((file) => [file, []]));
-  for (const { file, parsed } of javaScriptConfigs(root))
+  for (const { file, parsed } of javaScriptConfigs(place))
     for (const name of parsed.fileNames)
       owners.get(relative(root, name))?.push(file);
   const stem = (file) => file.slice(0, -path.posix.extname(file).length);
@@ -156,8 +142,8 @@ export function ownershipProblems(root = repository) {
  * 같은 프로그램의 TypeScript 파일은 패키지 typecheck가 엄격 설정으로 보므로 여기서는 보지 않는다(암시적 any를 끄면
  * TypeScript의 빈 배열 추론이 달라져, 엄격 설정에서 맞는 코드도 다르게 읽힌다).
  */
-export function diagnosticsOf(root = repository) {
-  return javaScriptConfigs(root).map(({ file, parsed }) => {
+export function diagnosticsOf(place = here) {
+  return javaScriptConfigs(place).map(({ file, parsed }) => {
     const program = ts.createProgram({
       rootNames: parsed.fileNames,
       options: { ...parsed.options, incremental: false },

@@ -1,9 +1,10 @@
 // 허용 목록 방식이다. 아래 키 외의 모든 글자는 가리므로 지침·답변·경로·ID가 들어갈 수 없다. 숫자와 구조는 그대로 둔다.
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { orIfUnreadable } from "@babojubot/contracts";
-import { afterOutput } from "../exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
+import { textField } from "../../.agents/scripts/json-field.ts";
 import { LiveCheckFailure } from "./live-check-failure.ts";
+import { recordedEvents } from "./recorded-events.ts";
 
 const [directory, output] = process.argv.slice(2);
 if (!directory || !output) {
@@ -30,18 +31,6 @@ const mask = (value, key) => {
   if (sessionKeys.has(key)) return "<session>";
   return keptStrings.has(key) ? value : "<masked>";
 };
-const events = (text) =>
-  text.split("\n\n").flatMap((block) => {
-    const data = block
-      .split("\n")
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trimStart())
-      .join("\n");
-    if (!data) return [];
-    // JSON이 아닌 이벤트는 건너뛴다.
-    return orIfUnreadable(() => [JSON.parse(data)], []);
-  });
-
 let best;
 for (const name of (await readdir(directory)).sort()) {
   const rows = (await readFile(path.join(directory, name), "utf8"))
@@ -57,11 +46,19 @@ for (const name of (await readdir(directory)).sort()) {
   const find = (test) => requests.find((request) => test(request));
   const stream = find((r) => r.url === "/api/event");
   if (!stream) continue;
-  const all = events(body(stream.id));
-  const start = all.findIndex((e) => e.type === "session.execution.started");
-  const end = all.findIndex((e) => e.type === "session.execution.succeeded");
+  const all = recordedEvents(name, body(stream.id));
+  const start = all.findIndex(
+    (e) => textField(e, "type") === "session.execution.started"
+  );
+  const end = all.findIndex(
+    (e) => textField(e, "type") === "session.execution.succeeded"
+  );
   if (start < 0 || end < 0) continue;
-  if (!all.slice(start, end).some((e) => e.type === "session.tool.success"))
+  if (
+    !all
+      .slice(start, end)
+      .some((e) => textField(e, "type") === "session.tool.success")
+  )
     continue;
   const model = find((r) => r.url.startsWith("/api/model"));
   const created = find((r) => r.url === "/api/session" && r.method === "POST");

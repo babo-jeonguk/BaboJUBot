@@ -9,7 +9,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer, type ListenOptions } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
@@ -177,42 +177,60 @@ function groupSeen({ pid, error, status, signal, stdout, stderr }: Asked) {
   };
 }
 
+/** 그 자리에서 듣고 닫는다. 이 OS가 그 code로 거절하면 그 code다. */
+async function refusedListening<Code extends string>(
+  at: ListenOptions,
+  code: Code
+) {
+  const { refused } = await owner.within(
+    owner.acquire(
+      async () => {
+        const server = createServer();
+        const attempt = listenAttempt(server, () => server.listen(at));
+        const refused = await orIfMissing(
+          () => attempt.then(() => undefined),
+          hasErrorCode(code),
+          code
+        );
+        return { server, refused };
+      },
+      ({ server, refused }, deadline) =>
+        refused === undefined
+          ? deadline.within(
+              new Promise<void>((resolve, reject) =>
+                server.close((error) => (error ? reject(error) : resolve()))
+              ),
+              "NEED_BEHAVIOUR"
+            )
+          : Promise.resolve(),
+      "the asked server"
+    ),
+    "NEED_BEHAVIOUR"
+  );
+  return refused;
+}
+
 const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   "file-path-socket": {
     has: "socket",
     lacks: ["EACCES"],
     seen: async () => {
       const file = path.join(await folder(), "s");
-      const { refused } = await owner.within(
-        owner.acquire(
-          async () => {
-            const server = createServer();
-            const attempt = listenAttempt(server, () => server.listen(file));
-            const refused = await orIfMissing(
-              () => attempt.then(() => undefined),
-              hasErrorCode("EACCES"),
-              "EACCES" as const
-            );
-            return { server, refused };
-          },
-          ({ server, refused }, deadline) =>
-            refused === undefined
-              ? deadline.within(
-                  new Promise<void>((resolve, reject) =>
-                    server.close((error) => (error ? reject(error) : resolve()))
-                  ),
-                  "NEED_BEHAVIOUR"
-                )
-              : Promise.resolve(),
-          "the socket's server"
-        ),
-        "NEED_BEHAVIOUR"
-      );
+      const refused = await refusedListening({ path: file }, "EACCES");
       if (refused !== undefined) return refused;
       return (await done(() => lstat(file))).isSocket()
         ? "socket"
         : "not a socket";
     },
+  },
+  "loopback-range": {
+    has: "listening",
+    lacks: ["EADDRNOTAVAIL"],
+    seen: async () =>
+      (await refusedListening(
+        { port: 0, host: "127.86.42.7" },
+        "EADDRNOTAVAIL"
+      )) ?? "listening",
   },
   // Windows에 깐 Git의 mkfifo는 성공했다고 답하고 그 도구들만 아는 흉내 파일을 만든다.
   fifo: {
@@ -374,6 +392,30 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       node(
         `const fs = require("node:fs"); fs.closeSync(0); try { fs.fstatSync(0); console.log("open"); } catch (error) { console.log(error.code); }`
       ),
+  },
+  // 쓰기가 기다리지 않으면 바로 끝낸 프로그램의 출력은 뒤가 잘리고, 기다리면 모두 온다. Windows의 Node는 이 파이프를 기다리는 쓰기로 둔다.
+  "unblocked-pipe-writes": {
+    has: "cut",
+    lacks: ["whole"],
+    seen: async () => {
+      const size = 8 << 20;
+      const { code, stdout } = await owner.step(
+        "NEED_BEHAVIOUR",
+        (signal) =>
+          readCommand(
+            process.execPath,
+            [
+              "-e",
+              `process.stdout.write("x".repeat(${size})); process.exit(0);`,
+            ],
+            { limitMs: stageTierMs.step, maxOutputBytes: size + 1, signal }
+          ),
+        { cancel: { endMs: stageTierMs.step } }
+      );
+      const received = `exit ${code} after ${stdout.length} bytes`;
+      if (code !== 0 || stdout.length === 0) return received;
+      return { seen: stdout.length < size ? "cut" : "whole", received };
+    },
   },
   "quotes-in-file-names": {
     has: "listed",

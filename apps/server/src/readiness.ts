@@ -5,6 +5,7 @@ import {
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import type { LateWork } from "@babojubot/process";
 import type { EventHub } from "./event-hub.ts";
 
 export const readinessCheckTimeoutMs = 30_000;
@@ -22,16 +23,20 @@ export class ReadinessMonitor {
   readonly #timeoutMs: number;
   readonly #before:
     | ((
-        connection: ProviderConnection
+        connection: ProviderConnection,
+        signal: AbortSignal
       ) => Promise<ProviderReadinessCheck | null>)
     | undefined;
+  readonly #lateWork: LateWork;
   readonly #latest = new Map<string, number>();
   /** 마지막에 시작한 확인이 끝나면 확인 중이 아니다. */
   readonly #settled = new Map<string, number>();
   readonly #pending = new Set<Promise<void>>();
   /** 차례에는 `settled`로 바꾼 저장을 둬 한 번의 저장 실패가 뒤 확인의 차례를 막지 않는다(실패는 그 확인이 남긴다). */
   readonly #saving = new Map<string, Promise<void>>();
-  readonly #stop = new AbortController();
+  readonly #closing = new AbortController();
+  /** 이 감시를 닫거나 서버의 닫기가 시작되면 멈춘다. 그 뒤에는 새로 확인하지도 저장하지도 않는다. */
+  readonly #stop: AbortSignal;
   #seq = 0;
 
   constructor(options: {
@@ -46,9 +51,12 @@ export class ReadinessMonitor {
     now: () => Date;
     /** 넘으면 `unknown`·`check_timeout`이다. 격리 안전 확인은 이 시간에 넣지 않는다. */
     timeoutMs?: number;
-    /** 격리를 켰는데 안전 확인을 통과하지 못했으면 준비안됨, 아니면 `null`이다. */
+    /** 결과를 먼저 정하고 떠난 확인도 여기 올라 있다. */
+    lateWork: LateWork;
+    /** 격리를 켰는데 안전 확인을 통과하지 못했으면 준비안됨, 아니면 `null`이다. `signal` 뒤에는 새 단계를 시작하지 않는다. */
     before?: (
-      connection: ProviderConnection
+      connection: ProviderConnection,
+      signal: AbortSignal
     ) => Promise<ProviderReadinessCheck | null>;
   }) {
     this.#save = options.save;
@@ -57,6 +65,11 @@ export class ReadinessMonitor {
     this.#now = options.now;
     this.#timeoutMs = options.timeoutMs ?? readinessCheckTimeoutMs;
     this.#before = options.before;
+    this.#lateWork = options.lateWork;
+    this.#stop = AbortSignal.any([
+      this.#closing.signal,
+      options.lateWork.signal,
+    ]);
   }
 
   /** 마지막에 시작한 확인만 보며, 그보다 먼저 시작해 남은 확인은 보지 않는다(그 결과는 저장하지 않는다). */
@@ -73,7 +86,7 @@ export class ReadinessMonitor {
   /** 던지지 않는다. 각 저장은 자기 차례에 다시 마지막에 시작한 확인인지 보므로 순서는 시각이 아니라 확인 번호가 정한다. */
   check(provider: string): Promise<void> {
     const connection = this.#connections.get(provider);
-    if (!connection || this.#stop.signal.aborted) return Promise.resolve();
+    if (!connection || this.#stop.aborted) return Promise.resolve();
     const seq = ++this.#seq;
     this.#latest.set(provider, seq);
     this.#hub.publishSettingsChanged();
@@ -83,8 +96,7 @@ export class ReadinessMonitor {
         const result = await this.#run(connection);
         const previous = this.#saving.get(provider) ?? Promise.resolve();
         const saving = previous.then(async () => {
-          if (this.#latest.get(provider) !== seq || this.#stop.signal.aborted)
-            return;
+          if (this.#latest.get(provider) !== seq || this.#stop.aborted) return;
           await this.#save(provider, result, startedAt);
         });
         this.#saving.set(provider, settled(saving));
@@ -100,7 +112,7 @@ export class ReadinessMonitor {
         // 저장한(또는 저장하지 못한) 마지막 확인만 확인 중을 끝낸다. 옛 확인이 끝난 것은 화면에 바뀔 것이 없다.
         if (this.#latest.get(provider) === seq) {
           this.#settled.set(provider, seq);
-          if (!this.#stop.signal.aborted) this.#hub.publishSettingsChanged();
+          if (!this.#stop.aborted) this.#hub.publishSettingsChanged();
         }
       }
     })();
@@ -110,39 +122,42 @@ export class ReadinessMonitor {
   }
 
   async close(): Promise<void> {
-    this.#stop.abort();
+    this.#closing.abort();
     await Promise.all(this.#pending);
   }
 
   /** 오류 원문은 남기지 않는다. */
   async #run(connection: ProviderConnection): Promise<ProviderReadinessCheck> {
     const controller = new AbortController();
-    const stop = () => controller.abort();
-    this.#stop.signal.addEventListener("abort", stop, { once: true });
+    const stopped = Promise.withResolvers<"stopped">();
+    const stop = () => {
+      stopped.resolve("stopped");
+      controller.abort();
+    };
+    this.#stop.addEventListener("abort", stop, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
+    /** 끄는 중이면 확인을 기다리지 않는다(그 결과는 저장하지 않는다). 떠난 확인은 남은 일의 장부가 본다. */
+    const leave = (work: Promise<unknown>) => {
+      reportLateFailure(connection.id, work, controller.signal);
+      return { status: "unknown", reason: "check_failed" } as const;
+    };
     try {
       // 격리 안전 확인은 자기 시한 안에 결과를 정한다. 연결의 확인 시한은 그 뒤의 연결 확인에만 쓴다.
-      // 끄는 중이면 안전 확인을 기다리지 않는다(그 결과는 저장하지 않는다).
-      const safety = this.#before?.(connection) ?? Promise.resolve(null);
-      const before = await Promise.race([
-        safety,
-        new Promise<"stopped">((resolve) =>
-          controller.signal.addEventListener(
-            "abort",
-            () => resolve("stopped"),
-            { once: true }
-          )
-        ),
-      ]);
-      if (before === "stopped") {
-        reportLateFailure(connection.id, safety);
-        return { status: "unknown", reason: "check_failed" };
-      }
+      const safety = this.#lateWork.run(
+        "readiness check",
+        async () => this.#before?.(connection, controller.signal) ?? null
+      );
+      const before = await Promise.race([safety, stopped.promise]);
+      if (before === "stopped" || controller.signal.aborted)
+        return leave(safety);
       let raw = before;
       if (raw === null) {
-        const checking = connection.adapter.checkReadiness(controller.signal);
+        const checking = this.#lateWork.run("readiness check", () =>
+          connection.adapter.checkReadiness(controller.signal)
+        );
         const checked = await Promise.race([
           checking,
+          stopped.promise,
           new Promise<"timeout">((resolve) => {
             timer = setTimeout(() => {
               resolve("timeout");
@@ -150,8 +165,9 @@ export class ReadinessMonitor {
             }, this.#timeoutMs);
           }),
         ]);
+        if (checked === "stopped") return leave(checking);
         if (checked === "timeout") {
-          reportLateFailure(connection.id, checking);
+          reportLateFailure(connection.id, checking, controller.signal);
           return { status: "unknown", reason: "check_timeout" };
         }
         raw = checked;
@@ -175,19 +191,24 @@ export class ReadinessMonitor {
       return { status: "unknown", reason: "check_failed" };
     } finally {
       clearTimeout(timer);
-      this.#stop.signal.removeEventListener("abort", stop);
+      this.#stop.removeEventListener("abort", stop);
     }
   }
 }
 
-/** 결과를 이미 정한 확인은 기다리지 않는다. 그 뒤의 실패만 한 줄로 남긴다. */
-function reportLateFailure(connectionId: string, work: Promise<unknown>): void {
-  void work.catch((error: unknown) =>
+/** 결과를 이미 정한 확인은 기다리지 않는다. 그 뒤의 실패만 한 줄로 남기며, 멈춘 까닭(`stop`) 그대로인 거절은 실패가 아니다. */
+function reportLateFailure(
+  connectionId: string,
+  work: Promise<unknown>,
+  stop: AbortSignal
+): void {
+  void work.catch((error: unknown) => {
+    if (stop.aborted && error === stop.reason) return;
     diagnostic(
       "warn",
       "providers.readiness-failed-late",
       "a readiness check failed after its result was decided",
       { fields: { connectionId }, cause: error }
-    )
-  );
+    );
+  });
 }

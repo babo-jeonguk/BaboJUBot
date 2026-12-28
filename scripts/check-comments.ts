@@ -1,5 +1,4 @@
 // lint가 읽지 않는 형식의 주석에 ESLint 주석 규칙과 같은 판정(comment-judgment.ts)을 건다.
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
@@ -16,6 +15,7 @@ import {
   fileFormat,
   type ScanFailureCode,
 } from "./comment-scanners.ts";
+import { type IndexEntry, indexEntries } from "./git.ts";
 
 type Problem =
   | { path: string; line: number; kind: "history" | "separator" }
@@ -36,16 +36,6 @@ const byPlace = (
   a: { path: string; line: number },
   b: { path: string; line: number }
 ) => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line);
-
-/** 작업 폴더에서 지운 추적 파일(`git ls-files -z --deleted`)을 목록에서 뺀다. 읽을 글이 없다. */
-export function withoutDeleted(listing: string, deleted: string): string {
-  const gone = new Set(deleted.split("\0").filter(Boolean));
-  return listing
-    .split("\0")
-    .filter((entry) => entry && !gone.has(entry.slice(entry.indexOf("\t") + 1)))
-    .map((entry) => `${entry}\0`)
-    .join("");
-}
 
 /** 읽지 못한 모양은 그 파일의 발견이다. 다른 오류는 검사기의 잘못이라 그대로 던진다. */
 function scanned(
@@ -80,13 +70,12 @@ function placed(path: string, problem: CommentProblem<number>): Problem {
   }
 }
 
-/** `listing`은 `git ls-files -s -z`의 출력이다. 링크와 하위 저장소는 가리키는 곳이 이 저장소의 파일이 아니다. */
+/** 링크와 하위 저장소는 가리키는 곳이 이 저장소의 파일이 아니다. */
 export function checkComments(
-  listing: string,
+  entries: readonly IndexEntry[],
   read: (path: string) => string,
   repository: string
 ): CommentCheck {
-  const entries = listing.split("\0").filter(Boolean);
   if (!entries.length)
     return {
       checked: 0,
@@ -97,12 +86,15 @@ export function checkComments(
   const failures: Failure[] = [];
   let checked = 0;
   for (const entry of entries) {
-    const [, mode = "", path = ""] =
-      /^(\d+) \S+ \d+\t(.+)$/su.exec(entry) ?? [];
-    if (!path) {
-      failures.push({ path: entry, line: 1, code: "LISTING_ENTRY_UNREAD" });
+    if ("unread" in entry) {
+      failures.push({
+        path: entry.unread,
+        line: 1,
+        code: "LISTING_ENTRY_UNREAD",
+      });
       continue;
     }
+    const { mode, path } = entry;
     const format = fileFormat(path);
     if (linkModes.has(mode) || format === "code" || format === "no-comments")
       continue;
@@ -179,20 +171,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       ? manifest.repository
       : undefined
   );
-  const git = (...args: string[]) =>
-    execFileSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 30_000,
-      killSignal: "SIGKILL",
-    });
-  const listing = withoutDeleted(
-    git("ls-files", "-z", "-s"),
-    git("ls-files", "-z", "--deleted")
-  );
   const result = checkComments(
-    listing,
+    indexEntries({ root }),
     (path) => readFileSync(`${root}${path}`, "utf8"),
     repository
   );

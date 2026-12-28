@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -16,6 +15,8 @@ import {
   renderRefused,
   systemOf,
 } from "./check-test-reports.mjs";
+import { repositoryFiles } from "./git.ts";
+import { gitEnvironment } from "./git-fixture.ts";
 import {
   UnknownSuite,
   isTestInput,
@@ -56,18 +57,7 @@ const skippedCase = (outcome) => ({
   meta: { cases: [{ id: "C17", outcome, detail: "FAT" }] },
 });
 const jobOnLinux = { need: "windows-job", system: "linux" };
-const repositoryFiles = execFileSync(
-  "git",
-  ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-  {
-    cwd: root,
-    encoding: "utf8",
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-  }
-)
-  .split("\0")
-  .filter(Boolean);
+const filesHere = repositoryFiles({ root, env: gitEnvironment });
 const reportsOf = (entries) => new Map(Object.entries(entries));
 /** 보고서들에 든 시험 파일을 이 표본의 저장소 파일 목록으로 써서, 묶음 정의가 고르는 파일이 모두 돈 경우로 만든다. */
 const filesIn = (entries) =>
@@ -132,10 +122,10 @@ test("rejects a todo test even beside passing ones", () => {
 
 test("every test file in the repository is selected by a suite or is a test input", () => {
   const testFile = new RegExp(`\\.(?:test|spec)\\.${codeFormatPattern}$`);
-  const tests = repositoryFiles.filter((file) => testFile.test(file));
+  const tests = filesHere.filter((file) => testFile.test(file));
   assert.ok(tests.length > 100, `${tests.length} test files`);
   const selected = new Set(
-    testSuites.flatMap((suite) => suiteFiles(suite, repositoryFiles))
+    testSuites.flatMap((suite) => suiteFiles(suite, filesHere))
   );
   assert.deepEqual(
     tests.filter((file) => !selected.has(file) && !isTestInput(file)),
@@ -151,7 +141,7 @@ test("every test file in the repository is selected by a suite or is a test inpu
 test("names each suite once and lists node:test files that exist", () => {
   const names = testSuites.map((suite) => suite.name);
   assert.deepEqual(names, [...new Set(names)]);
-  const present = new Set(repositoryFiles);
+  const present = new Set(filesHere);
   for (const suite of testSuites)
     switch (suite.runner) {
       case "node":
@@ -165,7 +155,7 @@ test("names each suite once and lists node:test files that exist", () => {
       case "vitest":
       case "playwright":
         assert.ok(
-          suiteFiles(suite, repositoryFiles).length > 0,
+          suiteFiles(suite, filesHere).length > 0,
           `${suite.name} selects no test file`
         );
         break;
@@ -704,10 +694,7 @@ const fixtures = fileURLToPath(
 const fullReport = (name, statuses = ["passed"]) =>
   report(
     Object.fromEntries(
-      suiteFiles(suiteNamed(name), repositoryFiles).map((file) => [
-        file,
-        statuses,
-      ])
+      suiteFiles(suiteNamed(name), filesHere).map((file) => [file, statuses])
     )
   );
 
@@ -726,7 +713,7 @@ ownedTest(
           command: [process.execPath, checker],
           args,
           cwd: root,
-          env: { ...process.env, BABOJUBOT_TEST_REPORTS: reports },
+          env: { ...gitEnvironment, BABOJUBOT_TEST_REPORTS: reports },
           limitMs: stageTierMs.step,
         },
         "the test-report checker"
@@ -780,7 +767,7 @@ ownedTest(
       path.join(dir, "core.json"),
       JSON.stringify(fullReport("core", ["skipped"]))
     );
-    const coreFiles = suiteFiles(suiteNamed("core"), repositoryFiles);
+    const coreFiles = suiteFiles(suiteNamed("core"), filesHere);
     assert.ok(coreFiles.length > 0);
     const skippedOnly = await run("--expect", "contracts,core");
     assert.deepEqual(whole(skippedOnly), {
@@ -878,7 +865,7 @@ function childEnv(reports) {
     NODE_TEST_CONTEXT: _context,
     BABOJUBOT_REQUIRE_TEST_REPORTS: _required,
     ...env
-  } = process.env;
+  } = gitEnvironment;
   return { ...env, BABOJUBOT_TEST_REPORTS: reports };
 }
 

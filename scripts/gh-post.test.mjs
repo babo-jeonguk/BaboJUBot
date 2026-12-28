@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -14,7 +14,8 @@ import {
   renderOutcome,
   undecidableText,
 } from "./gh-post.mjs";
-import { GitFailure } from "./git-failure.ts";
+import { GitFailure } from "./git.ts";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -25,19 +26,7 @@ const repository = path.resolve(
   ".."
 );
 
-function git(cwd, ...args) {
-  return execFileSync(
-    "git",
-    ["-c", "user.name=test", "-c", "user.email=test@example.com", ...args],
-    {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd,
-      encoding: "utf8",
-      stdio: "pipe",
-    }
-  );
-}
+const contextOf = (root) => loadContext({ root, env: gitEnvironment });
 
 /** @param {TieredOwner} owner */
 async function createFixture(owner) {
@@ -48,7 +37,7 @@ async function createFixture(owner) {
   for (const relative of [
     ".gitignore",
     "scripts/gh-post.mjs",
-    "scripts/git-failure.ts",
+    "scripts/git.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
   ]) {
@@ -65,32 +54,27 @@ async function createFixture(owner) {
     path.join(fixture, "docs/research/issue-1-references.md"),
     "# refs\n"
   );
-  git(fixture, "init", "-q", "-b", "main");
-  git(fixture, "remote", "add", "origin", "https://github.com/acme/demo.git");
-  git(fixture, "add", ".");
-  git(fixture, "commit", "-q", "-m", "init");
-  git(fixture, "branch", "fix/1-x");
+  const git = gitRepository(fixture);
+  git.setOrigin("https://github.com/acme/demo.git");
+  const head = git.commit("init");
+  git.setRef("refs/heads/fix/1-x", head);
   // 내려받은 origin처럼 원격 추적 ref를 둔다.
-  git(fixture, "update-ref", "refs/remotes/origin/main", "HEAD");
-  git(fixture, "update-ref", "refs/remotes/origin/fix/1-x", "HEAD");
-  git(
-    fixture,
-    "symbolic-ref",
-    "refs/remotes/origin/HEAD",
-    "refs/remotes/origin/main"
-  );
+  git.setRef("refs/remotes/origin/main", head);
+  git.setRef("refs/remotes/origin/fix/1-x", head);
+  git.linkRef("refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   // 복사한 스크립트가 저장소의 Markdown 파서를 가져가도록 node_modules를 잇는다(커밋 뒤라 fixture의 Git에는 들지 않는다).
   fs.symlinkSync(
     path.join(repository, "node_modules"),
     path.join(fixture, "node_modules"),
     "junction"
   );
-  return fixture;
+  return { fixture, git };
 }
 
 /** @param {TieredOwner} owner */
 async function withFixture(owner, run) {
-  return run(await createFixture(owner));
+  const { fixture, git } = await createFixture(owner);
+  return run(fixture, git);
 }
 
 ownedTest(
@@ -98,7 +82,7 @@ ownedTest(
   "quick",
   async (owner) => {
     await withFixture(owner, (fixture) => {
-      const context = loadContext(fixture);
+      const context = contextOf(fixture);
       const found = (reference, line = 1) => [
         { code: "LOCAL_ONLY_PATH", line, reference },
       ];
@@ -168,7 +152,7 @@ ownedTest(
   "quick",
   async (owner) => {
     await withFixture(owner, (fixture) => {
-      const context = loadContext(fixture);
+      const context = contextOf(fixture);
       const allowed = [
         "제품 데이터는 `BABOJUBOT_HOME` 아래에 둔다.",
         "Codex 로그인 파일 `auth.json`과 `postgres.log`, `.env`를 설명한다.",
@@ -202,7 +186,7 @@ ownedTest(
     await withFixture(owner, (fixture) => {
       const findings = findLocalOnlyReferences(
         "[보고서][r]를 본다.\n\n[r]: playwright-report/index.html",
-        loadContext(fixture)
+        contextOf(fixture)
       );
       assert.deepEqual(findings, [
         {
@@ -223,7 +207,7 @@ ownedTest(
       assert.deepEqual(
         findLocalOnlyReferences(
           "첫 줄\n자세한 건 `.scratch/x.md` 참고",
-          loadContext(fixture)
+          contextOf(fixture)
         ),
         [{ code: "LOCAL_ONLY_PATH", line: 2, reference: ".scratch" }]
       );
@@ -234,7 +218,7 @@ ownedTest(
 function post(fixture, args, { stdin = "" } = {}) {
   const calls = [];
   const outcome = postToGitHub(args, {
-    context: loadContext(fixture),
+    context: contextOf(fixture),
     cwd: fixture,
     readStdin: () => stdin,
     runGh: (ghArgs, input) => {
@@ -291,7 +275,7 @@ ownedTest(
   "quick",
   async (owner) => {
     await withFixture(owner, (fixture) => {
-      const context = loadContext(fixture);
+      const context = contextOf(fixture);
       const cases = [
         [
           "[보고서](< playwright-report/index.html>)",
@@ -370,22 +354,14 @@ ownedTest(
   "published text judges a GitHub file link only by an origin branch or a full commit SHA reachable from origin",
   "quick",
   async (owner) => {
-    await withFixture(owner, (fixture) => {
-      const head = git(fixture, "rev-parse", "HEAD").trim();
-      git(fixture, "update-ref", "ORIG_HEAD", "HEAD");
-      git(fixture, "branch", "local-only");
-      git(fixture, "tag", "fix");
-      const unpushed = git(
-        fixture,
-        "commit-tree",
-        "HEAD^{tree}",
-        "-p",
-        "HEAD",
-        "-m",
-        "unpushed"
-      ).trim();
-      git(fixture, "update-ref", `refs/remotes/origin/${head}/x`, "HEAD");
-      const context = loadContext(fixture);
+    await withFixture(owner, (fixture, git) => {
+      const head = git.head();
+      git.setRef("ORIG_HEAD", head);
+      git.setRef("refs/heads/local-only", head);
+      git.setRef("refs/tags/fix", head);
+      const unpushed = git.strayCommit("unpushed");
+      git.setRef(`refs/remotes/origin/${head}/x`, head);
+      const context = contextOf(fixture);
       const file = (ref, rest) =>
         `https://github.com/acme/demo/blob/${ref}/${rest}`;
       for (const [url, code] of [
@@ -436,10 +412,10 @@ ownedTest(
   "published text rejects a GitHub link when the checkout has no GitHub origin",
   "quick",
   async (owner) => {
-    await withFixture(owner, (fixture) => {
-      git(fixture, "remote", "remove", "origin");
+    await withFixture(owner, (fixture, git) => {
+      git.removeOrigin();
       const url = "https://github.com/acme/demo/blob/main/docs/a.md";
-      assert.deepEqual(findLocalOnlyReferences(url, loadContext(fixture)), [
+      assert.deepEqual(findLocalOnlyReferences(url, contextOf(fixture)), [
         {
           code: "LINK_UNDECIDABLE",
           line: 1,
@@ -873,7 +849,7 @@ ownedTest("names a .git file without a gitdir line", "quick", async (owner) => {
   );
   fs.writeFileSync(path.join(dir, ".git"), "not a pointer\n");
   assert.throws(
-    () => loadContext(dir),
+    () => contextOf(dir),
     (error) => {
       assert.ok(error instanceof GitFailure);
       assert.deepEqual(
@@ -899,44 +875,25 @@ ownedTest(
     );
     fs.writeFileSync(path.join(dir, ".gitignore"), "");
     fs.mkdirSync(path.join(dir, ".git"));
-    const gitArgs = [
-      "for-each-ref",
-      "--format=%(refname:lstrip=3)",
-      "refs/remotes/origin",
-    ];
-    const direct = spawnSync(
-      "git",
-      ["for-each-ref", "--format=%(refname:lstrip=3)", "refs/remotes/origin"],
-      {
-        cwd: dir,
-        encoding: "utf8",
-        timeout: stageTierMs.step,
-        killSignal: "SIGKILL",
-      }
-    );
-    assert.deepEqual(
-      { error: direct.error, signal: direct.signal },
-      { error: undefined, signal: null }
-    );
-    assert.notEqual(direct.status, 0);
     assert.throws(
-      () => loadContext(dir).knownRef("main"),
+      () => contextOf(dir).knownRef("main"),
       (error) => {
         assert.ok(error instanceof GitFailure);
+        assert.ok(error.detail.code === "GIT_FAILED");
+        // 저장소가 아닌 `.git`에서 git은 128로 끝난다.
+        const { args, status, stderr } = error.detail;
         assert.deepEqual(
-          { name: error.name, code: error.code, detail: error.detail },
+          { args, status },
           {
-            name: "GitFailure",
-            code: "GIT_FAILED",
-            detail: {
-              code: "GIT_FAILED",
-              args: gitArgs,
-              status: direct.status,
-              signal: direct.signal,
-              stderr: direct.stderr.trim(),
-            },
+            args: [
+              "for-each-ref",
+              "--format=%(refname:lstrip=3)",
+              "refs/remotes/origin",
+            ],
+            status: 128,
           }
         );
+        assert.notEqual(stderr, "");
         return true;
       }
     );
@@ -953,40 +910,18 @@ ownedTest(
     );
     fs.writeFileSync(path.join(dir, ".gitignore"), "");
     fs.mkdirSync(path.join(dir, ".git"));
-    const args = ["check-ignore", "--no-index", "-q", "docs"];
-    const direct = spawnSync(
-      "git",
-      ["check-ignore", "--no-index", "-q", "docs"],
-      {
-        cwd: dir,
-        encoding: "utf8",
-        timeout: stageTierMs.step,
-        killSignal: "SIGKILL",
-      }
-    );
-    assert.deepEqual(
-      { error: direct.error, signal: direct.signal },
-      { error: undefined, signal: null }
-    );
-    assert.ok(direct.status !== 0 && direct.status !== 1, `${direct.status}`);
     assert.throws(
-      () => loadContext(dir).isIgnored("docs"),
+      () => contextOf(dir).isIgnored("docs"),
       (error) => {
         assert.ok(error instanceof GitFailure);
+        assert.ok(error.detail.code === "GIT_FAILED");
+        // 저장소가 아닌 `.git`에서 git은 128로 끝난다.
+        const { args, status, stderr } = error.detail;
         assert.deepEqual(
-          { name: error.name, code: error.code, detail: error.detail },
-          {
-            name: "GitFailure",
-            code: "GIT_FAILED",
-            detail: {
-              code: "GIT_FAILED",
-              args,
-              status: direct.status,
-              signal: null,
-              stderr: direct.stderr.trim(),
-            },
-          }
+          { args, status },
+          { args: ["check-ignore", "--no-index", "-q", "docs"], status: 128 }
         );
+        assert.notEqual(stderr, "");
         return true;
       }
     );

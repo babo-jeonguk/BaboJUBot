@@ -158,13 +158,16 @@ export async function swapRaceRounds(
           heldOnWindows(ended.code)
         )
           continue;
-        throw new SwapRaceFailure({
-          code: "STEP_FAILED",
-          round,
-          step,
-          completed: ended.completed,
-          reason: ended.code ?? ended.message,
-        });
+        throw new SwapRaceFailure(
+          {
+            code: "STEP_FAILED",
+            round,
+            step,
+            completed: ended.completed,
+            reason: ended.code ?? ended.message,
+          },
+          { cause: ended }
+        );
       }
     }),
     "race rounds did not run as planned"

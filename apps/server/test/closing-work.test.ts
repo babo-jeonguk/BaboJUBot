@@ -1,6 +1,7 @@
 import type { RuntimeAdapter } from "@babojubot/contracts";
 import { invariantBroken } from "@babojubot/contracts/failure";
 import type { claimCompaction, ClaimedRun, Database } from "@babojubot/db";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { createScriptedRuntime } from "@babojubot/runtime";
 import { describe, expect, it, vi } from "vitest";
@@ -34,7 +35,10 @@ type Script = {
   /** 멈춘 에이전트를 찾는 조회(`kickOrganization`)의 몇째 호출인가. */
   lookups: number;
   held: Gate;
-  heldCall: "wake_lookup" | "run_activity" | "lease_check";
+  /** 실행의 끝을 저장하려 한 횟수와, 그 저장이 늘 실패하는가. */
+  saves: number;
+  savesFail: boolean;
+  heldCall: "wake_lookup" | "run_activity" | "lease_check" | "run_end";
   claimed: ClaimedRun | undefined;
   lease: Lease;
 };
@@ -51,7 +55,14 @@ vi.mock("@babojubot/db", async (original) => {
   const passing = async (script: Script, call: Script["heldCall"]) => {
     if (script.heldCall === call) await script.held.wait(neverAborted);
   };
-  const ended = async () => real.stored("ended" as const, { events: [] });
+  const ended = async (db: unknown) => {
+    const { script: current } = doubles;
+    const script = own(current, db);
+    script.saves++;
+    await passing(script, "run_end");
+    if (script.savesFail) throw new Error("the database is down");
+    return real.stored("ended" as const, { events: [] });
+  };
   return {
     ...real,
     recoverInterruptedRuns: async () => ({ events: [] }),
@@ -139,6 +150,8 @@ function scripted(heldCall: Script["heldCall"], claimed?: ClaimedRun): Script {
   const script: Script = {
     db: unused<Database>("db"),
     lookups: 0,
+    saves: 0,
+    savesFail: false,
     held: owner.gate(),
     heldCall,
     claimed,
@@ -228,6 +241,35 @@ describe("closing the dispatcher", () => {
     const dispatcher = acquireDispatcher(script);
     await owner.step("CLOSING_STARTED", () => dispatcher.start());
     await expectCloseWaits(script, dispatcher);
+  });
+});
+
+describe("a run whose end cannot be saved while closing", () => {
+  // 시계를 움직이지 않는다: 닫기는 시도 사이의 쉼만 깨우고 시도 횟수는 줄이지 않는다.
+  it("tries to save it as often as ever, without the pauses between", async () => {
+    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    const errors = watchDiagnostics(owner, "error");
+    const script = scripted(
+      "run_end",
+      claimedRun([{ kind: "heartbeat", wakeId: "wake" }])
+    );
+    script.savesFail = true;
+    const dispatcher = acquireDispatcher(script);
+    await owner.step("CLOSING_STARTED", () => dispatcher.start());
+    await owner.wait(script.held.arrived, "CLOSING_CALL_HELD");
+    const closed = owner.observe(dispatcher.close(), "the close");
+    script.held.open();
+    await owner.wait(closed, "CLOSING_CLOSED");
+    expect(script.saves).toBe(3);
+    expect(
+      errors
+        .seen()
+        .filter(({ event }) => event === "runs.finish-failed")
+        .map(({ fields }) => fields)
+    ).toEqual([
+      { runId: "run", attempt: 1 },
+      { runId: "run", attempt: 2 },
+    ]);
   });
 });
 

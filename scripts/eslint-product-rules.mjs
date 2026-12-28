@@ -26,6 +26,7 @@ import {
   contains,
   delayWaits,
   isFunction,
+  keptValue,
   onlyExpression,
   onlyWakes,
   skippedCleanupIn,
@@ -89,12 +90,13 @@ function readsOutsideData(node, sourceCode) {
 }
 
 /** 읽은 값의 형을 아직 정하지 않은 표기(`unknown`, `Promise<unknown>`). */
-const leavesUnknown = (type) =>
+const leavesUnknown = (sourceCode, type) =>
   type.type === "TSUnknownKeyword" ||
   (type.type === "TSTypeReference" &&
-    type.typeName.type === "Identifier" &&
-    type.typeName.name === "Promise" &&
-    type.typeArguments?.params.every(leavesUnknown) === true);
+    originName(sourceCode, type.typeName) === "global:Promise" &&
+    type.typeArguments?.params.every((each) =>
+      leavesUnknown(sourceCode, each)
+    ) === true);
 const isTypeAssertion = (node) =>
   node.type === "TSAsExpression" || node.type === "TSTypeAssertion";
 
@@ -121,7 +123,7 @@ const noAssertionOnParsedData = {
       if (
         type &&
         value &&
-        !leavesUnknown(type) &&
+        !leavesUnknown(context.sourceCode, type) &&
         readsOutsideData(value, context.sourceCode)
       )
         context.report({ node, messageId: "asserted" });
@@ -169,6 +171,77 @@ const noComputedIn = {
       "BinaryExpression[operator='in']"(node) {
         if (!written(node.left))
           context.report({ node, messageId: "computed" });
+      },
+    };
+  },
+};
+
+const urlMakers = new Set(["global:URL", "module:url:URL"]);
+/** URL 파서처럼 앞의 공백과 제어 문자(`!`보다 앞선 글자)는 떼고 읽는다. */
+const schemeAtStart = /^[^!-\u{10ffff}]*([A-Za-z][A-Za-z\d+.-]*):/u;
+/** 식이 뜻하는 주소의 스킴. 상대 주소이거나 알 수 없으면 undefined다. */
+function schemeOf(sourceCode, value, seen = new Set()) {
+  if (!value) return undefined;
+  const node = unwrap(keptValue(sourceCode, unwrap(value)));
+  // 자기 이름을 다시 쓰는 초기값은 제자리로 돌아온다.
+  if (seen.has(node)) return undefined;
+  seen.add(node);
+  const inside = (each) => schemeOf(sourceCode, each, seen);
+  switch (node.type) {
+    case "Literal":
+    case "TemplateLiteral": {
+      const text = stringOf(node) ?? node.quasis?.[0].value.cooked ?? "";
+      return schemeAtStart.exec(text)?.[1]?.toLowerCase();
+    }
+    case "MemberExpression":
+      if (node.object.type === "MetaProperty")
+        return node.object.meta.name === "import" &&
+          propertyName(node) === "url"
+          ? "file"
+          : undefined;
+      return propertyName(node) === "href" ? inside(node.object) : undefined;
+    case "CallExpression":
+      return originName(sourceCode, node.callee) === "module:url:pathToFileURL"
+        ? "file"
+        : undefined;
+    case "NewExpression": {
+      if (!urlMakers.has(originName(sourceCode, node.callee) ?? ""))
+        return undefined;
+      const [address, base] = node.arguments;
+      return inside(address) ?? inside(base);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** 받은 값이 파일 주소인지는 형이 가리지 않아(둘 다 `URL`), 그 자리에서 만든 것과 `const`에 담은 것만 본다. */
+const noFileUrlPathname = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "turn a file URL into a path with fileURLToPath",
+    },
+    schema: [],
+    messages: {
+      pathname:
+        "파일 주소의 `pathname`은 경로가 아닙니다. 공백과 한글이 `%20`처럼 남고 Windows에서는 드라이브 앞에 `/`가 붙습니다. `fileURLToPath(주소)`나 `import.meta.dirname`을 쓰세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const judge = (node, name, value) => {
+      if (name === "pathname" && schemeOf(sourceCode, value) === "file")
+        context.report({ node, messageId: "pathname" });
+    };
+    return {
+      MemberExpression: (node) => judge(node, propertyName(node), node.object),
+      VariableDeclarator({ id, init }) {
+        if (id.type !== "ObjectPattern" || !init) return;
+        for (const property of id.properties)
+          if (property.type === "Property")
+            judge(property, keyName(property), init);
       },
     };
   },
@@ -246,18 +319,10 @@ const functionTypes = new Set([
   "FunctionExpression",
 ]);
 
-function onlyThrows(body) {
-  return (
-    body.type === "BlockStatement" &&
-    body.body.length === 1 &&
-    body.body[0].type === "ThrowStatement"
-  );
-}
-
 /** `catch` 절은 `{ params, body, scope: 절 }`로 넘긴다. */
 function droppedError(context, fn) {
   const [param] = fn.params;
-  if (!param) return onlyThrows(fn.body) ? undefined : "unnamed";
+  if (!param) return "unnamed";
   if (param.type !== "Identifier") return undefined;
   const used = context.sourceCode
     .getDeclaredVariables(fn.scope ?? fn)
@@ -329,7 +394,7 @@ const noIgnoredError = {
     },
     schema: [],
     messages: {
-      unnamed: `오류를 받지 않고 버리면 왜 버리는지 보이지 않습니다. 오류를 받아 검사하거나 다시 던지세요. ${ignoredErrorGuide}`,
+      unnamed: `오류를 받지 않고 버리면 왜 버리는지 보이지 않습니다. 오류를 받아 검사하거나, 원인(cause)으로 넘겨 던지세요. ${ignoredErrorGuide}`,
       underscore: `\`_\`를 붙여 쓰지 않는 오류도 버리는 것입니다. 오류를 받아 검사하거나 다시 던지세요. ${ignoredErrorGuide}`,
       unused: `오류를 받고도 쓰지 않으면 버리는 것입니다. 오류를 검사하거나 원인을 남기거나 다시 던지세요. ${ignoredErrorGuide}`,
     },
@@ -687,6 +752,7 @@ export const processLaunchers = new Map([
   ["ownedTreeRun", "ownerOption"],
 ]);
 export const processNonLaunchers = [
+  "afterOutput",
   "FifoNotMade",
   "makeFifo",
   "releaseReaderAtClose",
@@ -707,6 +773,8 @@ export const processNonLaunchers = [
   "CommandOutputOpen",
   "TimeoutFailure",
   "withinOn",
+  "pauseOn",
+  "createLateWork",
   "TestResourceFailure",
   "TestResourceMisuse",
   "ReadyLineFailure",
@@ -842,10 +910,10 @@ const commandName = (file) =>
     .toLowerCase()
     .replace(/\.exe$/, "");
 /** 명령과 인자의 글자들. 글자로 적지 않은 자리는 undefined이고, 인자를 목록으로 적지 않았으면 명령만 돌려준다. */
-function launchedWords(kind, args) {
+function launchedWords(kind, args, read = stringOf) {
   const words = (node) =>
-    node?.type === "ArrayExpression" ? node.elements.map(stringOf) : [];
-  if (kind === "first") return [stringOf(args[0]), ...words(args[1])];
+    node?.type === "ArrayExpression" ? node.elements.map(read) : [];
+  if (kind === "first") return [read(args[0]), ...words(args[1])];
   const options = kind === "ownerOption" ? args[1] : args[0];
   if (options?.type !== "ObjectExpression") return [];
   const listed = (key) =>
@@ -859,14 +927,19 @@ function launchedWords(kind, args) {
 /** 명령 줄을 셸의 구분자로 나눈 명령마다의 낱말. */
 const commandsInLine = (line) =>
   line.split(/[;&|()`{}\n]+/).map((command) => command.trim().split(/\s+/));
+/** 셸에 글로 넘긴 명령 줄(`sh -c "…"`). 한 글자 옵션은 묶어 쓸 수 있다(`-lc`). */
+function shellLine(words) {
+  const [file, ...args] = words;
+  if (file === undefined || !shells.has(commandName(file))) return undefined;
+  const at = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg ?? ""));
+  return at === -1 ? undefined : args[at + 1];
+}
 function numberCommandIn(words) {
   const [file, ...args] = words;
   if (file === undefined) return undefined;
   const name = commandName(file);
   if (shells.has(name)) {
-    // 한 글자 옵션은 묶어 쓸 수 있다(`-lc`).
-    const at = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg ?? ""));
-    const line = at === -1 ? undefined : args[at + 1];
+    const line = shellLine(words);
     return line === undefined
       ? undefined
       : firstNumberCommand(commandsInLine(line));
@@ -945,6 +1018,58 @@ function signalsInText(sourceCode, node, seen = new Set()) {
   }
 }
 
+/** 구조 분해(선언, 대입, 기본값)로 꺼내는 자리마다 그 값의 출처를 넘긴다. `found`가 참을 돌려준 자리의 안쪽은 보지 않는다. */
+const takenByPattern = (sourceCode, found) => {
+  const walk = (pattern, origin) => {
+    if (pattern.type === "AssignmentPattern") walk(pattern.left, origin);
+    if (pattern.type !== "ObjectPattern" || !origin) return;
+    for (const property of pattern.properties) {
+      if (property.type !== "Property") continue;
+      const name = keyName(property);
+      if (name === undefined) continue;
+      const from = extend(origin, name);
+      if (!found(property, from)) walk(property.value, from);
+    }
+  };
+  const take = (pattern, value) => {
+    if (value) walk(pattern, originOf(sourceCode.getScope(value), value));
+  };
+  return {
+    VariableDeclarator: ({ id, init }) => take(id, init),
+    AssignmentExpression: ({ left, right }) => take(left, right),
+    AssignmentPattern: ({ left, right }) => take(left, right),
+  };
+};
+
+/** `process`의 함수를 얻는 자리마다 그 이름의 판정을 부른다: 꺼내 쓰기, 가져오기, 다시 내보내기, 구조 분해. 다른 이름을 거친 것도 얻은 자리에서 한 번 걸린다. */
+const processReferences = (sourceCode, judges) => {
+  const judgeOf = (node) =>
+    judges.get(
+      (originName(sourceCode, node) ?? "").replace(/^global:process\./, "")
+    );
+  return {
+    MemberExpression(node) {
+      judgeOf(node)?.(node);
+    },
+    ImportSpecifier(node) {
+      judgeOf(node.local)?.(node);
+    },
+    ExportSpecifier(node) {
+      const { source } = node.parent;
+      if (source && /^(?:node:)?process$/.test(source.value))
+        judges.get(node.local.name ?? node.local.value)?.(node);
+    },
+    ...takenByPattern(sourceCode, (property, { global, path }) => {
+      const judge =
+        global === "process" && path.length === 1
+          ? judges.get(path[0])
+          : undefined;
+      judge?.(property);
+      return judge !== undefined;
+    }),
+  };
+};
+
 /**
  * 부르는 모양이 아니라 `kill`을 얻는 자리를 본다: 신호 0, 자기 자신, 이름을 바꾸거나 넘긴 것도 같다. 알려진 한계: 실행하며 만든 글, 변수로
  * 받은 명령, 지역 도움에 넘긴 글은 따라가지 않으며 리뷰가 본다.
@@ -967,30 +1092,9 @@ const noNumberSignal = {
   },
   create(context) {
     const { sourceCode } = context;
-    const kill = (node) =>
-      originName(sourceCode, node) === "global:process.kill";
     const signal = (node) => context.report({ node, messageId: "signal" });
     return {
-      MemberExpression(node) {
-        if (kill(node)) signal(node);
-      },
-      ImportSpecifier(node) {
-        if (kill(node.local)) signal(node);
-      },
-      ExportSpecifier(node) {
-        const { source } = node.parent;
-        if (
-          source &&
-          (node.local.name ?? node.local.value) === "kill" &&
-          /^(?:node:)?process$/.test(source.value)
-        )
-          signal(node);
-      },
-      VariableDeclarator(node) {
-        if (node.id.type !== "ObjectPattern") return;
-        for (const variable of sourceCode.getDeclaredVariables(node))
-          if (kill(variable.identifiers[0])) signal(node);
-      },
+      ...processReferences(sourceCode, new Map([["kill", signal]])),
       CallExpression(node) {
         const { callee, arguments: args } = node;
         const kind = launcherKind(context, callee);
@@ -1009,6 +1113,57 @@ const noNumberSignal = {
           signal(node);
       },
     };
+  },
+};
+
+const afterOutputFile = "packages/process/src/after-output";
+/** 알려진 한계: 자식에게 넘기는 프로그램 글 안의 `process.exit()`과 계산한 이름은 보지 않으며 리뷰가 본다. */
+const exitAfterOutput = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "end the process only once its output has gone through, in one shape",
+    },
+    schema: [],
+    messages: {
+      exit: '`process.exit()`은 파이프로 이어진 표준 출력·오류에 아직 쓰지 못한 출력을 버립니다. `process.exit(await afterOutput(코드))`(@babojubot/process/after-output) 모양으로만 끝내세요. 막힌 출력을 기다릴 수 없는 비상 종료는 `afterOutput(코드, "urgent")`입니다. 저장소의 모듈을 가져올 수 없는 프로그램은 `process.exitCode`를 정하고 붙드는 것을 놓아 스스로 끝나게 합니다. 다른 이름을 붙이거나 함수로 넘기지 않습니다.',
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const isAfterOutput = (callee) => {
+      const origin = originOf(sourceCode.getScope(callee), callee);
+      return (
+        origin?.module !== undefined &&
+        origin.path.join(".") === "afterOutput" &&
+        targetOf(context.filename, origin.module)?.file === afterOutputFile
+      );
+    };
+    const exits = (node) => {
+      const { parent } = node;
+      const [code, ...rest] =
+        parent.type === "CallExpression" && parent.callee === node
+          ? parent.arguments
+          : [];
+      if (
+        code?.type === "AwaitExpression" &&
+        rest.length === 0 &&
+        code.argument.type === "CallExpression" &&
+        isAfterOutput(code.argument.callee)
+      )
+        return;
+      context.report({ node, messageId: "exit" });
+    };
+    const refused = (node) => context.report({ node, messageId: "exit" });
+    return processReferences(
+      sourceCode,
+      new Map([
+        ["exit", exits],
+        ["reallyExit", refused],
+      ])
+    );
   },
 };
 
@@ -2093,307 +2248,56 @@ const noOwnUntrustedOpen = {
   },
 };
 
-/** 도구 정의의 pattern으로 그 철자가 나가므로 `\0` 같은 다른 표기로 바꿀 수 없다. */
-const nulFreeFileShape = {
-  meta: {
-    /** @type {"problem"} */
-    type: "problem",
-    docs: {
-      description:
-        "keep the file that turns no-control-regex off down to the one NUL-free pattern",
-    },
-    schema: [],
-    messages: {
-      other:
-        "이 파일은 no-control-regex를 끄므로 `export const nulFree = /^[^\\x00]*$/;` 하나만 둡니다. 다른 코드는 제어 문자 검사를 받는 다른 파일에 두세요. eslint.config.js",
-      missing:
-        "이 파일에 `export const nulFree = /^[^\\x00]*$/;`가 없습니다. 이 파일은 그 정규식 하나를 위해 no-control-regex를 끕니다. eslint.config.js",
-    },
-  },
-  create(context) {
-    const isNulFree = (statement) => {
-      const declaration =
-        statement.type === "ExportNamedDeclaration"
-          ? statement.declaration
-          : undefined;
-      const [declarator, ...more] =
-        declaration?.type === "VariableDeclaration" &&
-        declaration.kind === "const"
-          ? declaration.declarations
-          : [];
-      const init = declarator?.init;
-      return (
-        more.length === 0 &&
-        declarator?.id.type === "Identifier" &&
-        declarator.id.name === "nulFree" &&
-        init?.type === "Literal" &&
-        init.regex?.pattern === "^[^\\x00]*$" &&
-        init.regex.flags === ""
-      );
-    };
-    return {
-      Program(program) {
-        const kept = program.body.filter(isNulFree);
-        for (const statement of program.body)
-          if (!isNulFree(statement) || statement !== kept[0])
-            context.report({ node: statement, messageId: "other" });
-        if (kept.length === 0)
-          context.report({ node: program, messageId: "missing" });
-      },
-    };
-  },
-};
-
-const gitArrayLaunch =
-  /^module:child_process:(execFileSync|execFile|spawnSync|spawn)$/;
-const gitShellLaunch = /^module:child_process:(execSync|exec)$/;
-const gitOptionsWithValue = new Set([
-  "-c",
-  "-C",
-  "--git-dir",
-  "--work-tree",
-  "--namespace",
-  "--config-env",
-]);
-const gitDiffCommands = new Set([
-  "diff",
-  "diff-tree",
-  "diff-index",
-  "diff-files",
-  "log",
-  "show",
-  "whatchanged",
-]);
-const functionNodeTypes = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
-
-/** git은 긴 옵션을 앞부분만 써도 받으므로(줄여 쓰기) 그 앞부분도 센다. */
-const gitListLongOptions = [
-  "--name-only",
-  "--name-status",
-  "--porcelain",
-  "--short",
-];
+/** 셸이 읽는 글. 실행 중에 정해지는 자리는 낱말이 되지 않는 `$`로 둔다. */
+function lineText(sourceCode, node) {
+  const value = unwrap(keptValue(sourceCode, unwrap(node)));
+  if (value?.type === "TemplateLiteral")
+    return value.quasis.map(({ value: text }) => text.cooked ?? "").join("$");
+  if (value?.type === "BinaryExpression" && value.operator === "+")
+    return `${lineText(sourceCode, value.left)}${lineText(sourceCode, value.right)}`;
+  return stringOf(value) ?? "$";
+}
+/** 명령 줄의 명령마다 앞의 변수 정하기(`A=1 git …`)를 뺀 프로그램 이름. */
+const lineRunsGit = (line) =>
+  commandsInLine(line).some((words) => {
+    const file = words.find((word) => !/^\w+=/.test(word)) ?? "";
+    return commandName(file.replace(/^(["'])(.*)\1$/, "$2")) === "git";
+  });
 
 /**
- * 옵션을 git처럼 해석하지 않고 아는 단순한 모양만 통과시킨다. 하위 명령 바로 다음의 `-z`는 앞 옵션의 값이 될 수 없다.
- * 값으로 쓰인 글자나 `--` 뒤의 경로를 옵션으로 봐도 더 보고할 뿐이고, 고치는 법은 같다(`-z`를 하위 명령 바로 다음에).
+ * 알려진 한계: 셸 글은 인용을 모르고 구분자로 나누므로 따옴표 안의 글도 명령으로 읽고, 빈칸이 든 경로의 git은 놓친다. 다른 프로그램을 거친
+ * 실행(`command git`), 변수에 담은 인수 목록, 밖에서 받은 명령(매개변수, 실행 중에 만든 글)은 따라가지 않으며 리뷰가 본다.
  */
-function gitPathListWithoutNul(parts) {
-  let at = 0;
-  while (at < parts.length) {
-    const part = parts[at];
-    if (!part || "unknown" in part) return { unjudged: true };
-    if (gitOptionsWithValue.has(part.value)) at += 2;
-    else if (part.value.startsWith("-")) at += 1;
-    else break;
-  }
-  const command = parts[at];
-  if (!command || "unknown" in command) return { unjudged: true };
-  const always = command.value === "ls-files" || command.value === "ls-tree";
-  if (
-    !always &&
-    command.value !== "status" &&
-    !gitDiffCommands.has(command.value)
-  )
-    return undefined;
-  const args = parts.slice(at + 1);
-  const first = args[0];
-  if (first && "value" in first && first.value === "-z") return undefined;
-  if (always) return { command: command.value };
-  const words = [];
-  for (const part of args) {
-    if (!("value" in part)) return { unjudged: true };
-    const word = part.value;
-    if (
-      (word.startsWith("-") && !word.startsWith("--") && word.length > 2) ||
-      word.startsWith("--no-")
-    )
-      return { unjudged: true };
-    words.push(word);
-  }
-  const listing = words.some((word) => {
-    const name = word.split("=", 1)[0];
-    return (
-      name === "-s" ||
-      (name.startsWith("--") &&
-        name.length > 2 &&
-        gitListLongOptions.some((option) => option.startsWith(name)))
-    );
-  });
-  return listing ? { command: command.value } : undefined;
-}
-
-const gitPathListNul = {
+const gitThroughOneModule = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
-    docs: {
-      description: "require -z when reading a path list from git",
-    },
+    docs: { description: "launch git only from scripts/git.ts" },
     schema: [],
     messages: {
-      missing:
-        "git {{command}}의 경로 목록을 -z 없이 읽습니다. 줄 단위 출력은 줄바꿈·따옴표·탭·ASCII 밖 글자가 든 이름을 따옴표로 감싸 이스케이프하므로(core.quotePath) 그 이름을 다른 경로로 읽습니다. -z를 하위 명령 바로 다음에 두고(`git {{command}} -z …`) \\0으로 나누세요.",
-      unjudged:
-        "git 호출이 경로 목록을 -z로 읽는지 판정할 수 없습니다(하위 명령이 글자가 아님, 감싸기를 내보내거나 값으로 넘김, 또는 -z가 하위 명령 바로 다음에 없으면서 글자가 아닌 인수·짧은 옵션 묶음·--no- 옵션이 있음). -z를 하위 명령 바로 다음에 글자로 두고(`git <하위 명령> -z …`), git 인수를 넘기는 감싸기 함수는 같은 파일에서 이름으로 부르세요(내보내거나 값으로 넘기지 않음).",
+      launched:
+        "git을 직접 띄웁니다. 줄 단위 경로 목록, 다른 환경의 저장소, 끝까지 돌지 못한 git을 답으로 읽는 실수가 자리마다 다시 생깁니다. 묻는 것은 scripts/git.ts의 함수로(없으면 거기에 이름을 붙여 더하기), 시험의 저장소는 scripts/git-fixture.ts로 만드세요.",
     },
   },
   create(context) {
     const { sourceCode } = context;
-    const enclosingFunction = (node) => {
-      for (let at = node.parent; at; at = at.parent)
-        if (functionNodeTypes.has(at.type)) return at;
-      return undefined;
-    };
-    const parameter = (fn, name) => {
-      const index = (fn?.params ?? []).findIndex(
-        (param) =>
-          (param.type === "Identifier" && param.name === name) ||
-          (param.type === "RestElement" &&
-            param.argument.type === "Identifier" &&
-            param.argument.name === name)
-      );
-      return index === -1
-        ? undefined
-        : { index, rest: fn.params[index].type === "RestElement" };
-    };
-    const literal = (node) =>
-      node?.type === "Literal" && typeof node.value === "string"
-        ? node.value
-        : undefined;
-    /** 함수 `fn` 안의 인수 배열 식을 인수 조각으로: 글자, 그 함수의 매개변수(`{ param }`), 모르는 값. */
-    const partsOf = (expression, fn) => {
-      if (expression?.type === "ArrayExpression")
-        return expression.elements.flatMap((element) => {
-          const value = literal(element);
-          if (value !== undefined) return [{ value }];
-          if (
-            element?.type === "SpreadElement" &&
-            element.argument.type === "Identifier" &&
-            parameter(fn, element.argument.name)
-          )
-            return [{ param: element.argument.name }];
-          return [{ unknown: true }];
-        });
-      if (expression?.type === "Identifier" && parameter(fn, expression.name))
-        return [{ param: expression.name }];
-      return [{ unknown: true }];
-    };
-    /** 감싸기 함수 `fn`을 부른 `call`에서 매개변수 조각을 그 자리의 인수로 바꾼다. */
-    const atCall = (parts, fn, call, caller) =>
-      parts.flatMap((part) => {
-        if (!("param" in part)) return [part];
-        const found = parameter(fn, part.param);
-        if (!found) return [{ unknown: true }];
-        if (!found.rest) return partsOf(call.arguments[found.index], caller);
-        return call.arguments.slice(found.index).flatMap((argument) => {
-          const value = literal(argument);
-          if (value !== undefined) return [{ value }];
-          if (
-            argument.type === "SpreadElement" &&
-            argument.argument.type === "Identifier" &&
-            parameter(caller, argument.argument.name)
-          )
-            return [{ param: argument.argument.name }];
-          return [{ unknown: true }];
-        });
-      });
-    const functionVariable = (fn) => {
-      const declaration =
-        fn.type === "FunctionDeclaration"
-          ? fn
-          : fn.parent?.type === "VariableDeclarator" && fn.parent.init === fn
-            ? fn.parent
-            : undefined;
-      const name =
-        fn.type === "FunctionDeclaration"
-          ? fn.id?.name
-          : fn.parent?.id?.type === "Identifier"
-            ? fn.parent.id.name
-            : undefined;
-      if (!declaration || !name) return undefined;
-      return sourceCode
-        .getDeclaredVariables(declaration)
-        .find((variable) => variable.name === name);
-    };
-    /** 이름으로 내보내는 것(`export { f }`)은 부르지 않고 읽는 자리로 잡힌다. */
-    const exported = (fn) => {
-      const statement =
-        fn.type === "FunctionDeclaration" ? fn : fn.parent?.parent;
-      return (
-        statement?.parent?.type === "ExportNamedDeclaration" ||
-        statement?.parent?.type === "ExportDefaultDeclaration"
-      );
-    };
-    const follow = (parts, fn, node, seen) => {
-      if (!parts.some((part) => "param" in part)) {
-        const judged = gitPathListWithoutNul(parts);
-        if (judged && "unjudged" in judged)
-          context.report({ node, messageId: "unjudged" });
-        else if (judged)
-          context.report({
-            node,
-            messageId: "missing",
-            data: { command: judged.command },
-          });
-        return;
-      }
-      if (seen.has(fn)) return;
-      // 매개변수로 받은 git 인수는 부르는 자리에서 정해진다. 그 자리를 모두 볼 수 없으면(이름 없는 함수, 내보낸 함수, 부르지 않고
-      // 읽는 자리) 판정할 수 없다.
-      const variable = functionVariable(fn);
-      if (!variable || exported(fn)) {
-        context.report({ node, messageId: "unjudged" });
-        return;
-      }
-      for (const reference of variable.references) {
-        const call = reference.identifier.parent;
-        if (
-          call?.type !== "CallExpression" ||
-          call.callee !== reference.identifier
-        ) {
-          if (!reference.init) context.report({ node, messageId: "unjudged" });
-          continue;
-        }
-        const caller = enclosingFunction(call);
-        follow(
-          atCall(parts, fn, call, caller),
-          caller,
-          call,
-          new Set([...seen, fn])
-        );
-      }
-    };
     return {
       CallExpression(node) {
-        const origin = originName(sourceCode, node.callee) ?? "";
-        const fn = enclosingFunction(node);
-        if (gitArrayLaunch.test(origin) && literal(node.arguments[0]) === "git")
-          follow(partsOf(node.arguments[1], fn), fn, node, new Set());
-        else if (gitShellLaunch.test(origin)) {
-          const command = node.arguments[0];
-          const words =
-            command?.type === "TemplateLiteral"
-              ? command.quasis.flatMap((quasi, index) => [
-                  ...quasi.value.cooked
-                    .split(/\s+/)
-                    .filter(Boolean)
-                    .map((value) => ({ value })),
-                  ...(index < command.expressions.length
-                    ? [{ unknown: true }]
-                    : []),
-                ])
-              : (literal(command) ?? "")
-                  .split(/\s+/)
-                  .filter(Boolean)
-                  .map((value) => ({ value }));
-          if (words[0] && "value" in words[0] && words[0].value === "git")
-            follow(words.slice(1), fn, node, new Set());
-        }
+        const kind = launcherKind(context, node.callee);
+        if (!kind) return;
+        const words =
+          kind === "line"
+            ? []
+            : launchedWords(kind, node.arguments, (word) =>
+                lineText(sourceCode, word)
+              );
+        // `shell` 옵션을 주면 첫 자리도 명령 줄이다.
+        const line =
+          kind === "line"
+            ? lineText(sourceCode, node.arguments[0])
+            : (shellLine(words) ?? words[0] ?? "");
+        if (commandName(words[0] ?? "") === "git" || lineRunsGit(line))
+          context.report({ node, messageId: "launched" });
       },
     };
   },
@@ -3605,19 +3509,11 @@ const noGlobalTimer = {
     const { sourceCode } = context;
     const report = (node) => context.report({ node, messageId: "timer" });
     // 다른 이름에 담거나 넘겨도 전역에서 꺼낸 자리에서 한 번 본다.
-    const taken = (pattern, origin) => {
-      if (pattern.type === "AssignmentPattern") taken(pattern.left, origin);
-      if (pattern.type !== "ObjectPattern" || !origin) return;
-      for (const property of pattern.properties) {
-        if (property.type !== "Property") continue;
-        const name = keyName(property);
-        if (name === undefined) continue;
-        const from = extend(origin, name);
-        if (isGlobalTimer(from)) report(property);
-        else taken(property.value, from);
-      }
-    };
-    const originAt = (node) => originOf(sourceCode.getScope(node), node);
+    const taken = takenByPattern(sourceCode, (property, origin) => {
+      const timer = isGlobalTimer(origin);
+      if (timer) report(property);
+      return timer;
+    });
     const imports = importSites(context, (site) => {
       if (!site.typeOnly && timerModules.has(moduleName(site.source)))
         report(site.sourceNode);
@@ -3638,17 +3534,10 @@ const noGlobalTimer = {
             report(identifier);
       },
       MemberExpression(node) {
-        if (isGlobalTimer(originAt(node))) report(node);
+        if (isGlobalTimer(originOf(sourceCode.getScope(node), node)))
+          report(node);
       },
-      VariableDeclarator(node) {
-        if (node.init) taken(node.id, originAt(node.init));
-      },
-      AssignmentExpression(node) {
-        taken(node.left, originAt(node.right));
-      },
-      AssignmentPattern(node) {
-        taken(node.left, originAt(node.right));
-      },
+      ...taken,
     });
   },
 };
@@ -3861,6 +3750,7 @@ export default {
     "max-comment-lines": maxCommentLinesRule,
     "no-assertion-on-parsed-data": noAssertionOnParsedData,
     "no-computed-in": noComputedIn,
+    "no-file-url-pathname": noFileUrlPathname,
     "sync-command-timeout": syncCommandTimeout,
     "no-ignored-error": noIgnoredError,
     "no-io-in-unreadable": noIoInUnreadable,
@@ -3875,14 +3765,14 @@ export default {
     "package-entry-only": packageEntryOnly,
     "no-failure-collecting": noFailureCollecting,
     "no-number-signal": noNumberSignal,
+    "exit-after-output": exitAfterOutput,
     "no-pg-ctl-run": noPgCtlRun,
     "no-bare-error": noBareError,
     "named-failure": namedFailure,
     "failure-message": failureMessageOnly,
     "no-check-then-reopen": noCheckThenReopen,
     "no-own-untrusted-open": noOwnUntrustedOpen,
-    "nul-free-file-shape": nulFreeFileShape,
-    "git-path-list-nul": gitPathListNul,
+    "git-through-one-module": gitThroughOneModule,
     "no-server-not-running": noServerNotRunning,
     "no-absent-call-as-empty": noAbsentCallAsEmpty,
     "no-folded-union-branch": noFoldedUnionBranch,

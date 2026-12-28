@@ -455,6 +455,28 @@ export function createRelayHub({
       if (!relay.closedBy(error)) throw error;
     });
 
+  /**
+   * 연결 하나의 일. 뜻밖의 실패는 그 연결과 그 일이 연 상대 연결(`opened`)만 끊는다. 닫기 때문인 거절은 닫기가 연결을 맡는다.
+   */
+  const serve = (
+    relay: Relay,
+    client: net.Socket,
+    work: (opened: (upstream: net.Socket) => void) => Promise<void>
+  ) => {
+    let upstream: net.Socket | undefined;
+    const working = ifOpen(relay, () => work((socket) => (upstream = socket)));
+    void working.catch((error: unknown) => {
+      diagnostic(
+        "error",
+        "relay.connection-unserved",
+        "a relay connection could not be served; it is closed",
+        { cause: error }
+      );
+      client.destroy();
+      upstream?.destroy();
+    });
+  };
+
   const egressServer = (relay: Relay) => {
     const server = http.createServer();
     server.on("connect", (req, client: net.Socket, head: Buffer) => {
@@ -465,7 +487,7 @@ export function createRelayHub({
         return;
       }
       const revision = relay.revision;
-      void ifOpen(relay, async () => {
+      serve(relay, client, async (opened) => {
         const got = await destination(relay, target.host, target.port);
         if (got.refused !== undefined) {
           client.end(refusalHead(got.refused));
@@ -478,6 +500,7 @@ export function createRelayHub({
           return;
         }
         const { socket: upstream, address } = got.dialed;
+        opened(upstream);
         if (client.destroyed) return void upstream.destroy();
         const tunnel: Tunnel = {
           host: target.host,
@@ -527,7 +550,7 @@ export function createRelayHub({
       const host = url.hostname.replace(/^\[|\]$/g, "");
       const port = Number(url.port || 80);
       const revision = relay.revision;
-      void ifOpen(relay, async () => {
+      serve(relay, req.socket, async (opened) => {
         const got = await destination(relay, host, port);
         if (got.refused !== undefined) {
           respondRefusal(res, got.refused);
@@ -543,6 +566,7 @@ export function createRelayHub({
         const dialed = got.dialed;
         if (!dialed) return void badGateway();
         const socket = dialed.socket;
+        opened(socket);
         const tunnel: Tunnel = {
           host,
           port,

@@ -1,11 +1,11 @@
 // 지도 쓰는 규칙은 docs/agents/code-map.md#maintenance-rules 에, 표기마다의 판정은 scripts/check-code-map.test.mjs의 시험 제목에 있다.
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { invariantBroken } from "@babojubot/contracts/failure";
 import ts from "typescript";
 import { parseAllDocuments } from "yaml";
+import { repositoryFiles } from "./git.ts";
 import { parseMarkdown, SKIP, visit } from "./markdown.mjs";
 import { codeFormatNames, isTestFile } from "./test-files.mjs";
 import {
@@ -14,7 +14,6 @@ import {
   resolvePackageEntry,
 } from "./package-exports.ts";
 
-export const fileListMs = 60_000;
 const segment = "[A-Za-z_$#][\\w$]*(?:-[\\w$]+)*";
 const namePattern = new RegExp(
   `^(${segment}(?:\\.${segment})*)(?:\\((?:[^()]|\\([^()]*\\))*\\))?$`
@@ -822,13 +821,7 @@ export function findCodeMapProblems({ root, files }) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   // check-project.mjs처럼 Git이 아는 파일만 본다. 무시된 worktree·캐시 폴더의 같은 이름을 찾은 것으로 치지 않는다.
-  const files = execFileSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    { cwd: root, encoding: "utf8", timeout: fileListMs, killSignal: "SIGKILL" }
-  )
-    .split("\0")
-    .filter(Boolean);
+  const files = repositoryFiles({ root });
   const problems = findCodeMapProblems({ root, files });
   if (problems.length) {
     process.stderr.write(renderProblems(problems));

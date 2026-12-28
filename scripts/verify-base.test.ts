@@ -1,83 +1,45 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { type GitFixture, gitRepository } from "./git-fixture.ts";
 import {
   advance,
   chooseBase,
   startState,
   verifiedRef,
   type Base,
-  type GitPlace,
   type Hold,
   type Start,
 } from "./verify-base.ts";
-
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
-);
 
 function write(cwd: string, file: string, content: string) {
   fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
   fs.writeFileSync(path.join(cwd, file), content);
 }
 
-function git(cwd: string, ...args: string[]) {
-  return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-  }).trim();
-}
-
-type Repo = {
-  cwd: string;
-  git: GitPlace;
-  commit: (message: string) => string;
-};
+type Repo = { cwd: string; git: GitFixture };
 
 async function initRepository(owner: TieredOwner): Promise<Repo> {
   const cwd = await owner.within(
     owner.make("babojubot-base-"),
     "SCRIPT_TEST_FOLDER"
   );
-  const commit = (message: string) => {
-    git(cwd, "add", "--all");
-    git(
-      cwd,
-      "-c",
-      "user.name=test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "commit",
-      "-qm",
-      message
-    );
-    return git(cwd, "rev-parse", "HEAD");
-  };
-  git(cwd, "init", "-q");
-  return { cwd, git: { root: cwd, env }, commit };
+  return { cwd, git: gitRepository(cwd) };
 }
 
 async function twoCommitRepository(owner: TieredOwner) {
   const repo = await initRepository(owner);
   write(repo.cwd, "tracked.txt", "one\n");
-  const old = repo.commit("old");
+  const old = repo.git.commit("old");
   write(repo.cwd, "tracked.txt", "two\n");
-  const head = repo.commit("head");
+  const head = repo.git.commit("head");
   return { ...repo, old, head };
 }
 
-const verifiedAt = (repo: Repo) =>
-  git(repo.cwd, "for-each-ref", "--format=%(objectname)", verifiedRef);
+const verifiedAt = (repo: Repo) => repo.git.refCommit(verifiedRef);
 
 function checkHeld(
   repo: Repo,
@@ -87,13 +49,13 @@ function checkHeld(
   old: string
 ) {
   assert.equal(verifiedAt(repo), "");
-  assert.deepEqual(advance(repo.git, start, outcome), {
+  assert.deepEqual(advance(repo.git.place, start, outcome), {
     code: "HELD",
     reason,
   });
   assert.equal(verifiedAt(repo), "");
-  git(repo.cwd, "update-ref", verifiedRef, old);
-  assert.deepEqual(advance(repo.git, start, outcome), {
+  repo.git.setRef(verifiedRef, old);
+  assert.deepEqual(advance(repo.git.place, start, outcome), {
     code: "HELD",
     reason,
   });
@@ -106,12 +68,12 @@ ownedTest(
   async (owner) => {
     const repo = await initRepository(owner);
     write(repo.cwd, "base.txt", "base\n");
-    const main = repo.commit("base");
-    git(repo.cwd, "update-ref", "refs/remotes/origin/main", main);
+    const main = repo.git.commit("base");
+    repo.git.setRef("refs/remotes/origin/main", main);
     write(repo.cwd, "next.txt", "next\n");
-    const head = repo.commit("next");
-    assert.equal(git(repo.cwd, "rev-parse", "HEAD"), head);
-    assert.deepEqual(chooseBase(repo.git, undefined), {
+    const head = repo.git.commit("next");
+    assert.equal(repo.git.head(), head);
+    assert.deepEqual(chooseBase(repo.git.place, undefined), {
       commit: main,
       source: "merge-base",
     });
@@ -124,14 +86,14 @@ ownedTest(
   async (owner) => {
     const repo = await initRepository(owner);
     write(repo.cwd, "base.txt", "base\n");
-    const base = repo.commit("base");
+    const base = repo.git.commit("base");
     write(repo.cwd, "ref.txt", "ref\n");
-    const ref = repo.commit("ref");
-    git(repo.cwd, "update-ref", verifiedRef, ref);
+    const ref = repo.git.commit("ref");
+    repo.git.setRef(verifiedRef, ref);
     write(repo.cwd, "next.txt", "next\n");
-    const head = repo.commit("next");
-    git(repo.cwd, "update-ref", "refs/remotes/origin/main", head);
-    assert.deepEqual(chooseBase(repo.git, undefined), {
+    const head = repo.git.commit("next");
+    repo.git.setRef("refs/remotes/origin/main", head);
+    assert.deepEqual(chooseBase(repo.git.place, undefined), {
       commit: ref,
       source: "ref",
     });
@@ -145,27 +107,14 @@ ownedTest(
   async (owner) => {
     const repo = await initRepository(owner);
     write(repo.cwd, "base.txt", "base\n");
-    const base = repo.commit("base");
-    git(repo.cwd, "update-ref", "refs/remotes/origin/main", base);
+    const base = repo.git.commit("base");
+    repo.git.setRef("refs/remotes/origin/main", base);
     write(repo.cwd, "ref.txt", "ref\n");
-    const ref = repo.commit("ref");
-    git(repo.cwd, "update-ref", verifiedRef, ref);
-    git(
-      repo.cwd,
-      "-c",
-      "user.name=test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "commit",
-      "--amend",
-      "--allow-empty",
-      "-qm",
-      "amended"
-    );
-    assert.notEqual(git(repo.cwd, "rev-parse", "HEAD"), ref);
-    assert.deepEqual(chooseBase(repo.git, undefined), {
+    const ref = repo.git.commit("ref");
+    repo.git.setRef(verifiedRef, ref);
+    repo.git.amend("amended");
+    assert.notEqual(repo.git.head(), ref);
+    assert.deepEqual(chooseBase(repo.git.place, undefined), {
       commit: base,
       source: "merge-base",
     });
@@ -178,12 +127,12 @@ ownedTest(
   async (owner) => {
     const repo = await initRepository(owner);
     write(repo.cwd, "base.txt", "base\n");
-    const option = repo.commit("option");
-    git(repo.cwd, "update-ref", "refs/remotes/origin/main", option);
+    const option = repo.git.commit("option");
+    repo.git.setRef("refs/remotes/origin/main", option);
     write(repo.cwd, "next.txt", "next\n");
-    const head = repo.commit("head");
-    git(repo.cwd, "update-ref", verifiedRef, head);
-    assert.deepEqual(chooseBase(repo.git, option), {
+    const head = repo.git.commit("head");
+    repo.git.setRef(verifiedRef, head);
+    assert.deepEqual(chooseBase(repo.git.place, option), {
       commit: option,
       source: "option",
     });
@@ -196,15 +145,15 @@ ownedTest(
   async (owner) => {
     const repo = await initRepository(owner);
     write(repo.cwd, "base.txt", "base\n");
-    const base = repo.commit("base");
-    git(repo.cwd, "checkout", "-q", "-b", "other", base);
+    const base = repo.git.commit("base");
+    repo.git.switchToNew("other", base);
     write(repo.cwd, "other.txt", "other\n");
-    const other = repo.commit("other");
-    git(repo.cwd, "checkout", "-q", "-b", "topic", base);
+    const other = repo.git.commit("other");
+    repo.git.switchToNew("topic", base);
     write(repo.cwd, "topic.txt", "topic\n");
-    const head = repo.commit("topic");
+    const head = repo.git.commit("topic");
     assert.notEqual(head, other);
-    assert.deepEqual(chooseBase(repo.git, other), {
+    assert.deepEqual(chooseBase(repo.git.place, other), {
       commit: base,
       source: "option",
     });
@@ -217,29 +166,17 @@ ownedTest(
   async (owner) => {
     const repo = await initRepository(owner);
     write(repo.cwd, "base.txt", "base\n");
-    const base = repo.commit("base");
+    const base = repo.git.commit("base");
     write(repo.cwd, "main.txt", "main\n");
-    const main = repo.commit("main");
-    git(repo.cwd, "update-ref", "refs/remotes/origin/main", main);
-    git(repo.cwd, "checkout", "-q", "-b", "feature", base);
+    const main = repo.git.commit("main");
+    repo.git.setRef("refs/remotes/origin/main", main);
+    repo.git.switchToNew("feature", base);
     write(repo.cwd, "feature.txt", "feature\n");
-    const ref = repo.commit("feature");
-    git(repo.cwd, "update-ref", verifiedRef, ref);
-    git(
-      repo.cwd,
-      "-c",
-      "user.name=test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "merge",
-      "--no-edit",
-      "-q",
-      "origin/main"
-    );
-    assert.notEqual(git(repo.cwd, "rev-parse", "HEAD"), ref);
-    assert.deepEqual(chooseBase(repo.git, undefined), {
+    const ref = repo.git.commit("feature");
+    repo.git.setRef(verifiedRef, ref);
+    repo.git.merge("origin/main");
+    assert.notEqual(repo.git.head(), ref);
+    assert.deepEqual(chooseBase(repo.git.place, undefined), {
       commit: ref,
       source: "ref",
     });
@@ -252,20 +189,20 @@ ownedTest(
   async (owner) => {
     const repo = await twoCommitRepository(owner);
     const base: Base = { commit: repo.head, source: "merge-base" };
-    const start = startState(repo.git, base);
+    const start = startState(repo.git.place, base);
     assert.deepEqual(start, { head: repo.head, clean: true, base });
     assert.equal(verifiedAt(repo), "");
     assert.deepEqual(
-      advance(repo.git, start, { dryRun: false, passed: true }),
+      advance(repo.git.place, start, { dryRun: false, passed: true }),
       {
         code: "ADVANCED",
         commit: repo.head,
       }
     );
     assert.equal(verifiedAt(repo), repo.head);
-    git(repo.cwd, "update-ref", verifiedRef, repo.old);
+    repo.git.setRef(verifiedRef, repo.old);
     assert.deepEqual(
-      advance(repo.git, start, { dryRun: false, passed: true }),
+      advance(repo.git.place, start, { dryRun: false, passed: true }),
       {
         code: "ADVANCED",
         commit: repo.head,
@@ -280,7 +217,7 @@ ownedTest(
   "process",
   async (owner) => {
     const repo = await twoCommitRepository(owner);
-    const start = startState(repo.git, {
+    const start = startState(repo.git.place, {
       commit: repo.head,
       source: "merge-base",
     });
@@ -299,7 +236,7 @@ ownedTest(
   "process",
   async (owner) => {
     const repo = await twoCommitRepository(owner);
-    const start = startState(repo.git, {
+    const start = startState(repo.git.place, {
       commit: repo.head,
       source: "option",
     });
@@ -319,7 +256,7 @@ ownedTest(
   async (owner) => {
     const repo = await twoCommitRepository(owner);
     write(repo.cwd, "untracked.txt", "untracked\n");
-    const start = startState(repo.git, {
+    const start = startState(repo.git.place, {
       commit: repo.head,
       source: "merge-base",
     });
@@ -336,7 +273,7 @@ ownedTest(
 
 ownedTest("advance holds when the checks failed", "process", async (owner) => {
   const repo = await twoCommitRepository(owner);
-  const start = startState(repo.git, {
+  const start = startState(repo.git.place, {
     commit: repo.head,
     source: "merge-base",
   });
@@ -348,12 +285,12 @@ ownedTest(
   "process",
   async (owner) => {
     const repo = await twoCommitRepository(owner);
-    const start = startState(repo.git, {
+    const start = startState(repo.git.place, {
       commit: repo.head,
       source: "merge-base",
     });
     write(repo.cwd, "moved.txt", "moved\n");
-    const moved = repo.commit("moved");
+    const moved = repo.git.commit("moved");
     assert.notEqual(moved, repo.head);
     checkHeld(
       repo,
@@ -370,7 +307,7 @@ ownedTest(
   "process",
   async (owner) => {
     const repo = await twoCommitRepository(owner);
-    const start = startState(repo.git, {
+    const start = startState(repo.git.place, {
       commit: repo.head,
       source: "merge-base",
     });

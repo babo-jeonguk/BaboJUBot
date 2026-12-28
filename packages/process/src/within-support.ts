@@ -48,20 +48,6 @@ export async function askUntil<T>(
   }
 }
 
-/** `ms`가 지나거나 `signal`이 멈추면 끝나는 쉼. 어느 쪽이든 타이머와 듣기를 뗀다. 패키지 안 seam: 패키지 exports에 넣지 않는다. */
-export function pauseOn(timers: Timers, ms: number, signal?: AbortSignal) {
-  return new Promise<void>((resolve) => {
-    if (signal?.aborted) return resolve();
-    const done = () => {
-      timers.clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = timers.setTimeout(done, ms);
-    signal?.addEventListener("abort", done, { once: true });
-  });
-}
-
 /**
  * 시험이 가려야 하는 단계의 식별 값(`code`)과, 그 단계의 시한 실패가 싣는 구조 필드(`subject`)의 형. 이 패키지의 단계는 여기에 적고,
  * 다른 패키지의 단계는 선언 병합(`declare module "@babojubot/process/test-support"`)으로 더한다.

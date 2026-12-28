@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import {
   chmod,
   mkdir,
@@ -134,6 +135,7 @@ async function dockerScene(relay: RelayHub = relayHub) {
     image: imageId,
     owner: `test-${crypto.randomUUID().slice(0, 8)}`,
     relay,
+    lateWork: createLateWork(),
   };
   return { settings, environment: createDockerEnvironment(settings) };
 }

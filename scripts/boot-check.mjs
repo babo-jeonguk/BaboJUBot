@@ -23,7 +23,7 @@ import {
 import { createStop, runBootCheckFlow } from "./boot-check-flow.mjs";
 import { serverCheck } from "./boot-check-server.ts";
 import { BootCheckFailure, render } from "./boot-check-output.ts";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 // main.ts가 서버를 띄운 뒤 내는 완전한 한 줄. 내장 DB로 띄운 서버만 받는다.
 const readyLinePattern =
@@ -169,9 +169,9 @@ const servers = [];
 const stop = createStop({
   graceMs: stopGraceMs,
   onGraceExpired: (reason) =>
-    killServerAndExit(reason).catch((error) => {
+    killServerAndExit(reason).catch(async (error) => {
       note(inspect(error));
-      process.exit(1);
+      process.exit(await afterOutput(1, "urgent"));
     }),
   clock: { setTimeout: (callback, ms) => setTimeout(callback, ms).unref() },
 });
@@ -193,9 +193,8 @@ async function killServerAndExit(reason) {
     note(inspect(failure));
   }
   report({ code: "FOLDER_LEFT", folder: home });
-  // 유예는 이 비상 정리가 시작되는 때다. 끝은 트리 끄기와 Postgres의 끝 기다리기의 제 상한이 정한다. 출력이 다 닿기는 기다리지 않는다
-  // (afterOutput을 쓰지 않는다): 표준 출력을 아무도 읽지 않으면 끝나지 않는다.
-  process.exit(1);
+  // 유예는 이 비상 정리가 시작되는 때다. 끝은 트리 끄기와 Postgres의 끝 기다리기의 제 상한이 정한다.
+  process.exit(await afterOutput(1, "urgent"));
 }
 
 setTimeout(

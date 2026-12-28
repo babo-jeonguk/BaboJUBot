@@ -1,9 +1,9 @@
 // 추적하는 시험 파일마다 대역 factory가 불러오는 파일이 대역 대상에 값으로 닿는지 본다(mock-loads.ts).
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { trackedFiles } from "./git.ts";
 import {
   analyzeMockLoads,
   type MockLoadCycle,
@@ -53,19 +53,7 @@ export function checkMockLoads(
 }
 
 function main() {
-  const git = (...args: string[]) =>
-    execFileSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 30_000,
-      killSignal: "SIGKILL",
-    });
-
-  const tracked = git("ls-files", "-z").split("\0").filter(Boolean);
-  const deleted = new Set(
-    git("ls-files", "-z", "--deleted").split("\0").filter(Boolean)
-  );
+  const tracked = trackedFiles({ root });
 
   /** 저장소 안 패키지의 이름과 폴더. */
   const workspaces = new Map(
@@ -113,10 +101,9 @@ function main() {
     },
   };
 
-  const testFiles = checkedTestFiles(tracked)
-    // 작업 폴더에서 지운 추적 파일만 git이 알려 준 대로 뺀다. 나머지를 읽지 못하면 검사가 실패한다.
-    .filter((file) => !deleted.has(file))
-    .map((file) => path.join(root, file));
+  const testFiles = checkedTestFiles(tracked).map((file) =>
+    path.join(root, file)
+  );
   const { files, diagnostics } = checkMockLoads(testFiles, source);
   for (const each of diagnostics)
     console.error(`${each.code}: ${each.message}`);

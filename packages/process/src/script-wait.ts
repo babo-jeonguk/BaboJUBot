@@ -3,8 +3,8 @@ import {
   combinedParts,
   distinctParts,
 } from "@babojubot/contracts/failure";
-import type { Timers } from "./within.ts";
-import { askUntil, pauseOn } from "./within-support.ts";
+import { pauseOn, type Timers } from "./within.ts";
+import { askUntil } from "./within-support.ts";
 
 type PollForCheck<T> = (
   signal: AbortSignal

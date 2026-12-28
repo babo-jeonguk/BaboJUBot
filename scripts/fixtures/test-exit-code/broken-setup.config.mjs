@@ -7,5 +7,9 @@ export default {
     ],
     dir: fileURLToPath(new URL(".", import.meta.url)),
     globals: true,
+    reporters: [
+      "default",
+      fileURLToPath(new URL("./run-record.ts", import.meta.url)),
+    ],
   },
 };

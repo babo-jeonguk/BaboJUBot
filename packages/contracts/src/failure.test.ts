@@ -284,6 +284,15 @@ describe("settled", () => {
   });
 });
 
+/** 이 저장소가 묶지 않은 묶음. 하나뿐이거나 비어 있을 수도 있다. */
+async function group(errors: readonly unknown[]): Promise<AggregateError> {
+  const none = await Promise.any(
+    errors.map((error) => Promise.reject(error))
+  ).catch((error: unknown) => error);
+  if (none instanceof AggregateError) return none;
+  throw new TypeError("Promise.any gave no group");
+}
+
 describe("failureCode", () => {
   it("names a failure by its code, then by its kind", () => {
     expect(failureCode(coded("EACCES"))).toBe("EACCES");
@@ -293,6 +302,68 @@ describe("failureCode", () => {
     );
     expect(failureCode("plain")).toBe("unknown");
     expect(failureCode(undefined)).toBe("unknown");
+  });
+
+  it("names combined failures by the code of each, once and in order, however deep they lie", async () => {
+    expect(
+      failureCode(
+        await group([
+          coded("EBUSY"),
+          await group([coded("EPERM"), new TypeError("secret text")]),
+          coded("EBUSY"),
+          "plain",
+        ])
+      )
+    ).toBe("EBUSY+EPERM+TypeError+unknown");
+  });
+
+  it("names a group that has a code of its own by that code", async () => {
+    const refused = Object.assign(await group([coded("EBUSY")]), {
+      code: "ECONNREFUSED",
+    });
+    expect(failureCode(refused)).toBe("ECONNREFUSED");
+    expect(failureCode(await group([refused, coded("EPERM")]))).toBe(
+      "ECONNREFUSED+EPERM"
+    );
+  });
+
+  it("looks at the cause of a group after its failures, and not at the cause of a single failure", async () => {
+    expect(
+      failureCode(
+        Object.assign(await group([coded("EPERM")]), { cause: coded("EBUSY") })
+      )
+    ).toBe("EPERM+EBUSY");
+    expect(failureCode(new Error("outer", { cause: coded("EBUSY") }))).toBe(
+      "Error"
+    );
+    expect(
+      failureCode(await group([new Error("outer", { cause: coded("EBUSY") })]))
+    ).toBe("Error");
+  });
+
+  it("ends on a group that holds itself, and names a group that holds nothing by its kind", async () => {
+    const looped = await group([coded("EBUSY")]);
+    looped.errors.push(looped, await group([looped, coded("EPERM")]));
+    expect(failureCode(looped)).toBe("EBUSY+EPERM");
+    const onlyItself = await group([]);
+    onlyItself.errors.push(onlyItself);
+    expect(failureCode(onlyItself)).toBe("AggregateError");
+    expect(failureCode(await group([]))).toBe("AggregateError");
+    expect(failureCode(await group([coded("EBUSY"), await group([])]))).toBe(
+      "EBUSY+AggregateError"
+    );
+  });
+
+  it("names the first eight different codes and says that there are more", async () => {
+    const codes = Array.from({ length: 9 }, (_, index) => `E${index}`);
+    const eight = codes.slice(0, 8);
+    expect(failureCode(await group(eight.map(coded)))).toBe(eight.join("+"));
+    expect(failureCode(await group([...eight, ...eight].map(coded)))).toBe(
+      eight.join("+")
+    );
+    expect(failureCode(await group(codes.map(coded)))).toBe(
+      `${eight.join("+")}+…`
+    );
   });
 });
 
@@ -320,6 +391,30 @@ describe("combinedParts", () => {
     );
     const [alone] = combinedParts(first);
     expect(alone).toBe(first);
+  });
+
+  it("keeps a group that holds nothing, and a group met again inside itself, as one failure", async () => {
+    const empty = await group([]);
+    const kept = combinedParts(await group([empty]));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toBe(empty);
+
+    const failure = coded("EBUSY");
+    const looped = await group([failure]);
+    looped.errors.push(await group([looped, failure]));
+    const parts = combinedParts(looped);
+    expect(parts).toHaveLength(3);
+    [failure, looped, failure].forEach((part, index) =>
+      expect(parts[index]).toBe(part)
+    );
+  });
+
+  it("repeats what a group holds as often as the group appears side by side", async () => {
+    const failure = coded("EBUSY");
+    const shared = await group([failure]);
+    const parts = combinedParts(await group([shared, shared]));
+    expect(parts).toHaveLength(2);
+    for (const part of parts) expect(part).toBe(failure);
   });
 });
 

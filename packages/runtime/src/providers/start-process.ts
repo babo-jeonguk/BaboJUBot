@@ -118,7 +118,10 @@ export function startProcess(options: {
   try {
     launched = launch();
   } catch (error) {
-    releaseUnlaunched(relay, lease);
+    if (container)
+      void container.settings.lateWork.run("unlaunched run cleanup", () =>
+        releaseUnlaunched(relay, lease)
+      );
     throw error;
   }
   const { record, tree } = launched;
@@ -274,7 +277,7 @@ export function startProcess(options: {
     /** 시작하지 못한 까닭. `causes`의 짧은 이름은 여러 까닭을 하나로 합친다. */
     startProblem?: StartFailure;
     stderr: string;
-  }>((resolve) => {
+  }>((resolve, reject) => {
     /** 남긴 자식이 출력을 쥐고 있어도 출력이 닫히기를 시간으로 기다리지 않는다: 중계를 닫고 트리를 끈 뒤 닫힌 출력을 끝까지 읽는다. */
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (closed) return;
@@ -378,21 +381,24 @@ export function startProcess(options: {
           ),
           // 프로그램은 끝났으므로 줄바꿈 없이 끝난 마지막 줄도 그 출력이다.
           () => {
-            deliverRest();
-            finished = true;
-            const also = options.alsoHandling?.();
-            const frames = Promise.all([
-              queue,
-              settled(Promise.resolve(also?.done)),
-            ]);
-            handling = withinOn(clock, frames, frameHandlingLimitMs, () => {
-              framesLeft = true;
-              also?.letGo();
-              return new RuntimeFailure(
-                "FRAMES_NOT_HANDLED",
-                `the received frames were not handled within ${frameHandlingLimitMs} ms`
-              );
-            });
+            // 넘기다 던져도 처리의 실패가 되어, 기다리는 쪽(대기하던 요청과 `done`)이 끝난다.
+            handling = (async () => {
+              deliverRest();
+              finished = true;
+              const also = options.alsoHandling?.();
+              const frames = Promise.all([
+                queue,
+                settled(Promise.resolve(also?.done)),
+              ]);
+              await withinOn(clock, frames, frameHandlingLimitMs, () => {
+                framesLeft = true;
+                also?.letGo();
+                return new RuntimeFailure(
+                  "FRAMES_NOT_HANDLED",
+                  `the received frames were not handled within ${frameHandlingLimitMs} ms`
+                );
+              });
+            })();
             // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
             void settled(handling).then(reportExit);
           },
@@ -455,7 +461,7 @@ export function startProcess(options: {
           ...(startProblem !== undefined && { startProblem }),
           stderr,
         });
-      })();
+      })().catch(reject);
     };
     finishWithoutLeader = () => finish(null, null);
     void tree.exited.then(({ code, signal }) => {
@@ -480,29 +486,31 @@ export function startProcess(options: {
   return run;
 }
 
-/** 띄우지 못한 실행의 `done`은 없으므로 먼저 연 것을 여기서 놓는다. */
-function releaseUnlaunched(
+/** 띄우지 못한 실행의 `done`은 없으므로 먼저 연 것을 여기서 놓는다. 실패는 여기서 남기고 던지지 않는다. */
+async function releaseUnlaunched(
   relay: OpenRelay | undefined,
   lease: ContainerLease | undefined
 ) {
-  void continueAfterFailure(
-    () => relay?.close(),
-    (error) =>
-      diagnostic(
-        "error",
-        "relay.close-failed",
-        "the isolated run relay could not be closed",
-        { cause: error }
-      )
-  );
-  void continueAfterFailure(
-    () => lease?.end(),
-    (error) =>
-      diagnostic(
-        "error",
-        "provider.container-removal-deferred",
-        "a container could not be removed; it is removed at the next server start",
-        { cause: error }
-      )
-  );
+  await Promise.all([
+    continueAfterFailure(
+      async () => relay?.close(),
+      (error) =>
+        diagnostic(
+          "error",
+          "relay.close-failed",
+          "the isolated run relay could not be closed",
+          { cause: error }
+        )
+    ),
+    continueAfterFailure(
+      async () => lease?.end(),
+      (error) =>
+        diagnostic(
+          "error",
+          "provider.container-removal-deferred",
+          "a container could not be removed; it is removed at the next server start",
+          { cause: error }
+        )
+    ),
+  ]);
 }

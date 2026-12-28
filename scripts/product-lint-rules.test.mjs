@@ -540,6 +540,70 @@ test("code does not check a computed key with in", async () => {
       );
 });
 
+const filePathRule = ["product/no-file-url-pathname"];
+
+test("code does not take the path of a file URL from its pathname", async () => {
+  const caught = {
+    "the module's own address": `export const file = new URL(import.meta.url).pathname;\n`,
+    "a file beside the module": `export const file = new URL("./x.json", import.meta.url).pathname;\n`,
+    "a kept address": `const here = new URL(".", import.meta.url);\nexport const file = here.pathname;\n`,
+    "a destructured address": `export const { pathname } = new URL(import.meta.url);\n`,
+    "a destructured address under another name": `const here = new URL(import.meta.url);\nconst { pathname: file } = here;\nexport { file };\n`,
+    "a string key": `export const file = new URL(import.meta.url)["pathname"];\n`,
+    "a written file address": `export const file = new URL("file:///tmp/a%20b").pathname;\n`,
+    "a worked out path on a written file address": `export const file = (name) => new URL(name, "file:///tmp/").pathname;\n`,
+    "a written file address with a base": `export const file = new URL("FILE:///tmp/a", "https://example.org").pathname;\n`,
+    "a file address object before a web address": `const page = new URL("file:///tmp/a");\nexport const file = new URL(page, "https://example.org").pathname;\n`,
+    "a written file address after a space": `export const file = new URL(" file:///tmp/a").pathname;\n`,
+    "a path that a colon follows": `export const file = new URL("./a:b.json", import.meta.url).pathname;\n`,
+    "an address made from another": `import { pathToFileURL } from "node:url";\nexport const file = new URL("x", pathToFileURL("/tmp/").href).pathname;\n`,
+  };
+  const wrong = [];
+  const check = async (code, place, expected, what) => {
+    const found = await idsOf(code, place, filePathRule);
+    if (!isDeepStrictEqual(found, expected)) wrong.push(`${place}: ${what}`);
+  };
+  const reported = [diagnostic("product/no-file-url-pathname", "pathname")];
+  for (const place of everyCodePlace)
+    for (const [shape, code] of Object.entries(caught))
+      await check(code, place, reported, shape);
+  for (const [
+    value,
+    use,
+  ] of /** @type {[import("./lint-access-shapes.mjs").AccessShapeOptions["value"], (made: string) => string][]} */ ([
+    [
+      { module: "node:url", path: ["pathToFileURL"] },
+      (made) => `export const file = ${made}("/tmp/a b").pathname;\n`,
+    ],
+    [
+      { module: "node:url", path: ["URL"] },
+      (made) => `export const file = new ${made}(import.meta.url).pathname;\n`,
+    ],
+    [
+      { global: "URL", path: [] },
+      (made) => `export const file = new ${made}(import.meta.url).pathname;\n`,
+    ],
+  ]))
+    for (const { shape, code, same } of accessShapes({ value, use }))
+      await check(code, "scripts/sample.mjs", same ? reported : [], shape);
+  for (const allowed of [
+    `export const path = (request) => new URL(request.url, "http://localhost").pathname;\n`,
+    `import { fileURLToPath } from "node:url";\nexport const file = fileURLToPath(new URL("./x", import.meta.url));\n`,
+    `export const file = (at) => at.pathname;\n`,
+    `export const path = new URL("https://example.org/a", import.meta.url).pathname;\n`,
+    "export const path = new URL(`HTTPS://example.org/${name}`, import.meta.url).pathname;\n",
+    `const page = "https://example.org/a";\nexport const path = new URL(page, import.meta.url).pathname;\n`,
+    `const page = new URL("https://example.org/a");\nexport const path = new URL(page, import.meta.url).pathname;\n`,
+    `const page = new URL("https://example.org/a");\nexport const path = new URL(page.href, import.meta.url).pathname;\n`,
+    `export const path = new URL(" \\n\\0https://example.org/a", import.meta.url).pathname;\n`,
+    `export function Made() {\n  this.path = new.target.url.pathname;\n  this.other = new URL("./a", new.target.url).pathname;\n}\n`,
+    `const here = new URL(".", here);\nexport const file = here.pathname;\n`,
+    `const here = new URL(here, here);\nexport const file = here.pathname;\n`,
+  ])
+    await check(allowed, "scripts/sample.mjs", [], allowed);
+  assert.deepEqual(wrong, []);
+});
+
 test("code may check a written key with in, and checks a computed key with Object.hasOwn or a Map", async () => {
   // 적어 둔 이름은 그 모양을 가진 값인지 가리는 확인이다(TypeScript가 그 이름으로 타입을 좁힌다). 물려받은 이름을 적을 일이 없다.
   const allowed = [
@@ -593,6 +657,23 @@ test("product code handles the failure of every promise it starts", async () => 
       [diagnostic("@typescript-eslint/no-floating-promises", "floating")],
       place
     );
+});
+
+const thenableRule = ["@typescript-eslint/await-thenable"];
+
+test("code awaits only what can settle later", async () => {
+  const idle = `const read = () => 1;\nexport const run = async () => await read();\n`;
+  const settling = `${asyncWork}export const run = async () => await work();\n`;
+  for (const place of [...productPlaces, ...toolPlaces, ...testPlaces]) {
+    await reportedAs(
+      idle,
+      place,
+      thenableRule,
+      [diagnostic("@typescript-eslint/await-thenable", "await")],
+      place
+    );
+    assert.deepEqual(await lint(settling, place, thenableRule), [], place);
+  }
 });
 
 const misusedRule = ["@typescript-eslint/no-misused-promises"];
@@ -691,6 +772,7 @@ test("code does not assert a type on data it has just read", async () => {
     "a declared body promise": `type Row = { id: number };\nexport const read = (res: Response) => {\n  const row: Promise<Row> = res.json();\n  return row;\n};\n`,
     "a field that names a type": `type Row = { id: number };\nexport class Kept {\n  row: Row = JSON.parse("{}");\n}\n`,
     "an assertion inside a declaration": `type Row = { id: number };\nexport const read = (text: string) => {\n  const row: Row = JSON.parse(text) as Row;\n  return row;\n};\n`,
+    "a type of its own named Promise": `type Promise<T> = { id: T };\nexport const read = (text: string) => JSON.parse(text) as Promise<unknown>;\n`,
     "a body with a fallback": `type Row = { id: number };\nexport const read = async (res: Response) =>\n  (await res.json().catch(() => undefined)) as Row | undefined;\n`,
   };
   for (const place of [...productPlaces, ...testPlaces])
@@ -868,6 +950,8 @@ test("product and test code do not drop an error without naming it", async () =>
     "an underscored catch variable": `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (_error) {\n    return undefined;\n  }\n}\n`,
     "an underscored .catch parameter": `export const read = (work: Promise<string>) => work.catch((_error: unknown) => "");\n`,
     "an underscored .then rejection parameter": `export const read = (work: Promise<string>) => work.then(undefined, (_error: unknown) => "");\n`,
+    "a catch that throws another error without the cause": `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch {\n    throw new Error("unreadable");\n  }\n}\n`,
+    "a .catch handler that throws another error without the cause": `export const read = (work: Promise<string>) => work.catch(() => {\n  throw new Error("unreadable");\n});\n`,
     "a bracketed .catch handler without a parameter": `export const read = (work: Promise<string>) => work["catch"](() => "");\n`,
   };
   const droppedAs = {
@@ -880,6 +964,8 @@ test("product and test code do not drop an error without naming it", async () =>
     "an underscored catch variable": "underscore",
     "an underscored .catch parameter": "underscore",
     "an underscored .then rejection parameter": "underscore",
+    "a catch that throws another error without the cause": "unnamed",
+    "a .catch handler that throws another error without the cause": "unnamed",
     "a bracketed .catch handler without a parameter": "unnamed",
   };
   for (const place of [...productPlaces, ...testPlaces])
@@ -895,9 +981,6 @@ test("product and test code do not drop an error without naming it", async () =>
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (error) {\n    if (error instanceof SyntaxError) return undefined;\n    throw error;\n  }\n}\n`,
     `export const read = (work: Promise<string>) =>\n  work.catch((error: unknown) => {\n    console.warn("read failed", error);\n    return "";\n  });\n`,
     `export const read = (work: Promise<string>) =>\n  work.then(\n    (text) => text,\n    (error: unknown) => {\n      throw new Error("read failed", { cause: error });\n    }\n  );\n`,
-    // 다른 오류를 던지는 한 문장뿐인 처리는 버리는 것이 아니다.
-    `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch {\n    throw new Error("unreadable");\n  }\n}\n`,
-    `export const read = (work: Promise<string>) =>\n  work.catch(() => {\n    throw new Error("unreadable");\n  });\n`,
     `export function read(text: string) {\n  try {\n    return JSON.parse(text) as unknown;\n  } catch (_error) {\n    throw new Error("unreadable", { cause: _error });\n  }\n}\n`,
     `import { orIfUnreadable, settled } from "@babojubot/contracts";\nexport const read = (text: string) => orIfUnreadable((): unknown => JSON.parse(text), undefined);\nexport const wait = (work: Promise<string>) => settled(work);\nexport const trim = (work: Promise<string>) => work.then((text) => text.trim());\n`,
   ];
@@ -1124,6 +1207,7 @@ test("product and test code do not drop the error an error listener or an error-
     "an execFile callback that ignores the error": `import { execFile } from "node:child_process";\nexport const ask = (resolve) => execFile("ps", [], { timeout: 1000 }, (error, stdout) => resolve(stdout));\n`,
     "a server close callback without a parameter": `export const stop = (server) => new Promise((resolve) => server.close(() => resolve()));\n`,
     "a pipeline callback without a parameter": `import { pipeline } from "node:stream";\nexport const copy = (from, to, done) => pipeline(from, to, () => done());\n`,
+    "an error listener that throws another error without the cause": `export const watch = (socket) => socket.on("error", () => {\n  throw new Error("socket failed");\n});\n`,
     "a stream end callback without a parameter": `export const finish = (log, code) => log.end(() => process.exit(code));\n`,
   };
   const droppedAs = {
@@ -1136,6 +1220,7 @@ test("product and test code do not drop the error an error listener or an error-
     "an execFile callback that ignores the error": "unused",
     "a server close callback without a parameter": "unnamed",
     "a pipeline callback without a parameter": "unnamed",
+    "an error listener that throws another error without the cause": "unnamed",
     "a stream end callback without a parameter": "unnamed",
   };
   for (const place of [...productPlaces, ...testPlaces])
@@ -1150,8 +1235,7 @@ test("product and test code do not drop the error an error listener or an error-
     `export const listen = (server, reject) => server.once("error", reject);\n`,
     `export const stop = (server) => new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));\n`,
     `import { execFile } from "node:child_process";\nexport const ask = (resolve, reject) => execFile("ps", [], { timeout: 1000 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));\n`,
-    // 다른 오류를 던지는 한 문장뿐인 처리, 오류가 아닌 이벤트, 오류를 넘기지 않는 콜백은 보지 않는다.
-    `export const watch = (socket) => socket.on("error", () => {\n  throw new Error("socket failed");\n});\n`,
+    // 오류가 아닌 이벤트, 오류를 넘기지 않는 콜백은 보지 않는다.
     `export const watch = (socket, done) => socket.on("close", () => done());\n`,
     `export const start = (server, ready) => server.listen(0, "127.0.0.1", () => ready());\n`,
     `export const close = (db) => db.close();\n`,
@@ -1625,7 +1709,7 @@ test("a switch over a union in tests and scripts handles every member", async ()
   for (const place of [
     "apps/server/test/support.ts",
     "packages/db/src/client.test.ts",
-    "scripts/exit-after-output.ts",
+    "scripts/javascript-files.ts",
   ])
     assert.deepEqual(
       await idsOf(missing, place, [

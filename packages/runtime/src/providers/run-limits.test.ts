@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -96,6 +97,7 @@ async function container({
     image: "babojubot-runner",
     owner: "owner-test",
     relay,
+    lateWork: createLateWork(),
   };
   return {
     root,
@@ -202,6 +204,67 @@ it(
     ).toBe("");
   }
 );
+
+it(
+  "leaves the end of what it opened for a program that did not launch to the late work, even once closing began",
+  needs("docker-isolation"),
+  async () => {
+    const held = folders.gate();
+    const { options } = await container({
+      mounts: [{ source: "/with,comma", path: "/workspace", writable: false }],
+      closeBy: async (close) => {
+        await held.wait(neverAborted);
+        await close();
+      },
+    });
+    const { lateWork } = options.container.settings;
+    lateWork.beginClose();
+    expect(() => startProcess(options)).toThrow(
+      failureOf(RuntimeFailure, { code: "CONTAINER_MOUNT_PATH_COMMA" })
+    );
+    const order: string[] = [];
+    const ended = folders.observe(
+      lateWork.ended().then((left) => order.push(`ended ${left.length}`)),
+      "the end of the cleanup"
+    );
+    await folders.wait(held.arrived, "RUN_LIMITS_RELAY");
+    order.push("closes");
+    held.open();
+    await folders.wait(ended, "RUN_LIMITS_RELAY");
+    expect(order).toEqual(["closes", "ended 0"]);
+  }
+);
+
+it("ends as failed when asking what else it received throws", async () => {
+  const logged = quietErrors();
+  const home = await place();
+  const run = providers.ownBrokenRun(
+    () =>
+      startProcess({
+        record: { home, folders: [] },
+        command: [process.execPath, "-e", ""],
+        args: [],
+        cwd: home,
+        env: { PATH: process.env.PATH },
+        onFrame: async () => {},
+        alsoHandling: () => {
+          throw Object.assign(new Error("the feed broke"), {
+            code: "FEED_BROKE",
+          });
+        },
+      }),
+    runEndMs
+  );
+  expect(
+    await folders.wait(
+      folders.observe(run.done, "the run did not finish"),
+      "RUN_LIMITS_DONE"
+    )
+  ).toMatchObject({ broken: true, ended: false, causes: ["FEED_BROKE"] });
+  expect(logged()).toEqual([
+    { event: "provider.frames-unhandled", cause: "FEED_BROKE" },
+  ]);
+});
 
 it("ends without the frame that is never handled, hands on no later one, and keeps its record", async () => {
   const logged = quietErrors();

@@ -61,14 +61,13 @@ import {
 import {
   LateStageFailure,
   openStagedDeadline,
-  pauseOn,
   realMonotonicClock,
   realWithin,
   type StageCode,
   type StageCodes,
   type StageDeadline,
 } from "./within-support.ts";
-import { withinOn } from "./within.ts";
+import { pauseOn, withinOn } from "./within.ts";
 
 /** 사슬을 만드는 입구의 열쇠: 시험 파일은 소유자에서 이것을 부르지 않고 `separateCleanup`만 쓴다. */
 const separating = Symbol("separate cleanup");

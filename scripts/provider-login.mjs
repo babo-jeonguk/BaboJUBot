@@ -5,7 +5,7 @@ import {
   LoginInputCancelled,
   runLogin,
 } from "@babojubot/runtime";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 const [name, flag, value] = process.argv.slice(2);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");

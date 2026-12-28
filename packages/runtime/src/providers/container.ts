@@ -13,10 +13,12 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   folderHolds,
   OutputOpenAfterEnd,
+  pauseOn,
   realClock,
   runTree,
   TreeLaunchRefused,
   type Clock,
+  type LateWork,
   type TreeRun,
 } from "@babojubot/process";
 import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
@@ -30,6 +32,8 @@ export type ContainerSettings = {
   image: string;
   owner: string;
   relay: RelayHub;
+  /** 이 설정으로 시작했지만 끝을 기다리지 않는 정리의 장부. 서버의 닫기가 그 끝을 본다. */
+  lateWork: LateWork;
   destinations?: readonly Destination[];
 };
 
@@ -656,14 +660,21 @@ export const removeContainerPauseMs = 1000;
 /** `kept`는 지운 뒤에도 있음을, `gone`은 없음을 Docker가 답했다. `unknown`은 그 답을 받지 못했다. */
 export type ContainerRemoval = "gone" | "kept" | "unknown";
 
+/** `signal`과 서버의 닫기는 시도 사이의 쉼만 깨운다. 시작한 명령과 시도 횟수는 그대로다. */
 export async function removeContainer(
   settings: ContainerSettings,
   name: string,
-  clock: Clock
+  clock: Clock,
+  signal?: AbortSignal
 ): Promise<ContainerRemoval> {
+  const awake = AbortSignal.any([
+    settings.lateWork.signal,
+    ...(signal ? [signal] : []),
+  ]);
   let lastFailure: DockerResult | undefined;
   let lastInspected: DockerResult | undefined;
   for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
+    if (attempt > 0) await pauseOn(clock, removeContainerPauseMs, awake);
     const removed = await runDocker(settings, ["rm", "-f", name]);
     if (removed.code !== 0) lastFailure = removed;
     const inspected = await runDocker(settings, ["container", "inspect", name]);
@@ -673,9 +684,6 @@ export async function removeContainer(
       /no such (container|object)/i.test(inspected.stderr)
     )
       return "gone";
-    await new Promise<void>((resolve) =>
-      clock.setTimeout(resolve, removeContainerPauseMs)
-    );
   }
   const reported = lastFailure ?? lastInspected;
   if (reported)
@@ -781,7 +789,10 @@ type CreationEnd = { closed: true } | { closed: false; cause: unknown };
 export function reserveContainer(
   settings: ContainerSettings,
   clock: Clock,
-  prefix = "babojubot"
+  {
+    prefix = "babojubot",
+    signal,
+  }: { prefix?: string; signal?: AbortSignal } = {}
 ): ContainerLease {
   const name = `${prefix}-${crypto.randomUUID()}`;
   /**
@@ -819,7 +830,7 @@ export function reserveContainer(
         const created = await creation;
         if (!created.closed)
           throw refuse("CREATION_UNCONFIRMED", { cause: created.cause });
-        if ((await removeContainer(settings, name, clock)) !== "gone")
+        if ((await removeContainer(settings, name, clock, signal)) !== "gone")
           throw refuse("REMOVE_UNCONFIRMED");
       })();
       return ending;
@@ -1147,7 +1158,10 @@ async function probeIsolation(
   input: IsolationProbe,
   signal: AbortSignal
 ): Promise<IsolationProbeResult> {
-  const lease = reserveContainer(settings, realClock, "babojubot-probe");
+  const lease = reserveContainer(settings, realClock, {
+    prefix: "babojubot-probe",
+    signal,
+  });
   const relay = settings.relay.open({
     identity: { organizationId: "isolation-probe" },
     // 금지 목적지를 목록에 올려 두고도 주소 확인이 막는지 본다.
@@ -1198,6 +1212,7 @@ async function probeIsolation(
                 );
             })
         );
+        signal.throwIfAborted();
         // 정리 단계가 먼저 던지면 이 실패의 끝남 코드·오류 출력이 사라진다. 본문에서 바로 검사한다.
         if (finished.code !== 0)
           throw new DockerCommandFailure(

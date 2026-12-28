@@ -1,4 +1,5 @@
 // 이 파일을 설정 파일 경로와 함께 직접 실행하면 그 자식 프로세스가 된다(`node chaos-server.mjs <설정 파일>`).
+import { createLateWork } from "@babojubot/process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -26,7 +27,7 @@ import {
   runsLeft,
   sharedVariables,
 } from "@babojubot/runtime";
-import { afterOutput } from "../exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { launchAfterPrepare } from "../server-launch.ts";
 import { exitFields, watchOutput } from "../server-output.ts";
 
@@ -516,7 +517,7 @@ export function folderOutcome(end) {
 }
 
 /**
- * 여러 일을 모아 던지는 정리(`attemptAll`)는 원소마다 이것으로 감싼다: 모은 실패의 원인 코드는 하나("AggregateError")라, 원소를 아는
+ * 여러 일을 모아 던지는 정리(`attemptAll`)는 원소마다 이것으로 감싼다: 모은 실패의 원인 code는 어느 일의 것인지 말하지 않아, 원소를 아는
  * 자리에서 남겨야 어느 명령·폴더·단계가 실패했는지 터미널에 남는다.
  */
 export const reportedStep = (describe, work) => async () => {
@@ -647,6 +648,7 @@ async function runChild(configFile) {
     server = await startServer({
       db: handle.db,
       work: createServerWork(),
+      lateWork: createLateWork(),
       server: http.createServer(),
       dataDir: home,
       port: 0,

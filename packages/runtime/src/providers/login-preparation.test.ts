@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import {
   lstat,
@@ -155,6 +156,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay: attachedRelayHub(folders),
+    lateWork: createLateWork(),
   };
   const upstreamSeen: (string | undefined)[] = [];
   const upstream = await listen((req, res) => {

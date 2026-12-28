@@ -10,9 +10,14 @@ import {
   orIfUnreadable,
 } from "@babojubot/contracts";
 
-import { GitFailure } from "./git-failure.ts";
 import {
-  gitIgnores,
+  GitFailure,
+  ignores,
+  originBranches,
+  originContains,
+  originUrl,
+} from "./git.ts";
+import {
   ignoredDotFolderPattern,
   loadIgnoredDotFolders,
 } from "./ignored-dot-folders.mjs";
@@ -27,32 +32,9 @@ const scriptRoot = path.resolve(
   ".."
 );
 
-/**
- * @param {string} root
- * @param {string[]} args
- * @param {{ absent?: number[] }} [options]
- */
-function gitOutput(root, args, { absent = [] } = {}) {
-  const result = spawnSync("git", args, {
-    cwd: root,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: 30_000,
-    killSignal: "SIGKILL",
-  });
-  if (result.error) throw result.error;
-  if (result.status === 0) return result.stdout.trim();
-  if (result.status !== null && absent.includes(result.status)) return "";
-  throw new GitFailure({
-    code: "GIT_FAILED",
-    args,
-    status: result.status,
-    signal: result.signal,
-    stderr: result.stderr.trim(),
-  });
-}
-
+/** @param {string | undefined} remote */
 function parseGitHubRepository(remote) {
+  if (remote === undefined) return null;
   const match = /github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(remote);
   return match ? { owner: match[1], name: match[2] } : null;
 }
@@ -87,7 +69,9 @@ function mainCheckout(root) {
     : undefined;
 }
 
-export function loadContext(root = scriptRoot) {
+/** @param {import("./git.ts").GitPlace} place */
+export function loadContext(place = { root: scriptRoot }) {
+  const { root } = place;
   const roots = new Set([root]);
   const main = mainCheckout(root);
   if (main) roots.add(main);
@@ -101,7 +85,7 @@ export function loadContext(root = scriptRoot) {
   }
   const refs = new Map();
   /** @type {string[] | undefined} */
-  let originBranches;
+  let branches;
   let origin;
   return {
     root,
@@ -110,13 +94,9 @@ export function loadContext(root = scriptRoot) {
       `${location.split(path.sep).join("/")}/`,
     ]),
     dotFolderPath: ignoredDotFolderPattern(loadIgnoredDotFolders(root), "g"),
-    /** origin이 없으면(git 종료 코드 2) null이라 GitHub 주소를 판정하지 않는다. */
+    /** origin이 없으면 null이라 GitHub 주소를 판정하지 않는다. */
     get repository() {
-      origin ??= {
-        repository: parseGitHubRepository(
-          gitOutput(root, ["remote", "get-url", "origin"], { absent: [2] })
-        ),
-      };
+      origin ??= { repository: parseGitHubRepository(originUrl(place)) };
       return origin.repository;
     },
     /**
@@ -128,24 +108,9 @@ export function loadContext(root = scriptRoot) {
         refs.set(
           ref,
           /^[0-9a-f]{40}$/.test(ref)
-            ? // 이 checkout에 없는 커밋은 종료 코드 129다.
-              gitOutput(
-                root,
-                [
-                  "for-each-ref",
-                  "--contains",
-                  ref,
-                  "--format=%(refname)",
-                  "refs/remotes/origin",
-                ],
-                { absent: [129] }
-              ) !== ""
+            ? originContains(place, ref)
             : ref !== "HEAD" &&
-                (originBranches ??= gitOutput(root, [
-                  "for-each-ref",
-                  "--format=%(refname:lstrip=3)",
-                  "refs/remotes/origin",
-                ]).split("\n")).includes(ref)
+                (branches ??= originBranches(place)).includes(ref)
         );
       return refs.get(ref);
     },
@@ -153,7 +118,7 @@ export function loadContext(root = scriptRoot) {
     isIgnored(relative) {
       if (!relative) return false;
       return [relative, `${relative.replace(/\/$/, "")}/`].some((candidate) =>
-        gitIgnores(root, candidate)
+        ignores(place, candidate)
       );
     },
   };

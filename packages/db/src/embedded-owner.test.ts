@@ -8,6 +8,7 @@ import path from "node:path";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { callArming } from "@babojubot/process/call-arming";
 import {
+  acquireListener,
   awaitedLater,
   type StageDeadline,
 } from "@babojubot/process/test-cleanup";
@@ -52,6 +53,8 @@ declare module "@babojubot/process/test-support" {
     OWNER_PEER_CONNECTED: Record<string, never>;
     /** 다른 쪽 연결의 닫힘을 기다리는 단계. */
     OWNER_PEER_CLOSE: Record<string, never>;
+    /** 남은 소켓의 주인 확인이 시작되기까지. */
+    OWNER_SWEEP_CHECKING: Record<string, never>;
     /** 소켓을 쥔 프로그램이 준비 줄을 낼 때까지. */
     OWNER_HOLDER_READY: Record<string, never>;
     /** 소켓을 쥔 프로그램이 끝날 때까지. */
@@ -78,6 +81,9 @@ const inject = vi.hoisted(() => ({
    * 시험끼리 같은 자리(제품의 고정 후보 `/tmp`)는 `listenCalls`로 그 시험의 호출에만 건다.
    */
   listenFails: undefined as ((handle: string) => Error | undefined) | undefined,
+  /** 이 자리로의 연결은 답도 실패도 오지 않는다. 받은 신호로만 끊긴다. */
+  connectHeld: undefined as
+    { at: string; held: net.Socket[]; arrived: () => void } | undefined,
   /** 제품이 경로에서 듣기를 시도한 자리와 그 결과. 주입한 실패도 여기 남는다. */
   listens: [] as { handle: string; failure?: Error }[],
   /** 제품이 경로에서 실제로 듣기 시작한 자리(듣기가 성공해 알린 뒤에 남긴다). 그 자리가 닫혔는지는 이 목록으로 본다. */
@@ -128,7 +134,23 @@ vi.mock("node:net", async (importOriginal) => {
   }
   const createServer = ((...args: ConstructorParameters<typeof real.Server>) =>
     new OwnerServer(...args)) as typeof real.createServer;
-  const replaced = { Server: OwnerServer, createServer };
+  const connect = ((...args: Parameters<typeof real.connect>) => {
+    const [options]: unknown[] = args;
+    const { connectHeld } = inject;
+    if (
+      connectHeld === undefined ||
+      typeof options !== "object" ||
+      options === null ||
+      !("path" in options && options.path === connectHeld.at) ||
+      !("signal" in options && options.signal instanceof AbortSignal)
+    )
+      return real.connect(...args);
+    const socket = new real.Socket({ signal: options.signal });
+    connectHeld.held.push(socket);
+    connectHeld.arrived();
+    return socket;
+  }) as typeof real.connect;
+  const replaced = { Server: OwnerServer, createServer, connect };
   return { ...real, ...replaced, default: { ...real, ...replaced } };
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -162,7 +184,12 @@ beforeEach(() => {
 
 /** 실패 주입은 소유자의 되돌리기로 건다(놓기가 끈다). */
 function injectUntilCleanup<
-  K extends "recordFails" | "removeFails" | "listenFails" | "closeFails",
+  K extends
+    | "recordFails"
+    | "removeFails"
+    | "listenFails"
+    | "closeFails"
+    | "connectHeld",
 >(key: K, fault: (typeof inject)[K]) {
   const token = owner.restore(() => {
     inject[key] = undefined;
@@ -734,6 +761,78 @@ describe(
           fs.lstatSync(stale).isSocket()
         )
       ).toBe(true);
+    });
+
+    /** 듣는 이 없이 `at`에 남은 실제 소켓. 닫기는 처음 들은 자리의 파일만 지우므로 옮긴 파일이 남는다. */
+    const leaveSocket = async (at: string) => {
+      const heard = path.join(path.dirname(at), "heard.sock");
+      const server = await acquireListener(
+        owner,
+        () => net.createServer(),
+        { path: heard },
+        "the socket left behind"
+      );
+      await owner.step("OWNER_RECORD_IO", async () => fs.renameSync(heard, at));
+      await owner.end(server);
+    };
+
+    /** 남은 소켓 하나의 주인 확인이 답을 받지 못하고 멈춰 있는 폴더. */
+    const heldSweep = async () => {
+      const { base } = await ownTemporaryFolder();
+      const stale = path.join(
+        privateFolder(base),
+        `babojubot-owner-${"0".repeat(16)}.sock`
+      );
+      await owner.step("OWNER_RECORD_IO", async () => {
+        fs.mkdirSync(privateFolder(base), { mode: 0o700 });
+      });
+      await leaveSocket(stale);
+      const checking = owner.signal();
+      const held: net.Socket[] = [];
+      injectUntilCleanup("connectHeld", {
+        at: stale,
+        held,
+        arrived: () => checking.fire(),
+      });
+      const errors = watchDiagnostics(owner, "error");
+      return {
+        dataDir: await folderIn(base),
+        checking: checking.arrived,
+        /** 확인은 끊겼고, 모르는 것이라 파일은 남으며, 끊은 것은 실패로 남지 않는다. */
+        async expectCut() {
+          expect(held.map((socket) => socket.closed)).toEqual([true]);
+          expect(
+            await owner.step("OWNER_RECORD_IO", async () =>
+              fs.lstatSync(stale, { throwIfNoEntry: false })?.isSocket()
+            )
+          ).toBe(true);
+          return errors.seen();
+        },
+      };
+    };
+
+    it("cuts the check of a stale connection when it closes, and leaves that connection", async () => {
+      const { dataDir, checking, expectCut } = await heldSweep();
+      const { stop } = await startOwned({ dataDir, persistent: true });
+      await owner.wait(checking, "OWNER_SWEEP_CHECKING");
+      await stop();
+      expect(await expectCut()).toEqual([]);
+    });
+
+    it("cuts the check of a stale connection when the start fails", async () => {
+      const { dataDir, checking, expectCut } = await heldSweep();
+      const failure = Object.assign(new Error("injected: no record"), {
+        code: "EIO",
+      });
+      injectUntilCleanup("recordFails", {
+        in: `${dataDir}.owner`,
+        error: failure,
+      });
+      expect(await startRefusedOwned({ dataDir, persistent: true })).toEqual(
+        sameAs(failure)
+      );
+      await owner.wait(checking, "OWNER_SWEEP_CHECKING");
+      expect(await expectCut()).toEqual([]);
     });
 
     // 소켓 경로 한도(Linux 107, macOS 103)는 바이트다. 글자 수로 재면 한글 경로가 한도를 넘는데도 그 자리에 듣다가 실패한다.

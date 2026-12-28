@@ -1,5 +1,7 @@
 // 띄운 프로그램마다 싣는 파일이라 zod 스키마까지 싣는 패키지 입구 대신 실패 판정만 담은 입구를 가져온다.
 import { failureCode, isDisconnect } from "@babojubot/contracts/failure";
+import { afterOutput } from "../src/after-output.ts";
+import { breakFake } from "./fake-end.ts";
 
 /**
  * 이 프로그램의 끝까지 쥐는 연결. 연결을 돌려주지 않아 프로그램이 살아 있는 채 닫을 수 없다. 시험이 물으면 답하고, 끝내라고 하거나 시험
@@ -7,12 +9,20 @@ import { failureCode, isDisconnect } from "@babojubot/contracts/failure";
  */
 export function hold(port, name, then) {
   const line = process.getBuiltinModule("node:net").connect(port, "127.0.0.1");
+  let ending = false;
+  /** 끝이 정해지면 뒤에 온 말은 듣지 않는다. */
+  const end = (code) => {
+    ending = true;
+    const leave = async () => process.exit(await afterOutput(code, "urgent"));
+    leave().catch(breakFake);
+  };
   const say = (message) => line.write(`${message}\n`);
   const take = (message) => {
+    if (ending) return;
     const [kind, ask] = message.split(" ");
     if (kind === "ok") then();
     else if (kind === "ping") say(`pong ${ask}`);
-    else if (kind === "stop") process.exit(0);
+    else if (kind === "stop") end(0);
   };
   let buffer = "";
   line.setEncoding("utf8");
@@ -27,6 +37,6 @@ export function hold(port, name, then) {
         `[lifeline] ${name} failed (${failureCode(error)})\n`
       );
   });
-  line.on("close", () => process.exit(1));
+  line.on("close", () => end(1));
   say(`hello ${name}`);
 }

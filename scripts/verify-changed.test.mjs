@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -8,6 +7,7 @@ import "@babojubot/process/launcher-setup-node";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import { testSuites } from "./test-suites.ts";
 import { isTestFile } from "./test-files.mjs";
 import { renderAdvance, renderBase, verifiedRef } from "./verify-base.ts";
@@ -210,21 +210,6 @@ for (const file of [
   });
 }
 
-// A Git hook sets variables such as GIT_DIR that would point these commands at the real repository.
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
-);
-
-function git(cwd, ...args) {
-  return execFileSync("git", args, {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-  }).trim();
-}
-
 function write(cwd, file, content) {
   fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
   fs.writeFileSync(path.join(cwd, file), content);
@@ -248,25 +233,8 @@ async function repository(owner) {
   write(cwd, "packages/a/src/gone.ts", "export const gone = 1;\n");
   write(cwd, "scripts/old.mjs", "export const old = 1;\n");
   write(cwd, "scripts/kept.mjs", "export const kept = 1;\n");
-  git(cwd, "init", "-q");
-  commit(cwd, "base");
-  return { cwd, base: git(cwd, "rev-parse", "HEAD") };
-}
-
-function commit(cwd, message) {
-  git(cwd, "add", "--all");
-  git(
-    cwd,
-    "-c",
-    "user.name=test",
-    "-c",
-    "user.email=test@example.com",
-    "-c",
-    "core.hooksPath=/dev/null",
-    "commit",
-    "-qm",
-    message
-  );
+  const git = gitRepository(cwd);
+  return { cwd, git, base: git.commit("base") };
 }
 
 /** @param {TieredOwner} owner */
@@ -283,17 +251,15 @@ async function docsRepository(owner, { checkDocs, checkComments }) {
       scripts: { "check:docs": checkDocs, "check:comments": checkComments },
     })}\n`
   );
-  git(cwd, "init", "-q");
-  commit(cwd, "base");
-  const base = git(cwd, "rev-parse", "HEAD");
-  git(cwd, "update-ref", "refs/remotes/origin/main", base);
+  const git = gitRepository(cwd);
+  const base = git.commit("base");
+  git.setRef("refs/remotes/origin/main", base);
   write(cwd, "docs/a.md", "# a\n");
-  commit(cwd, "docs");
-  return { cwd, base, head: git(cwd, "rev-parse", "HEAD") };
+  return { cwd, git, base, head: git.commit("docs") };
 }
 
-const verified = (cwd) =>
-  git(cwd, "for-each-ref", "--format=%(objectname)", verifiedRef);
+/** @param {{ git: import("./git-fixture.ts").GitFixture }} repo */
+const verified = ({ git }) => git.refCommit(verifiedRef);
 
 /** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
 async function run(owner, cwd, args) {
@@ -303,7 +269,7 @@ async function run(owner, cwd, args) {
       command: [process.execPath, script, ...args],
       args: [],
       cwd,
-      env,
+      env: gitEnvironment,
       limitMs: stageTierMs.step,
     },
     "verify-changed.mjs"
@@ -379,9 +345,9 @@ ownedTest(
   "refuses new JavaScript files, committed or not, naming each",
   "process",
   async (owner) => {
-    const { cwd, base } = await repository(owner);
+    const { cwd, git, base } = await repository(owner);
     write(cwd, "scripts/committed.mjs", "export const a = 1;\n");
-    commit(cwd, "add a script");
+    git.commit("add a script");
     write(cwd, "scripts/untracked.cjs", "exports.a = 1;\n");
 
     for (const args of [
@@ -405,12 +371,12 @@ ownedTest(
   "takes JavaScript moved to TypeScript and edited JavaScript",
   "process",
   async (owner) => {
-    const { cwd, base } = await repository(owner);
+    const { cwd, git, base } = await repository(owner);
     fs.renameSync(
       path.join(cwd, "scripts/old.mjs"),
       path.join(cwd, "scripts/old.ts")
     );
-    commit(cwd, "move to TypeScript");
+    git.commit("move to TypeScript");
     write(cwd, "scripts/kept.mjs", "export const kept = 2;\n");
 
     const result = await run(owner, cwd, ["--dry-run", "--base", base]);
@@ -443,9 +409,9 @@ ownedTest(
   "refuses new JavaScript whose name Git would quote, committed or not",
   "process",
   async (owner) => {
-    const { cwd, base } = await repository(owner);
+    const { cwd, git, base } = await repository(owner);
     write(cwd, 'scripts/quote"d.mjs', "export const a = 1;\n");
-    commit(cwd, "add a script");
+    git.commit("add a script");
     write(cwd, "scripts/new\nline.mjs", "export const b = 1;\n");
 
     assert.deepEqual(await run(owner, cwd, ["--dry-run", "--base", base]), {
@@ -465,10 +431,9 @@ ownedTest(
   "plans the checks of a changed file whose name Git would quote by its real name",
   "process",
   async (owner) => {
-    const { cwd } = await repository(owner);
+    const { cwd, git } = await repository(owner);
     write(cwd, "packages/a/src/tab\tname.ts", "export const c = 1;\n");
-    commit(cwd, "add a file");
-    const base = git(cwd, "rev-parse", "HEAD");
+    const base = git.commit("add a file");
     write(cwd, "packages/a/src/tab\tname.ts", "export const c = 2;\n");
 
     const result = await run(owner, cwd, ["--dry-run", "--base", base]);
@@ -507,7 +472,7 @@ ownedTest(
     const passed = await run(owner, passing.cwd, []);
     assert.equal(passed.status, 0);
     assert.equal(passed.signal, null);
-    assert.equal(verified(passing.cwd), passing.head);
+    assert.equal(verified(passing), passing.head);
 
     const failing = await docsRepository(owner, {
       checkDocs: 'node -e "process.exit(1)"',
@@ -515,7 +480,7 @@ ownedTest(
     });
     const failed = await run(owner, failing.cwd, []);
     assert.equal(failed.status, 1);
-    assert.equal(verified(failing.cwd), "");
+    assert.equal(verified(failing), "");
     assert.equal(
       entryState(path.join(failing.cwd, ".git/comments-ran")),
       "present"
@@ -542,7 +507,7 @@ ownedTest(
     });
     const moved = await run(owner, moving.cwd, []);
     assert.equal(moved.status, 0);
-    assert.notEqual(git(moving.cwd, "rev-parse", "HEAD"), moving.head);
-    assert.equal(verified(moving.cwd), "");
+    assert.notEqual(moving.git.head(), moving.head);
+    assert.equal(verified(moving), "");
   }
 );

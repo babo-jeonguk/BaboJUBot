@@ -1,13 +1,13 @@
 // The code worker may not edit tests (docs/agents/worker.md). Its permission file is not code, so it cannot import the
 // test scope (scripts/test-files.mjs); this test keeps the denied files in line with it.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { stageTierMs } from "@babojubot/process/test-support";
 import { fileURLToPath } from "node:url";
+import { trackedFiles } from "../../scripts/git.ts";
+import { gitEnvironment } from "../../scripts/git-fixture.ts";
 import { isTestFile, testFiles } from "../../scripts/test-files.mjs";
 import {
   moduleLoads,
@@ -16,7 +16,7 @@ import {
   unfollowableText,
   type Unfollowable,
 } from "../../scripts/module-imports.ts";
-import { editRules, isProtected } from "./worker-permissions.ts";
+import { isProtected, workerDefinition } from "./worker-permissions.ts";
 import {
   SettingImportUnresolved,
   openCodeSettingBlock,
@@ -33,21 +33,14 @@ const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../.."
 );
-const rules = editRules(
+const rules = workerDefinition(
   readFileSync(
     new URL("../../.opencode/agents/dev-worker.md", import.meta.url),
     "utf8"
   )
-);
+)?.rules;
 if (!rules) throw new Error("dev-worker.md has no frontmatter");
-const tracked = execFileSync("git", ["ls-files", "-z"], {
-  timeout: stageTierMs.step,
-  killSignal: "SIGKILL",
-  cwd: root,
-  encoding: "utf8",
-})
-  .split("\0")
-  .filter(Boolean);
+const tracked = trackedFiles({ root, env: gitEnvironment });
 
 function unresolvedFailureOf(load: () => unknown) {
   try {
@@ -129,14 +122,7 @@ test("the code worker may edit product code", () => {
 });
 
 test("the code worker may edit a product file named like a test helper or placed like a test folder", () => {
-  const sources = execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: root,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(Boolean)
+  const sources = tracked
     .map((file) => /^(?:apps|packages)\/[^/]+\/src\//.exec(file)?.[0])
     .filter((folder, index, all) => folder && all.indexOf(folder) === index);
   assert.ok(sources.length > 1);
@@ -608,7 +594,7 @@ test("a worker definition whose permissions cannot be read is refused by its cod
     },
   ];
   for (const { frontmatter, code } of refusals)
-    assert.throws(() => editRules(`---\n${frontmatter}\n---\n`), {
+    assert.throws(() => workerDefinition(`---\n${frontmatter}\n---\n`), {
       name: "WorkerDefinitionUnreadable",
       code,
     });

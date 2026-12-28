@@ -15,6 +15,8 @@ import {
   destinationSchema,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { createLateWork, lateWorkLimitMs } from "@babojubot/process";
+import { afterOutput } from "@babojubot/process/after-output";
 import {
   createConnection,
   createDockerEnvironment,
@@ -43,7 +45,15 @@ const env = process.env;
 const productHome = path.resolve(
   env.BABOJUBOT_HOME ?? path.join(repoRoot, ".babojubot")
 );
+const shutdownDeadlineMs = readShutdownDeadline(
+  env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS
+);
+// 종료 시한이 짧으면 남은 일을 기다리는 시간도 줄여, DB를 닫을 시간을 남긴다.
+const lateWork = createLateWork({
+  limitMs: Math.min(lateWorkLimitMs, shutdownDeadlineMs / 3),
+});
 const containerSettings: ContainerSettings = {
+  lateWork,
   docker: [env.BABOJUBOT_DOCKER_COMMAND || "docker"],
   image: env.BABOJUBOT_CONTAINER_IMAGE || "babojubot-runner",
   // 연결이 없는 격리 안전 확인의 폴더도 다음 시작이 거두게 제품 폴더에 적는다.
@@ -113,16 +123,17 @@ const fakeProviderSettings = fakeProviderSettingsSchema.parse(
 
 // 요청이 여러 번 와도 정리는 한 번이다. 시작하는 동안 온 요청은 시작을 마친 뒤 같은 순서로 정리한다(서버는 띄우지 않는다).
 // 정리가 시한 안에 끝나지 않으면 1로 끝낸다.
-const shutdownDeadlineMs = readShutdownDeadline(
-  env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS
-);
-let stopping: Promise<void> | undefined;
+let stopping: Promise<never> | undefined;
 onStopRequest(process, (reason) => {
   stopping ??= shutdown(reason);
 });
 
 const startup = start();
-const { server, label } = await startup;
+const { server, label } = await startup.catch((error: unknown) => {
+  // 멈추는 중이면 시작의 실패는 shutdown이 원인 코드로 알리고 끝낸다. 여기서 던지면 그 문구가 그대로 나간다.
+  if (stopping) return stopping;
+  throw error;
+});
 if (server)
   process.stdout.write(
     `BaboJUBot server on ${server.url} (${label}, product folder ${productHome})\n`
@@ -135,6 +146,7 @@ async function start() {
     const server = await startServer({
       db: handle.db,
       work: createServerWork(),
+      lateWork,
       server: http.createServer(),
       dataDir: productHome,
       port: Number(env.PORT ?? 3100),
@@ -169,9 +181,9 @@ async function start() {
   }
 }
 
-async function shutdown(reason: string) {
+async function shutdown(reason: string): Promise<never> {
   let closing: (() => ClosingPlace) | undefined;
-  setTimeout(() => {
+  const endLate = async () => {
     diagnostic(
       "error",
       "server.shutdown-timeout",
@@ -184,8 +196,10 @@ async function shutdown(reason: string) {
         },
       }
     );
-    process.exit(1);
-  }, shutdownDeadlineMs).unref();
+    process.exit(await afterOutput(1, "urgent"));
+  };
+  // 프로세스를 붙든다: 닫기가 손잡이 없이 멈춰도 진단 없이 0으로 끝나지 않는다.
+  setTimeout(() => void endLate(), shutdownDeadlineMs);
   const ok = await closeStarted(
     startup,
     // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다.
@@ -204,7 +218,7 @@ async function shutdown(reason: string) {
     },
     (where) => (closing = where)
   );
-  process.exit(ok ? 0 : 1);
+  process.exit(await afterOutput(ok ? 0 : 1));
 }
 
 /** Node 타이머는 1ms 미만이나 2147483647ms 초과를 1ms로 바꾸므로 그 범위의 정수만 받는다. */

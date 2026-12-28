@@ -11,6 +11,7 @@ import {
   realClock,
   type Clock,
 } from "@babojubot/process";
+import { afterOutput } from "@babojubot/process/after-output";
 import type { Writable } from "node:stream";
 import {
   continueAfterFailure,
@@ -330,7 +331,7 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
   } catch (error) {
     if (!(error instanceof WorkerUsage)) throw error;
     process.stderr.write(renderUsage(error.detail));
-    process.exit(1);
+    process.exit(await afterOutput(1));
   }
   const message = opts.text;
   const errFile = `${opts.out.replace(/\.jsonl$/, "")}.err`;
@@ -472,12 +473,14 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
     errFile,
     report,
   });
-  // Writes to a pipe are asynchronous on POSIX and process.exit() drops what is not written yet (Node docs, process "A note
-  // on process I/O"), so the runner exits once the summary, the parent's only report of the call, is written.
-  const reported = await new Promise<boolean>((resolve) =>
-    process.stdout.write(summary, (error) => resolve(!error))
+  // The summary is the parent's only report of the call, so a runner that could not hand it over says so.
+  let summaryWritten = false;
+  process.stdout.write(summary, (error) => {
+    summaryWritten = !error;
+  });
+  process.exit(
+    await afterOutput(({ stdout }) => (summaryWritten && stdout ? exitCode : 4))
   );
-  process.exit(reported ? exitCode : 4);
 }
 
 if (import.meta.main) await runWorker(process.argv.slice(2), realClock);

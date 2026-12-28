@@ -319,7 +319,7 @@ function namesAbort(node) {
 }
 
 /** `const`에 담은 이름이면 처음 준 값을, 아니면 받은 노드를 그대로 돌려준다. */
-function keptValue(sourceCode, node) {
+export function keptValue(sourceCode, node) {
   if (node?.type !== "Identifier") return node;
   const def = bindingOf(sourceCode, node)?.defs[0];
   return def?.type === "Variable" &&
@@ -527,15 +527,16 @@ const noPageWideLocator = {
     },
   },
   create(context) {
-    const services = context.sourceCode.parserServices;
-    if (!services?.program)
-      throw new NeedsTypeInformation("tests/no-page-wide-locator");
-    const isPage = (node) =>
-      services.getTypeAtLocation(node).getSymbol()?.getName() === "Page";
+    const types = playwrightTypes(
+      context.sourceCode,
+      "tests/no-page-wide-locator"
+    );
+    const onPage = (call) =>
+      types.isMemberOf(call.callee.object, methodOf(call), "Page");
     return {
       CallExpression(node) {
         const method = methodOf(node);
-        if (method === "getByText" && isPage(node.callee.object))
+        if (method === "getByText" && onPage(node))
           return context.report({ node, messageId: "pageText" });
         if (!positions.has(method)) return;
         const { sourceCode } = context;
@@ -551,7 +552,7 @@ const noPageWideLocator = {
               : kept;
         }
         const byName = [...passed].some(matchesByName);
-        if (queries.test(methodOf(found) ?? "") && isPage(found.callee.object))
+        if (queries.test(methodOf(found) ?? "") && onPage(found))
           return context.report({ node, messageId: "pagePosition" });
         if (byName) context.report({ node, messageId: "namePosition" });
       },
@@ -774,11 +775,7 @@ const noOneShotUiRead = {
   },
   create(context) {
     const { sourceCode } = context;
-    const services = sourceCode.parserServices;
-    if (!services?.program)
-      throw new NeedsTypeInformation("tests/no-one-shot-ui-read");
-    const typeName = (node) =>
-      services.getTypeAtLocation(node).getSymbol()?.getName();
+    const types = playwrightTypes(sourceCode, "tests/no-one-shot-ui-read");
 
     /**
      * `origin`은 값을 얻는 자리(읽기 또는 도움 함수 호출)다.
@@ -887,9 +884,11 @@ const noOneShotUiRead = {
       CallExpression(node) {
         const method = propertyName(node.callee);
         const reads =
-          locatorReads.has(method) && typeName(node.callee.object) === "Locator"
+          locatorReads.has(method) &&
+          types.isMemberOf(node.callee.object, method, "Locator")
             ? locatorReads
-            : pageReads.has(method) && typeName(node.callee.object) === "Page"
+            : pageReads.has(method) &&
+                types.isMemberOf(node.callee.object, method, "Page")
               ? pageReads
               : undefined;
         if (!reads || !reachesSubject(node, new Map())) return;
@@ -5382,6 +5381,14 @@ function playwrightTypes(sourceCode, rule) {
   const checker = services.program.getTypeChecker();
   const tsNode = (node) => services.esTreeNodeToTSNodeMap.get(node);
   const timeName = /^timeout$|Timeout$/;
+  /** `Pick`으로 좁힌 형도 속성의 선언은 원래 형에 있다. */
+  const declaredBy = (property, owner) =>
+    (property?.declarations ?? []).some(
+      (declaration) =>
+        declaredIn(declaration, playwrightFile) &&
+        ts.isInterfaceDeclaration(declaration.parent) &&
+        declaration.parent.name.text === owner
+    );
   /** 같은 형은 한 번만 읽는다. */
   const held = new Map();
   /** 형이 가진 시한 속성의 이름. `ours`면 Playwright가 선언한 것, 아니면 다른 곳이 선언한 것만. */
@@ -5421,18 +5428,20 @@ function playwrightTypes(sourceCode, rule) {
     /** 값의 형에서 Playwright가 선언한 시한 이름. */
     declaredOn: (node) =>
       new Set(timesOf(checker.getTypeAtLocation(tsNode(node)), true)),
-    /** `Pick`으로 좁힌 형도 속성의 선언은 `APIRequestContext`에 있다. */
+    /** 값의 `member`를 Playwright의 `owner`가 선언했는가. 형을 모르는 값(any)은 가릴 수 없어 그것으로 본다. */
+    isMemberOf(node, member, owner) {
+      const type = checker.getTypeAtLocation(tsNode(node));
+      if ((type.flags & ts.TypeFlags.Any) !== 0) return true;
+      const property = checker.getPropertyOfType(
+        checker.getApparentType(checker.getNonNullableType(type)),
+        member
+      );
+      return declaredBy(property, owner);
+    },
     isRequestContext: (node) =>
       checker
         .getPropertiesOfType(checker.getTypeAtLocation(tsNode(node)))
-        .some((property) =>
-          (property.declarations ?? []).some(
-            (declaration) =>
-              declaredIn(declaration, playwrightFile) &&
-              ts.isInterfaceDeclaration(declaration.parent) &&
-              declaration.parent.name.text === "APIRequestContext"
-          )
-        ),
+        .some((property) => declaredBy(property, "APIRequestContext")),
   };
 }
 
@@ -5680,11 +5689,16 @@ const noUnreadReply = {
       (symbol.declarations ?? []).some((declaration) =>
         declaredIn(declaration, fetchFile)
       );
+    const isSettledValue = ({ symbol }) =>
+      symbol?.name === "PromiseFulfilledResult" &&
+      (symbol.declarations ?? []).some((declaration) =>
+        services.program.isSourceFileDefaultLibrary(declaration.getSourceFile())
+      );
     /** 약속·배열·union 안의 답까지 본다. */
     const holdsReply = (type) => {
       if (type.isUnion()) return type.types.some(holdsReply);
       if (isReply(type) || isFetched(type)) return true;
-      if (type.symbol?.name === "PromiseFulfilledResult")
+      if (isSettledValue(type))
         return checker.getTypeArguments(type).some(holdsReply);
       const held =
         checker.getPromisedTypeOfPromise(type) ??

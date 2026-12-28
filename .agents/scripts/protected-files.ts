@@ -1,7 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { repositoryFiles } from "../../scripts/git.ts";
 import { importedSpecifiers } from "../../scripts/module-imports.ts";
 import {
   repositoryRelative,
@@ -256,24 +256,11 @@ export function settingModules(
 }
 
 const repository = path.resolve(import.meta.dirname, "../..");
-export const repositoryFilesMs = 60_000;
 let repositoryModules: Map<string, string> | undefined;
 export function repositorySettingModules() {
   repositoryModules ??= settingModules(
     repository,
-    execFileSync(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      {
-        cwd: repository,
-        encoding: "utf8",
-        timeout: repositoryFilesMs,
-        killSignal: "SIGKILL",
-        maxBuffer: 64 * 1024 * 1024,
-      }
-    )
-      .split("\0")
-      .filter(Boolean)
+    repositoryFiles({ root: repository })
   );
   return repositoryModules;
 }

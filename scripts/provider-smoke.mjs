@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import http from "node:http";
 import path from "node:path";
 import {
@@ -28,7 +29,7 @@ import {
   readAnswer,
 } from "./live/live-check-failure.ts";
 import { runsSettled } from "./live/runs-settled.ts";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 
 /** @import { DatabaseHandle } from "@babojubot/db" */
 /** @import { RunningServer } from "@babojubot/server" */
@@ -85,6 +86,7 @@ const startSmokeServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
     work,
+    lateWork: createLateWork(),
     server: http.createServer(),
     dataDir: workspace,
     port: 0,

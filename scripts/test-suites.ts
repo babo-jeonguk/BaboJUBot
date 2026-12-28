@@ -222,8 +222,8 @@ export const testSuites: TestSuite[] = [
       "scripts/markdown.test.ts",
       "scripts/boot-check-overview.test.ts",
       "scripts/boot-check-output.test.ts",
-      "scripts/exit-after-output.test.ts",
       "scripts/gh-post.test.mjs",
+      "scripts/git.test.ts",
       "scripts/ci-test-gate.test.mjs",
       "scripts/check-test-reports.test.mjs",
       "scripts/run-node-tests.test.ts",
@@ -253,6 +253,7 @@ export const testSuites: TestSuite[] = [
       "scripts/live/chaos-preflight.test.ts",
       "scripts/live/runs-settled.test.ts",
       "scripts/live/compactions-now.test.ts",
+      "scripts/live/recorded-events.test.ts",
     ],
   },
   // 실제 서버·내장 DB를 띄우는 부팅 확인(pnpm test:root, CI db·macOS·Windows job).

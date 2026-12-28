@@ -1,10 +1,10 @@
 // --case·--nfd는 준비한 설정이다. 시험이 실제 동작을 관찰해 다르면 실패한다(준비가 틀렸다).
-import { spawnSync } from "node:child_process";
 import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchTree, prepareSupervisor } from "@babojubot/process";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
+import { GitFailure, headCommit } from "./git.ts";
 import {
   keptReport,
   volumeRun,
@@ -25,21 +25,15 @@ if ("refused" in run) {
 const { volume, fileSystem, dir, expect } = run;
 mkdirSync(reports, { recursive: true });
 // 수동 실행은 지정한 commit을 checkout하므로 GITHUB_SHA가 아니라 실제로 받은 commit을 남긴다.
-const head = spawnSync("git", ["rev-parse", "HEAD"], {
-  cwd: root,
-  encoding: "utf8",
-  timeout: 30_000,
-  killSignal: "SIGKILL",
-});
-const meta = {
-  volume,
-  fileSystem,
-  dir,
-  sha:
-    head.status === 0
-      ? head.stdout.trim()
-      : `unknown (git rev-parse HEAD: ${head.error?.message ?? head.stderr.trim()})`,
+const checkedOut = () => {
+  try {
+    return headCommit({ root });
+  } catch (error) {
+    if (!(error instanceof GitFailure)) throw error;
+    return `unknown (${error.message})`;
+  }
 };
+const meta = { volume, fileSystem, dir, sha: checkedOut() };
 const finish = async (fields, code) => {
   writeFileSync(
     path.join(reports, `${volume}.meta.json`),

@@ -520,6 +520,7 @@ const numberSignals = {
   "process.kill through an optional access": `export const stop = (pid) => process?.kill?.(pid);\n`,
   "process.kill through the global object": `export const stop = (pid) => globalThis.process.kill(pid);\n`,
   "kill taken out of process": `const { kill } = process;\nexport const stop = (pid) => kill(pid);\n`,
+  "kill assigned out of process": `let end;\n({ kill: end } = process);\nexport const stop = (pid) => end(pid);\n`,
   "kill imported": `import { kill } from "node:process";\nexport const stop = (pid) => kill(pid);\n`,
   "kill imported under another name": `import { kill as end } from "process";\nexport const stop = (pid) => end(pid);\n`,
   "kill passed on": `export { kill } from "node:process";\n`,
@@ -554,6 +555,8 @@ const keptNumberCalls = [
   // 띄우지 않는 글과 이름이 같은 다른 것.
   `export const title = "process.kill and pgrep are not used";\n`,
   `export function stop(process) {\n  process.kill();\n}\n`,
+  `export let end;\nexport function take(process) {\n  ({ kill: end } = process);\n}\n`,
+  `export let own;\n({ pid: own } = process);\n`,
   `import { pid } from "node:process";\nexport const own = () => pid;\n`,
   `import { launchTree } from "@babojubot/process";\nconst tree = launchTree({ command: [process.execPath, "-e", "1"], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n`,
   `export function run(spawn) {\n  spawn("kill", ["-9", "42"]);\n}\n`,
@@ -1414,6 +1417,26 @@ const productOriginCases = [
     value,
     use: (r) => `try {\n  ${r}(42, "SIGTERM");\n} catch {\n  /* gone */\n}\n`,
   })),
+  ...[
+    { global: "process", path: ["exit"] },
+    { module: "node:process", path: ["exit"] },
+    { global: "process", path: ["reallyExit"] },
+  ].map((value) => ({
+    rule: "product/exit-after-output",
+    id: diagnostic("product/exit-after-output", "exit"),
+    value,
+    use: (r) => `${r}(1);\n`,
+  })),
+  {
+    rule: "product/exit-after-output",
+    id: diagnostic("product/exit-after-output", "exit"),
+    value: {
+      module: "@babojubot/process/after-output",
+      path: ["afterOutput"],
+    },
+    use: (r) => `process.exit(await ${r}(0));\n`,
+    kept: true,
+  },
   {
     rule: "product/sync-command-timeout",
     id: diagnostic("product/sync-command-timeout", "missing"),
@@ -1547,176 +1570,190 @@ test("every product rule that judges by origin sees its value through every acce
   assert.deepEqual(wrong, []);
 });
 
-const gitListRule = ["product/git-path-list-nul"];
-const gitListPlaces = [
-  "scripts/provider-live.mjs",
-  ".agents/scripts/run-worker.ts",
-  "scripts/gh-post.test.mjs",
-  ".agents/scripts/worker-permissions.test.ts",
-  "packages/process/src/bounded-command.ts",
-  "packages/runtime/test-fixtures/replay.mjs",
-];
-const childProcess = `import { execFileSync, execSync, spawnSync } from "node:child_process";\n`;
-/** 경로 목록을 -z 없이 읽는 모양과 -z를 하위 명령 바로 다음에 둔 같은 모양의 짝이다. 옵션을 git처럼 해석하지 않아 하위 명령 바로 다음의 `-z`만 NUL 목록으로 인정한다. */
-const gitLists = [
-  [
-    'execFileSync("git", ["ls-files"]);',
-    'execFileSync("git", ["ls-files", "-z"]);',
-  ],
-  [
-    'execFileSync("git", ["ls-files", "--others", "-z"]);',
-    'execFileSync("git", ["ls-files", "-z", "--others"]);',
-  ],
-  [
-    'execFileSync("git", ["ls-files", "--", "-z"]);',
-    'execFileSync("git", ["ls-files", "-z", "--", "-z"]);',
-  ],
-  [
-    'execFileSync("git", ["ls-tree", "--name-only", "-r", "HEAD"]);',
-    'execFileSync("git", ["ls-tree", "-z", "--name-only", "-r", "HEAD"]);',
-  ],
-  // 조건부 하위 명령은 경로 목록 옵션(긴 옵션의 앞부분 포함)이 있으면 보고한다.
-  [
-    'spawnSync("git", ["diff", "--name-only", "origin/main"]);',
-    'spawnSync("git", ["diff", "-z", "--name-only", "origin/main"]);',
-  ],
-  [
-    'execFileSync("git", ["-c", "core.quotePath=false", "diff", "--name-status", "HEAD"]);',
-    'execFileSync("git", ["-c", "core.quotePath=false", "diff", "-z", "--name-status", "HEAD"]);',
-  ],
-  [
-    'execFileSync("git", ["-C", "repo", "status", "--porcelain"]);',
-    'execFileSync("git", ["-C", "repo", "status", "-z", "--porcelain"]);',
-  ],
-  [
-    'execFileSync("git", ["status", "--porcelain=v2"]);',
-    'execFileSync("git", ["status", "-z", "--porcelain=v2"]);',
-  ],
-  [
-    'execFileSync("git", ["status", "-s"]);',
-    'execFileSync("git", ["status", "-z", "-s"]);',
-  ],
-  [
-    'execFileSync("git", ["status", "--porcelain", "-z"]);',
-    'execFileSync("git", ["status", "-z", "--porcelain"]);',
-  ],
-  [
-    'execFileSync("git", ["diff", "--name-o", "HEAD"]);',
-    'execFileSync("git", ["diff", "-z", "--name-o", "HEAD"]);',
-  ],
-  [
-    'execSync("git ls-files --others");',
-    'execSync("git ls-files -z --others");',
-  ],
-  [
-    'const git = (...args) => execFileSync("git", args);\ngit("ls-files", "--others");',
-    'const git = (...args) => execFileSync("git", args);\ngit("ls-files", "-z", "--others");',
-  ],
-  [
-    'function git(root, ...args) {\n  return execFileSync("git", ["-C", root, ...args]);\n}\nconst list = (...args) => git(".", ...args);\nlist("diff", "--name-only");',
-    'function git(root, ...args) {\n  return execFileSync("git", ["-C", root, ...args]);\n}\nconst list = (...args) => git(".", ...args);\nlist("diff", "-z", "--name-only");',
-  ],
-  [
-    'function output(root, args) {\n  return spawnSync("git", args, { cwd: root });\n}\noutput(".", ["ls-files"]);',
-    'function output(root, args) {\n  return spawnSync("git", args, { cwd: root });\n}\noutput(".", ["ls-files", "-z"]);',
-  ],
-];
+const exitRule = ["product/exit-after-output"];
+const exitRefused = [diagnostic("product/exit-after-output", "exit")];
+const afterOutputImport = `import { afterOutput } from "@babojubot/process/after-output";\n`;
 
-test("git path lists are read with -z, judged by the syntax tree of the call", async () => {
-  for (const place of gitListPlaces)
-    for (const [reported, kept] of gitLists) {
+test("a process ends only by handing process.exit the awaited code of afterOutput", async () => {
+  const places = [
+    "apps/server/src/main.ts",
+    "packages/runtime/src/providers/process.ts",
+    "packages/db/src/client.test.ts",
+    "packages/runtime/test-fixtures/replay.mjs",
+    "scripts/provider-live.mjs",
+    ".agents/scripts/run-worker.ts",
+    "apps/web/e2e/fixtures.ts",
+    "docker/runner/relay.mjs",
+    "vitest.config.ts",
+  ];
+  for (const place of places) {
+    for (const code of [
+      `process.exit(await afterOutput(0));`,
+      `process.exit(await afterOutput(1, "urgent"));`,
+      `process.exit(await afterOutput(({ stdout }) => (stdout ? 0 : 4)));`,
+      `process.exitCode = await afterOutput(0);`,
+    ])
       assert.deepEqual(
-        await idsOf(childProcess + reported, place, gitListRule),
-        [diagnostic("product/git-path-list-nul", "missing")],
-        `${place}: ${reported}`
-      );
-      assert.deepEqual(
-        await lint(childProcess + kept, place, gitListRule),
+        await lint(`${afterOutputImport}${code}\n`, place, exitRule),
         [],
-        `${place}: ${kept}`
+        `${place}: ${code}`
       );
-    }
-});
-
-test("a git call whose subcommand or options the rule cannot read is reported, not passed as no path list", async () => {
-  const place = "scripts/provider-live.mjs";
-  for (const code of [
-    'const command = "ls-files";\nexecFileSync("git", [command, "--others"]);\n',
-    'const command = "ls-files";\nexecSync(`git ${command} --others`);\n',
-    'execFileSync("git", process.argv.slice(2));\n',
-    'export function git(...args) {\n  return execFileSync("git", args);\n}\n',
-    'const git = (...args) => execFileSync("git", args);\nexport { git };\n',
-    'const git = (...args) => execFileSync("git", args);\nuse(git);\n',
-    'use((...args) => execFileSync("git", args));\n',
-    'const git = (...args) => execFileSync("git", args);\nconst words = ["ls-files"];\ngit(...words);\n',
-    'execFileSync("git", ["status", "-bs"]);\n',
-    'execFileSync("git", ["diff", "--no-renames", "--name-only"]);\n',
-    'execFileSync("git", ["log", "--name-only", process.argv[2]]);\n',
-    "execSync(`git status --porcelain ${process.argv[2]}`);\n",
-  ])
     assert.deepEqual(
-      await idsOf(childProcess + code, place, gitListRule),
-      [diagnostic("product/git-path-list-nul", "unjudged")],
-      code
-    );
-  for (const code of [
-    'const git = (...args) => execFileSync("git", args);\ngit("rev-parse", "HEAD");\n',
-    'const git = (...args) => execFileSync("git", args);\n',
-    'execFileSync("git", ["-C", process.cwd(), "rev-parse", "HEAD"]);\n',
-    'execFileSync("git", ["diff", "-z", "--name-only", process.argv[2]]);\n',
-    'execFileSync("git", ["status", "-z", "--porcelain", "--no-renames"]);\n',
-    'execFileSync("git", ["diff", "--stat", "HEAD"]);\n',
-  ])
-    assert.deepEqual(
-      await lint(childProcess + code, place, gitListRule),
-      [],
-      code
-    );
-});
-
-test("past counterexamples to the git option reading are all reported", async () => {
-  const place = "scripts/provider-live.mjs";
-  for (const [args, messageId] of [
-    ['["ls-files", "-x", "-z"]', "missing"],
-    ['["ls-files", "-xz"]', "missing"],
-    ['["ls-files", "-sxz"]', "missing"],
-    ['["status", "--porcelain", "-uz"]', "unjudged"],
-    ['["status", "--porcelain", "-z", "--no-null"]', "unjudged"],
-    ['["status", "--porcelain", "--null", "--no-null"]', "unjudged"],
-    ['["status", "--porcelain", "--nu"]', "missing"],
-    ['["log", "--name-only", "--author", "-z"]', "missing"],
-    [
-      '["log", "--grep", "--end-of-options", "--name-only", "--format="]',
-      "missing",
-    ],
-  ]) {
-    const code = `${childProcess}execFileSync("git", ${args});\n`;
-    assert.deepEqual(
-      await idsOf(code, place, gitListRule),
-      [diagnostic("product/git-path-list-nul", messageId)],
-      args
+      await idsOf("process.exit(1);\n", place, exitRule),
+      exitRefused,
+      place
     );
   }
-});
-
-test("git calls are found by where the launch comes from, not by its name", async () => {
-  const place = "scripts/provider-live.mjs";
   for (const code of [
-    'import { execFileSync as run } from "node:child_process";\nrun("git", ["ls-files"]);\n',
-    'import cp from "node:child_process";\ncp.spawnSync("git", ["status", "--short"]);\n',
-    'import * as cp from "child_process";\ncp.execFileSync("git", ["log", "--name-only"]);\n',
+    `process.exit();`,
+    `process.exit(0);`,
+    `process.exit(afterOutput(0));`,
+    `process.exit((await afterOutput(0)) || 1);`,
+    `process.exit(await afterOutput(0), await afterOutput(1));`,
+    `const code = await afterOutput(0);\nprocess.exit(code);`,
+    `const end = process.exit;\nend(await afterOutput(0));`,
+    `const { exit } = process;\nexit(await afterOutput(0));`,
+    `process.exit.call(process, await afterOutput(0));`,
+    `process.exit.bind(process);`,
+    `new Promise(process.exit);`,
+    `run({ end: process.exit });`,
+    `process.reallyExit(await afterOutput(0));`,
+    `import { exit } from "node:process";\nexit(await afterOutput(0));`,
+    `export { exit } from "node:process";`,
+    `export { reallyExit } from "process";`,
+    `let end;\n({ exit: end } = process);\nend(await afterOutput(0));`,
+    `let end;\n({ "exit": end = stop } = process);`,
+    `const kept = {};\n({ exit: kept.end } = process);`,
+    `let end;\n({ process: { exit: end } } = globalThis);`,
+    `let end;\n({ reallyExit: end } = process);`,
+    `const { process: { exit } } = globalThis;`,
+    `export const stop = ({ exit } = process) => exit(1);`,
   ])
     assert.deepEqual(
-      await idsOf(code, place, gitListRule),
-      [diagnostic("product/git-path-list-nul", "missing")],
+      await idsOf(
+        `${afterOutputImport}${code}\n`,
+        "scripts/provider-live.mjs",
+        exitRule
+      ),
+      exitRefused,
       code
     );
-  for (const code of [
-    `${childProcess}execFileSync("git", ["rev-parse", "--show-toplevel"]);\n`,
-    `${childProcess}execFileSync("git", ["merge-base", "HEAD", "origin/main"]);\n`,
-    `${childProcess}execFileSync("git", ["status"]);\n`,
-    `const execFileSync = (...args) => args;\nexecFileSync("git", ["ls-files"]);\n`,
-    `${childProcess}execFileSync("ls", ["ls-files"]);\n`,
+});
+
+test("only the helper of the process package counts as afterOutput", async () => {
+  const exits = (/** @type {string} */ from) =>
+    `import { afterOutput } from "${from}";\nprocess.exit(await afterOutput(0));\n`;
+  assert.deepEqual(
+    await lint(
+      exits("../src/after-output.ts"),
+      "packages/process/test-fixtures/fake-end.ts",
+      exitRule
+    ),
+    []
+  );
+  for (const from of [
+    "./after-output.ts",
+    "@babojubot/process",
+    "after-output",
   ])
-    assert.deepEqual(await lint(code, place, gitListRule), [], code);
+    assert.deepEqual(
+      await idsOf(exits(from), "scripts/provider-live.mjs", exitRule),
+      exitRefused,
+      from
+    );
+  assert.deepEqual(
+    await idsOf(
+      `const afterOutput = async (code) => code;\nprocess.exit(await afterOutput(0));\n`,
+      "scripts/provider-live.mjs",
+      exitRule
+    ),
+    exitRefused
+  );
+});
+
+const gitRule = ["product/git-through-one-module"];
+const gitLaunched = [diagnostic("product/git-through-one-module", "launched")];
+const childProcess = `import { execFileSync, execSync, spawn, spawnSync } from "node:child_process";\n`;
+
+test("git is launched only by the module that reads it and the test repository", async () => {
+  const code = `${childProcess}execFileSync("git", ["status"]);\n`;
+  for (const place of [
+    "scripts/provider-live.mjs",
+    ".agents/scripts/run-worker.ts",
+    "scripts/gh-post.test.mjs",
+    ".agents/scripts/worker-permissions.test.ts",
+    "packages/process/src/bounded-command.ts",
+    "packages/runtime/test-fixtures/replay.mjs",
+    "apps/web/e2e/fixtures.ts",
+    "docker/runner/relay.mjs",
+    "eslint.config.js",
+  ])
+    assert.deepEqual(await idsOf(code, place, gitRule), gitLaunched, place);
+  for (const place of ["scripts/git.ts", "scripts/git-fixture.ts"])
+    assert.deepEqual(await lint(code, place, gitRule), [], place);
+});
+
+test("a git launch is found by the program that starts, however it is written", async () => {
+  const place = "scripts/provider-live.mjs";
+  for (const launch of [
+    `execFileSync("git", ["ls-files", "-z"]);`,
+    `spawnSync("git", process.argv.slice(2));`,
+    `export const git = (...args) => execFileSync("git", args);`,
+    `use((...args) => spawn("git", args));`,
+    `spawn("/usr/bin/git", []);`,
+    `spawn("C:\\\\Program Files\\\\Git\\\\cmd\\\\git.exe", []);`,
+    `const program = "git";\nspawn(program, []);`,
+    "spawn(`git`, []);",
+    `spawn("git status", { shell: true });`,
+    `execSync("git ls-files");`,
+    "execSync(`git ${command} --others`);",
+    `execSync("git " + command);`,
+    `const line = "git status";\nexecSync(line);`,
+    `execSync("cd repo && git status");`,
+    `execSync("GIT_DIR=x git status | cat");`,
+    `execSync('"git" status');`,
+    `spawn("sh", ["-c", "git status"]);`,
+    "spawn(`bash`, [`-lc`, `cd ${root}; git status`]);",
+  ])
+    assert.deepEqual(
+      await idsOf(`${childProcess}${launch}\n`, place, gitRule),
+      gitLaunched,
+      launch
+    );
+  for (const [entry, launch] of /** @type {[string, string][]} */ ([
+    ["", `launchTree({ command: ["git"], args: ["status"] });`],
+    ["", `launchTree({ command: ["sh"], args: ["-c", "git status"] });`],
+    ["", `runCommand("git", ["status"], {});`],
+    [
+      "/test-cleanup",
+      `ownedTreeRun(owner, { command: ["git", "status"], args: [] }, "x");`,
+    ],
+  ])) {
+    const name = launch.slice(0, launch.indexOf("("));
+    const code = `import { ${name} } from "@babojubot/process${entry}";\n${launch}\n`;
+    assert.deepEqual(await idsOf(code, place, gitRule), gitLaunched, launch);
+  }
+  for (const kept of [
+    `execFileSync("ls", ["git"]);`,
+    `spawn(command, ["git"]);`,
+    `execSync("echo git");`,
+    `execSync("gitk");`,
+    "execSync(`${command} git`);",
+    `spawn("sh", ["run.sh", "git status"]);`,
+    `const spawnGit = (run) => run("git", []);`,
+  ])
+    assert.deepEqual(
+      await lint(`${childProcess}${kept}\n`, place, gitRule),
+      [],
+      kept
+    );
+  for (const { shape, code, same } of accessShapes({
+    value: { module: "node:child_process", path: ["execFileSync"] },
+    use: (r) => `${r}("git", ["status"]);\n`,
+  }))
+    assert.deepEqual(
+      await idsOf(code, place, gitRule),
+      same ? gitLaunched : [],
+      shape
+    );
 });

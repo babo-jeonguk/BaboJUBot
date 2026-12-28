@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -125,6 +126,7 @@ describe("stopping a tree", () => {
                     image: "babojubot-runner",
                     owner: "owner-test",
                     relay: relayHub,
+                    lateWork: createLateWork(),
                   },
                   mounts: [],
                   labels: {},

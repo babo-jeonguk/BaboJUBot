@@ -129,6 +129,7 @@ import {
 import { findLead, planOrganizationCreation } from "@babojubot/core";
 import { createFakeChannel, createFakeProvider } from "@babojubot/runtime";
 import express, { type ErrorRequestHandler } from "express";
+import type { LateWork } from "@babojubot/process";
 import type { z } from "zod";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -170,6 +171,8 @@ export type ServerOptions = {
   db: Database;
   /** 서버가 스스로 벌이는 일의 장부. 부른 쪽도 이것으로 남은 일을 보고 기다린다. */
   work: ServerWork;
+  /** 서버가 결과를 먼저 정하고 끝을 기다리지 않는 일의 장부. 닫기가 마지막에 그 끝을 본다. */
+  lateWork: LateWork;
   /** 아직 듣지 않는 서버. 시작이 받으면 시작이 듣게 하고, 시작이 실패하든 서버를 끄든 닫는다. */
   server: http.Server;
   port: number;
@@ -234,6 +237,7 @@ const accepted = new WeakSet<http.Server>();
 export async function startServer({
   db,
   work,
+  lateWork,
   server,
   port,
   host = "127.0.0.1",
@@ -282,6 +286,7 @@ export async function startServer({
     protectedPorts,
     readIsolated: async () => (await readProviderDefaults(db)).isolated,
     hostUrl: () => url,
+    lateWork,
   });
   const readiness = new ReadinessMonitor({
     save: (provider, check, checkedAt) =>
@@ -289,7 +294,8 @@ export async function startServer({
     connections,
     hub,
     now,
-    before: (connection) => gate.readiness(connection),
+    lateWork,
+    before: (connection, signal) => gate.readiness(connection, signal),
   });
   const registry = createProviderRegistry(connections, {
     checking: (id) => readiness.checking(id),
@@ -1199,7 +1205,16 @@ export async function startServer({
       unsubscribeCleanup();
     };
     ws.on("close", unsubscribe);
-    ws.on("error", unsubscribe);
+    // `ws`는 끊긴 연결(ECONNRESET 등)을 `close`로만 알린다. 여기 오는 것은 규약에 맞지 않는 frame이나 보내기 실패다.
+    ws.on("error", (error) => {
+      unsubscribe();
+      diagnostic(
+        "warn",
+        "event-stream.connection-failed",
+        "an Event stream connection failed",
+        { cause: error }
+      );
+    });
     send({ type: "ready" });
   }
 
@@ -1210,6 +1225,7 @@ export async function startServer({
    */
   const stop = async () => {
     stopping = true;
+    lateWork.beginClose();
     // 한 부분을 닫다 실패해도 나머지(특히 포트)는 닫고, 실패는 모두 닫은 뒤에 알린다.
     const steps = [
       ["heartbeats", () => heartbeats.close()],
@@ -1254,6 +1270,20 @@ export async function startServer({
           server.closeAllConnections();
           await closed;
           if (closeFailure !== undefined) throw closeFailure;
+        },
+      ],
+      // 부른 쪽이 곧 DB를 닫는다. 앞 단계들이 도는 동안 끝난 일은 기다림을 더하지 않는다.
+      [
+        "late work",
+        async () => {
+          const left = await lateWork.ended();
+          if (left.length)
+            diagnostic(
+              "warn",
+              "server.late-work-left",
+              "work whose result was already decided did not end in time; the server closes without it",
+              { fields: { left } }
+            );
         },
       ],
     ] as const;

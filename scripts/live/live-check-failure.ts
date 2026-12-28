@@ -11,7 +11,8 @@ export type LiveCheckFailureDetail =
   | { code: "NO_RUN" }
   | { code: "NO_COMPACTION_CHECK" }
   | { code: "WAKES_LEFT"; agents: number }
-  | { code: "NO_USABLE_RECORDING"; provider: string; needed: string };
+  | { code: "NO_USABLE_RECORDING"; provider: string; needed: string }
+  | { code: "RECORDED_EVENT_UNREADABLE"; recording: string; event: number };
 
 function failureText(detail: LiveCheckFailureDetail): string {
   switch (detail.code) {
@@ -27,6 +28,8 @@ function failureText(detail: LiveCheckFailureDetail): string {
       return `the server left wakes of ${detail.agents} agent(s) unhandled`;
     case "NO_USABLE_RECORDING":
       return `no recorded ${detail.provider} run ${detail.needed}`;
+    case "RECORDED_EVENT_UNREADABLE":
+      return `event ${detail.event} of the recording ${detail.recording} is not JSON`;
   }
 }
 

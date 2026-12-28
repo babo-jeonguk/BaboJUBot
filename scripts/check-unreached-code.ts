@@ -1,9 +1,8 @@
 // 추적하는 제품·개발 스크립트 파일로 프로그램을 만들어, 시험만 쓰거나 아무도 쓰지 않는 제품 선언을 알린다(unreached-code.ts).
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { trackedFiles } from "./git.ts";
 import { codeFormatPattern, fakePrograms, isTestFile } from "./test-files.mjs";
 import { analyzeUnreached, type Role } from "./unreached-code.ts";
 
@@ -39,18 +38,9 @@ export const compilerOptions: ts.CompilerOptions = {
 };
 
 function main() {
-  const tracked = execFileSync("git", ["ls-files", "-z"], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 30_000,
-    killSignal: "SIGKILL",
-  })
-    .split("\0")
+  const tracked = trackedFiles({ root })
     .filter((file) => roleOf(file) !== undefined)
-    .map((file) => path.join(root, file))
-    // 작업 폴더에서 지운 추적 파일은 프로그램에 없다.
-    .filter((file) => existsSync(file));
+    .map((file) => path.join(root, file));
   const { declarations, entered, unreached } = analyzeUnreached(
     ts.createProgram(tracked, compilerOptions),
     (file) => roleOf(path.relative(root, file).split(path.sep).join("/")),

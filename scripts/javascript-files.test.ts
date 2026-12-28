@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -13,6 +13,8 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { field } from "../.agents/scripts/json-field.ts";
+import { readNameChanges } from "./git.ts";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import {
   addedJavaScript,
   annotation,
@@ -28,6 +30,9 @@ const workflow = fileURLToPath(
 /** `git diff -z --name-status --find-renames`의 출력 모양: 상태와 경로(이름 바꾸기·복사는 원래 경로와 새 경로)를 NUL로 잇는다. */
 const diff = (...entries: string[][]) =>
   entries.map((fields) => `${fields.join("\0")}\0`).join("");
+
+const changes = (...entries: string[][]) =>
+  readNameChanges(Buffer.from(diff(...entries)));
 
 const check = (input: string) => {
   const result = spawnSync(process.execPath, [script], {
@@ -63,7 +68,7 @@ test("JavaScript is every format TypeScript reads as JavaScript", () => {
 test("a JavaScript file that is added, copied or renamed from another format is new JavaScript", () => {
   assert.deepEqual(
     addedJavaScript(
-      diff(
+      changes(
         ["A", "scripts/new.mjs"],
         ["C75", "scripts/old.mjs", "scripts/copy.mjs"],
         ["R90", "scripts/typed.ts", "scripts/back.mjs"],
@@ -83,7 +88,7 @@ test("a JavaScript file that is added, copied or renamed from another format is 
 test("moving JavaScript to TypeScript and editing, moving or deleting existing JavaScript add none", () => {
   assert.deepEqual(
     addedJavaScript(
-      diff(
+      changes(
         [
           "R080",
           ".agents/scripts/run-worker.mjs",
@@ -97,7 +102,7 @@ test("moving JavaScript to TypeScript and editing, moving or deleting existing J
     ),
     []
   );
-  assert.deepEqual(addedJavaScript(""), []);
+  assert.deepEqual(addedJavaScript([]), []);
 });
 
 test("the command names each new JavaScript file and fails, and passes when there is none", () => {
@@ -118,6 +123,17 @@ test("the command names each new JavaScript file and fails, and passes when ther
   assert.deepEqual(
     { status: passed.status, stdout: passed.stdout, stderr: passed.stderr },
     { status: 0, stdout: "", stderr: "" }
+  );
+});
+
+// 파이프는 64 KiB쯤씩 나뉘어 오므로 세 바이트 글자가 조각 경계에 걸린다.
+test("the command names a new file whose characters fall on a chunk boundary", () => {
+  const file = `scripts/${"가".repeat(100_000)}.mjs`;
+  const refused = check(diff(["A", file]));
+  assert.equal(refused.status, 1);
+  assert.ok(
+    refused.stdout === `${annotation(file)}\n`,
+    `${refused.stdout.split("\u{fffd}").length - 1} characters were replaced`
   );
 });
 
@@ -165,17 +181,10 @@ async function changesRepository(
     owner.make("babojubot-changes-step-"),
     "SCRIPT_TEST_FOLDER"
   );
-  const git = (...args: string[]) =>
-    execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      env: gitEnvironment,
-    }).trim();
   mkdirSync(path.join(cwd, "scripts"));
   for (const file of [
     "ci-changes.mjs",
+    "git.ts",
     "javascript-files.ts",
     "test-files.mjs",
   ])
@@ -184,38 +193,18 @@ async function changesRepository(
       path.join(cwd, "scripts", file)
     );
   writeFileSync(path.join(cwd, "package.json"), '{ "type": "module" }\n');
-  git("init", "-q");
-  const commit = (message: string) => {
-    git("add", "--all");
-    git(
-      "-c",
-      "user.name=test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "core.hooksPath=/dev/null",
-      "commit",
-      "-qm",
-      message
-    );
-    return git("rev-parse", "HEAD");
-  };
-  const base = commit("base");
-  if (main) git("update-ref", "refs/remotes/origin/main", base);
+  const git = gitRepository(cwd);
+  const base = git.commit("base");
+  if (main) git.setRef("refs/remotes/origin/main", base);
   return {
     cwd,
     base,
     add: (file: string) => {
       writeFileSync(path.join(cwd, file), "export const a = 1;\n");
-      return commit(`add ${file}`);
+      return git.commit(`add ${file}`);
     },
   };
 }
-
-// Git hook이 GIT_DIR 같은 변수를 두면 임시 저장소 대신 실제 저장소를 본다.
-const gitEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
-);
 
 /** 단계를 GitHub처럼(bash --noprofile --norc -eo pipefail) 돌린다. 단계는 git·node를 띄우므로 트리로 끝까지 돌린다. */
 async function runDiffStep(

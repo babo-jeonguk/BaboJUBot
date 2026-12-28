@@ -1,14 +1,20 @@
 // 문서 검사는 코드 지도 검사가 코드의 파일·이름 변경도 보므로 코드만 바뀌어도 늘 돌린다.
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { failureMessage } from "@babojubot/contracts";
+import {
+  changedFiles,
+  checkoutRoot,
+  nameChanges,
+  repositoryFiles,
+  untrackedFiles,
+} from "./git.ts";
 import { addedJavaScript, isJavaScript, refusal } from "./javascript-files.ts";
-import { afterOutput } from "./exit-after-output.ts";
+import { afterOutput } from "@babojubot/process/after-output";
 import { plan, repositoryAt } from "./verify-plan.ts";
 import {
   advance,
   chooseBase,
-  gitCommandMs,
   renderAdvance,
   renderBase,
   startState,
@@ -91,14 +97,8 @@ export class VerifyUsage extends Error {
   }
 }
 
-/**
- * @param {VerifyFailure} failure
- * @returns {Promise<number>}
- */
-async function fail(failure) {
-  console.error(failureText(failure));
-  return afterOutput(2);
-}
+/** @param {VerifyFailure} failure */
+const tell = (failure) => console.error(failureText(failure));
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   /** @type {string | undefined} */
@@ -131,53 +131,33 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 
   let root;
   try {
-    root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd: process.cwd(),
-      encoding: "utf8",
-      timeout: gitCommandMs,
-      killSignal: "SIGKILL",
-    }).trim();
+    root = checkoutRoot({ root: process.cwd() });
   } catch (error) {
-    process.exit(
-      await fail({
-        code: "NOT_A_REPOSITORY",
-        cause: error,
-      })
-    );
+    tell({
+      code: "NOT_A_REPOSITORY",
+      cause: error,
+    });
+    process.exit(await afterOutput(2));
   }
 
-  const git = (...args) =>
-    execFileSync("git", ["-c", "core.quotePath=false", ...args], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: gitCommandMs,
-      killSignal: "SIGKILL",
-    });
-  const place = { root, env: process.env };
+  const place = { root };
   let base;
   try {
     base = chooseBase(place, baseOption);
   } catch (error) {
-    process.exit(
-      await fail({
-        code: "BASE_UNCOMPARABLE",
-        base: baseOption ?? "origin/main",
-        cause: error,
-      })
-    );
+    tell({
+      code: "BASE_UNCOMPARABLE",
+      base: baseOption ?? "origin/main",
+      cause: error,
+    });
+    process.exit(await afterOutput(2));
   }
   const start = startState(place, base);
 
-  // 경로 목록은 NUL 구분(-z)으로 읽는다. 줄 단위 출력은 줄바꿈·따옴표·탭이 든 이름을 따옴표로 감싸 이스케이프한다.
-  const paths = (output) => output.split("\0").filter(Boolean);
-  const untracked = paths(
-    git("ls-files", "-z", "--others", "--exclude-standard")
-  );
+  const untracked = untrackedFiles(place);
   // CI의 changes job과 같은 기준(merge-base, 이름 바꾸기 포함)에 아직 git이 추적하지 않는 파일을 더한다.
   const added = [
-    ...addedJavaScript(
-      git("diff", "-z", "--name-status", "--find-renames", base.commit)
-    ),
+    ...addedJavaScript(nameChanges(place, base.commit)),
     ...untracked.filter(isJavaScript),
   ];
   if (added.length) {
@@ -186,15 +166,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   }
 
   const files = [
-    ...new Set([
-      ...paths(git("diff", "-z", "--name-only", "--no-renames", base.commit)),
-      ...untracked,
-    ]),
+    ...new Set([...changedFiles(place, base.commit), ...untracked]),
   ];
-  const repository = repositoryAt(
-    root,
-    paths(git("ls-files", "-z", "--cached", "--others", "--exclude-standard"))
-  );
+  const repository = repositoryAt(place, repositoryFiles(place));
   const planned = plan(files, repository);
   process.stdout.write(renderPlan(base, files.length, planned));
 

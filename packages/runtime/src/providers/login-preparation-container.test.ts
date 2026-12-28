@@ -1,3 +1,4 @@
+import { createLateWork } from "@babojubot/process";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
@@ -125,6 +126,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay: relayHub,
+    lateWork: createLateWork(),
   };
   const requestFor = async (
     organizationId: string,

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -16,6 +15,7 @@ import {
   python3,
   stageTierMs,
 } from "@babojubot/process/test-support";
+import { gitEnvironment, gitRepository } from "../../scripts/git-fixture.ts";
 import {
   renderOk,
   renderProblems,
@@ -48,37 +48,6 @@ permissions:
 Worker.
 `;
 
-// A Git hook sets variables such as GIT_DIR that would point these commands at the real repository.
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
-);
-
-function git(cwd: string, ...args: string[]) {
-  return execFileSync("git", args, {
-    cwd,
-    env,
-    encoding: "utf8",
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-  }).trim();
-}
-
-function commit(cwd: string, message: string) {
-  git(cwd, "add", ".");
-  git(
-    cwd,
-    "-c",
-    "user.name=test",
-    "-c",
-    "user.email=test@example.com",
-    "-c",
-    "core.hooksPath=/dev/null",
-    "commit",
-    "-qm",
-    message
-  );
-}
-
 function write(cwd: string, file: string, content: string) {
   fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
   fs.writeFileSync(path.join(cwd, file), content);
@@ -96,9 +65,8 @@ async function repository(owner: TieredOwner, definition = workerDefinition) {
   write(cwd, "src/a.ts", "export const a = 1;\n");
   write(cwd, "src/a.test.ts", "// test\n");
   write(cwd, "eslint.config.js", "export default [];\n");
-  git(cwd, "init", "-q");
-  commit(cwd, "base");
-  return { cwd, base: git(cwd, "rev-parse", "HEAD") };
+  const git = gitRepository(cwd);
+  return { cwd, git, base: git.commit("base") };
 }
 
 async function run(owner: TieredOwner, cwd: string, args: string[]) {
@@ -108,7 +76,7 @@ async function run(owner: TieredOwner, cwd: string, args: string[]) {
       command: [process.execPath, script, ...args],
       args: [],
       cwd,
-      env,
+      env: gitEnvironment,
       limitMs: stageTierMs.step,
     },
     "the worker change check"
@@ -310,7 +278,7 @@ ownedTest(
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.test.ts", "// weakened\n");
-    git(repo.cwd, "add", "src/a.test.ts");
+    repo.git.add("src/a.test.ts");
     write(repo.cwd, "src/a.test.ts", "// test\n");
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
     const result = await check(owner, repo);
@@ -361,8 +329,7 @@ ownedTest(
   async (owner) => {
     const repo = await repository(owner);
     write(repo.cwd, "src/a.ts", "export const a = 2;\n");
-    commit(repo.cwd, "worker commit");
-    const head = git(repo.cwd, "rev-parse", "HEAD");
+    const head = repo.git.commit("worker commit");
     assertProblem(await check(owner, repo), [
       { code: "HEAD_MOVED", base: repo.base, head },
     ]);

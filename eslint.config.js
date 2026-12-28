@@ -66,6 +66,11 @@ const scriptFiles = [
   `scripts/**/*.${codeFormats}`,
   `.agents/scripts/*.${codeFormats}`,
   `.agents/skills/*/scripts/*.${codeFormats}`,
+  // 제품과 시험 폴더 밖에서 빌드·러너·lint를 정하는 파일.
+  `*.${codeFormats}`,
+  `{apps,packages}/*/*.${codeFormats}`,
+  `packages/process/supervisor/*.${codeFormats}`,
+  `docker/**/*.${codeFormats}`,
 ];
 const scriptIgnores = [...testFiles, ...fakePrograms];
 // 가짜 프로그램은 시험이 아니라 프로그램이라 스크립트의 규칙을 받는다.
@@ -114,6 +119,16 @@ const testProgram = new RegExp(
   `\\.(?:${testSuffixes.join("|")})\\.${codeFormatPattern}$`
 );
 const testPrograms = typedTestFiles.filter((file) => testProgram.test(file));
+class SetupFileMissing extends Error {
+  name = "SetupFileMissing";
+  code = "SETUP_FILE_MISSING";
+  /** @param {string} config @param {string} file */
+  constructor(config, file) {
+    super(`${config}: setup file ${file} could not be found`);
+    this.config = config;
+    this.file = file;
+  }
+}
 /** 설정을 실행하지 않고 구문 트리로 읽는다(설정은 CI의 보고 환경 변수를 읽어 lint에서 던질 수 있다). */
 function runnerSetupFiles() {
   const configs = globSync(`**/vitest*.config.${codeFormats}`, {
@@ -138,8 +153,7 @@ function runnerSetupFiles() {
             .map((format) => `${target}.${format}`)
             .find((each) => existsSync(path.join(import.meta.dirname, each)))
         : undefined;
-      if (!found)
-        throw new Error(`${config}: setup file ${value} could not be found`);
+      if (!found) throw new SetupFileMissing(config, value);
       return found;
     });
   });
@@ -176,7 +190,12 @@ const processPackageOwners = [
   "supervised.ts", // 감독 실행기 아래의 트리: 실행 시도(launch.ts)와 준비의 시험 실행(supervisor.ts)이 같이 띄우고 끈다
   "bounded-command.ts", // 공용 실행 위에 놓을 수 없는 짧은 명령: 시한에 SIGKILL과 끝 보장
 ].map((name) => `packages/process/src/${name}`);
-const launchOwners = [...processOwners, ...processPackageOwners];
+const launchOwners = [
+  ...processOwners,
+  ...processPackageOwners,
+  // 컨테이너 안에서 자식 하나를 띄우고 그 끝으로 끝난다. 트리는 컨테이너를 없애는 쪽이 끄고, 이미지에는 이 파일만 들어가 공용 실행이 없다.
+  "docker/runner/relay.mjs",
+];
 const runtimeLaunchMessage =
   "runtime의 프로그램 실행은 JSON-RPC 프로그램이면 providers/json-rpc-connection.ts의 openJsonRpcConnection(ACP는 acp-connection.ts)으로, 확인 명령이면 process.ts의 runProbe로 합니다. 다른 규약을 말하는 실행 시도만 start-process.ts의 startProcess를 쓰고, 그 파일은 eslint.config.js의 startProcessCallers에 이유와 함께 올립니다. 호출자는 providerEnvironment로 격리 실행의 환경을 만들고, 이 함수들이 공용 실행(@babojubot/process의 launchTree·runTree)으로 띄워 입력·시작 오류와 종료를 처리하고 트리 전체를 끈 것을 확인합니다. 전용 실행이 꼭 필요하면 eslint.config.js의 processOwners에 이유와 함께 올립니다.";
 const processPackageLaunchMessage =
@@ -240,10 +259,15 @@ const contractsProductEntries = [
   "@babojubot/contracts/diagnostic",
 ];
 const processEntries = {
-  product: ["@babojubot/process", "@babojubot/process/remove-folder"],
+  product: [
+    "@babojubot/process",
+    "@babojubot/process/after-output",
+    "@babojubot/process/remove-folder",
+  ],
   // `test-cleanup`은 사고 재현 스크립트가 쓰는 프로세스 확인·정리다.
   scripts: [
     "@babojubot/process",
+    "@babojubot/process/after-output",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
     // 모델이 띄운 명령은 장면의 자식이 아니어서, 장면은 그 명령이 쥔 연결로만 끝을 안다(scene-commands.ts).
@@ -254,6 +278,7 @@ const processEntries = {
   ],
   tests: [
     "@babojubot/process",
+    "@babojubot/process/after-output",
     "@babojubot/process/remove-folder",
     "@babojubot/process/test-cleanup",
     "@babojubot/process/lifelines",
@@ -339,7 +364,7 @@ export default defineConfig([
     languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
   },
   {
-    // 주석의 설정은 설정 파일보다 우선해 막는 규칙까지 끌 수 있어 아예 읽지 않는다. 예외가 정말 필요하면 이 파일에 파일·규칙을 좁혀 이유와 함께 둔다.
+    // 주석의 설정은 설정 파일보다 우선해 막는 규칙까지 끌 수 있어 아예 읽지 않는다. 예외를 두지 않는다: 걸린 자리를 고치거나 규칙을 고친다.
     // 효과 없는 지시 주석도 본보기로 베껴지지 않게 오류로 짚는다.
     linterOptions: { noInlineConfig: true },
     plugins: comments.recommended.plugins,
@@ -359,30 +384,10 @@ export default defineConfig([
   },
   {
     // Playwright는 fixture의 첫 인자가 객체 분해여야 의존 fixture를 읽는다(`async ({}, use) => …`). 매개변수 자리의 빈 분해만 받는다.
-    files: testFiles,
+    files: ["apps/web/e2e/**"],
     rules: {
       "no-empty-pattern": ["error", { allowObjectPatternsAsParameters: true }],
     },
-  },
-  {
-    // 경로에 NUL이 없음을 뜻하는 정규식은 NUL을 일부러 담는다. 그 정규식 하나만 담은 파일에서만 no-control-regex를 끄고, 그 파일이
-    // 그 선언 하나만 담는지는 product/nul-free-file-shape가 구문 트리로 막는다(예외가 다른 정규식을 덮지 않는다).
-    files: ["packages/contracts/src/nul-free.ts"],
-    plugins: { product: productRules },
-    rules: {
-      "no-control-regex": "off",
-      "product/nul-free-file-shape": "error",
-    },
-  },
-  {
-    files: [
-      ...productFiles,
-      ...programFiles,
-      ...testFiles,
-      `.agents/**/*.${codeFormats}`,
-    ],
-    plugins: { product: productRules },
-    rules: { "product/git-path-list-nul": "error" },
   },
   {
     // check-test-exit-code.mjs가 vitest를 --globals로 돌려 넣는 이름(일부러 실패하는 시험).
@@ -511,12 +516,14 @@ export default defineConfig([
     },
   },
   {
+    files: testFiles,
+    plugins: { tests: testRules },
+    rules: { "tests/no-tick-wait": "error" },
+  },
+  {
     files: [...testPrograms, ...webSupport],
     plugins: { tests: testRules },
-    rules: {
-      "tests/no-tick-wait": "error",
-      "tests/no-poll-wait": "error",
-    },
+    rules: { "tests/no-poll-wait": "error" },
   },
   {
     // server 시험의 지원 모듈은 이름 있는 관찰을 구현한다.
@@ -526,7 +533,6 @@ export default defineConfig([
     ],
     plugins: { tests: testRules },
     rules: {
-      "tests/no-tick-wait": "error",
       "tests/no-poll-wait": ["error", { implementsObservations: true }],
     },
   },
@@ -754,6 +760,7 @@ export default defineConfig([
     rules: {
       "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/await-thenable": "error",
       "@typescript-eslint/no-deprecated": "error",
       "product/no-assertion-on-parsed-data": "error",
       "product/sync-command-timeout": "error",
@@ -811,6 +818,7 @@ export default defineConfig([
         { ignoreVoid: false },
       ],
       "@typescript-eslint/no-misused-promises": "error",
+      "@typescript-eslint/await-thenable": "error",
       "@typescript-eslint/no-deprecated": "error",
       "product/named-failure": "error",
     },
@@ -890,7 +898,18 @@ export default defineConfig([
   {
     files: [`**/*.${codeFormats}`],
     plugins: { product: productRules },
-    rules: { "product/no-computed-in": "error" },
+    rules: {
+      "product/exit-after-output": "error",
+      "product/no-computed-in": "error",
+      "product/no-file-url-pathname": "error",
+    },
+  },
+  {
+    // 이 둘이 git을 띄우는 곳이다: 도구가 묻는 답과, 시험이 쓰는 저장소.
+    files: [`**/*.${codeFormats}`],
+    ignores: ["scripts/git.ts", "scripts/git-fixture.ts"],
+    plugins: { product: productRules },
+    rules: { "product/git-through-one-module": "error" },
   },
   {
     // db는 아래 설정이 따로 본다.
@@ -1036,6 +1055,20 @@ export default defineConfig([
             "@babojubot/db": ["@babojubot/db", "@babojubot/db/admin"],
           },
           why: "runtime·프로세스 바탕의 내부 파일이나 다른 입구에 기대면 그 패키지 안을 바꿀 때 스크립트가 함께 깨지고, 그 모양이 다른 스크립트로 퍼집니다.",
+        },
+      ],
+    },
+  },
+  {
+    // 모든 Vitest 설정이 펼치는 공용 설정은 그 설정들처럼 시험 입구의 형을 쓴다.
+    files: ["vitest.reports.ts"],
+    plugins: { product: productRules },
+    rules: {
+      "product/package-import-scope": [
+        "error",
+        {
+          packages: { "@babojubot/process": processEntries.tests },
+          why: "프로세스 바탕의 내부 파일에 기대면 그 패키지 안을 바꿀 때 모든 시험 설정이 함께 깨집니다.",
         },
       ],
     },
