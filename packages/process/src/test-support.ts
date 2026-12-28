@@ -315,6 +315,30 @@ export const python3 = () =>
     },
   });
 
+/** `::`로 듣고 두 주소로 붙어 본다. 하나라도 되지 않으면 그 오류로 끝난다. */
+const listensOnBoth = `
+const net = require("node:net");
+const server = net.createServer((socket) => socket.end()).listen(0, "::", () => {
+  const { port } = server.address();
+  net.connect(port, "::1", () =>
+    net.connect(port, "127.0.0.1", () => server.close()).resume()
+  ).resume();
+});`;
+
+/** IPv6 소켓 하나가 IPv4도 받는가. IPv6을 끈 컴퓨터와 둘을 나누어 받는 설정에는 없다. */
+export const dualStack = () =>
+  probeEnvironment({
+    need: "dual-stack-listening",
+    probe: () => {
+      const missing = commandFailure(
+        process.execPath,
+        ["-e", listensOnBoth],
+        stageTierMs.step
+      );
+      return missing === undefined ? { value: true as const } : { missing };
+    },
+  });
+
 /** 자기를 그 신호로 끝내는 명령. 번호를 쓰지 않으므로 다른 프로그램에 닿지 않는다. 띄운 쪽이 핸들을 쥐지 못하는 실행에만 쓴다. */
 export const endsItselfBy = (
   python: string,

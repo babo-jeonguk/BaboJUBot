@@ -10,8 +10,9 @@ import {
 } from "@babojubot/contracts";
 import { answered, replyOf } from "@babojubot/contracts/testing";
 import { expectStored } from "@babojubot/db/testing";
+import { dualStack } from "@babojubot/process/test-support";
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { readPublicOrigins } from "../src/request-source.ts";
 import { ServerStartRefused } from "../src/server-start-refused.ts";
 import { readStored } from "./refusals.ts";
@@ -215,9 +216,13 @@ it("serves this computer's names at any port, as an SSH forward or a development
   }
 });
 
-it.each(["0.0.0.0", "::"])(
-  "gives runs an address that reaches a server listening on %s",
-  async (listening) => {
+const bothStacks = needs(dualStack());
+
+for (const { listening, at, options } of [
+  { listening: "0.0.0.0", at: "127.0.0.1", options: {} },
+  { listening: "::", at: "[::1]", options: bothStacks },
+])
+  it(`gives runs ${at} when listening on ${listening}`, options, async () => {
     const agents = scriptedAgents({ created: proposeScript });
     const toolsAt: string[] = [];
     const t = await serveTest(owner, {
@@ -230,13 +235,15 @@ it.each(["0.0.0.0", "::"])(
         },
       },
     });
+    const { port } = new URL(t.baseUrl);
+    expect(t.baseUrl).toBe(`http://${at}:${port}`);
     const org = answered(
       await t.request("POST", "/api/organizations", { name: "가", ...goal }),
       201,
       organizationDetailSchema
     );
     await t.drain();
-    expect(toolsAt).toEqual([t.baseUrl]);
+    expect(toolsAt).toEqual([`http://${at}:${port}`]);
     expect(
       answered(
         await t.request("GET", `/api/organizations/${org.id}`),
@@ -244,27 +251,36 @@ it.each(["0.0.0.0", "::"])(
         organizationDetailSchema
       ).stage
     ).toBe("awaiting_approval");
-    const { port } = new URL(t.baseUrl);
     expect(await listed(t, `0.0.0.0:${port}`)).toEqual(forbidden);
-  }
-);
+  });
 
-it.each(["0.0.0.0", "::"])(
-  "accepts only the address that received the connection when listening on %s",
-  needs("loopback-range"),
-  async (listening) => {
-    const t = await serveTest(owner, { host: listening });
-    const { port } = new URL(t.baseUrl);
-    const url = `http://127.0.0.2:${port}`;
-    const statusOf = async (host: string, origin?: string) =>
-      (await requestFrom(owner, { host, origin }, `${url}/api/organizations`))
-        .status;
-    expect(await statusOf(`127.0.0.2:${port}`)).toBe(200);
-    expect(await statusOf(`127.0.0.2:${port}`, url)).toBe(200);
-    expect(await statusOf("127.0.0.2:1")).toBe(403);
-    expect(await statusOf(`127.0.0.3:${port}`)).toBe(403);
-  }
-);
+for (const { listening, options } of [
+  { listening: "0.0.0.0", options: {} },
+  { listening: "::", options: bothStacks },
+])
+  describe(`listening on ${listening}`, options, () => {
+    it(
+      "accepts only the address that received the connection",
+      needs("loopback-range"),
+      async () => {
+        const t = await serveTest(owner, { host: listening });
+        const { port } = new URL(t.baseUrl);
+        const url = `http://127.0.0.2:${port}`;
+        const statusOf = async (host: string, origin?: string) =>
+          (
+            await requestFrom(
+              owner,
+              { host, origin },
+              `${url}/api/organizations`
+            )
+          ).status;
+        expect(await statusOf(`127.0.0.2:${port}`)).toBe(200);
+        expect(await statusOf(`127.0.0.2:${port}`, url)).toBe(200);
+        expect(await statusOf("127.0.0.2:1")).toBe(403);
+        expect(await statusOf(`127.0.0.3:${port}`)).toBe(403);
+      }
+    );
+  });
 
 it("serves the origins it was given, each only to its own pages", async () => {
   const t = await serveTest(owner, {

@@ -360,6 +360,7 @@ jobs:
           BABOJUBOT_REQUIRE_FILE_LINKS: "1"
           BABOJUBOT_REQUIRE_HARD_LINKS: "1"
           BABOJUBOT_REQUIRE_PYTHON: "1"
+          BABOJUBOT_REQUIRE_DUAL_STACK: "1"
         run: pnpm --filter @babojubot/server exec vitest run
       # 시한은 티어 식이 정한다(scripts/ci-test-gate.test.mjs의 표). 평소 몫 115 s는 main run 51205130838·51205064481·51145003843
       # (114·113·115 s)의 최댓값이다.
