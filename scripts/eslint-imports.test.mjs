@@ -14,6 +14,8 @@ import {
   setupFilesIn,
 } from "./eslint-imports.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 function sitesOf(code) {
   const sites = [];
   const linter = new Linter({ configType: "flat" });
@@ -500,6 +502,7 @@ test("does not know what a loader name holds once it is assigned again", () => {
   assert.deepEqual(loadedBy(reassigned), []);
 });
 
+/** @param {TieredOwner} owner */
 async function samplePackage(owner, exports) {
   const root = await owner.within(
     owner.make("eslint-imports-package-"),

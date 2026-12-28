@@ -27,6 +27,9 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { failureCode } from "@babojubot/contracts";
+import { fakeDeclarations } from "@babojubot/runtime/testing";
+
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
 
 // CI는 BABOJUBOT_REQUIRE_PERMISSION_DENIAL=1로 권한 거부 시험을 필수로 정한다.
 const readsDenied = unreadableByMode();
@@ -38,16 +41,39 @@ const budget = {
   deadlineAt: Date.now() + 3_600_000,
 };
 
+const organizationId = "00000000-0000-4000-8000-000000000001";
+const agentId = "00000000-0000-4000-8000-000000000002";
+/** @type {import("@babojubot/contracts").RunRequest} */
 const request = {
-  identity: { runId: "run-1" },
-  access: { token: "token-1" },
+  identity: { organizationId, agentId, runId: "run-1" },
+  access: { toolsBaseUrl: "http://127.0.0.1:1", token: "token-1" },
   instructions: [],
-  context: {},
+  instructionsBundleVersion: null,
+  context: {
+    organization: {
+      id: organizationId,
+      name: "gate",
+      stage: "researching",
+      goal: null,
+      completionCriteria: null,
+      approvalPolicy: { addWorker: false, publishToGitHub: false },
+    },
+    agent: { id: agentId, role: "lead", name: "Lead" },
+    team: [],
+    conversations: [],
+    conversation: [],
+    researchFlow: null,
+  },
+  workspace: null,
   previousSession: null,
   wakeReasons: [],
   model: null,
 };
 
+/**
+ * @param {TieredOwner} owner
+ * @param {import("@babojubot/contracts").RuntimeAdapter["checkReadiness"]} [readiness]
+ */
 async function withGate(owner, prepare, check, readiness) {
   const dir = await owner.within(
     owner.make("babojubot-chaos-gate-"),
@@ -74,8 +100,10 @@ async function withGate(owner, prepare, check, readiness) {
   const connection = gateConnection(
     {
       id: "live",
+      label: "live",
+      models: [],
       adapter: {
-        capabilities: {},
+        ...fakeDeclarations(),
         checkReadiness:
           readiness ?? (async () => ({ status: "ready", reason: null })),
         steer: async () => "accepted",
@@ -118,7 +146,16 @@ async function withGate(owner, prepare, check, readiness) {
     tokenFile,
     ledger,
     heard,
-    steer: () => connection.adapter.steer({ runId: "run-1" }),
+    steer: () => {
+      const { steer } = connection.adapter;
+      assert.ok(steer);
+      return steer({
+        runId: "run-1",
+        messageId: "message-1",
+        conversationId: "conversation-1",
+        body: "더할 말",
+      });
+    },
   });
 }
 

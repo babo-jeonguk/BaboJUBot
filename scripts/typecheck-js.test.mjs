@@ -28,6 +28,8 @@ import {
 } from "./typecheck-js.mjs";
 import { codeFormatNames } from "./test-files.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const root = fileURLToPath(new URL("..", import.meta.url));
 const git = (cwd, ...args) =>
   execFileSync("git", args, {
@@ -303,6 +305,7 @@ ownedTest(
   }
 );
 
+/** @param {TieredOwner} owner */
 async function sampleRepository(owner, configs, files) {
   const folder = await owner.within(
     owner.make("typecheck-js-owners-"),

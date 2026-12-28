@@ -21,6 +21,8 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const script = fileURLToPath(new URL("./record-cli.mjs", import.meta.url));
 const environment = {
   ...Object.fromEntries(
@@ -49,6 +51,7 @@ function bulkLines(count) {
 const bulkLines = (count) =>
   Array.from({ length: count }, (_, i) => `line ${i}\n`).join("");
 
+/** @param {TieredOwner} owner */
 async function folders(owner) {
   const dir = await owner.within(
     owner.make("babojubot-record-cli-"),
@@ -118,7 +121,10 @@ function only(rows, ...kinds) {
   return kept;
 }
 
-/** 출력을 단언하기 전에 프로그램의 끝과 출력의 닫힘을 함께 보는 `close`까지 기다린다. */
+/**
+ * 출력을 단언하기 전에 프로그램의 끝과 출력의 닫힘을 함께 보는 `close`까지 기다린다.
+ * @param {TieredOwner} owner
+ */
 function recordCli(owner, args, env = {}) {
   const child = owner.ownChild(() =>
     spawn(process.execPath, [script, ...args], {
@@ -155,7 +161,10 @@ async function listen(owner, server) {
   return address.port;
 }
 
-/** 첫 줄을 읽는 실행. 띄운 바로 그 차례에 관찰을 만들어 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다. */
+/**
+ * 첫 줄을 읽는 실행. 띄운 바로 그 차례에 관찰을 만들어 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다.
+ * @param {TieredOwner} owner
+ */
 function readRecordCli(owner, args, env = {}) {
   const run = recordCli(owner, args, env);
   const lines = new OutputLines(run.child);

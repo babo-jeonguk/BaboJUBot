@@ -2,7 +2,10 @@ import { inspect } from "node:util";
 import { attemptAll, attemptEach, combinedParts } from "@babojubot/contracts";
 import { BootCheckFailure, noteOf } from "./boot-check-output.ts";
 
-/** 유예 뒤 부르기는 받은 시계(`setTimeout`만 씀)에 맡긴다: 실제 실행은 프로세스를 붙잡지 않는 타이머를, 시험은 주입 시계를 준다. */
+/**
+ * 유예 뒤 부르기는 받은 시계(`setTimeout`만 씀)에 맡긴다: 실제 실행은 프로세스를 붙잡지 않는 타이머를, 시험은 주입 시계를 준다.
+ * @param {{ graceMs: number, onGraceExpired: (reason: any) => unknown, clock: Pick<import("@babojubot/process").Clock, "setTimeout"> }} options
+ */
 export function createStop({ graceMs, onGraceExpired, clock }) {
   let reason;
   const controller = new AbortController();

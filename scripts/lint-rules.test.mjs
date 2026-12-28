@@ -28,6 +28,8 @@ import {
   times,
 } from "./lint-rule-testing.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
@@ -36,7 +38,10 @@ const lint = ruleLinter(repository);
 const configured = new ESLint({ cwd: repository });
 const { idsOf, reportedAs } = lintIdentifiers(lint);
 
-/** 저장소의 소스 파일 하나의 지금 내용. */
+/**
+ * 저장소의 소스 파일 하나의 지금 내용.
+ * @param {TieredOwner} owner
+ */
 const sourceOf = (owner, file) =>
   owner.step("SCRIPT_SOURCE_READ", () =>
     readFile(path.join(repository, file), "utf8")

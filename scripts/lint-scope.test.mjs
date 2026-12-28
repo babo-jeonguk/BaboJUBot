@@ -24,6 +24,8 @@ import {
   isTestFile,
 } from "./test-files.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
@@ -393,6 +395,7 @@ function nearestConfig(relative) {
 /**
  * TypeScript는 디스크에 있는 파일만 프로그램에 넣으므로 표본은 실제 파일이어야 한다.
  * 타입 선언(`types`)을 찾게 node_modules는 저장소 것을 잇는다.
+ * @param {TieredOwner} owner
  */
 async function mirrorOf(owner, samples) {
   const mirror = await owner.within(
@@ -427,9 +430,9 @@ async function mirrorOf(owner, samples) {
 }
 
 /**
- * lint는 project service로 가장 가까운 tsconfig.json의 프로그램에서 타입을 얻는다. 프로그램에 없는 표본은
- * 파일 없이 fatal "was not found by the project service"로 거부된다(기본 프로젝트 특별 목록은 없다).
+ * lint가 타입을 얻는 가장 가까운 tsconfig.json의 프로그램에 없는 표본은 파일 없이 fatal "was not found by the project service"다.
  * 그래서 fatal 표본은 filesOf(fileNames)에 없을 때만 소속 밖이고, 프로그램에 든 fatal은 다른 원인이라 던진다.
+ * @param {TieredOwner} owner
  */
 async function projectMembership(owner, samples) {
   const mirror = await mirrorOf(owner, samples);
@@ -459,6 +462,7 @@ async function projectMembership(owner, samples) {
   );
 }
 
+/** @param {TieredOwner} owner */
 async function outsideProjects(owner, samples) {
   const found = await projectMembership(owner, samples);
   assert.deepEqual(
@@ -629,6 +633,7 @@ ownedTest(
   }
 );
 
+/** @param {TieredOwner} owner */
 async function sampleRepository(owner, files) {
   const root = await owner.within(
     owner.make("lint-scope-split-"),

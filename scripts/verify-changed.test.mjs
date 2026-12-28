@@ -20,6 +20,8 @@ import {
   renderUsage,
 } from "./verify-changed.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const script = fileURLToPath(new URL("./verify-changed.mjs", import.meta.url));
 
 const lint = (...files) =>
@@ -228,6 +230,7 @@ function write(cwd, file, content) {
   fs.writeFileSync(path.join(cwd, file), content);
 }
 
+/** @param {TieredOwner} owner */
 async function repository(owner) {
   const cwd = await owner.within(
     owner.make("babojubot-verify-"),
@@ -266,6 +269,7 @@ function commit(cwd, message) {
   );
 }
 
+/** @param {TieredOwner} owner */
 async function docsRepository(owner, { checkDocs, checkComments }) {
   const cwd = await owner.within(
     owner.make("babojubot-verify-ref-"),

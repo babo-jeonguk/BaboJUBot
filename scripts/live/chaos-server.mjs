@@ -76,7 +76,10 @@ function serverFailureText(detail) {
 /** 실행 관문이 기록이나 토큰을 쓴 뒤 자식 서버가 내는 줄. 감독 실행기로 띄운 서버에는 IPC 통로가 없어 출력으로 알린다. */
 const gateWroteLine = "chaos gate wrote";
 
-/** 시작 하나의 알림 통로. 앞 서버의 늦은 끝과 닫힘이 다시 시작한 서버의 기다림에 닿지 않게 시작마다 만든다. */
+/**
+ * 시작 하나의 알림 통로. 앞 서버의 늦은 끝과 닫힘이 다시 시작한 서버의 기다림에 닿지 않게 시작마다 만든다.
+ * @param {import("@babojubot/process").LaunchedTree} child
+ */
 function gateChannel(child) {
   let news = Promise.withResolvers();
   const channel = {
@@ -94,10 +97,12 @@ function gateChannel(child) {
     },
   };
   child.stdout?.once("close", channel.wake);
-  void child.exited.then(() => {
+  const gone = () => {
     channel.leaderGone = true;
     channel.wake();
-  });
+  };
+  // 거절의 원인은 끝을 기다리는 쪽이 같은 약속에서 읽는다.
+  child.exited.then(gone, gone);
   return channel;
 }
 

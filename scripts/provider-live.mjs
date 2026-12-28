@@ -10,6 +10,7 @@ import {
   createKiroProvider,
   createGrokProvider,
   createCursorProvider,
+  prepareRunSupervisor,
 } from "@babojubot/runtime";
 import {
   listAgentsWithPendingWakes,
@@ -17,15 +18,12 @@ import {
 } from "@babojubot/db";
 import { agentSessions } from "@babojubot/db/admin";
 import { eq } from "drizzle-orm";
-import {
-  compactionTimeLimitMs,
-  createServerWork,
-  startServer,
-} from "@babojubot/server";
+import { compactionTimeLimitMs, startServer } from "@babojubot/server";
 import { attemptAll, combinedFailure } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import { ownedUntil, pollFor } from "@babojubot/process/test-cleanup";
 import { withCheckServer } from "./live/check-server.mjs";
+import { workWithCompactions } from "./live/compactions-now.ts";
 import { acceptedBody, readAnswer } from "./live/live-check-failure.ts";
 import { runsSettled } from "./live/runs-settled.ts";
 import { organizationState } from "./live/organization-state.ts";
@@ -46,6 +44,9 @@ import {
   verdict,
 } from "./live/provider-scenes.mjs";
 import { afterOutput } from "./exit-after-output.ts";
+
+/** @import { DatabaseHandle } from "@babojubot/db" */
+/** @import { RunningServer } from "@babojubot/server" */
 
 const [provider, consent, ...flags] = process.argv.slice(2);
 const factories = {
@@ -123,6 +124,8 @@ const chosen = await refuse(() =>
   parseScenes(flags, connection.adapter.capabilities)
 );
 const stop = new AbortController();
+// 준비 확인도 프로그램을 띄운다. 감독 실행기는 서버 시작이 준비하므로 그 전에는 직접 준비한다.
+await prepareRunSupervisor();
 const ready = await connection.adapter.checkReadiness(stop.signal);
 console.log(JSON.stringify({ readiness: ready }));
 if (ready.status === "not_ready") process.exit(await afterOutput(1));
@@ -152,15 +155,18 @@ const idleScene = {
 };
 let scene = idleScene;
 let clockShiftMs = 0;
-const serverWork = createServerWork();
+const { work: serverWork, compactNow } = workWithCompactions();
+/** @param {{ database: DatabaseHandle, workspace: string }} started */
 const startLiveServer = ({ database, workspace }) => {
-  const sceneSignalWith = (signal) =>
+  const sceneSignalWith = (/** @type {AbortSignal} */ signal) =>
     AbortSignal.any([
       signal,
       stop.signal,
       ...(scene.signal ? [scene.signal] : []),
     ]);
-  const sceneControl = (control) => ({
+  const sceneControl = (
+    /** @type {Parameters<import("@babojubot/contracts").RuntimeAdapter["execute"]>[1]} */ control
+  ) => ({
     ...control,
     signal: sceneSignalWith(control.signal),
   });
@@ -201,7 +207,10 @@ const startLiveServer = ({ database, workspace }) => {
   });
 };
 
-/** 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 하고, 장면이 시킨 명령을 끝낸다. */
+/**
+ * 끝나면(실패해도) 진행 중인 실행을 멈춰 서버가 닫힐 수 있게 하고, 장면이 시킨 명령을 끝낸다.
+ * @param {{ database: DatabaseHandle, server: RunningServer }} opened
+ */
 async function runScenes({ database, server }) {
   const commands = sceneCommands(realClock);
   let passed;
@@ -223,6 +232,7 @@ async function runScenes({ database, server }) {
   return passed;
 }
 
+/** @param {{ database: DatabaseHandle, server: RunningServer, commands: import("./live/scene-commands.ts").SceneCommands }} opened */
 async function scenes({ database, server, commands }) {
   /** @returns {Promise<{ status: number, body: any }>} */
   const api = async (method, route, body, signal) => {
@@ -568,7 +578,7 @@ async function scenes({ database, server, commands }) {
         1000;
       const at = Date.now();
       try {
-        await local(signal, () => server.tickCompactions());
+        await local(signal, compactNow);
       } finally {
         clockShiftMs = 0;
       }

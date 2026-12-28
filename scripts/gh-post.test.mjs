@@ -18,6 +18,8 @@ import { GitFailure } from "./git-failure.ts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
@@ -37,6 +39,7 @@ function git(cwd, ...args) {
   );
 }
 
+/** @param {TieredOwner} owner */
 async function createFixture(owner) {
   const fixture = await owner.within(
     owner.make("babojubot-gh-post-"),
@@ -85,6 +88,7 @@ async function createFixture(owner) {
   return fixture;
 }
 
+/** @param {TieredOwner} owner */
 async function withFixture(owner, run) {
   return run(await createFixture(owner));
 }

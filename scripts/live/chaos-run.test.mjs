@@ -37,8 +37,11 @@ import {
   unexpectedStatus,
 } from "./live-check-failure.ts";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 // 준비가 실패하면 그 준비가 시작한 폴더 지우기의 진짜 끝까지 기다린다: 소유자는 그 끝을 본 뒤에야 바깥 폴더를 지운다.
 // 지우기의 늦은 실패와 준비의 원래 실패는 함께 낸다(하나뿐이면 그 실패 그대로).
+/** @param {TieredOwner} owner */
 const preparing = (owner, ready, root) =>
   owner.acquire(
     async () => {
@@ -108,6 +111,7 @@ const noCommands = {
 
 /**
  * @param {{ harnessDir?: (root: string) => string, commands?: Pick<import("./scene-commands.ts").SceneCommands, "end"> }} [options] 정리에 넘길 harness 경로(시험 폴더 안)와 장면의 명령.
+ * @param {TieredOwner} owner
  */
 async function cleanedUpWith(owner, dispose, options = {}) {
   const root = await owner.within(

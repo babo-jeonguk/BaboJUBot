@@ -53,6 +53,11 @@ class HandedAfterBody extends Error {
   }
 }
 
+/**
+ * @param {{ launch: { scenes: string[], maxLiveRuns: number }, connection: string, scenes: any[], signal?: AbortSignal,
+ *   timers: import("@babojubot/process").Clock, log?: (line: string) => void, startedAt?: number, root?: string,
+ *   kept?: (left: { folder: string, reason: "stopped" | "unconfirmed", scenes: string[] }) => void }} options
+ */
 export async function runChaos({
   launch,
   connection,

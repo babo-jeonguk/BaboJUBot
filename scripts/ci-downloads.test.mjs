@@ -14,6 +14,8 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const workflow = parse(
   readFileSync(
     new URL("../.github/workflows/scaffold.yml", import.meta.url),
@@ -67,6 +69,7 @@ const listening = (owner, handler) =>
     "the download server"
   );
 
+/** @param {TieredOwner} owner */
 async function serve(statuses, owner) {
   const requests = [];
   const server = await listening(owner, (request, response) => {
@@ -82,10 +85,14 @@ async function serve(statuses, owner) {
   };
 }
 
+/** @param {TieredOwner} owner */
 const downloadFolder = (owner) =>
   owner.within(owner.make("ci-download-"), "SCRIPT_TEST_FOLDER");
 
-/** 시한을 넘기면 꺼진 curl의 종료 코드 없음(null)을 결과로 돌려주지 않고 그 까닭으로 실패한다. */
+/**
+ * 시한을 넘기면 꺼진 curl의 종료 코드 없음(null)을 결과로 돌려주지 않고 그 까닭으로 실패한다.
+ * @param {TieredOwner} owner
+ */
 async function runCurl(owner, args) {
   const child = owner.ownChild(() =>
     spawn("curl", args, { stdio: ["ignore", "ignore", "pipe"] })
@@ -99,6 +106,7 @@ async function runCurl(owner, args) {
   return { status, stderr };
 }
 
+/** @param {TieredOwner} owner */
 async function download(url, owner) {
   assert.ok(flags, install.run);
   const file = path.join(await downloadFolder(owner), "archive.tar.gz");

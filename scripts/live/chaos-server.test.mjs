@@ -21,6 +21,8 @@ import {
   serverKillWaitMs,
 } from "./chaos-server.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const rejectionOf = (promise) =>
   promise.then(
     () => assert.fail("the chaos server start did not fail"),
@@ -66,6 +68,7 @@ function fakeTree({
   };
 }
 
+/** @param {TieredOwner} owner */
 async function serverOn(
   owner,
   { readyMs = 60_000, prepare = async () => {}, launch }
@@ -113,7 +116,10 @@ ownedTest(
   }
 );
 
-/** 준비 줄까지 낸 서버. */
+/**
+ * 준비 줄까지 낸 서버.
+ * @param {TieredOwner} owner
+ */
 async function readyServer(owner) {
   const fake = fakeTree();
   const { server } = await serverOn(owner, {

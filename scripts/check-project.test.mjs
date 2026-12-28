@@ -10,6 +10,8 @@ import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { ProjectCheckFailure, renderFailure } from "./check-project.mjs";
 
+/** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
+
 const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
@@ -35,6 +37,7 @@ function runCheckerOnce(owner, fixture) {
   );
 }
 
+/** @param {TieredOwner} owner */
 async function runChecker(owner, fixture, markdownFiles) {
   const result = await runCheckerOnce(owner, fixture);
   assert.deepEqual(result, {
@@ -45,11 +48,13 @@ async function runChecker(owner, fixture, markdownFiles) {
   });
 }
 
+/** @param {TieredOwner} owner */
 async function runCheckerFailure(owner, fixture) {
   const result = await runCheckerOnce(owner, fixture);
   return { code: result.code, stdout: result.stdout, stderr: result.stderr };
 }
 
+/** @param {TieredOwner} owner */
 async function createFixture(owner) {
   const fixture = await owner.within(
     owner.make("babojubot-check-project-"),
