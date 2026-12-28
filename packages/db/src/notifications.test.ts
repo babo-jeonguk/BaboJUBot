@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fakeChannelMessageSchema, type NewEvent } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
-import { testFolders } from "@babojubot/process/testing";
+import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { and, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -22,7 +22,6 @@ import {
   acquireTestDatabase,
   type OwnedTestDatabase,
   databaseRefusal,
-  settledSteps,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 
@@ -32,6 +31,8 @@ declare module "@babojubot/process/test-support" {
     DATABASE_QUERY: Record<string, never>;
     /** 시험 DB의 트랜잭션 하나를 장면으로 다루는 단계. */
     NOTIFICATION_TRANSACTION: Record<string, never>;
+    /** 다른 가져가기처럼 보낼 항목의 행을 쥐기까지. */
+    NOTIFICATION_ROW_HELD: Record<string, never>;
   }
 }
 
@@ -233,16 +234,34 @@ describe("notification outbox", () => {
     const { messageId, event } =
       await org.leadMessage("실험 결과를 보고합니다");
     const now = new Date();
+    const take = () =>
+      owner.step("DATABASE_QUERY", () =>
+        claimNotifications(t.db, { now, leaseMs: lease, limit: 10 })
+      );
 
-    const [first, second] = await settledSteps([
-      owner.step("DATABASE_QUERY", () =>
-        claimNotifications(t.db, { now, leaseMs: lease, limit: 10 })
-      ),
-      owner.step("DATABASE_QUERY", () =>
-        claimNotifications(t.db, { now, leaseMs: lease, limit: 10 })
-      ),
-    ]);
-    const claims = [...first!, ...second!];
+    // 다른 가져가기가 그 행을 쥐고 있으면 기다리지 않고 지나친다.
+    const gate = owner.gate();
+    const holding = owner.acquire(
+      () =>
+        t.db.transaction(async (tx) => {
+          await tx
+            .select()
+            .from(notificationOutbox)
+            .where(eq(notificationOutbox.eventId, event.id))
+            .for("update");
+          await gate.wait(neverAborted);
+        }),
+      "ends by itself",
+      "the transaction holding the entry"
+    );
+    await owner.wait(gate.arrived, "NOTIFICATION_ROW_HELD", {
+      unless: holding,
+    });
+    expect(await take()).toEqual([]);
+    gate.open();
+    await owner.within(holding, "NOTIFICATION_TRANSACTION");
+
+    const claims = await take();
     expect(claims).toHaveLength(1);
     const claim = claims[0]!;
     expect(claim.notification).toEqual({
