@@ -20,6 +20,10 @@ const osBehaviours = {
     what: "파일 경로로 듣는 소켓",
     missingOn: ["windows"],
   },
+  "loopback-range": {
+    what: "127.0.0.1 말고도 설정 없이 듣는 127.0.0.0/8의 주소",
+    missingOn: ["macos"],
+  },
   fifo: { what: "파일 시스템의 FIFO", missingOn: ["windows"] },
   procfs: {
     what: "프로세스와 열린 파일을 보여 주는 /proc",

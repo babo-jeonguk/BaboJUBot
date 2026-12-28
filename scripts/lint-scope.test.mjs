@@ -196,8 +196,7 @@ test("every code file that is not a test gets the failure rules, wherever it lie
     ])
       if (!isError(set[rule])) gaps.add(file);
   }
-  // 이미지에 이 파일 하나만 들어가 저장소의 도움을 쓰지 못한다.
-  assert.deepEqual([...gaps], ["docker/runner/relay.mjs"]);
+  assert.deepEqual([...gaps], []);
 });
 
 /** 타입 정보는 디스크에 있는 파일만 받으므로 설정의 스크립트 glob마다 실제 파일 하나씩 본다. */

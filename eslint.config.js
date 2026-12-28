@@ -70,6 +70,7 @@ const scriptFiles = [
   `*.${codeFormats}`,
   `{apps,packages}/*/*.${codeFormats}`,
   `packages/process/supervisor/*.${codeFormats}`,
+  `docker/**/*.${codeFormats}`,
 ];
 const scriptIgnores = [...testFiles, ...fakePrograms];
 // 가짜 프로그램은 시험이 아니라 프로그램이라 스크립트의 규칙을 받는다.
@@ -189,7 +190,12 @@ const processPackageOwners = [
   "supervised.ts", // 감독 실행기 아래의 트리: 실행 시도(launch.ts)와 준비의 시험 실행(supervisor.ts)이 같이 띄우고 끈다
   "bounded-command.ts", // 공용 실행 위에 놓을 수 없는 짧은 명령: 시한에 SIGKILL과 끝 보장
 ].map((name) => `packages/process/src/${name}`);
-const launchOwners = [...processOwners, ...processPackageOwners];
+const launchOwners = [
+  ...processOwners,
+  ...processPackageOwners,
+  // 컨테이너 안에서 자식 하나를 띄우고 그 끝으로 끝난다. 트리는 컨테이너를 없애는 쪽이 끄고, 이미지에는 이 파일만 들어가 공용 실행이 없다.
+  "docker/runner/relay.mjs",
+];
 const runtimeLaunchMessage =
   "runtime의 프로그램 실행은 JSON-RPC 프로그램이면 providers/json-rpc-connection.ts의 openJsonRpcConnection(ACP는 acp-connection.ts)으로, 확인 명령이면 process.ts의 runProbe로 합니다. 다른 규약을 말하는 실행 시도만 start-process.ts의 startProcess를 쓰고, 그 파일은 eslint.config.js의 startProcessCallers에 이유와 함께 올립니다. 호출자는 providerEnvironment로 격리 실행의 환경을 만들고, 이 함수들이 공용 실행(@babojubot/process의 launchTree·runTree)으로 띄워 입력·시작 오류와 종료를 처리하고 트리 전체를 끈 것을 확인합니다. 전용 실행이 꼭 필요하면 eslint.config.js의 processOwners에 이유와 함께 올립니다.";
 const processPackageLaunchMessage =
