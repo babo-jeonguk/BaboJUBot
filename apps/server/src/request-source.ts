@@ -6,12 +6,12 @@ import { ServerStartRefused } from "./server-start-refused.ts";
 /** 서버를 이름이나 HTTPS proxy로 여는 출처. */
 export type PublicOrigin = { origin: string; host: string };
 
-/** 쉼표로 적은 출처를 브라우저가 `Origin`에 쓰는 모양 그대로만 받는다. */
+/** 쉼표로 적은 출처를 브라우저가 `Origin`에 쓰는 모양 그대로만 받는다. 빈 항목도 틀린 항목이다. */
 export function readPublicOrigins(value: string | undefined): PublicOrigin[] {
-  return (value ?? "")
+  if (!value?.trim()) return [];
+  return value
     .split(",")
     .map((text) => text.trim())
-    .filter(Boolean)
     .map((text, index) => {
       const url = URL.parse(text);
       if (

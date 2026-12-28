@@ -323,6 +323,7 @@ it("serves the origins it was given, each only to its own pages", async () => {
 
 it("reads a list of exact origins", () => {
   expect(readPublicOrigins(undefined)).toEqual([]);
+  expect(readPublicOrigins("")).toEqual([]);
   expect(readPublicOrigins(" ")).toEqual([]);
   expect(
     readPublicOrigins("https://research.example,http://[fd00::1]:8080")
@@ -350,6 +351,23 @@ it.each([
   expect(() => readPublicOrigins(`https://lab.example,${value}`)).toThrow(
     failureOf(ServerStartRefused, {
       detail: { code: "PUBLIC_ORIGIN_INVALID", position: 2 },
+    })
+  );
+});
+
+it.each([
+  { where: "front", value: ",https://research.example", position: 1 },
+  {
+    where: "middle",
+    value: "https://research.example, ,https://lab.example",
+    position: 2,
+  },
+  { where: "end", value: "https://research.example,", position: 2 },
+  { where: "only separator", value: ",", position: 1 },
+])("refuses an empty entry ($where)", ({ value, position }) => {
+  expect(() => readPublicOrigins(value)).toThrow(
+    failureOf(ServerStartRefused, {
+      detail: { code: "PUBLIC_ORIGIN_INVALID", position },
     })
   );
 });

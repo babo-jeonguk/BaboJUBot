@@ -121,7 +121,7 @@ Locations of CI verdict and reporting scripts are listed in [Code Map: Dev Envir
 | --- | --- |
 | `PORT` | Server listening port (default: `3100`). Setting `0` picks a free port on startup. |
 | `HOST` | Bind host (default: `127.0.0.1`). The Owner API has no authentication, so binding an external address exposes the API and Event stream to anyone on that network (see [Local trusted Owner API](docs/current-implementation.md#guarantees-and-unverified-scope)). |
-| `BABOJUBOT_PUBLIC_ORIGINS` | Exact origins, separated by commas, at which the server may be opened besides loopback names and the address it listens on (default: none). Example: `https://research.example`. Set it when browsers reach the server by a name, through an HTTPS proxy, or through a translated address; the proxy must pass the original `Host`. An entry that is not an exact origin prevents server startup. |
+| `BABOJUBOT_PUBLIC_ORIGINS` | Exact origins, separated by commas, at which the server may be opened besides loopback names and the address it listens on (default: none). Example: `https://research.example`. Set it when browsers reach the server by a name, through an HTTPS proxy, or through a translated address; the proxy must pass the original `Host`. An empty entry, or one that is not an exact origin, prevents server startup. |
 | `EMBEDDED_POSTGRES_PORT` | Embedded Postgres port (default: `54329`). Setting `0` picks a free port on startup. |
 | `BABOJUBOT_EPHEMERAL_DB=1` | Temporary embedded Postgres instance (E2E), deleted when the server exits. |
 | `BABOJUBOT_FAKE_PROVIDERS` | Number of fake Provider connections (default: `1`). Values of `2` or more add connections starting from `fake-2` (`가짜 프로바이더 2`) (E2E). |
