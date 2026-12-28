@@ -43,4 +43,10 @@ export {
 export { realClock, type Clock } from "./clock.ts";
 export { folderHolds } from "./folder-holds.ts";
 export { TimeoutFailure, pauseOn, withinOn } from "./within.ts";
+export {
+  createLateWork,
+  lateWorkLimitMs,
+  type LateWork,
+  type WorkLeft,
+} from "./late-work.ts";
 export { listenAttempt } from "./listen-attempt.ts";
