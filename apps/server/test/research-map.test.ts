@@ -899,6 +899,8 @@ describe("research map", () => {
         researchNodeSchema
       ).id;
     const [x, y] = [await make("X"), await make("Y")];
+    // 노드 만들기가 깨운 실행도 조직 행을 기다리므로 먼저 끝낸다.
+    await t.drain();
     const under = (node: string, parentNodeId: string) => () =>
       edit("POST", org.id, `/research-nodes/${node}/parent`, { parentNodeId });
     const [first, second] = await queuedOn(

@@ -1103,7 +1103,10 @@ export async function whileHoldingRun(
  * 시험이 DB의 상태(잠금 대기·연결 목록)가 보일 때까지 묻는 질의 하나. `statement_timeout`은 질의 문장만 끊는다:
  * 풀 연결을 기다리거나 BEGIN·COMMIT을 하는 시간은 그 상한 밖이다.
  */
-function stateAsk<R extends Record<string, unknown>>(db: Database, query: SQL) {
+function stateAsk<R extends Record<string, unknown>>(
+  db: Pick<Database, "transaction">,
+  query: SQL
+) {
   return db.transaction(async (tx) => {
     await tx.execute(
       sql.raw(`set local statement_timeout = ${databaseLimits.catalog}`)
@@ -1117,7 +1120,7 @@ const stateAskEndMs = reportAfter(databaseLimits.catalog);
 
 /**
  * 셀 잠금 대기자. 칸을 비우면 가리지 않는다: `lock`은 잠금의 종류(`wait_event`), `statement`는 기다리는 문장의 LIKE 무늬,
- * `blockedBy`는 그 잠금을 쥔 backend의 번호다.
+ * `blockedBy`는 그 잠금을 쥔 backend의 번호이고, 그 backend에 바로 막힌 연결과 다른 대기자를 거쳐 막힌 연결을 센다.
  */
 export type LockWaiters = {
   lock?: "advisory";
@@ -1127,7 +1130,7 @@ export type LockWaiters = {
 
 /** 지금 잠금을 기다리는 연결 가운데 고른 것의 수. */
 export async function lockWaiters(
-  db: Database,
+  db: Pick<Database, "transaction">,
   { lock, statement, blockedBy }: LockWaiters
 ) {
   const conditions = [
@@ -1137,7 +1140,18 @@ export async function lockWaiters(
     ...(statement === undefined ? [] : [sql`query like ${statement}`]),
     ...(blockedBy === undefined
       ? []
-      : [sql`${blockedBy}::int = any(pg_blocking_pids(pid))`]),
+      : [
+          sql`pid in (
+            with recursive waiting as materialized (
+              select pid, pg_blocking_pids(pid) as blockers
+              from pg_stat_activity where wait_event_type = 'Lock'
+            ), blocked as (
+              select pid from waiting where ${blockedBy}::int = any(blockers)
+              union
+              select waiting.pid from waiting
+              join blocked on blocked.pid = any(waiting.blockers)
+            ) select pid from blocked)`,
+        ]),
   ];
   const { rows } = await stateAsk<{ n: number }>(
     db,
@@ -1212,35 +1226,37 @@ export class QueueFailure extends Error {
 }
 
 /**
- * 일들을 겹친다: 행을 쥔 채 하나씩 시작해 정말 줄에 선 것을 보고 다음을 시작하며, 모두 선 뒤 놓는다. 결과는 받은 차례로 돌려준다.
+ * 일들을 겹친다: 행을 쥔 채 하나씩 시작해 줄에 선 것을 보고 다음을 시작하며, 모두 선 뒤 놓는다. 그 행을 기다릴 다른 일은 먼저 끝낸다.
  * 차례가 정해지는 것은 첫 일의 첫 잠금뿐이다. 앞선 일이 행을 고치면 뒤의 차례가 바뀔 수 있고, 한 일의 다음 잠금은 줄을 앞지를 수 있다.
- * 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다.
+ * 결과는 받은 차례로 돌려준다. 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다.
  */
 export async function queuedOn<T extends readonly unknown[]>(
   owner: Pick<TieredOwner, "acquire" | "gate" | "step" | "wait" | "within">,
-  db: Database,
+  db: Pick<Database, "transaction">,
   row: QueueRow,
   works: { readonly [K in keyof T]: () => Promise<T[K]> }
 ): Promise<T> {
   const release = owner.gate();
-  let held = 0;
+  let holder: number | undefined;
   const holding = owner.acquire(
     () =>
       db.transaction(async (tx) => {
-        const { rows } = await tx.execute(
-          sql`select 1 from ${queueRow(row)} for no key update`
+        const { rows } = await tx.execute<{ pid: number }>(
+          sql`select pg_backend_pid() as pid from ${queueRow(row)} for no key update`
         );
-        held = rows.length;
+        holder = rows[0]?.pid;
         await release.wait(neverAborted);
       }),
     "ends by itself",
     "the transaction holding the row"
   );
-  await owner.wait(release.arrived, "QUEUE_ROW_HELD", { unless: holding });
   const started: Promise<unknown>[] = [];
-  let unqueued: QueueFailure | undefined;
-  try {
-    if (held === 0) throw new QueueFailure({ code: "NO_ROW", row });
+  const queueing = async () => {
+    await owner.wait(release.arrived, "QUEUE_ROW_HELD", { unless: holding });
+    const blockedBy = holder;
+    if (blockedBy === undefined)
+      throw new QueueFailure({ code: "NO_ROW", row });
+    let unqueued: QueueFailure | undefined;
     for (const [work, start] of works.entries()) {
       const ended = (options?: ErrorOptions) => {
         unqueued ??= new QueueFailure(
@@ -1248,7 +1264,8 @@ export async function queuedOn<T extends readonly unknown[]>(
           options
         );
       };
-      const running: Promise<unknown> = start();
+      // drizzle 질의는 `then`을 부를 때마다 돈다. 한 번만 받아 그 Promise를 나눠 쓴다.
+      const running = (async (): Promise<unknown> => await start())();
       running.then(
         () => ended(),
         (cause: unknown) => ended({ cause })
@@ -1258,18 +1275,29 @@ export async function queuedOn<T extends readonly unknown[]>(
         owner,
         "QUEUE_JOINED",
         async () =>
-          (await lockWaiters(db, {})) === started.length ||
+          (await lockWaiters(db, { blockedBy })) === started.length ||
           unqueued !== undefined ||
           undefined
       );
       // 단계 안에서 던지면 부른 쪽이 받은 실패를 정리가 한 번 더 알린다.
       if (unqueued) throw unqueued;
     }
-  } finally {
-    release.open();
-  }
-  await owner.within(holding, "QUEUE_ROW_RELEASED");
-  return (await settledSteps(started)) as readonly unknown[] as T;
+  };
+  // 줄 세우기가 실패해도 시작한 일을 모두 끝까지 기다려, 부른 쪽이 도는 일이나 잃은 실패 없이 이어 가게 한다.
+  const failures = await attemptEach([queueing, () => release.open()]);
+  const ends = await Promise.allSettled([
+    owner.within(holding, "QUEUE_ROW_RELEASED"),
+    ...started,
+  ]);
+  for (const ended of ends)
+    if (
+      ended.status === "rejected" &&
+      !failures.some((f) => f instanceof Error && f.cause === ended.reason)
+    )
+      failures.push(ended.reason);
+  if (failures.length > 0)
+    throw combinedFailure(failures, "works queued on one row failed");
+  return (await Promise.all(started)) as readonly unknown[] as T;
 }
 
 /** 끊은 backend가 연결 목록에서 사라지기까지. 물을 때마다 그 DB에 새 연결을 연다: 풀의 연결은 끊긴 것일 수 있다. */
@@ -1338,19 +1366,6 @@ export async function setOrganizationStage(
     .update(organizations)
     .set({ stage })
     .where(eq(organizations.id, organizationId));
-}
-
-/** 함께 출발한 단계를 모두 끝까지 기다린다. 하나라도 실패하면 실패한 원인을 모두 함께 던진다. */
-export async function settledSteps<const S extends readonly Promise<unknown>[]>(
-  steps: S
-) {
-  const settled = await Promise.allSettled(steps);
-  const failures = settled.flatMap((result) =>
-    result.status === "rejected" ? [result.reason as unknown] : []
-  );
-  if (failures.length > 0)
-    throw combinedFailure(failures, "racing steps failed");
-  return Promise.all(steps);
 }
 
 export type DatabaseRefusal = {
