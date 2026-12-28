@@ -760,6 +760,8 @@ export const processNonLaunchers = [
   "CommandOutputOpen",
   "TimeoutFailure",
   "withinOn",
+  "pauseOn",
+  "createLateWork",
   "TestResourceFailure",
   "TestResourceMisuse",
   "ReadyLineFailure",
