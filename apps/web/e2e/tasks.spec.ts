@@ -13,7 +13,7 @@ test("the owner watches tasks appear and complete live, reads the self-report an
   page,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "작업 E2E 조직",
   });
   const approvalId = await firstApprovalId(owner, page.request, org.id);
@@ -106,8 +106,11 @@ test("the owner watches tasks appear and complete live, reads the self-report an
   ).toBeVisible();
 });
 
-test("shows a missing task or artifact as not found", async ({ page }) => {
-  const org = await createdOrganization(page.request, {
+test("shows a missing task or artifact as not found", async ({
+  page,
+  owner,
+}) => {
+  const org = await createdOrganization(owner, page.request, {
     name: "없는 작업 조직",
   });
   const notFound = async (kind: "tasks" | "artifacts", text: string) => {

@@ -48,7 +48,7 @@ function otherColor(current: AgentAppearance["color"]): {
 }
 
 async function teamOrganization(owner: TieredOwner, page: Page, name: string) {
-  const { id } = await createdOrganization(page.request, { name });
+  const { id } = await createdOrganization(owner, page.request, { name });
   const api = (path: string) => `/api/organizations/${id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, id);
   await approved(page.request, id, approvalId);

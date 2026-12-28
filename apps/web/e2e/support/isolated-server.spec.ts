@@ -113,6 +113,7 @@ test("a clock server records and cuts days by the time the test sets, not the wa
     clock: "2026-03-10T14:59:00.000Z",
   });
   const org = await createdOrganization(
+    owner,
     { post: (path, options) => request.post(server.url + path, options) },
     { name: "시계 조직" }
   );

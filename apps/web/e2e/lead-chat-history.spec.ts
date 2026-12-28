@@ -29,7 +29,7 @@ async function createOrganization(
   page: Page,
   name: string
 ): Promise<Org> {
-  const org = await createdOrganization(page.request, { name });
+  const org = await createdOrganization(owner, page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const result = {
     id: org.id,

@@ -17,7 +17,7 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   owner,
 }) => {
   const name = "작업자 정책 E2E 조직";
-  const org = await createdOrganization(page.request, { name });
+  const org = await createdOrganization(owner, page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
   await approved(page.request, org.id, approvalId);

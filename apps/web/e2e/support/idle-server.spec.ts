@@ -11,6 +11,7 @@ import {
 } from "@babojubot/contracts";
 import { ReplyFailure } from "@babojubot/contracts/testing";
 import { realClock } from "@babojubot/process";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
 import { insideStepMs, stageTierMs } from "@babojubot/process/test-tiers";
 import type { z } from "zod";
@@ -18,6 +19,8 @@ import { detailOf, expect } from "./failure-of.ts";
 import { failedOnPurpose } from "./idle-server-run/failed-on-purpose.ts";
 import { keepServerIdle, SharedServerFailure } from "./idle-server.ts";
 import {
+  createdOnScreen,
+  createdOrganization,
   createSettledOrganization,
   readState,
   type OrganizationRequest,
@@ -25,7 +28,7 @@ import {
 } from "./organization.ts";
 import { test } from "./owner.ts";
 import { cleanupFailures, resultsOf, runPlaywright } from "./playwright-run.ts";
-import { answered } from "./replies.ts";
+import { answered, UnansweredRequest } from "./replies.ts";
 import { routeWork } from "./route-work.ts";
 
 const config = fileURLToPath(
@@ -82,15 +85,72 @@ test("an organization whose creation reply never reached the page is stopped wit
   const dialog = page.getByRole("dialog", { name: "새 연구 조직" });
   await dialog.getByLabel("조직 이름").fill(name);
   await dialog.getByLabel("연구 목표").fill("답을 잃는다");
-  await dialog.getByRole("button", { name: "만들기" }).click();
-  await expect(dialog.getByRole("alert")).toBeVisible();
-  await rounds.finish("passed");
+  const lost = {
+    code: "NO_REPLY",
+    detail: {
+      method: "POST",
+      path: "/api/organizations",
+      reason: "net::ERR_FAILED",
+    },
+  } as const;
+  await expect(
+    createdOnScreen(rounds.owner, page, () =>
+      dialog.getByRole("button", { name: "만들기" }).click()
+    )
+  ).rejects.toContainFailureOf(UnansweredRequest, lost);
+  // 단계의 실패는 회차의 끝에서 한 번 더 알린다.
+  await expect(rounds.finish("failed")).rejects.toContainFailureOf(
+    UnansweredRequest,
+    lost
+  );
   const { organizations } = await overviewOf(page.request);
   expect(
     organizations
       .filter((o) => o.name === name)
       .map(({ stage, running }) => ({ stage, running }))
   ).toEqual([{ stage: "stopped", running: 0 }]);
+});
+
+test("a creation the body gave up on ends before the round stops what is open", async ({
+  request,
+  owner,
+}) => {
+  const rounds = testedRoundsOn(owner, realClock, "process");
+  const calls: string[] = [];
+  await keepServerIdle(rounds.owner, {
+    get: (path, options) => {
+      calls.push(path);
+      return request.get(path, options);
+    },
+    post: (path, options) => request.post(path, options),
+  });
+  calls.length = 0;
+  // 서버가 받는 때를 회차가 닫히기 시작한 뒤로 미룬다.
+  const closing = Promise.withResolvers<void>();
+  rounds.owner.atClose(closing.resolve);
+  const creation = awaitedLater(
+    createdOrganization(
+      rounds.owner,
+      {
+        post: async (path, options) => {
+          await closing.promise;
+          const response = await request.post(path, options);
+          calls.push("created");
+          return response;
+        },
+      },
+      { name: "본문이 버린 조직" }
+    )
+  );
+  await rounds.finish("failed");
+  const { id } = await creation;
+  expect(calls[0]).toBe("created");
+  const { stage } = await readState(
+    request,
+    `/api/organizations/${id}`,
+    organizationDetailSchema
+  );
+  expect(stage).toBe("stopped");
 });
 
 test("a round refuses to start on a server that is not idle, names what was left and stops it", async ({

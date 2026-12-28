@@ -46,7 +46,7 @@ async function createOrganization(
   request: APIRequestContext,
   name: string
 ) {
-  const org = await createdOrganization(request, { name });
+  const org = await createdOrganization(owner, request, { name });
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   await firstRunCompleted(owner, request, org.id);

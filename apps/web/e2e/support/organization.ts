@@ -4,6 +4,7 @@ import {
   type APIResponse,
   type Locator,
   type Page,
+  type Request,
 } from "@playwright/test";
 import {
   approvalSchema,
@@ -27,11 +28,14 @@ import {
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { insideStepMs } from "@babojubot/process/test-tiers";
 import { z } from "zod";
-import { answered, type ReplyResponse } from "./replies.ts";
+import { answered, replyTo, type ReplyResponse } from "./replies.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
+    /** 조직을 만드는 요청이 답을 받기까지. */
+    WEB_ORGANIZATION_CREATED: Record<string, never>;
     /** 조직을 만들 때 시작한 첫 실행이 완료되기까지. */
     WEB_FIRST_RUN_COMPLETED: Record<string, never>;
     /** 실행 하나나 실행 중인 수가 정한 상태가 되기까지. */
@@ -112,20 +116,47 @@ export function leadComposer(page: Page) {
     .filter({ has: page.getByLabel("Lead에게 보낼 메시지") });
 }
 
-/** 조직을 만든다. 목표를 주지 않으면 공용 목표를 쓴다. */
+/**
+ * 조직을 만든다. 목표를 주지 않으면 공용 목표를 쓴다. 본문이 답을 기다리지 않고 끝나도, 회차는 이 요청이 끝난 뒤에 열린 조직을
+ * 멈춘다.
+ */
 export const createdOrganization = (
+  owner: Pick<TieredOwner, "step">,
   request: Pick<OrganizationRequest, "post">,
   input: Pick<CreateOrganizationInput, "name"> &
     Partial<CreateOrganizationInput>
 ) =>
-  answered(
-    request.post("/api/organizations", {
-      data: { ...goalInput, ...input },
-      timeout: stageTierMs.step,
-    }),
-    201,
-    organizationDetailSchema
+  owner.step("WEB_ORGANIZATION_CREATED", () =>
+    answered(
+      request.post("/api/organizations", {
+        data: { ...goalInput, ...input },
+        timeout: insideStepMs,
+      }),
+      201,
+      organizationDetailSchema
+    )
   );
+
+const createsOrganization = (request: Request) =>
+  request.method() === "POST" &&
+  new URL(request.url()).pathname === "/api/organizations";
+
+/**
+ * 화면의 양식으로 조직을 만들고, `submit`이 보낸 바로 그 요청의 답에서 만든 조직을 읽는다. 답이 화면에 닿지 않으면
+ * `UnansweredRequest`로 실패한다.
+ */
+export const createdOnScreen = (
+  owner: Pick<TieredOwner, "step">,
+  page: Page,
+  submit: () => Promise<unknown>
+) =>
+  owner.step("WEB_ORGANIZATION_CREATED", async () => {
+    const sent = awaitedLater(
+      page.waitForRequest(createsOrganization, { timeout: insideStepMs })
+    );
+    await submit();
+    return answered(replyTo(await sent), 201, organizationDetailSchema);
+  });
 
 /** 승인 요청을 승인한다. */
 export const approved = (
@@ -182,7 +213,10 @@ export async function createSettledOrganization(
   name: string,
   input: { goal: string; completionCriteria: string } = goalInput
 ) {
-  const org = await createdOrganization(page.request, { name, ...input });
+  const org = await createdOrganization(owner, page.request, {
+    name,
+    ...input,
+  });
   await firstRunCompleted(owner, page.request, org.id);
   return org;
 }

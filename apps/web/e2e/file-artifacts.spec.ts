@@ -1,16 +1,20 @@
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   artifactSchema,
   artifactSummarySchema,
-  organizationDetailSchema,
   type Artifact,
   type ArtifactFile,
 } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { createdOrganization } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
-import { answered, fulfillJson, fulfillFailure } from "./support/replies.ts";
+import { fulfillJson, fulfillFailure } from "./support/replies.ts";
+
+type Owner = Pick<TieredOwner, "step">;
 
 async function openArtifactsFixture(
+  owner: Owner,
   page: Page,
   extraArtifacts: { id: string; name: string }[] = []
 ) {
@@ -66,13 +70,11 @@ async function openArtifactsFixture(
     createdByRunId: runId,
     createdAt: "2026-11-01T00:00:00.000Z",
   }));
-  const org = await answered(
-    page.request.post("/api/organizations", {
-      data: { name: "파일 화면", goal: "파일 검증" },
-    }),
-    201,
-    organizationDetailSchema
-  );
+  const org = await createdOrganization(owner, page.request, {
+    name: "파일 화면",
+    goal: "파일 검증",
+    completionCriteria: undefined,
+  });
   const actual = artifacts.map((a) => ({ ...a, organizationId: org.id }));
   await page.route(`**/api/organizations/${org.id}/artifacts`, (route) =>
     route.request().method() === "GET"
@@ -102,8 +104,9 @@ async function openArtifactsFixture(
 // The HTTP integration tests cover registration and persistence; this browser fixture exercises both file displays and routing.
 test("file artifact rows retain their suffix at 390px and open preserved text or file metadata", async ({
   page,
+  owner,
 }) => {
-  const { org, actual, row } = await openArtifactsFixture(page);
+  const { org, actual, row } = await openArtifactsFixture(owner, page);
   await expect(row).toBeVisible();
   await expectNoHorizontalOverflow(page, [{ at: row, text: /42 B/ }]);
   await row.focus();
@@ -126,6 +129,7 @@ test("file artifact rows retain their suffix at 390px and open preserved text or
 
 test("a file name tooltip opens again on hover right after closing, even when its open animation was not observed", async ({
   page,
+  owner,
 }) => {
   // Presence records the animation name from an animationstart listener on the content node.
   // Hide the event from it so the closed content keeps its animation and lingers, as on a slow CI runner.
@@ -144,7 +148,7 @@ test("a file name tooltip opens again on hover right after closing, even when it
       true
     );
   });
-  const { actual, row } = await openArtifactsFixture(page);
+  const { actual, row } = await openArtifactsFixture(owner, page);
   const tooltip = page.getByRole("tooltip");
   await row.focus();
   await expect(tooltip).toContainText(actual[0]!.file.name);
@@ -157,10 +161,11 @@ test("a file name tooltip opens again on hover right after closing, even when it
 
 test("a keyboard-focused file name tooltip stays open while focusing scrolls the list, and closes on Escape or blur", async ({
   page,
+  owner,
 }) => {
   const targetName =
     "아래쪽에서_키보드로_포커스하는_아주_긴_실험결과_파일_이름_2026.md";
-  await openArtifactsFixture(page, [
+  await openArtifactsFixture(owner, page, [
     { id: "77777777-7777-4777-8777-777777777777", name: "채우기_파일_1.bin" },
     { id: "88888888-8888-4888-8888-888888888888", name: targetName },
     { id: "99999999-9999-4999-8999-999999999999", name: "채우기_파일_2.bin" },

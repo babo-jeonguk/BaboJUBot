@@ -2,6 +2,7 @@ import { organizationSchema } from "@babojubot/contracts";
 import { expect } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
+  createdOnScreen,
   createdOrganization,
   inboxOrganizationLinks,
   openInbox,
@@ -43,7 +44,7 @@ test("the demo scenario walks one organization from creation with a goal through
   await test.step("연구 목표와 완료 기준을 적어 조직을 만들면 Lead가 초기 연구 승인을 요청한다", async () => {
     // 같은 표시 이름의 다른 조직이 이미 있어도(앞선 실행·다른 spec) 이 시나리오는 자기가 만든 조직만 본다.
     // 그런 조직을 먼저 하나 만들어 두어, 이름으로 고르는 검사가 실행 순서와 무관하게 여기서 드러나게 한다.
-    await createdOrganization(page.request, { name });
+    await createdOrganization(owner, page.request, { name });
     await openWithLiveEvents(owner, page, "/");
     await rail.getByRole("button", { name: "새 연구 조직" }).click();
     const dialog = page.getByRole("dialog", { name: "새 연구 조직" });
@@ -52,9 +53,10 @@ test("the demo scenario walks one organization from creation with a goal through
       .getByLabel("연구 목표")
       .fill("공개 자료로 오류 유형을 정리한다");
     await dialog.getByLabel(/완료 기준/).fill("유형 목록과 근거 메모");
-    await dialog.getByRole("button", { name: "만들기" }).click();
-    await expect(page).toHaveURL(/\/orgs\/[0-9a-f-]{36}\/chat$/);
-    orgId = new URL(page.url()).pathname.split("/")[2]!;
+    ({ id: orgId } = await createdOnScreen(owner, page, () =>
+      dialog.getByRole("button", { name: "만들기" }).click()
+    ));
+    await expect(page).toHaveURL(`/orgs/${orgId}/chat`);
 
     await expect(leadSaid("초기 연구 승인을 요청했습니다")).toHaveCount(1);
     await expect(stageLink("승인 대기")).toBeVisible();

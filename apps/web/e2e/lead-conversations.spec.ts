@@ -29,7 +29,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   owner,
   context,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "여러 대화 E2E 조직",
   });
   const input = page.getByLabel("Lead에게 보낼 메시지");
@@ -223,7 +223,7 @@ test("on a narrow screen the conversation list opens from the chat header and th
   page,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "좁은 화면 대화 조직",
   });
   const started = await page.request.post(

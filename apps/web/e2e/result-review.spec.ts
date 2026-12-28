@@ -21,7 +21,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   owner,
 }) => {
   const name = "결과 검토 E2E 조직";
-  const org = await createdOrganization(page.request, { name });
+  const org = await createdOrganization(owner, page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
   await approved(page.request, org.id, approvalId);
@@ -170,8 +170,11 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   await expect(kept.filter({ hasText: "수정 요청됨" })).toHaveCount(1);
 });
 
-test("shows a missing result submission as not found", async ({ page }) => {
-  const org = await createdOrganization(page.request, {
+test("shows a missing result submission as not found", async ({
+  page,
+  owner,
+}) => {
+  const org = await createdOrganization(owner, page.request, {
     name: "없는 결과 조직",
   });
   await page.goto(`/orgs/${org.id}/results/${crypto.randomUUID()}`);

@@ -20,7 +20,7 @@ test("keeps a draft edited while the previous message is being sent", async ({
   page,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "초안 보존 조직",
   });
   const input = page.getByLabel("Lead에게 보낼 메시지");
@@ -72,7 +72,7 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   page,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "대화 E2E 조직",
   });
 
@@ -169,8 +169,11 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   ).toBeInViewport({ ratio: 0.1 });
 });
 
-test("an empty Lead chat shows a neutral empty state", async ({ page }) => {
-  const org = await createdOrganization(page.request, {
+test("an empty Lead chat shows a neutral empty state", async ({
+  page,
+  owner,
+}) => {
+  const org = await createdOrganization(owner, page.request, {
     name: "빈 대화 조직",
   });
   // 가짜 Lead가 곧바로 답장하므로 대화 조회만 빈 목록으로 바꿔 빈 상태를 본다.

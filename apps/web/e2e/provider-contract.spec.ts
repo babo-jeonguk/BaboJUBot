@@ -20,7 +20,7 @@ async function createOrganization(
   name: string,
   provider: string
 ) {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name,
     lead: { provider, model: null },
   });

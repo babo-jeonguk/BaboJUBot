@@ -33,7 +33,7 @@ test("the owner sorts failed runs and approval requests in the Inbox panel by at
   owner,
 }) => {
   const name = "Inbox E2E 조직";
-  const org = await createdOrganization(page.request, { name });
+  const org = await createdOrganization(owner, page.request, { name });
   const say = (body: string) => toldLead(page.request, org.id, body);
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
@@ -270,7 +270,7 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
   expect(await failureRead()).toBe(true);
 
   const otherName = "Inbox 상세 다른 조직";
-  const other = await createdOrganization(page.request, {
+  const other = await createdOrganization(owner, page.request, {
     name: otherName,
     goal: "다른 조직 확인",
     completionCriteria: "사유가 섞이지 않는다",
@@ -469,7 +469,7 @@ test("deciding from the Inbox detail after another surface decided first shows t
   page,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "Inbox 상세 경합 조직",
   });
   const approvalId = await firstApprovalId(owner, page.request, org.id);

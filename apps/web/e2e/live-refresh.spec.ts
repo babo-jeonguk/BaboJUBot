@@ -145,7 +145,7 @@ async function steppedEvents(owner: TieredOwner, page: Page) {
 }
 
 async function awaitingApproval(owner: TieredOwner, page: Page, name: string) {
-  const org = await createdOrganization(page.request, { name });
+  const org = await createdOrganization(owner, page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
   const approve = () => approved(page.request, org.id, approvalId);
@@ -191,7 +191,7 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   context,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "느린 사본 E2E 조직",
   });
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
@@ -247,7 +247,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
   context,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "재연결 E2E 조직",
   });
 

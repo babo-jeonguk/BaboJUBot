@@ -1,4 +1,4 @@
-import type { APIResponse, Route } from "@playwright/test";
+import type { APIResponse, Request, Response, Route } from "@playwright/test";
 import {
   answered as readReply,
   refused as readRefusal,
@@ -29,6 +29,27 @@ export async function refused(
   code: string
 ): Promise<void> {
   readRefusal(await read(await response), status, code);
+}
+
+/** 화면이 보낸 요청이 답을 받지 못하고 끝났다. */
+export class UnansweredRequest extends Error {
+  override readonly name = "UnansweredRequest";
+  readonly code = "NO_REPLY";
+  readonly detail: { method: string; path: string; reason: string | undefined };
+  constructor(request: Request) {
+    const method = request.method();
+    const path = new URL(request.url()).pathname;
+    const reason = request.failure()?.errorText;
+    super(`${method} ${path}이 답 없이 끝났다: ${reason ?? "까닭을 모름"}`);
+    this.detail = { method, path, reason };
+  }
+}
+
+/** 화면이 보낸 바로 그 요청의 답. 같은 주소의 다른 요청이 받은 답을 집지 않는다. */
+export async function replyTo(request: Request): Promise<Response> {
+  const response = await request.response();
+  if (response === null) throw new UnansweredRequest(request);
+  return response;
 }
 
 /** 화면에 계약에 맞는 답을 대신 준다. `response`를 주면 그 답의 상태와 header를 지킨다. */
