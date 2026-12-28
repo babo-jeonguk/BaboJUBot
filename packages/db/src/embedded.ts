@@ -604,13 +604,17 @@ const socketPathLimit: Partial<Record<NodeJS.Platform, number>> = {
 };
 const ownerSocketName = /^babojubot-owner-[0-9a-f]{16}\.sock$/;
 const ownerPipe = /^\\\\\.\\pipe\\babojubot-owner-[0-9a-f]{32}$/;
-const held = new Map<string, { handle: string; server: net.Server }>();
-const swept = new Set<string>();
-
-async function listenInPrivateFolder(): Promise<{
+/** 남은 소켓 치우기. 시작한 주인 연결과 함께 산다: 그 연결을 닫을 때 확인을 끊고 끝을 받는다. */
+type Sweep = { end(): Promise<void> };
+type OwnerConnection = {
   handle: string;
   server: net.Server;
-}> {
+  sweeps: readonly Sweep[];
+};
+const held = new Map<string, OwnerConnection>();
+const swept = new Set<string>();
+
+async function listenInPrivateFolder(): Promise<OwnerConnection> {
   const limit = socketPathLimit[process.platform] ?? 103;
   const uid = process.getuid!();
   const sample = `${handlePrefix}${"0".repeat(16)}.sock`;
@@ -621,7 +625,8 @@ async function listenInPrivateFolder(): Promise<{
     os.tmpdir(),
     "/tmp",
   ];
-  let chosen: { handle: string; server: net.Server } | undefined;
+  const sweeps: Sweep[] = [];
+  let chosen: OwnerConnection | undefined;
   const failures = await attemptEach(
     [...new Set(bases)].map((base) => async () => {
       if (chosen !== undefined) return;
@@ -640,16 +645,17 @@ async function listenInPrivateFolder(): Promise<{
         );
       // 소켓을 만들려면 이 사용자가 그 폴더에 쓰고 들어갈 수 있어야 한다(0500 같은 폴더는 남은 막혀도 이 사용자도 못 쓴다).
       fs.accessSync(folder, fs.constants.W_OK | fs.constants.X_OK);
-      sweepStaleSockets(folder);
+      if (!swept.has(folder)) sweeps.push(sweepStaleSockets(folder));
       const handle = path.join(
         folder,
         `${handlePrefix}${randomUUID().replaceAll("-", "").slice(0, 16)}.sock`
       );
       const server = await listenAt(handle);
-      chosen = { handle, server };
+      chosen = { handle, server, sweeps };
     })
   );
   if (chosen !== undefined) return chosen;
+  await Promise.all(sweeps.map((sweep) => sweep.end()));
   throw new EmbeddedPostgresFailure(
     { code: "EMBEDDED_NO_OWNER_FOLDER" },
     "no private folder for embedded Postgres owner connections",
@@ -672,8 +678,7 @@ function listenAt(handle: string): Promise<net.Server> {
  * 이 사용자 전용 폴더에 남은 주인 소켓(주인이 강제로 끝나 남긴 파일)을 치운다. 프로세스마다 폴더당 한 번이다. 연결을 받는 소켓은
  * 살아 있는 주인의 것이라 둔다. 폴더는 이 사용자만 쓸 수 있어, 확인과 지우기 사이에 그 자리를 바꿀 수 있는 것은 이 사용자의 프로세스뿐이다.
  */
-function sweepStaleSockets(folder: string) {
-  if (swept.has(folder)) return;
+function sweepStaleSockets(folder: string): Sweep {
   swept.add(folder);
   const names =
     continueAfterFailure(
@@ -686,19 +691,23 @@ function sweepStaleSockets(folder: string) {
           { fields: { folder }, cause: error }
         )
     ) ?? [];
-  // 남은 파일 치우기는 덤이라 주인 되기를 기다리게 하지 않는다. 확인하지 못한 소켓은 둔다.
-  void (async () => {
+  const stop = new AbortController();
+  // 남은 파일 치우기는 덤이라 주인 되기를 기다리게 하지 않는다. 확인하지 못했거나 닫느라 끊긴 소켓은 둔다.
+  const done = (async () => {
     for (const name of names.filter((each) => ownerSocketName.test(each))) {
+      if (stop.signal.aborted) return;
       const socket = path.join(folder, name);
       const answered = await continueAfterFailure(
-        () => connectsTo(socket),
-        (error) =>
+        () => connectsTo(socket, stop.signal),
+        (error) => {
+          if (stop.signal.aborted) return;
           diagnostic(
             "error",
             "db.owner-connection-unverified",
             "whether a connection still has an owner could not be checked; it is left",
             { fields: { socket }, cause: error }
-          )
+          );
+        }
       );
       if (answered !== false) continue;
       continueAfterFailure(
@@ -716,21 +725,26 @@ function sweepStaleSockets(folder: string) {
       );
     }
   })();
+  return {
+    end: () => {
+      stop.abort();
+      return done;
+    },
+  };
 }
 
 async function holdConnection(dir: string) {
-  let handle: string;
-  let server: net.Server;
+  let connection: OwnerConnection;
   if (process.platform === "win32") {
     const id = randomUUID().replaceAll("-", "");
-    handle = `\\\\.\\pipe\\${handlePrefix}${id}`;
-    server = await listenAt(handle);
+    const handle = `\\\\.\\pipe\\${handlePrefix}${id}`;
+    connection = { handle, server: await listenAt(handle), sweeps: [] };
   } else {
-    ({ handle, server } = await listenInPrivateFolder());
+    connection = await listenInPrivateFolder();
   }
-  server.unref();
-  held.set(dir, { handle, server });
-  return handle;
+  connection.server.unref();
+  held.set(dir, connection);
+  return connection.handle;
 }
 
 /** 닫기에 시간 상한을 두지 않는다: 받은 연결을 처리기에서 바로 끊으므로(`listenAt`의 `socket.destroy()`) 닫기의 끝이 상대에 달려 있지 않다. */
@@ -738,6 +752,7 @@ async function dropConnection(dir: string) {
   const connection = held.get(dir);
   if (!connection) return;
   held.delete(dir);
+  await Promise.all(connection.sweeps.map((sweep) => sweep.end()));
   await new Promise<void>((resolve, reject) =>
     connection.server.close((error) =>
       error
@@ -756,10 +771,10 @@ async function dropConnection(dir: string) {
 /** 주인 연결에 닿는지 보는 상한. 같은 컴퓨터의 연결이라 곧 답한다. */
 const ownerCheckMs = 5_000;
 
-/** 자리가 없거나(ENOENT) 듣는 쪽이 없으면(ECONNREFUSED) false다. 그 밖의 실패와 상한 초과는 모르는 것이라 원인과 함께 거절한다. */
-function connectsTo(handle: string): Promise<boolean> {
+/** 자리가 없거나(ENOENT) 듣는 쪽이 없으면(ECONNREFUSED) false다. 그 밖의 실패, 상한 초과, `signal`의 중단은 모르는 것이라 원인과 함께 거절한다. */
+function connectsTo(handle: string, signal?: AbortSignal): Promise<boolean> {
   return new Promise<boolean>((resolve, reject) => {
-    const socket = net.connect(handle);
+    const socket = net.connect({ path: handle, signal });
     const timer = setTimeout(() => {
       socket.destroy();
       reject(
