@@ -497,7 +497,8 @@ it("takes a maintenance token only at /mcp, over its own organization's relay, w
   const { createScriptedRuntime } = await import("@babojubot/runtime");
   const inner = createScriptedRuntime({ select: () => idle });
   let now = new Date("2026-01-01T00:00:00Z"),
-    token = "";
+    token = "",
+    savesSession = false;
   const began = owner.signal();
   const done = owner.gate();
   const t = await serveTest(owner, {
@@ -508,12 +509,14 @@ it("takes a maintenance token only at /mcp, over its own organization's relay, w
       async execute(input, control) {
         return {
           ...(await inner.execute(input, control)),
-          nextSession: { id: "saved" },
-          sessionMaintenance: {
-            tokens: 400000,
-            lastRequestAt: now.toISOString(),
-            ttlMs: 3600000,
-          },
+          ...(savesSession && {
+            nextSession: { id: "saved" },
+            sessionMaintenance: {
+              tokens: 400000,
+              lastRequestAt: now.toISOString(),
+              ttlMs: 3600000,
+            },
+          }),
         };
       },
       async precompact(input) {
@@ -524,16 +527,28 @@ it("takes a maintenance token only at /mcp, over its own organization's relay, w
       },
     },
   });
-  const org = answered(
-    await t.request("POST", "/api/organizations", {
-      name: "정비 토큰",
-      goal: "검증",
-      completionCriteria: "확인",
-    }),
-    201,
-    organizationDetailSchema
-  );
-  await t.drain();
+  const createOrganization = async (name: string) => {
+    const org = answered(
+      await t.request("POST", "/api/organizations", {
+        name,
+        goal: "검증",
+        completionCriteria: "확인",
+      }),
+      201,
+      organizationDetailSchema
+    );
+    await t.drain();
+    const [run] = answered(
+      await t.request("GET", `/api/organizations/${org.id}/runs`),
+      200,
+      runSummaryListSchema
+    );
+    return { id: org.id, runId: run!.id };
+  };
+  // 저장된 세션이 없는 조직은 압축하지 않는다.
+  const other = await createOrganization("다른 조직");
+  savesSession = true;
+  const org = await createOrganization("정비 토큰");
   now = new Date("2026-01-01T00:54:00Z");
   const tick = t.startCompactionTick();
   await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
@@ -550,12 +565,23 @@ it("takes a maintenance token only at /mcp, over its own organization's relay, w
   const own = { [relayIdentityHeaders.organization]: org.id };
   answered(await listOver(own), 200, toolListReplySchema);
   expect(await t.tool(token, "GET", "/run-context")).toEqual(forbidden);
-  expect(
-    await listOver({ [relayIdentityHeaders.organization]: randomUUID() })
-  ).toEqual(invalid);
-  expect(
-    await listOver({ ...own, [relayIdentityHeaders.run]: randomUUID() })
-  ).toEqual(invalid);
+  for (const [what, relay] of [
+    ["another organization", { [relayIdentityHeaders.organization]: other.id }],
+    [
+      "an unknown organization",
+      { [relayIdentityHeaders.organization]: randomUUID() },
+    ],
+    [
+      "a run of the organization",
+      { ...own, [relayIdentityHeaders.run]: org.runId },
+    ],
+    [
+      "another organization's run",
+      { ...own, [relayIdentityHeaders.run]: other.runId },
+    ],
+    ["an unknown run", { ...own, [relayIdentityHeaders.run]: randomUUID() }],
+  ] as const)
+    expect([what, await listOver(relay)]).toEqual([what, invalid]);
 
   // 조직이 닫히면 압축이 끝나기 전에도 임대는 끝난 것이다.
   answered(

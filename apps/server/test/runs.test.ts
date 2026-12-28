@@ -714,22 +714,34 @@ describe("organization tools", () => {
     const t = await serveTest(owner, {
       runtime: quietCreation(capture.runtime),
     });
-    const { createOrganization, say, runs } = helpers(t);
+    const { createOrganization, say } = helpers(t);
+    const runIds = async (orgId: string) =>
+      answered(
+        await t.request("GET", `/api/organizations/${orgId}/runs`),
+        200,
+        runSummaryListSchema
+      ).map(({ id }) => id);
+    const other = await createOrganization("다른 조직");
     const org = await createOrganization("중계 조직");
     const token = await heldRun(say, org.id, capture.tokens, gate);
-    const [run] = await runs(org.id);
+    const [run, endedRun] = await runIds(org.id);
+    const [otherRun] = await runIds(other.id);
     const over = (organizationId: string, runId: string) =>
       t.request("GET", "/api/tools/run-context", undefined, {
         authorization: `Bearer ${token}`,
         [relayIdentityHeaders.organization]: organizationId,
         [relayIdentityHeaders.run]: runId,
       });
-    answered(await over(org.id, run!.id), 200, orgTools.get_run_context.output);
-    for (const [what, reply] of [
-      ["organization", await over(crypto.randomUUID(), run!.id)],
-      ["run", await over(org.id, crypto.randomUUID())],
+    answered(await over(org.id, run!), 200, orgTools.get_run_context.output);
+    for (const [what, organizationId, runId] of [
+      ["another organization and its run", other.id, otherRun!],
+      ["another organization", other.id, run!],
+      ["an unknown organization", crypto.randomUUID(), run!],
+      ["another organization's run", org.id, otherRun!],
+      ["another run of the organization", org.id, endedRun!],
+      ["an unknown run", org.id, crypto.randomUUID()],
     ] as const)
-      expect([what, reply]).toEqual([
+      expect([what, await over(organizationId, runId)]).toEqual([
         what,
         { status: 401, body: { error: { code: "invalid_token" } } },
       ]);
