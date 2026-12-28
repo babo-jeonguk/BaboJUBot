@@ -437,7 +437,9 @@ describe("RerunLoop", () => {
       await outcomeAfterDrain(owner.step("RERUN_SETTLED", () => loop.settled()))
     ).toBe("resolved");
     expect(errors).toHaveLength(1);
-    expect(errors[0]).toEqual(failureOf(AsyncCallbackError, {}));
+    expect(errors[0]).toEqual(
+      failureOf(AsyncCallbackError, { callback: "onIdle" })
+    );
     expect(
       await outcomeAfterDrain(owner.step("RERUN_CLOSE", () => loop.close()))
     ).toBe("resolved");
@@ -480,7 +482,9 @@ describe("RerunLoop", () => {
     await vi.runAllTimersAsync();
 
     expect(errors).toHaveLength(2);
-    expect(errors[0]).toEqual(failureOf(AsyncCallbackError, {}));
+    expect(errors[0]).toEqual(
+      failureOf(AsyncCallbackError, { callback: "onIdle" })
+    );
     expect(errors[1]).toBe(idleBroken);
     expect(log.seen()).toEqual([
       {
@@ -825,7 +829,9 @@ describe("RerunLoops", () => {
     expect(work.busy("a")).toBe(false);
     expect(errors).toHaveLength(1);
     expect(errors[0]?.[0]).toBe("a");
-    expect(errors[0]?.[1]).toEqual(failureOf(AsyncCallbackError, {}));
+    expect(errors[0]?.[1]).toEqual(
+      failureOf(AsyncCallbackError, { callback: "onIdle" })
+    );
     expect(
       new RerunLoops(
         uncounted,

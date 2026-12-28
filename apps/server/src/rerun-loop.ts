@@ -8,11 +8,13 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 /** 회차는 콜백의 작업을 기다리지 않으므로, 비동기 일은 콜백 안에서 따로 시작하고 그 실패를 스스로 다룬다. */
 export class AsyncCallbackError extends TypeError {
-  override name = "AsyncCallbackError";
+  override readonly name = "AsyncCallbackError";
+  readonly callback: "onError" | "onIdle";
   constructor(callback: "onError" | "onIdle") {
     super(
       `the rerun loop's ${callback} returned a promise; pass a synchronous function and start asynchronous work inside it with its own failure handling`
     );
+    this.callback = callback;
   }
 }
 
