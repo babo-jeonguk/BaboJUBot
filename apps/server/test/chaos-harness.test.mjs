@@ -463,10 +463,12 @@ describe("chaos harness verdicts", () => {
       finished(1, "server_restart", [10]),
       started(2, [10]),
     ]);
-    expect(good.checks.map((c) => c.outcome)).toEqual([
-      "passed",
-      "passed",
-      "passed",
+    /** @type {(judged: { checks: { name: string, outcome: string }[] }) => string[][]} */
+    const outcomes = ({ checks }) => checks.map((c) => [c.name, c.outcome]);
+    expect(outcomes(good)).toEqual([
+      ["old_run_ended_once_by_server_restart", "passed"],
+      ["wakes_requeued_once", "passed"],
+      ["one_new_run_received_requeued_wakes", "passed"],
     ]);
     expect(good.newRunId).toBe(uuid(2));
     const twice = restart([
@@ -476,16 +478,16 @@ describe("chaos harness verdicts", () => {
       started(2, [10]),
       started(3, [10]),
     ]);
-    expect(twice.checks.map((c) => c.outcome)).toEqual([
-      "failed",
-      "passed",
-      "failed",
+    expect(outcomes(twice)).toEqual([
+      ["old_run_ended_once_by_server_restart", "failed"],
+      ["wakes_requeued_once", "passed"],
+      ["one_new_run_received_requeued_wakes", "failed"],
     ]);
     const lost = restart([started(1, [10]), finished(1, "server_restart", [])]);
-    expect(lost.checks.map((c) => c.outcome)).toEqual([
-      "passed",
-      "failed",
-      "failed",
+    expect(outcomes(lost)).toEqual([
+      ["old_run_ended_once_by_server_restart", "passed"],
+      ["wakes_requeued_once", "failed"],
+      ["one_new_run_received_requeued_wakes", "failed"],
     ]);
   });
 

@@ -194,9 +194,15 @@ describe("withdrawing a queued message", () => {
       agents
         .of(org.lead.id)
         .at(-1)!
-        .request.context.conversation.filter((m) => m.author === "owner")
-        .map((m) => m.body)
-    ).toEqual(["긴 일을 시작해 주세요", "남길 말"]);
+        .request.context.conversation.map((m) => [m.author, m.body])
+    ).toEqual([
+      ["owner", "긴 일을 시작해 주세요"],
+      [
+        "agent",
+        "(가짜 프로바이더) 메시지 1개를 받았습니다.\n- “긴 일을 시작해 주세요”",
+      ],
+      ["owner", "남길 말"],
+    ]);
     expect(
       (await conversation(org.id)).find((m) => m.id === kept.id)
         ?.deliveredToRunId

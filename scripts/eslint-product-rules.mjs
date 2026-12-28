@@ -3800,7 +3800,10 @@ const commitEffects = [
   },
 ];
 
-/** 이름이 아니라 선언으로 가린다: 좁힌 형(`Pick`)과 다른 이름으로 받은 값의 메서드도 같은 선언이다. */
+/**
+ * 이름이 아니라 선언으로 가린다: 좁힌 형(`Pick`)과 다른 이름으로 받은 값의 메서드도 같은 선언이다. 같은 메서드를 새로 선언한 구조적
+ * 형(`{ publish(): void }`)으로 받은 값은 보지 못한다.
+ */
 const afterCommitOnly = {
   meta: {
     /** @type {"problem"} */
@@ -3829,7 +3832,7 @@ const afterCommitOnly = {
             file.test(declaration.getSourceFile().fileName)
         )
       );
-    /** 계산한 이름이면 그 형이 가진 메서드 어느 것이든 될 수 있다. */
+    /** 계산한 이름은 그 형의 어느 메서드든 될 수 있다고 보고 거절한다. 이름을 그 자리에 적으면 판정한다. */
     const judge = (node, holder, name) => {
       const type = checker.getNonNullableType(
         checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(holder))

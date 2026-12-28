@@ -600,7 +600,7 @@ test("stops every server tree when the server does not stop, without touching wh
 });
 
 ownedTest(
-  "a chaos server that cannot start prints the whole error and ends with 1",
+  "a chaos server that cannot start prints the code and file of the failure and ends with 1",
   "quick",
   async (owner) => {
     const folder = await owner.within(
@@ -617,26 +617,15 @@ ownedTest(
       { status: result.status, signal: result.signal, stdout: result.stdout },
       { status: 1, signal: null, stdout: "" }
     );
-    // 오류의 글·스택·속성이 모두 나간다. 스택의 줄은 Node 판마다 다르다.
-    const [first = "", ...rest] = result.stderr.trimEnd().split("\n");
-    const at = rest.findIndex((line) => !line.startsWith("    at "));
-    assert.ok(at > 0, result.stderr);
-    assert.deepEqual(
-      {
-        first,
-        properties: rest
-          .slice(at)
-          .filter((line) => !line.startsWith("  errno: ")),
-      },
-      {
-        first: `[chaos-server] start failed Error: ENOENT: no such file or directory, open '${missing}'`,
-        properties: [
-          "  code: 'ENOENT',",
-          "  syscall: 'open',",
-          `  path: ${inspect(missing)}`,
-          "}",
-        ],
-      }
+    // 오류를 어떤 모양으로 적는지는 Node의 몫이다. 도구가 정한 것은 머리말과, 실패의 code와 파일이 나간다는 것이다.
+    assert.ok(
+      result.stderr.startsWith("[chaos-server] start failed "),
+      result.stderr
     );
+    for (const property of [
+      `code: ${inspect("ENOENT")}`,
+      `path: ${inspect(missing)}`,
+    ])
+      assert.ok(result.stderr.includes(property), result.stderr);
   }
 );

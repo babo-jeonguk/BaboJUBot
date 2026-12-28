@@ -89,14 +89,20 @@ async function openIn({ dataDir }: TestCluster, finish = "") {
   };
 }
 
-/** Postgres가 끝나며 끊은 질의의 거절: 관리자 종료 답(57P01), 소켓이 끊긴 오류, 또는 pg가 답 없이 닫힌 연결에 내는 code 없는 `Error`. */
-const cutCodes = ["57P01", "ECONNRESET", "ECONNABORTED", "EPIPE", "Error"];
+/** Postgres가 끝나며 끊은 질의의 거절: 관리자 종료 답(57P01), 또는 소켓이 끊긴 오류. */
+const cutCodes = ["57P01", "ECONNRESET", "ECONNABORTED", "EPIPE"];
+/** 답 없이 닫힌 연결에 pg가 내는 오류에는 code가 없다. 그 연결이 `error`로 알린 바로 그 오류인지로 가린다. */
+const announcedCut = "the error the connection itself announced";
 
 /** 서버가 아닌 프로그램의 연결 하나. 바쁘면 질의가 도는 것을 Postgres가 답할 때까지 기다린다. `cut`은 연결과 그 질의가 끊긴 것을 본다. */
 async function connectionOf(url: string, busy: boolean) {
+  let announced: Error | undefined;
   const connection = owner.acquire(
     () => {
       const opened = testConnection(url);
+      opened.client.once("error", (error) => {
+        announced = error;
+      });
       cutWithPostgres(opened, "another program's connection");
       return opened;
     },
@@ -124,8 +130,9 @@ async function connectionOf(url: string, busy: boolean) {
   });
   return {
     cut: async () => {
-      expect(cutCodes).toContain(
-        failureCode(await owner.rejection(working, "DATABASE_QUERY"))
+      const refused = await owner.rejection(working, "DATABASE_QUERY");
+      expect([...cutCodes, announcedCut]).toContain(
+        refused === announced ? announcedCut : failureCode(refused)
       );
       await cutOff();
     },

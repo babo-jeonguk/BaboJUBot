@@ -1639,6 +1639,8 @@ it("C35 refuses a Windows junction leading out and follows one inside", async (c
 
 /** 폴더 하나만 대소문자를 가리게 할 수 없는 볼륨. 그 밖의 볼륨에서 명령이 실패하면 준비가 틀린 것이다. */
 const withoutCaseSensitiveFolders = new Set(["FAT", "FAT32", "exFAT"]);
+/** `\\서버\공유`. `\\?\`와 `\\.\`로 시작하는 경로는 이 컴퓨터의 볼륨일 수 있어 볼륨에 묻는다. */
+const uncShare = /^\\\\[^\\?.][^\\]*\\[^\\]/;
 /** 대소문자를 가릴 수 있는 볼륨에서 그렇게 만들지 못했다. 명령의 답과 볼륨의 답을 싣는다. */
 class CaseSensitivityUnset extends Error {
   override readonly name = "CaseSensitivityUnset";
@@ -1659,7 +1661,7 @@ function caseSensitiveFolder(
   volume?: Ran
 ): CaseSensitiveFolder {
   if (set.ok) return { set: true };
-  if (folder.startsWith("\\\\")) return { set: false, reason: "네트워크 경로" };
+  if (uncShare.test(folder)) return { set: false, reason: "네트워크 경로" };
   if (volume?.ok && withoutCaseSensitiveFolders.has(volume.output))
     return { set: false, reason: volume.output };
   throw new CaseSensitivityUnset({ folder, set, volume });
@@ -1676,11 +1678,18 @@ it("counts a case-sensitive folder as n/a only on a volume known to lack it", ()
     set: false,
     reason: "네트워크 경로",
   });
-  for (const volume of [on("NTFS"), on(""), on("FAT32", false), undefined])
-    expect(() => caseSensitiveFolder("C:\\v", failed, volume)).toThrow(
+  for (const [folder, volume] of [
+    ["C:\\v", on("NTFS")],
+    ["C:\\v", on("")],
+    ["C:\\v", on("FAT32", false)],
+    ["C:\\v", undefined],
+    ["\\\\?\\C:\\v", on("NTFS")],
+    ["\\\\.\\C:\\v", on("NTFS")],
+  ] as const)
+    expect(() => caseSensitiveFolder(folder, failed, volume)).toThrow(
       failureOf(CaseSensitivityUnset, {
         code: "CASE_SENSITIVITY_UNSET",
-        detail: { folder: "C:\\v", set: failed, volume },
+        detail: { folder, set: failed, volume },
       })
     );
 });

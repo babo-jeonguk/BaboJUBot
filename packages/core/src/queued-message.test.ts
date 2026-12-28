@@ -116,7 +116,7 @@ describe("planSendNow", () => {
     });
   });
 
-  it("changes only the delivery when the Lead is not running", () => {
+  it("cancels no run but records the command when the Lead is not running", () => {
     expect(planSendNow(queued(), { ...running, runningRunId: null })).toEqual({
       cancellation: null,
       events: [
@@ -139,7 +139,7 @@ describe("planSendNow", () => {
     });
   });
 
-  it("changes only the delivery while the organization is paused, to be delivered first after resuming", () => {
+  it("cancels no run but records the command while the organization is paused, to be delivered first after resuming", () => {
     expect(planSendNow(queued(), { ...running, stage: "paused" })).toEqual({
       cancellation: null,
       events: [
