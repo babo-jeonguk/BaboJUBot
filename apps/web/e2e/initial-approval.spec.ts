@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
+  createdOnScreen,
   createdOrganization,
   inboxOrganizationLinks,
   openInbox,
@@ -14,7 +15,7 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   owner,
 }) => {
   const name = "승인 E2E 조직";
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name,
     goal: "음성 인식 오류율을 절반으로 줄인다",
     completionCriteria: "WER 10% 이하",
@@ -170,9 +171,10 @@ test("an organization created with empty completion criteria gets the Lead's pro
   await dialog.getByLabel("조직 이름").fill(name);
   await dialog.getByLabel("연구 목표").fill("공개 자료로 오류 유형을 정리한다");
   await expect(dialog.getByLabel(/완료 기준/)).toHaveValue("");
-  await dialog.getByRole("button", { name: "만들기" }).click();
-  await expect(page).toHaveURL(/\/orgs\/[0-9a-f-]{36}\/chat$/);
-  const orgId = new URL(page.url()).pathname.split("/")[2]!;
+  const { id: orgId } = await createdOnScreen(owner, page, () =>
+    dialog.getByRole("button", { name: "만들기" }).click()
+  );
+  await expect(page).toHaveURL(`/orgs/${orgId}/chat`);
   await firstRunCompleted(owner, page.request, orgId);
   await expect(
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')

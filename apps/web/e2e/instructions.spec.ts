@@ -14,7 +14,7 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   context,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "사본 편집 E2E 조직",
   });
   const leadId = org.agents.find((a) => a.role === "lead")!.id;

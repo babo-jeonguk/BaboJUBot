@@ -7,6 +7,7 @@ export {
   insideStepMs,
   nodeTestMs,
   ownerCleanupMs,
+  requestLimitMs,
   runnerTestMs,
   stageTierMs,
   suiteContextVariable,

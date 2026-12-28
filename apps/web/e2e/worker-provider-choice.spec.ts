@@ -29,7 +29,7 @@ test("the owner changes one worker's model on the approval detail, reverts and c
     200,
     providerSettingsSchema
   );
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "작업자 프로바이더 E2E 조직",
   });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
@@ -120,7 +120,7 @@ test("the owner turns the GitHub publishing policy on and off in settings, and a
   context,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "GitHub 정책 E2E 조직",
   });
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);

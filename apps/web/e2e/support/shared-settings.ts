@@ -13,6 +13,7 @@ import {
   reportAfter,
 } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { requestLimitMs } from "@babojubot/process/test-tiers";
 import {
   expect,
   type APIRequestContext,
@@ -107,7 +108,7 @@ function restoring(
       ]
     ),
   ];
-  const share = deadline.remainingMs() / (writes.length + 2);
+  const share = requestLimitMs(deadline) / (writes.length + 2);
   return [
     ...writes.map(([path, data]) => async () => {
       await answered(
@@ -316,10 +317,13 @@ export async function holdSharedSettings(
 }
 
 export const test = base.extend<{ sharedSettings: SharedSettings }>({
-  // 되돌리기는 시험의 소유자가 한다: page보다 먼저 정리되므로 붙잡은 route를 끊는 동안 page가 열려 있다.
+  // 되돌리기는 시험의 소유자가 한다: page보다 먼저 정리되므로 붙잡은 route를 끊는 동안 page가 열려 있다. `idleServer`에 기대므로
+  // 서버를 비우는 일이 늘 먼저 맡겨져, 되돌리기까지 끝난 뒤에 돈다.
   sharedSettings: [
-    async ({ page, owner }, use) =>
-      use(await holdSharedSettings(owner, page, page.request)),
+    async ({ page, owner, idleServer }, use) => {
+      void idleServer;
+      await use(await holdSharedSettings(owner, page, page.request));
+    },
     { auto: true },
   ],
 });

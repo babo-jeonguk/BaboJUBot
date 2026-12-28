@@ -1,3 +1,4 @@
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 // 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
 import {
   agentInstructionsSchema,
@@ -23,15 +24,17 @@ import { test } from "./support/owner.ts";
 import { answered, fulfillJson } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
+type Owner = Pick<TieredOwner, "step">;
+
 const widths = [
   { name: "desktop", width: 1280, height: 800 },
   { name: "mobile", width: 390, height: 844 },
 ] as const;
 
 /** 같은 spec을 다시 돌려도 이름이 겹치지 않게 뒤에 짧은 표지를 붙인다. */
-async function createOrganization(page: Page, label: string) {
+async function createOrganization(owner: Owner, page: Page, label: string) {
   const name = `${label} ${Math.random().toString(36).slice(2, 7)}`;
-  return createdOrganization(page.request, { name });
+  return createdOrganization(owner, page.request, { name });
 }
 
 /** 이 화면의 id는 요소를 그릴 때 정해지고 바뀌지 않으므로, 있는 것을 확인한 뒤 한 번 읽어 기대값으로 쓴다. */
@@ -50,10 +53,12 @@ for (const size of widths) {
       owner,
     }) => {
       const first = await createOrganization(
+        owner,
         page,
         `셸 이동 ${size.name} 첫 조직`
       );
       const second = await createOrganization(
+        owner,
         page,
         `셸 이동 ${size.name} 둘째 조직`
       );
@@ -179,7 +184,11 @@ for (const size of widths) {
       page,
       owner,
     }) => {
-      const org = await createOrganization(page, `사본 탭 ${size.name} 조직`);
+      const org = await createOrganization(
+        owner,
+        page,
+        `사본 탭 ${size.name} 조직`
+      );
       const leadId = org.agents.find((a) => a.role === "lead")!.id;
       await openWithLiveEvents(
         owner,
@@ -292,7 +301,11 @@ for (const size of widths) {
       page,
       owner,
     }) => {
-      const org = await createOrganization(page, `중단 확인 ${size.name} 조직`);
+      const org = await createOrganization(
+        owner,
+        page,
+        `중단 확인 ${size.name} 조직`
+      );
       await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
       const stops: string[] = [];
       page.on("request", (r) => {
@@ -343,8 +356,13 @@ for (const size of widths) {
 
     test("a skip link is the first Tab stop on home and on a directly opened organization screen, and moves focus to main", async ({
       page,
+      owner,
     }) => {
-      const org = await createOrganization(page, `건너뛰기 ${size.name}`);
+      const org = await createOrganization(
+        owner,
+        page,
+        `건너뛰기 ${size.name}`
+      );
       for (const path of ["/", `/orgs/${org.id}/dashboard`]) {
         await page.goto(path);
         const skip = page.getByRole("link", { name: "본문으로 건너뛰기" });
@@ -365,7 +383,7 @@ test("the docked Inbox takes focus when opened, is linked from its triggers, and
   owner,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const org = await createOrganization(page, "Inbox 포커스 조직");
+  const org = await createOrganization(owner, page, "Inbox 포커스 조직");
   await openWithLiveEvents(owner, page, `/orgs/${org.id}`);
   const panel = page.getByRole("complementary", { name: "Inbox" });
   const heading = panel.getByRole("heading", { name: "Inbox" });
@@ -415,7 +433,7 @@ test("choosing the current screen in the narrow navigation sheet returns focus t
   owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const org = await createOrganization(page, "탐색 시트 재선택 조직");
+  const org = await createOrganization(owner, page, "탐색 시트 재선택 조직");
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(org.name);
   const opener = page.getByRole("button", { name: "탐색 열기" });
@@ -432,7 +450,7 @@ test("the narrow Inbox drawer still traps focus and returns it to its trigger", 
   owner,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const org = await createOrganization(page, "Inbox drawer 조직");
+  const org = await createOrganization(owner, page, "Inbox drawer 조직");
   await openWithLiveEvents(owner, page, "/");
   // drawer가 열리면 바깥이 접근성 트리에서 숨으므로 트리거는 속성으로 찾는다.
   const trigger = page.locator('main button[aria-label^="Inbox · "]');
@@ -472,7 +490,7 @@ test("cancelling the final completion confirmation returns focus to its button w
   page,
   owner,
 }) => {
-  const org = await createOrganization(page, "최종 완료 확인 조직");
+  const org = await createOrganization(owner, page, "최종 완료 확인 조직");
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
   await approved(page.request, org.id, approvalId);

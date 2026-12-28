@@ -29,7 +29,7 @@ async function createOrganization(
   page: Page,
   name: string
 ): Promise<Org> {
-  const org = await createdOrganization(page.request, { name });
+  const org = await createdOrganization(owner, page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const result = {
     id: org.id,
@@ -114,7 +114,7 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   owner,
 }) => {
   const org = await createOrganization(owner, page, "긴 대화 E2E 조직");
-  const leadRuns = heldRuns(owner, page.request, org.id);
+  const leadRuns = heldRuns(page.request, org.id);
   await seedTranscript(owner, page, org, leadRuns, 5);
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
@@ -217,7 +217,7 @@ test("keeps only the latest window while following live messages at the bottom, 
   await expect(messages.first()).toBeVisible();
   await expect(older).toHaveCount(0);
 
-  const leadRuns = heldRuns(owner, page.request, org.id);
+  const leadRuns = heldRuns(page.request, org.id);
   await seedTranscript(owner, page, org, leadRuns, 5);
   await expect(scroller.getByText("기록 5-20", { exact: true })).toHaveCount(1);
   await expect(messages.nth(100)).not.toBeAttached();
@@ -240,7 +240,7 @@ test("stays at the bottom while the queue above the composer and the composer it
   owner,
 }) => {
   const org = await createOrganization(owner, page, "바닥 유지 E2E 조직");
-  const leadRuns = heldRuns(owner, page.request, org.id);
+  const leadRuns = heldRuns(page.request, org.id);
   await seedTranscript(owner, page, org, leadRuns, 1);
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const scroller = page.getByTestId("transcript-scroller");

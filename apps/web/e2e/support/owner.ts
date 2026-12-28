@@ -15,6 +15,7 @@ import {
   suiteRefusal,
   tieredRounds,
 } from "@babojubot/process/test-runner-adapter";
+import { keepServerIdle } from "./idle-server.ts";
 import { suiteOf } from "./suite-context.ts";
 
 /** 회차나 스위트 거절의 기록을 annotation(`test-round`)으로 남긴다. 남길 것이 없으면 아무것도 하지 않는다. */
@@ -55,10 +56,12 @@ export function tieredTest(tier: TierName) {
       { auto: true },
     ],
     // `page`에 기댄다: Playwright는 기대는 fixture를 나중에 세우고 먼저 정리하므로, 이 소유자의 정리(붙잡은 route 풀기·떼기)가 page가
-    // 닫히기 전에 돈다. 기대지 않으면 차례가 시험 인수의 순서에 달려 page가 먼저 닫힐 수 있다.
+    // 닫히기 전에 돈다. 기대지 않으면 차례가 시험 인수의 순서에 달려 page가 먼저 닫힐 수 있다. page와 함께 닫히지 않는 `request`에도
+    // 같은 까닭으로 기댄다.
     owner: [
-      async ({ page, tieredRound }, use, testInfo) => {
+      async ({ page, request, tieredRound }, use, testInfo) => {
         void page;
+        void request;
         void tieredRound;
         const round = rounds.get(testInfo);
         if (!round) throw new TestResourceFailure({ code: "CLOSED" });
@@ -82,5 +85,16 @@ export function tieredTest(tier: TierName) {
   });
 }
 
-/** e2e 시험의 기본 `test`. 서버·브라우저를 쓰는 시험이라 `process` 티어다. */
-export const test = tieredTest("process");
+/**
+ * 공용 서버를 쓰는 시험의 `test`. 서버·브라우저를 쓰는 시험이라 `process` 티어다. 시험은 빈 공용 서버에서 시작하고, 끝나면 조직을 멈춰
+ * 다시 비운다. 자기 서버를 띄우는 시험은 `tieredTest`를 쓴다: 그 서버의 끝이 실행의 끝이다.
+ */
+export const test = tieredTest("process").extend<{ idleServer: void }>({
+  idleServer: [
+    async ({ owner, request }, use) => {
+      await keepServerIdle(owner, request);
+      await use();
+    },
+    { auto: true },
+  ],
+});

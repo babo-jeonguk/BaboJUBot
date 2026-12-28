@@ -1,13 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import {
   agentDetailSchema,
-  organizationDetailSchema,
   providerSettingsSchema,
 } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { settledBoxes } from "./support/layout.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
+  createdOnScreen,
   goalInput,
   messageAnswered,
   readState,
@@ -152,15 +152,11 @@ test("the owner picks the Lead's provider when creating an organization and late
   });
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  await dialog.getByRole("button", { name: "만들기" }).click();
-  await expect(page).toHaveURL(/\/orgs\/[0-9a-f-]{36}\/chat$/);
-  const orgId = page.url().match(/orgs\/([0-9a-f-]{36})/)![1]!;
-  const org = await readState(
-    request,
-    `/api/organizations/${orgId}`,
-    organizationDetailSchema
+  const { id: orgId, agents } = await createdOnScreen(owner, page, () =>
+    dialog.getByRole("button", { name: "만들기" }).click()
   );
-  const leadId = org.agents.find((a) => a.role === "lead")!.id;
+  await expect(page).toHaveURL(`/orgs/${orgId}/chat`);
+  const leadId = agents.find((a) => a.role === "lead")!.id;
 
   await firstRunCompleted(owner, request, orgId);
   await openWithLiveEvents(owner, page, `/orgs/${orgId}/agents/${leadId}`);

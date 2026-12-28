@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./support/isolated-server.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { firstRunCompleted } from "./support/organization.ts";
+import { createdOnScreen, firstRunCompleted } from "./support/organization.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
 /** 화면을 열고, 그 뒤로 새로 불러오지 않았는지 묻는 함수를 준다. 새로 불러왔으면 처음 문서가 사라져 물음 자체가 실패한다. */
@@ -39,20 +39,16 @@ test("creating an organization with a goal opens its Lead chat, wakes the Lead a
     "비워 두면 Lead가 제안합니다"
   );
   await dialog.getByLabel(/완료 기준/).fill("공개 평가셋 WER 10% 이하");
-  await create.click();
+  const { id } = await createdOnScreen(owner, page, () => create.click());
 
-  await expect(page).toHaveURL(/\/orgs\/[0-9a-f-]{36}\/chat$/);
+  await expect(page).toHaveURL(new URL(`/orgs/${id}/chat`, server.url).href);
   await expect(dialog).toBeHidden();
   await expect(
     page
       .getByRole("main")
       .getByRole("link", { name: "Research Lead", exact: true })
   ).toBeVisible();
-  await firstRunCompleted(
-    owner,
-    server.request,
-    new URL(page.url()).pathname.split("/")[2]!
-  );
+  await firstRunCompleted(owner, server.request, id);
   await expect(
     page.getByRole("list", { name: "대화" }).locator('[data-author="agent"]')
   ).toContainText("초기 연구 승인을 요청했습니다");

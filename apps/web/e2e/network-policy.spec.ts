@@ -1,3 +1,4 @@
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { eventListSchema, networkPolicySchema } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { createdOrganization, readState } from "./support/organization.ts";
@@ -5,11 +6,13 @@ import { test } from "./support/owner.ts";
 import { answered, fulfillFailure } from "./support/replies.ts";
 import { routeWork } from "./support/route-work.ts";
 
+type Owner = Pick<TieredOwner, "step">;
+
 const allowed = { host: "api.example.com", port: 443 };
 
 /** 허용한 곳이 하나 있는 조직. */
-async function withAllowed(page: Page, name: string) {
-  const { id } = await createdOrganization(page.request, { name });
+async function withAllowed(owner: Owner, page: Page, name: string) {
+  const { id } = await createdOrganization(owner, page.request, { name });
   const policy = `/api/organizations/${id}/network-policy`;
   await answered(
     page.request.put(policy, { data: { destinations: [allowed] } }),
@@ -21,8 +24,9 @@ async function withAllowed(page: Page, name: string) {
 
 test("the owner adds and removes an allowed destination in settings, and a vague name is not saved", async ({
   page,
+  owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "허용 목록 E2E 조직",
   });
   const saved = async () =>
@@ -81,7 +85,7 @@ test("a list that has not come yet is neither called empty nor open to changes",
   page,
   owner,
 }) => {
-  const org = await withAllowed(page, "허용 목록 읽는 중 E2E 조직");
+  const org = await withAllowed(owner, page, "허용 목록 읽는 중 E2E 조직");
   const routes = routeWork(owner, page, "the held allow list");
   const held = routes.hold();
   await page.route(
@@ -107,7 +111,7 @@ test("a list that could not be read says so, and opens to changes once it is rea
   page,
   owner,
 }) => {
-  const org = await withAllowed(page, "허용 목록 읽기 실패 E2E 조직");
+  const org = await withAllowed(owner, page, "허용 목록 읽기 실패 E2E 조직");
   const broken = { on: true };
   const routes = routeWork(owner, page, "the unreadable allow list");
   await page.route(
@@ -144,7 +148,11 @@ test("a list that could not be read again closes to changes until it is read", a
   page,
   owner,
 }) => {
-  const org = await withAllowed(page, "허용 목록 다시 읽기 실패 E2E 조직");
+  const org = await withAllowed(
+    owner,
+    page,
+    "허용 목록 다시 읽기 실패 E2E 조직"
+  );
   const broken = { on: false };
   const routes = routeWork(owner, page, "the allow list that breaks later");
   await page.route(

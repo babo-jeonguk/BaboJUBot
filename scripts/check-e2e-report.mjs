@@ -47,6 +47,7 @@ function collect(suites, out = []) {
           skipReasons: annotations
             .filter((a) => a.type === "skip")
             .map((a) => a.description ?? ""),
+          results: test.results ?? [],
         });
       }
     collect(suite.suites, out);
@@ -79,6 +80,13 @@ function specKeys(suites, out = new Set()) {
 
 /** @typedef {{ code: "TEST_FLAKY", file: string, title: string }} E2eTestFlaky */
 
+/**
+ * 실행이 끊길 때 돌던 시험. `ranMs`는 정리까지 든 시간이라 본문이 멈췄는지 전체가 느렸는지는 사람이 견준다.
+ * @typedef {{ code: "TEST_INTERRUPTED", file: string, title: string, ranMs: unknown }} E2eTestInterrupted
+ */
+
+/** @typedef {{ code: "TESTS_NOT_STARTED", count: number }} E2eTestsNotStarted */
+
 /** @typedef {{ code: "UNEXPECTED_SKIP", file: string, title: string, os: string, reasons: string[] }} E2eUnexpectedSkip */
 
 /** @typedef {import("@babojubot/process/test-needs").SkipProblem & { file: string, title: string }} E2eSkipProblem */
@@ -93,7 +101,7 @@ function specKeys(suites, out = new Set()) {
 
 /** @typedef {{ code: "SPEC_OUTSIDE", file: string }} E2eSpecOutside */
 
-/** @typedef {E2eRunError | E2eSplitMismatch | E2ePassedNoTest | E2eOverlap | E2eNoTestRan | E2eTestFailed | E2eTestFlaky | E2eUnexpectedSkip | E2eSkipProblem | E2eStatusUnknown | E2eExpectedStatus | E2eSpecDidNotRun | E2eSpecPassedNoTest | E2eSpecOutside} E2eProblem */
+/** @typedef {E2eRunError | E2eSplitMismatch | E2ePassedNoTest | E2eOverlap | E2eNoTestRan | E2eTestFailed | E2eTestFlaky | E2eTestInterrupted | E2eTestsNotStarted | E2eUnexpectedSkip | E2eSkipProblem | E2eStatusUnknown | E2eExpectedStatus | E2eSpecDidNotRun | E2eSpecPassedNoTest | E2eSpecOutside} E2eProblem */
 
 /** @param {E2eProblem} problem */
 function problemText(problem) {
@@ -115,6 +123,10 @@ function problemText(problem) {
       return `failed: ${problem.file} › ${problem.title}`;
     case "TEST_FLAKY":
       return `flaky: ${problem.file} › ${problem.title}`;
+    case "TEST_INTERRUPTED":
+      return `interrupted: ${problem.file} › ${problem.title} (had run for ${String(problem.ranMs)} ms, cleanup included, when the run was cut)`;
+    case "TESTS_NOT_STARTED":
+      return `not started before the run ended: ${problem.count} tests`;
     case "UNEXPECTED_SKIP":
       return `unexpected skip on ${problem.os}: ${problem.file} › ${problem.title} (${problem.reasons.join("; ") || "no reason"})`;
     case "SKIP_UNDECLARED":
@@ -186,10 +198,21 @@ export class E2eReportRefused extends Error {
   }
 }
 
+/** 실행이 끊기거나 멈춰 시작하지 못한 시험: 돌 것으로 남았는데 결과가 하나도 없다. */
+const notStarted = (t) =>
+  t.status === "skipped" &&
+  t.expectedStatus !== "skipped" &&
+  t.results.length === 0;
+
 /** 건너뛴 시험의 까닭(주석 `skip`)마다의 문제. @returns {E2eProblem[]} */
 function skipProblemsOf(t, os) {
   const { file, title } = t;
-  // 돌 것으로 남은 채 끝난 시험은 고른 건너뜀이 아니다: 멈춘 실행이 시작하지 못했다.
+  const cut = t.results.find((each) => each.status === "interrupted");
+  if (cut !== undefined)
+    return [{ code: "TEST_INTERRUPTED", file, title, ranMs: cut.duration }];
+  // 시작하지 못한 시험은 `judge`가 수로 센다.
+  if (notStarted(t)) return [];
+  // 돌 것으로 남은 채 끝난 시험은 고른 건너뜀이 아니다.
   if (t.expectedStatus !== "skipped")
     return [
       { code: "UNEXPECTED_SKIP", file, title, os, reasons: t.skipReasons },
@@ -242,6 +265,9 @@ export function judge(report, { os, specs }) {
   problems.push(...(report.problems ?? []));
   if (tests.length === 0) problems.push({ code: "NO_TEST_RAN" });
   for (const t of tests) problems.push(...problemsOf(t, os));
+  const unstarted = tests.filter(notStarted).length;
+  if (unstarted > 0)
+    problems.push({ code: "TESTS_NOT_STARTED", count: unstarted });
   for (const spec of specs) {
     const own = tests.filter((t) => t.file === spec);
     if (!own.some(passed))

@@ -203,7 +203,7 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
   await expect(stop).toHaveCount(0);
   await expect(queue).toHaveCount(0);
 
-  const held = heldRuns(owner, page.request, org.id);
+  const held = heldRuns(page.request, org.id);
   await held.holdLead();
   await expect(stop).toBeVisible();
   await expect(send).toHaveCount(0);
@@ -315,7 +315,7 @@ test("queued messages wait above the composer where the owner can edit one in pl
   const queued = list.getByTestId("queued-message");
   const item = (body: string) => queued.filter({ hasText: body });
   const ownerMessages = page.locator('[data-author="owner"]');
-  await heldRuns(owner, page.request, org.id).holdLead();
+  await heldRuns(page.request, org.id).holdLead();
   await expect(page.getByRole("button", { name: "실행 중단" })).toBeVisible();
 
   for (const body of ["첫 번째 줄", "두 번째 줄", "세 번째 줄"]) {
@@ -586,7 +586,7 @@ test("the Lead chat stops taking messages when another tab stops the organizatio
   const org = await createOrganization(owner, page, "다른 탭 중단 E2E 조직");
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/chat`);
   const input = page.getByLabel("Lead에게 보낼 메시지");
-  await heldRuns(owner, page.request, org.id).holdLead();
+  await heldRuns(page.request, org.id).holdLead();
   await input.fill("중단 전에 줄 세운 메시지");
   await expect(
     page.getByRole("button", { name: "중단하고 보내기" })

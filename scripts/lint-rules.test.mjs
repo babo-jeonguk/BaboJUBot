@@ -5371,7 +5371,7 @@ for (const [shape, [code, expected]] of Object.entries(fetchShapes))
 const timeoutRule = ["tests/no-playwright-timeout-override"];
 const timeoutOf = (messageId) =>
   diagnostic("tests/no-playwright-timeout-override", messageId);
-const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter, type StageDeadline } from "@babojubot/process/test-cleanup";\nimport { stageTierMs } from "@babojubot/process/test-support";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
+const timeoutHead = `import { expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";\nimport { reportAfter, type StageDeadline } from "@babojubot/process/test-cleanup";\nimport { stageTierMs } from "@babojubot/process/test-support";\nimport { requestLimitMs } from "@babojubot/process/test-tiers";\ndeclare const page: Page;\ndeclare const box: Locator;\ndeclare const request: APIRequestContext;\ndeclare const deadline: StageDeadline;\n`;
 const timeoutTests = [
   "apps/web/e2e/home.spec.ts",
   "apps/web/e2e/support/tiered-owner-run/in-stage.check.ts",
@@ -5410,8 +5410,13 @@ const timeoutShapes = {
     ["given"],
     ["untiered"],
   ],
-  "a share of what is left of a deadline, by name": [
-    `const share = deadline.remainingMs() / 4;\nawait request.get("/", { timeout: share });\n`,
+  "what is left of a deadline, which can be 0": [
+    `await request.get("/", { timeout: deadline.remainingMs() });\nconst share = deadline.remainingMs() / 4;\nawait request.get("/", { timeout: share });\n`,
+    ["given", "given"],
+    ["untiered", "untiered"],
+  ],
+  "a share of the request limit of a deadline, by name": [
+    `const share = requestLimitMs(deadline) / 4;\nawait request.get("/", { timeout: share });\n`,
     ["given"],
     [],
   ],
@@ -5771,6 +5776,144 @@ for (const [shape, [code, expected]] of Object.entries(replyShapes))
         `${place}: ${shape}`
       );
   });
+
+// 공용 서버를 쓰는 시험은 앞뒤로 서버를 비우는 `test`로만 돈다.
+const bareTestRule = ["tests/no-bare-playwright-test"];
+const bareTest = diagnostic("tests/no-bare-playwright-test", "bareTest");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const bareTestShapes = {
+  "a named import": [
+    `import { expect, test } from "@playwright/test";\ntest("a", () => expect(1).toBe(1));\n`,
+    [bareTest],
+  ],
+  "a renamed import": [
+    `import { test as base } from "@playwright/test";\nexport const own = base.extend({});\n`,
+    [bareTest],
+  ],
+  "a default import": [
+    `import base from "playwright/test";\nbase("a", () => undefined);\n`,
+    [bareTest],
+  ],
+  "a namespace import": [
+    `import * as playwright from "@playwright/test";\nplaywright.test("a", () => undefined);\n`,
+    [bareTest],
+  ],
+  "a re-export": [
+    `export { test } from "@playwright/test";\nexport * from "@playwright/test";\n`,
+    [bareTest, bareTest],
+  ],
+  "a dynamic import": [
+    `const { test } = await import("@playwright/test");\ntest("a", () => undefined);\n`,
+    [bareTest],
+  ],
+  "an import of other names and of types": [
+    `import { expect, type Page } from "@playwright/test";\nimport type * as playwright from "@playwright/test";\nimport { test } from "./support/owner.ts";\nexport type Test = typeof playwright.test;\ntest("a", ({ page }: { page: Page }) => expect(page).toBeDefined());\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(bareTestShapes))
+  test(`the bare Playwright test rule judges ${shape}`, async () => {
+    await reportedAs(
+      code,
+      "apps/web/e2e/home.spec.ts",
+      bareTestRule,
+      expected,
+      shape
+    );
+  });
+
+test("the repository config applies the bare Playwright test rule to every web test and not to the module that builds the test", async () => {
+  const [code] = bareTestShapes["a named import"];
+  for (const place of [
+    "apps/web/e2e/support/organization.spec.ts",
+    "apps/web/e2e/support/idle-server-run/after-failure.check.ts",
+    "apps/web/bench/research-map.bench.ts",
+  ])
+    await reportedAs(code, place, bareTestRule, [bareTest], place);
+  await reportedAs(code, "apps/web/e2e/support/owner.ts", bareTestRule, [], "");
+});
+
+// 조직은 회차가 그 요청의 끝을 기다리는 입구로만 만든다.
+const creationRule = ["tests/no-bare-organization-creation"];
+const bareCreation = diagnostic(
+  "tests/no-bare-organization-creation",
+  "bareCreation"
+);
+const creationHead = `import type { APIRequestContext, Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const request: APIRequestContext;\ndeclare const base: string;\ndeclare const id: string;\ndeclare const options: { method: string };\n`;
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const creationShapes = {
+  "a post": [
+    `export const made = page.request.post("/api/organizations", { data: {} });\n`,
+    [bareCreation],
+  ],
+  "a post through a computed name": [
+    `export const made = request["post"]("/api/organizations?from=a");\n`,
+    [bareCreation],
+  ],
+  "a post taken out of the request": [
+    `const { post } = request;\nexport const made = post("/api/organizations", { data: {} });\n`,
+    [bareCreation],
+  ],
+  "a post to a path held by a constant": [
+    `const path = "/api/organizations" as const;\nexport const made = request.post(path);\n`,
+    [bareCreation],
+  ],
+  "a post to a whole address": [
+    'export const made = [\n  request.post(`${base}/api/organizations`),\n  request.post(base + "/api/organizations/"),\n  request.post(new URL("/api/organizations", base).href),\n];\n',
+    [bareCreation, bareCreation, bareCreation],
+  ],
+  "a fetch that posts": [
+    `export const made = [\n  request.fetch("/api/organizations", { method: "post" }),\n  page.evaluate(() => fetch("/api/organizations", { method: "POST" })),\n];\n`,
+    [bareCreation, bareCreation],
+  ],
+  "a fetch whose method cannot be read": [
+    `export const made = [\n  request.fetch("/api/organizations", options),\n  request.fetch("/api/organizations", { ...options }),\n];\n`,
+    [bareCreation, bareCreation],
+  ],
+  "a read of the organizations": [
+    `export const read = [\n  request.get("/api/organizations"),\n  request.fetch("/api/organizations"),\n  request.fetch("/api/organizations", { method: "GET" }),\n];\n`,
+    [],
+  ],
+  "a post below one organization": [
+    "export const asked = [\n  request.post(`/api/organizations/${id}/stop`),\n  request.post(`/api/organizations/${id}`),\n];\n",
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(creationShapes))
+  test(`the bare organization creation rule judges ${shape}`, async () => {
+    await reportedAs(
+      creationHead + code,
+      "apps/web/e2e/home.spec.ts",
+      creationRule,
+      expected,
+      shape
+    );
+  });
+
+test("the repository config applies the bare organization creation rule to every E2E and bench file but the entry", async () => {
+  const [code] = creationShapes["a post"];
+  for (const place of [
+    "apps/web/e2e/support/live-events.ts",
+    "apps/web/e2e/support/idle-server-run/after-failure.check.ts",
+    "apps/web/bench/research-map.bench.ts",
+  ])
+    await reportedAs(
+      creationHead + code,
+      place,
+      creationRule,
+      [bareCreation],
+      place
+    );
+  await reportedAs(
+    creationHead + code,
+    "apps/web/e2e/support/organization.ts",
+    creationRule,
+    [],
+    ""
+  );
+});
 
 // 수동 시계의 예약은 바깥 소유자의 단계 안에서 기다려, 예약이 생기지 않으면 단계 code로 실패한다.
 const scheduleRule = ["tests/no-bare-schedule-wait"];
@@ -6516,6 +6659,16 @@ const unseen = {
     fixtureRules,
     typedTestPlaces,
     `export const parsed = JSON.parse("{}") as { a: number };\ndeclare const value: unknown;\nexport const n = value as number;\n`,
+  ],
+  "a creation at an address a function was given": [
+    creationRule,
+    ["apps/web/e2e/home.spec.ts"],
+    `export const send = (request, path) => request.post(path, { data: {} });\n`,
+  ],
+  "a creation through a renamed method of the request": [
+    creationRule,
+    ["apps/web/e2e/home.spec.ts"],
+    `export const make = ({ post: send }) => send("/api/organizations", { data: {} });\n`,
   ],
   "a flow one read of the screen decides": [
     oneShotRules,

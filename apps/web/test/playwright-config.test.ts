@@ -56,7 +56,9 @@ it("leaves the API server to the global setup and only the web preview to webSer
     globalSetup: "./e2e/global-setup.ts",
     servers: [
       {
-        command: expect.stringMatching(/^vite build && vite preview /),
+        command: expect.stringMatching(
+          /^node (\S+\/vite\.js) build && node \1 preview /
+        ),
         timeout: stageTierMs.boot,
       },
     ],

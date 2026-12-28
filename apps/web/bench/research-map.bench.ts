@@ -53,7 +53,7 @@ async function researchingOrganization(
   page: Page,
   name: string
 ) {
-  const org = await createdOrganization(page.request, { name });
+  const org = await createdOrganization(owner, page.request, { name });
   const approvalId = await firstApprovalId(owner, page.request, org.id);
   await approved(page.request, org.id, approvalId);
   return org.id;

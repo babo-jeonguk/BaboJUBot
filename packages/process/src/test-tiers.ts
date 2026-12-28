@@ -29,6 +29,12 @@ export const reportAfter = (innerMs: number) => innerMs + outerMarginMs;
 export const insideStepMs = stageTierMs.step - outerMarginMs;
 
 /**
+ * 기한의 남은 시간을 요청의 시한으로 바꾼다. Playwright에서 시한 0은 시한 없음이라, 다 쓴 기한에는 0이 아니라 가장 짧은 시한을 준다.
+ */
+export const requestLimitMs = (deadline: { remainingMs(): number }) =>
+  Math.max(1, deadline.remainingMs());
+
+/**
  * 시험 대상 회차 하나를 위해 바깥 정리가 잡아 두는 몫: 그 회차의 실제 시간 백스톱 여유 하나와, 그 백스톱이 바깥 상한보다 먼저
  * 걸리게 하는 여유 하나.
  */

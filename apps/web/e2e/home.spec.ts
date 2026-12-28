@@ -169,7 +169,7 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     taskListSchema
   );
   const worker = workers.find((w) => w.id === task!.assigneeAgentId)!;
-  await heldRuns(owner, page.request, first.id).holdTask(task!.id);
+  await heldRuns(page.request, first.id).holdTask(task!.id);
   const seat = room(first).getByRole("link", {
     name: `${worker.name} · 작업 중`,
   });

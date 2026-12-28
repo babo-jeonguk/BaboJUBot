@@ -36,6 +36,7 @@ import {
   fixturePrepareMs,
   fixtureRemoveMs,
 } from "@babojubot/runtime/docker-fixture";
+import { e2eStepCommand } from "./e2e-step.ts";
 import { UnfollowableLoad, importedSpecifiers } from "./module-imports.ts";
 import { volumeRun, volumeTestArgs } from "./file-boundary-command.ts";
 import { codeFormatNames, codeFormats } from "./test-files.mjs";
@@ -375,9 +376,7 @@ test("splits the Windows E2E into two shard jobs and judges their reports togeth
       "Chromium"
     );
     assert.ok(
-      runs.includes(
-        `pnpm --filter @babojubot/web exec playwright test --shard=${n}/2`
-      ),
+      runs.includes(`${e2eStepCommand.windows} --shard=${n}/2`),
       `shard ${n}/2`
     );
     for (const each of job.steps)
@@ -777,7 +776,7 @@ const runSteps = (job) => job.steps.filter((each) => each.run);
 test("gives test and install steps time limits that fit inside the job's with room for reports", () => {
   /** @type {[string, RegExp][]} */
   const timed = [
-    ["test-e2e-linux", /run test:e2e$|playwright install/],
+    ["test-e2e-linux", /playwright\/test|playwright install/],
     ["check", /run-node-tests/],
     ["test-unit", /run test/],
     ["test-runtime", /run test|apt-get/],
@@ -844,6 +843,17 @@ const suitesRunBy = (run, suites, packages) => {
       )
       ? nodeSuites
       : undefined;
+  }
+  // 셸이나 pnpm을 사이에 두지 않는 E2E 단계(`e2e-step.ts`).
+  const [, e2eFolder] =
+    /^cd ([\w./-]+) && (?:exec )?node node_modules\/@playwright\/test\/cli\.js test(?: --shard=\d+\/\d+)?$/.exec(
+      run
+    ) ?? [];
+  if (e2eFolder !== undefined) {
+    const suite = suites.find(
+      (each) => each.runner === "playwright" && each.folder === e2eFolder
+    );
+    return suite === undefined ? undefined : [suite.name];
   }
   const [, filters, script] =
     /^pnpm((?: --filter [\w@/.-]+)+) (?:run )?([\w:-]+)$/.exec(run) ?? [];
@@ -1056,7 +1066,7 @@ const unrecordedPlaywrightProblems = (id, runs, suites, timed) =>
       /** @type {LimitProblem[]} */
       const none = [];
       if (read === undefined)
-        return /\bplaywright\s+test\b/.test(step.run ?? "")
+        return /\bplaywright(?:\s+|\/)test\b/.test(step.run ?? "")
           ? [
               {
                 code: /** @type {const} */ ("UNREAD_COMMAND"),
@@ -1279,7 +1289,8 @@ const timedJobs = Object.freeze([
         suites: ["server-stop"],
         usualMs: 56_000,
       },
-      { name: "Run E2E", suites: ["e2e"], usualMs: 214_000 },
+      // CI run 52147517436의 272 s에 맞춘 값이다.
+      { name: "Run E2E", suites: ["e2e"], usualMs: 280_000 },
     ],
   },
   {
@@ -1661,6 +1672,12 @@ test("reads the Playwright suite from its package script, from the whole run and
       script: problemsOf("pnpm --filter @babojubot/web run test:e2e"),
       whole: problemsOf(exec),
       shard: problemsOf(`${exec} --shard=1/2`),
+      linuxStep: problemsOf(e2eStepCommand.linux),
+      windowsStep: problemsOf(`${e2eStepCommand.windows} --shard=1/2`),
+      stepFile: problemsOf(`${e2eStepCommand.linux} e2e/home.spec.ts`),
+      stepElsewhere: problemsOf(
+        e2eStepCommand.linux.replace("apps/web", "apps/server")
+      ),
       file: problemsOf(`${exec} e2e/home.spec.ts`),
       retries: problemsOf(`${exec} --retries=2`),
       otherConfig: problemsOf(`${exec} --config playwright.bench.config.ts`),
@@ -1669,11 +1686,30 @@ test("reads the Playwright suite from its package script, from the whole run and
       script: [],
       whole: [],
       shard: [],
+      linuxStep: [],
+      windowsStep: [],
+      stepFile: unread,
+      stepElsewhere: unread,
       file: unread,
       retries: unread,
       otherConfig: unread,
     }
   );
+});
+
+// 사이에 pnpm이나 셸이 남으면 단계 시한의 신호가 Playwright에 닿지 않아, 끊긴 실행이 보고서와 trace를 남기지 않는다.
+test("starts every E2E step so that the signal of its limit reaches Playwright", () => {
+  const steps = Object.values(workflow.jobs).flatMap((job) =>
+    runSteps(job)
+      .filter(({ run }) => /\bplaywright(?:\s+|\/)test\b|test:e2e/.test(run))
+      .filter(({ run }) => !run.startsWith("echo "))
+      .map(({ run }) => ({ os: job["runs-on"], run }))
+  );
+  assert.deepEqual(steps, [
+    { os: "ubuntu-24.04", run: e2eStepCommand.linux },
+    { os: "windows-latest", run: `${e2eStepCommand.windows} --shard=1/2` },
+    { os: "windows-latest", run: `${e2eStepCommand.windows} --shard=2/2` },
+  ]);
 });
 
 test("refuses a job that runs the Playwright suite in a step the table does not time", () => {
@@ -1720,6 +1756,7 @@ test("refuses a Playwright run it cannot read in a step the table does not time"
       amongOthers: problemsBeside(`echo start\n${exec} test --shard=1/2\n`),
       npx: problemsBeside("cd apps/web && npx playwright test"),
       spaced: problemsBeside(`${exec}  test --shard=1/2`),
+      cli: problemsBeside(`${e2eStepCommand.windows} e2e/home.spec.ts`),
       install: problemsBeside(`${exec} install chromium`),
     },
     {
@@ -1727,6 +1764,7 @@ test("refuses a Playwright run it cannot read in a step the table does not time"
       amongOthers: unread,
       npx: unread,
       spaced: unread,
+      cli: unread,
       install: [],
     }
   );

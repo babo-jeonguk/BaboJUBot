@@ -679,7 +679,7 @@ test("a policy switch's saving or saved state stays with its organization when h
   owner,
 }) => {
   // 같은 표시 이름의 다른 조직이 있어도(앞선 실행 등) 레일에서 A를 조직 ID로 고른다. 그런 조직을 먼저 만들어 늘 확인한다.
-  await createdOrganization(page.request, { name: "A11y switch owner" });
+  await createdOrganization(owner, page.request, { name: "A11y switch owner" });
   const a = await createOrganization(owner, page, "A11y switch owner");
   const b = await createOrganization(owner, page, "A11y switch other");
   const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
@@ -977,8 +977,11 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
   await expectMainScreensFit(owner, view, org, { at: "200%", wide: false });
 });
 
-test("the Lead chat composer shows a visible focus style", async ({ page }) => {
-  const org = await createdOrganization(page.request, {
+test("the Lead chat composer shows a visible focus style", async ({
+  page,
+  owner,
+}) => {
+  const org = await createdOrganization(owner, page.request, {
     name: "A11y composer",
   });
   await page.goto(`/orgs/${org.id}/chat`);

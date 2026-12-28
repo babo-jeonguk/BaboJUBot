@@ -192,7 +192,8 @@ jobs:
       - name: Run E2E
         if: env.RUN == 'true'
         timeout-minutes: 27
-        run: pnpm --filter @babojubot/web run test:e2e
+        # 시한이 끊는 신호가 Playwright에 닿도록 셸이 자리를 내준다(scripts/e2e-step.ts).
+        run: cd apps/web && exec node node_modules/@playwright/test/cli.js test
       - name: Check E2E report
         if: ${{ !cancelled() && env.RUN == 'true' }}
         run: node scripts/check-e2e-report.mjs --os linux apps/web/test-results/e2e-report.json
@@ -601,7 +602,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
-    timeout-minutes: 52
+    timeout-minutes: 53
     env:
       BABOJUBOT_TEST_REPORTS: ${{ github.workspace }}/test-reports
     steps:
@@ -632,9 +633,10 @@ jobs:
         env:
           DEBUG: pw:install
         run: pnpm --filter @babojubot/web exec playwright install chromium
+      # 평소 몫 280 s는 CI run 52147517436의 272 s에 맞춘 값이다.
       - name: Run E2E
-        timeout-minutes: 22
-        run: pnpm --filter @babojubot/web exec playwright test --shard=1/2
+        timeout-minutes: 23
+        run: cd apps/web && node node_modules/@playwright/test/cli.js test --shard=1/2
       - name: Keep E2E report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7.0.2
@@ -681,7 +683,7 @@ jobs:
       # 평소 몫 340 s는 run 51376932639의 336 s에 그 뒤 더한 시험 몫을 얹은 값이다.
       - name: Run E2E
         timeout-minutes: 24
-        run: pnpm --filter @babojubot/web exec playwright test --shard=2/2
+        run: cd apps/web && node node_modules/@playwright/test/cli.js test --shard=2/2
       - name: Keep E2E report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7.0.2

@@ -11,7 +11,7 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
   context,
   owner,
 }) => {
-  const org = await createdOrganization(page.request, {
+  const org = await createdOrganization(owner, page.request, {
     name: "heartbeat E2E 조직",
   });
   const leadId = org.agents.find((a) => a.role === "lead")!.id;

@@ -5480,7 +5480,7 @@ const noPlaywrightTimeoutOverride = {
       given:
         "시험이 Playwright에 시한(`{{name}}`)을 넘깁니다. 시험 칸은 티어의 소유자가, 조작·이동·단언의 상한은 설정이 정합니다. 시한을 빼세요. 서버의 상태는 조직의 Event로(`organizationState`) 기다립니다.",
       untiered:
-        "Playwright에 넘기는 시한(`{{name}}`)이 티어 모듈에서 온 값인지 읽을 수 없습니다. `stageTierMs`·`reportAfter`·단계 기한의 `remainingMs()`처럼 @babojubot/process가 준 값이나 그것을 나눈 값을 그 자리에서 읽히게 넘기세요.",
+        "Playwright에 넘기는 시한(`{{name}}`)이 티어 모듈에서 온 값인지 읽을 수 없습니다. `stageTierMs`·`reportAfter`처럼 @babojubot/process가 준 값이나 그것을 나눈 값을 그 자리에서 읽히게 넘기세요. 단계 기한의 `remainingMs()`는 0이 될 수 있고 0은 시한 없음이므로 `requestLimitMs(deadline)`로 바꿔 넘기세요.",
       stretched:
         "시험의 시한을 `{{name}}`으로 바꿉니다. 시험 칸은 티어의 소유자가 정하고, 바꾸면 그 시험은 정리에서 거절됩니다. 오래 걸리는 시험은 티어를 올리거나 나누세요.",
       endless:
@@ -5503,6 +5503,8 @@ const noPlaywrightTimeoutOverride = {
         return node.operator === "/" && fromTier(node.left);
       if (node.type === "CallExpression")
         return (
+          // 남은 시간은 0이 될 수 있고 Playwright에서 0은 시한 없음이다.
+          calleeName(node) !== "remainingMs" &&
           declaredIn(types.declarationOf(node), processFile) &&
           node.arguments.every(
             (each) => !types.isNumber(each) || fromTier(each)
@@ -5940,6 +5942,120 @@ const noBareFileCall = {
   },
 };
 
+const playwrightTestModules = new Set(["@playwright/test", "playwright/test"]);
+/** Playwright의 `test`를 주는 이름. 모듈을 통째로 가져온 이름(`*`)도 준다. */
+const playwrightTestNames = new Set(["test", "_baseTest", "default", "*"]);
+
+const noBarePlaywrightTest = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow taking `test` from Playwright in a web test; the `test` of support/owner.ts owns the round and leaves the shared server idle",
+    },
+    schema: [],
+    messages: {
+      bareTest:
+        "Playwright의 `test`를 바로 가져옵니다. 이 시험은 소유자가 없고, 남긴 조직과 실행이 공용 서버의 실행 칸을 쥐어 뒤의 시험이 대신 실패합니다. `test`는 support/owner.ts에서, 자기 서버를 띄우는 시험이면 support/isolated-server.ts에서 가져오세요.",
+    },
+  },
+  create(context) {
+    return importSites(context, ({ source, typeOnly, names }) => {
+      if (typeOnly || !playwrightTestModules.has(source)) return;
+      for (const name of names)
+        if (!name.typeOnly && playwrightTestNames.has(name.imported))
+          context.report({ node: name.node, messageId: "bareTest" });
+    });
+  },
+};
+
+/** 주소의 끝에서 읽히는 글자. 앞의 읽을 수 없는 조각(서버 주소)은 뺀다. 끝을 읽을 수 없으면 `undefined`. */
+function addressEnd(sourceCode, given) {
+  const node = unwrapped(given);
+  switch (node.type) {
+    case "Literal":
+      return typeof node.value === "string" ? node.value : undefined;
+    case "TemplateLiteral":
+      return node.quasis.at(-1).value.cooked;
+    case "BinaryExpression":
+      return node.operator === "+"
+        ? addressEnd(sourceCode, node.right)
+        : undefined;
+    case "NewExpression":
+      return originName(sourceCode, node.callee) === "global:URL" &&
+        node.arguments.length > 0
+        ? addressEnd(sourceCode, node.arguments[0])
+        : undefined;
+    case "MemberExpression":
+      return propertyName(node) === "href"
+        ? addressEnd(sourceCode, node.object)
+        : undefined;
+    case "Identifier": {
+      const def = bindingOf(sourceCode, node)?.defs[0];
+      return def?.type === "Variable" &&
+        def.parent.kind === "const" &&
+        def.node.id.type === "Identifier" &&
+        def.node.init
+        ? addressEnd(sourceCode, def.node.init)
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** `fetch`에 넘긴 설정이 POST이거나 POST일 수 있는가. 방법을 그 자리에서 읽을 수 없으면 그렇다고 본다. */
+function mayPost(options) {
+  if (options === undefined) return false;
+  const given = unwrapped(options);
+  if (given.type !== "ObjectExpression") return true;
+  const method = given.properties.findLast(
+    (each) => each.type === "SpreadElement" || keyName(each) === "method"
+  );
+  if (method === undefined) return false;
+  if (method.type === "SpreadElement") return true;
+  const { type, value } = unwrapped(method.value);
+  return type !== "Literal" || /^post$/i.test(String(value));
+}
+
+/**
+ * 함수가 받은 주소, 다른 이름으로 바꾼 메서드(`({ post: send }) => send(…)`), 끼운 값으로 끝나는 query(`?from=${x}`)는 보지 못한다.
+ */
+const noBareOrganizationCreation = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "create an organization only through the entries that hand the request to the test's owner",
+    },
+    schema: [],
+    messages: {
+      bareCreation:
+        "조직을 만드는 요청을 바로 보냅니다. 본문이 답을 기다리지 않고 끝나면 회차가 서버를 비운 뒤에 조직이 생겨 다음 시험이 시작하지 못합니다. `createdOrganization(owner, request, input)`이나 화면의 양식이면 `createdOnScreen(owner, page, submit)`으로 만드세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    return {
+      CallExpression(node) {
+        const [address, options] = node.arguments;
+        if (address === undefined) return;
+        const name = calleeName(node);
+        const posts = name === "post" || (name === "fetch" && mayPost(options));
+        if (!posts) return;
+        const end = addressEnd(sourceCode, address);
+        if (
+          end !== undefined &&
+          /\/api\/organizations\/?(?:[?#].*)?$/.test(end)
+        )
+          context.report({ node, messageId: "bareCreation" });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "babojubot-tests" },
   rules: {
@@ -5976,5 +6092,7 @@ export default {
     "no-unsignalled-fetch": noUnsignalledFetch,
     "no-bare-schedule-wait": noBareScheduleWait,
     "no-bare-file-call": noBareFileCall,
+    "no-bare-playwright-test": noBarePlaywrightTest,
+    "no-bare-organization-creation": noBareOrganizationCreation,
   },
 };

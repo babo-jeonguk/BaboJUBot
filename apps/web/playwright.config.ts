@@ -4,6 +4,7 @@ import { sharedApiPort } from "./e2e/global-setup.ts";
 import { suiteMetadata } from "./e2e/support/suite-context.ts";
 
 const webPort = 5199;
+const vite = "node node_modules/vite/bin/vite.js";
 
 export default defineConfig({
   testDir: "e2e",
@@ -34,7 +35,8 @@ export default defineConfig({
     {
       // 배포할 프로덕션 빌드로 검사하고 성능(bench)도 같은 빌드로 잰다. 개발 서버는 테스트마다 새 context가
       // 압축하지 않은 모듈 약 12MB를 다시 받아 실행해, 부하가 큰 기기에서 첫 화면이 기대 시간을 넘긴다.
-      command: `vite build && vite preview --port ${webPort} --strictPort`,
+      // `node_modules/.bin`을 넣어 주는 pnpm을 거치지 않고 띄운 실행에서도 vite를 찾는다.
+      command: `${vite} build && ${vite} preview --port ${webPort} --strictPort`,
       url: `http://127.0.0.1:${webPort}`,
       env: {
         WEB_PORT: String(webPort),
