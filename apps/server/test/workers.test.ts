@@ -10,7 +10,6 @@ import {
   orgToolNames,
   orgTools,
   organizationDetailSchema,
-  type ApprovalStatus,
   type RuntimeAdapter,
   type WakeReason,
   organizationSchema,
@@ -27,6 +26,7 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
+import { queuedOn } from "@babojubot/db/testing";
 import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -46,17 +46,6 @@ const workerDecisions = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter(
     (r) => r.kind === "approval_decision" && r.approvalKind === "add_worker"
   );
-
-function addedWorkers(status: ApprovalStatus): number {
-  switch (status) {
-    case "approved":
-      return 1;
-    case "pending":
-    case "rejected":
-    case "changes_requested":
-      return 0;
-  }
-}
 
 function capturingTokens(inner: RuntimeAdapter) {
   const tokens = new Map<string, string>();
@@ -502,26 +491,21 @@ describe("add_worker approval policy", () => {
     const approvalId = pendingApprovalId(await s.addWorker());
     await s.finish();
 
-    const results = await allOwned([
-      decide(s.org.id, approvalId, { decision: "approve" }),
-      decide(s.org.id, approvalId, { decision: "reject", note: "아니오" }),
-      decide(s.org.id, approvalId, { decision: "approve" }),
+    const results = await queuedOn(owner, t.db, { organization: s.org.id }, [
+      () => decide(s.org.id, approvalId, { decision: "approve" }),
+      () =>
+        decide(s.org.id, approvalId, { decision: "reject", note: "아니오" }),
+      () => decide(s.org.id, approvalId, { decision: "approve" }),
     ]);
-    expect(
-      results
-        .filter((r) => r.status !== 200)
-        .map((r) => ({ status: r.status, body: r.body }))
-    ).toEqual([
-      { status: 409, body: { error: { code: "already_decided" } } },
-      { status: 409, body: { error: { code: "already_decided" } } },
-    ]);
-    const winners = results.filter((r) => r.status === 200);
-    expect(winners).toHaveLength(1);
+    expect(results.map((r) => r.status)).toEqual([200, 409, 409]);
+    for (const r of results.slice(1))
+      expect({ status: r.status, body: r.body }).toEqual({
+        status: 409,
+        body: { error: { code: "already_decided" } },
+      });
     await t.drain();
-    const winner = answered(winners[0]!, 200, approvalSchema);
-    expect(await workersOf(s.org.id)).toHaveLength(
-      before.length + addedWorkers(winner.status)
-    );
+    expect(answered(results[0], 200, approvalSchema).status).toBe("approved");
+    expect(await workersOf(s.org.id)).toHaveLength(before.length + 1);
     expect(workerDecisions(s.agents.of(s.org.lead.id))).toHaveLength(1);
     expect(
       (await eventsOf(s.org.id)).filter((e) => e.type === "approval.decided")

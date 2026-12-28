@@ -35,6 +35,7 @@ import {
   insertCompletedIntent,
   intentStatusOf,
   lockWaiting,
+  queuedOn,
   setIntentRequest,
   setOrganizationStage,
   whileHoldingRun,
@@ -768,11 +769,16 @@ describe("execution intent recovery across a server restart", () => {
   });
 
   it("keeps one effect for concurrent retransmissions of one intent and separate effects for separate intents with the same content", async () => {
-    const { org, held, api } = await heldLead("동시 재전송 조직");
+    const { org, held, api, db } = await heldLead("동시 재전송 조직");
     const token = held.access.token;
-    const same = await allOwned(
-      Array.from({ length: 4 }, () =>
-        api.tool(token, "/messages", { body: "같은 의도" }, "k-same")
+    const same = await queuedOn(
+      owner,
+      db,
+      { organization: org.id },
+      Array.from(
+        { length: 4 },
+        () => () =>
+          api.tool(token, "/messages", { body: "같은 의도" }, "k-same")
       )
     );
     expect(same.map((r) => r.status)).toEqual([201, 201, 201, 201]);

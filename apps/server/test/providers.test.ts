@@ -9,7 +9,7 @@ import {
   type RuntimeAdapter,
   organizationListSchema,
 } from "@babojubot/contracts";
-import { lockWaiting } from "@babojubot/db/testing";
+import { lockWaiting, queuedOn } from "@babojubot/db/testing";
 import { createFakeProviders } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -21,7 +21,6 @@ import {
   serverHelpers,
 } from "./scenarios.ts";
 import {
-  allOwned,
   neverAborted,
   serveTest,
   serverCalls,
@@ -134,39 +133,15 @@ describe("concurrent global settings writes", () => {
         leadDefault: { provider: "fake-2", model: null },
       };
       const final = repeatChoice ? replacement : original;
-      const calls = serverCalls(owner, () => t.baseUrl);
-      const locked = owner.gate();
-      const blocker = owner.acquire(
-        () =>
-          t.db.transaction(async (tx) => {
-            await tx.execute(
-              `select 1 from provider_defaults where role = 'worker' for update`
-            );
-            await locked.wait(neverAborted);
-          }),
-        "ends by itself",
-        "the row hold transaction"
-      );
-      await owner.wait(locked.arrived, "PROVIDERS_LOCK_HELD", {
-        unless: blocker,
-      });
-      // 경쟁한 쓰기는 붙잡힌 행을 기다리므로 문을 연 뒤에 기다린다.
-      const changing = calls.send(
-        "PUT",
-        "/api/providers/defaults",
-        replacement
-      );
+      const puts = (defaults: typeof original) => () =>
+        t.request("PUT", "/api/providers/defaults", defaults);
       // 첫 PUT이 lead를 잡고 worker를 기다리면, 두 번째 PUT은 lead를 기다린다.
-      await waitForSettingsWriters(t, 1);
-      const restoring = calls.send("PUT", "/api/providers/defaults", final);
-      await waitForSettingsWriters(t, 2);
-      locked.open();
-      await owner.within(blocker, "PROVIDERS_TRANSACTION");
-      // 두 답의 상한을 함께 시작해 함께 받는다.
-      const answers = await allOwned([
-        owner.within(changing, "SERVER_REQUEST"),
-        owner.within(restoring, "SERVER_REQUEST"),
-      ]);
+      const answers = await queuedOn(
+        owner,
+        t.db,
+        { providerDefault: "worker" },
+        [puts(replacement), puts(final)]
+      );
       for (const answer of answers)
         answered(answer, 200, providerSettingsSchema);
       expect(await settings()).toMatchObject(final);

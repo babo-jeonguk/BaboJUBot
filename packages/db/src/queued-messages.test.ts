@@ -37,7 +37,7 @@ import { organizations } from "./schema.ts";
 import { refused } from "./stored.ts";
 import {
   acquireTestDatabase,
-  settledSteps,
+  queuedOn,
   type OwnedTestDatabase,
   listConversationMessages,
 } from "./testing.ts";
@@ -870,42 +870,42 @@ describe("withdrawing a queued message", () => {
     ).toEqual(refused("not_found"));
   });
 
-  it("is serialized with admission: either the run takes the message or the withdrawal does, never both", async () => {
-    for (let i = 0; i < 8; i++) {
+  it("is serialized with admission: the one that comes first has the message and the other does not", async () => {
+    const queued = async () => {
       const { orgId, conversation, send, claim } = await organization();
       const message = await send("경주하는 말");
-      const [run, result] = await settledSteps([
-        claim(),
+      const withdraw = () =>
         owner.step("DATABASE_QUERY", () =>
           withdrawQueuedMessage(t.db, orgId, message.id, source)
-        ),
-      ]);
-      if (result.kind === "ok") expect(run).toBeUndefined();
-      else {
-        expect(result).toEqual(refused("message_delivered"));
-        expect(
-          run?.wakeReasons.map((reason) => {
-            switch (reason.kind) {
-              case "owner_message":
-                return {
-                  kind: reason.kind,
-                  messageId: reason.messageId,
-                  conversationId: reason.conversationId,
-                  body: reason.body,
-                };
-              default:
-                throw new Error(`unexpected wake ${reason.kind}`);
-            }
-          })
-        ).toEqual([
-          {
-            kind: "owner_message",
-            messageId: message.id,
-            conversationId: conversation.id,
-            body: "경주하는 말",
-          },
-        ]);
-      }
-    }
+        );
+      return { orgId, conversation, message, claim, withdraw };
+    };
+
+    const claimed = await queued();
+    const [run, late] = await queuedOn(
+      owner,
+      t.db,
+      { organization: claimed.orgId },
+      [claimed.claim, claimed.withdraw]
+    );
+    expect(late).toEqual(refused("message_delivered"));
+    expect(run?.wakeReasons).toEqual([
+      expect.objectContaining({
+        kind: "owner_message",
+        messageId: claimed.message.id,
+        conversationId: claimed.conversation.id,
+        body: "경주하는 말",
+      }),
+    ]);
+
+    const withdrawn = await queued();
+    const [taken, none] = await queuedOn(
+      owner,
+      t.db,
+      { organization: withdrawn.orgId },
+      [withdrawn.withdraw, withdrawn.claim]
+    );
+    expect(taken.kind).toBe("ok");
+    expect(none).toBeUndefined();
   });
 });

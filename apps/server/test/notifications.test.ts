@@ -22,21 +22,19 @@ import {
   startConversationResultSchema,
 } from "@babojubot/contracts";
 import { leadReplyScript } from "@babojubot/runtime";
-import { acquireTestDatabase } from "@babojubot/db/testing";
+import { acquireTestDatabase, queuedOn } from "@babojubot/db/testing";
 import { realClock } from "@babojubot/process";
 import { describe, expect, it, vi } from "vitest";
 import {
   chatMessages,
   calls,
   goal,
-  idle,
   proposeScript,
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
 import {
   acquireServer,
-  allOwned,
   drivenWorkspace,
   FailedStartEndFailure,
   fakeClock,
@@ -760,48 +758,30 @@ describe("channel replies", () => {
         `/api/organizations/${org.id}/results/${message.sourceId}/decision`,
         body
       );
-    // 변경 요청이 이기면 다음 실행이 스스로 결과를 다시 내지 않도록 맥락만 읽게 한다.
-    agents.queue(org.lead.id, idle);
     const leadRuns = agents.of(org.lead.id).length;
 
-    const results = await allOwned([
-      decideOnDashboard({ decision: "complete" }),
-      reply(message.id, { decision: "request_changes", note: "보강" }),
-      reply(message.id, { decision: "complete" }),
-      decideOnDashboard({ decision: "request_changes", note: "다시" }),
+    const results = await queuedOn(owner, t.db, { organization: org.id }, [
+      () => decideOnDashboard({ decision: "complete" }),
+      () => reply(message.id, { decision: "request_changes", note: "보강" }),
+      () => reply(message.id, { decision: "complete" }),
+      () => decideOnDashboard({ decision: "request_changes", note: "다시" }),
     ]);
-    expect(
-      results
-        .filter((r) => r.status !== 200)
-        .map((r) => ({
-          status: r.status,
-          body: r.body,
-        }))
-    ).toEqual([
-      { status: 409, body: { error: { code: "already_decided" } } },
-      { status: 409, body: { error: { code: "already_decided" } } },
-      { status: 409, body: { error: { code: "already_decided" } } },
-    ]);
-    const winners = results.filter((r) => r.status === 200);
-    expect(winners).toHaveLength(1);
+    expect(results.map((r) => r.status)).toEqual([200, 409, 409, 409]);
+    for (const r of results.slice(1))
+      expect({ status: r.status, body: r.body }).toEqual({
+        status: 409,
+        body: { error: { code: "already_decided" } },
+      });
     await t.drain();
 
-    const winner = answered(winners[0]!, 200, resultSubmissionSchema);
+    expect(answered(results[0], 200, resultSubmissionSchema).status).toBe(
+      "completed"
+    );
     expect(
       (await eventsOf(org.id)).filter((e) => e.type === "result.decided")
     ).toHaveLength(1);
-    const effects = (() => {
-      switch (winner.status) {
-        case "completed":
-          return { stage: "completed", woken: 0 };
-        case "changes_requested":
-          return { stage: "researching", woken: 1 };
-        case "pending":
-          throw new Error("a decided result still waits for its decision");
-      }
-    })();
-    expect((await organization(org.id)).stage).toBe(effects.stage);
-    expect(agents.of(org.lead.id).length - leadRuns).toBe(effects.woken);
+    expect((await organization(org.id)).stage).toBe("completed");
+    expect(agents.of(org.lead.id)).toHaveLength(leadRuns);
   });
 
   it("refuses replies to failed runs, text replies to approval requests and replies in a closed organization, leaving nothing behind", async () => {
