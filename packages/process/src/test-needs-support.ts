@@ -143,6 +143,11 @@ const probed = {
     missingOn: [],
     variable: "BABOJUBOT_REQUIRE_NO_LINK_DIR",
   },
+  "dual-stack-listening": {
+    what: "`::`로 들은 소켓이 [::1]과 127.0.0.1을 모두 받는 것",
+    missingOn: [],
+    variable: "BABOJUBOT_REQUIRE_DUAL_STACK",
+  },
   curl: {
     what: "curl",
     missingOn: [],

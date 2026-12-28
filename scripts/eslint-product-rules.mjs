@@ -841,6 +841,7 @@ export const processNonLaunchers = [
   "fileLinks",
   "probeEnvironment",
   "python3",
+  "dualStack",
   "endsItselfBy",
   "needs",
   "noteCase",

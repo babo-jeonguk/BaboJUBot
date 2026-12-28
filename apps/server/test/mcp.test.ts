@@ -7,17 +7,16 @@ import {
   orgTools,
 } from "@babojubot/contracts";
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import http from "node:http";
 import {
   initializeReplySchema,
   toolListReplySchema,
   toolReplySchema,
 } from "./mcp-replies.ts";
 import { answered } from "@babojubot/contracts/testing";
-import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
+import { readPublicOrigins } from "../src/request-source.ts";
+import { requestFrom } from "./request-from.ts";
 import { scriptedAgents, serverHelpers, calls } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
 
@@ -27,8 +26,6 @@ declare module "@babojubot/process/test-support" {
     MCP_LEAD_HELD: Record<string, never>;
     /** 작업자 실행 시도가 시험의 붙잡기(gate)에 닿기까지. */
     MCP_WORKER_HELD: Record<string, never>;
-    /** `Host`를 정해 보낸 요청이 답의 상태를 받기까지. */
-    MCP_HOST_ANSWERED: Record<string, never>;
   }
 }
 
@@ -38,29 +35,15 @@ function helpers(t: ServedTest) {
   return serverHelpers(() => t);
 }
 
-/** `Host`를 정해 보낸 MCP 요청의 상태. fetch는 `Host`를 바꾸지 못한다. */
-const pingAs = (t: ServedTest, token: string, host: string) =>
-  owner.step(
-    "MCP_HOST_ANSWERED",
-    async (signal) => {
-      const request = http.request(`${t.baseUrl}/api/tools/mcp`, {
-        method: "POST",
-        headers: {
-          host,
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        signal,
-      });
-      request.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }));
-      const [response] = (await once(request, "response", { signal })) as [
-        http.IncomingMessage,
-      ];
-      response.resume();
-      return response.statusCode;
-    },
-    { cancel: { endMs: stageTierMs.step } }
-  );
+/** `Host`를 정해 보낸 MCP 요청의 상태. */
+const pingAs = async (t: ServedTest, token: string, host: string) =>
+  (
+    await requestFrom(owner, { host }, `${t.baseUrl}/api/tools/mcp`, {
+      method: "POST",
+      body: { jsonrpc: "2.0", id: 1, method: "ping" },
+      headers: { authorization: `Bearer ${token}` },
+    })
+  ).status;
 
 it("authenticates MCP requests and exposes the same catalog and stage refusal as HTTP", async () => {
   const gate = owner.gate();
@@ -71,7 +54,10 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
       return { steps: [{ do: "hold", until: gate.wait }] };
     },
   });
-  const t = await serveTest(owner, { runtime: agents.runtime });
+  const t = await serveTest(owner, {
+    runtime: agents.runtime,
+    publicOrigins: readPublicOrigins("https://research.example"),
+  });
   answered(
     await t.request("POST", "/api/organizations", {
       name: "MCP 조직",
@@ -128,6 +114,7 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
   });
   const { host } = new URL(t.baseUrl);
   expect(await pingAs(t, token, host)).toBe(200);
+  expect(await pingAs(t, token, "research.example")).toBe(200);
   expect(await pingAs(t, token, "outside.example")).toBe(403);
   answered(
     await rpc("tools/call", { name: "get_run_context", arguments: {} }),

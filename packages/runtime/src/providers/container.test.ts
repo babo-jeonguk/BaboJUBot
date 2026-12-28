@@ -60,6 +60,7 @@ import {
   DockerCommandFailure,
   DockerEngineRefusal,
   IsolationProbeUnreadable,
+  containerToolsOrigin,
   createDockerEnvironment,
   relayPorts,
   removeContainer,
@@ -96,6 +97,7 @@ import {
   closedOrigin,
   required,
   attachedRelayHub,
+  fixedPolicyRelayHub,
   request,
   antigravityCallLimits,
   claudeCallLimits,
@@ -4477,7 +4479,8 @@ describe(
 
     async function probeSetup(
       direct: Record<string, string>,
-      answers: Record<string, string>
+      answers: Record<string, string>,
+      relay = relayHub
     ) {
       const root = await folders.within(
         folders.make("babojubot-probe-"),
@@ -4497,7 +4500,7 @@ describe(
         ],
         image,
         owner: "owner-test",
-        relay: relayHub,
+        relay,
         lateWork: createLateWork(),
       });
       return { root, environment };
@@ -4597,6 +4600,24 @@ describe(
         unverified: [],
       });
       expect(dialed).toEqual([]);
+    });
+
+    it("calls the organization tools at the address runs use", async () => {
+      const hosts: (string | undefined)[] = [];
+      const relay = fixedPolicyRelayHub(folders, {
+        tools: async (req, res) => {
+          hosts.push(req.headers.host);
+          res.writeHead(404).end();
+        },
+      });
+      const { environment } = await probeSetup({}, {}, relay);
+      await expect(
+        folders.within(
+          probe(environment, { blocked: [], forbidden: [] }),
+          "CONTAINER_PROBE"
+        )
+      ).resolves.toMatchObject({ toolsReached: true, unverified: [] });
+      expect(hosts).toEqual([new URL(containerToolsOrigin).host]);
     });
 
     // 중계가 502로 답한 것은 정책이 그 목적지를 열고 연결만 실패한 것이라 막혔다고 세지 않는다.

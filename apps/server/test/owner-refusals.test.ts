@@ -67,7 +67,7 @@ import {
   type LifecycleStage,
   type PathParams,
 } from "@babojubot/contracts";
-import { answered, type Reply } from "@babojubot/contracts/testing";
+import { answered, replyOf, type Reply } from "@babojubot/contracts/testing";
 import { expectStored } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
@@ -95,6 +95,7 @@ import {
   type Sample,
   type Shown,
 } from "./refusals.ts";
+import { requestFrom, sourcesElsewhere } from "./request-from.ts";
 import { idle, initialRequest } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
 
@@ -734,14 +735,18 @@ const reads = rows.flatMap(({ route, row }) =>
 );
 
 type Input = { path: Record<string, string>; body?: unknown };
-function send(t: ServedTest, route: OwnerRouteKey, input: unknown) {
+function addressed(route: OwnerRouteKey, input: unknown) {
   const { path, body } = input as Input;
   const [method = "", template = ""] = route.split(" ");
-  return t.request(
+  return {
     method,
-    template.replace(/:(\w+)/g, (_, name: string) => path[name]!),
-    body
-  );
+    path: template.replace(/:(\w+)/g, (_, name: string) => path[name]!),
+    body,
+  };
+}
+function send(t: ServedTest, route: OwnerRouteKey, input: unknown) {
+  const { method, path, body } = addressed(route, input);
+  return t.request(method, path, body);
 }
 
 /** 표의 옳은 입력. 아직 없는 기록은 없는 ID로 부른다. */
@@ -1180,4 +1185,35 @@ it("refuses another organization's records as unknown ones, and reads only its o
   for (const { release } of [a, b]) release();
   await t.drain();
   await announced.expectAnnounced();
+});
+
+it("refuses every route to a request from elsewhere, and stores nothing", async () => {
+  const scene = await refusalScene(owner, { created: idle });
+  const { t } = scene;
+  await inStage(scene, "result_review", async (records) => {
+    await attemptAll(
+      sourcesElsewhere(t.baseUrl).map(({ from, source }) => async () => {
+        const before = await readStored(owner, t);
+        for (const { route, row } of rows) {
+          const { path, ...request } = addressed(
+            route,
+            validInput(row, records)
+          );
+          const { status, text } = await requestFrom(
+            owner,
+            source,
+            t.baseUrl + path,
+            request
+          );
+          expect([route, from, replyOf(status, text)]).toEqual([
+            route,
+            from,
+            { status: 403, body: { error: { code: "forbidden" } } },
+          ]);
+        }
+        expectStored(from, before, await readStored(owner, t));
+      }),
+      "다른 곳에서 온 요청의 거부가 다르다"
+    );
+  });
 });

@@ -27,6 +27,7 @@ import {
 import { z } from "zod";
 import { FailedStartCleanup, startServer } from "./app.ts";
 import { containerOwner } from "./isolation.ts";
+import { readPublicOrigins } from "./request-source.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
 import { createServerWork } from "./server-work.ts";
 import {
@@ -48,6 +49,7 @@ const productHome = path.resolve(
 const shutdownDeadlineMs = readShutdownDeadline(
   env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS
 );
+const publicOrigins = readPublicOrigins(env.BABOJUBOT_PUBLIC_ORIGINS);
 // 종료 시한이 짧으면 남은 일을 기다리는 시간도 줄여, DB를 닫을 시간을 남긴다.
 const lateWork = createLateWork({
   limitMs: Math.min(lateWorkLimitMs, shutdownDeadlineMs / 3),
@@ -151,6 +153,7 @@ async function start() {
       dataDir: productHome,
       port: Number(env.PORT ?? 3100),
       host: env.HOST ?? "127.0.0.1",
+      publicOrigins,
       // 컨테이너에서 이 컴퓨터의 DB 포트에 닿지 않는지도 안전 확인에서 본다.
       isolation: {
         docker: createDockerEnvironment(containerSettings),

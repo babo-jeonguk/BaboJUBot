@@ -21,6 +21,7 @@ import {
 } from "@babojubot/contracts";
 import {
   ContainerRefusal,
+  containerToolsOrigin,
   createDockerEnvironment,
   dockerCommandLimitMs,
   placeAttempt,
@@ -423,6 +424,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
 
   it("finds no network and no direct path to this computer, the relay refusing the user API and DB, and the tools relay reachable", async () => {
     const accepted: number[] = [];
+    const toolsCalledAt: (string | undefined)[] = [];
     const counting = (host: string, what: string): ListenerSpec => ({
       host,
       what,
@@ -440,7 +442,13 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
         db: counting("127.0.0.1", "the database stand-in"),
         everywhere: counting("0.0.0.0", "the listener on every address"),
       },
-      ({ api, db }) => ({ protectedPorts: [api, db] })
+      ({ api, db }) => ({
+        protectedPorts: [api, db],
+        tools: async (req, res) => {
+          toolsCalledAt.push(req.headers.host);
+          res.writeHead(404).end();
+        },
+      })
     );
     const scene = await dockerScene(network.hub);
     await folders.within(
@@ -483,6 +491,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
       unverified: [],
     });
     expect(accepted).toEqual([]);
+    expect(toolsCalledAt).toEqual([new URL(containerToolsOrigin).host]);
     expect(await containersOf(scene.settings)).toBe("");
   });
 
