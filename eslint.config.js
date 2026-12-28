@@ -896,7 +896,10 @@ export default defineConfig([
   {
     files: [`**/*.${codeFormats}`],
     plugins: { product: productRules },
-    rules: { "product/no-computed-in": "error" },
+    rules: {
+      "product/no-computed-in": "error",
+      "product/no-file-url-pathname": "error",
+    },
   },
   {
     // db는 아래 설정이 따로 본다.

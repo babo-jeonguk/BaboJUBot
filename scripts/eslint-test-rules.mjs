@@ -319,7 +319,7 @@ function namesAbort(node) {
 }
 
 /** `const`에 담은 이름이면 처음 준 값을, 아니면 받은 노드를 그대로 돌려준다. */
-function keptValue(sourceCode, node) {
+export function keptValue(sourceCode, node) {
   if (node?.type !== "Identifier") return node;
   const def = bindingOf(sourceCode, node)?.defs[0];
   return def?.type === "Variable" &&

@@ -26,6 +26,7 @@ import {
   contains,
   delayWaits,
   isFunction,
+  keptValue,
   onlyExpression,
   onlyWakes,
   skippedCleanupIn,
@@ -170,6 +171,64 @@ const noComputedIn = {
       "BinaryExpression[operator='in']"(node) {
         if (!written(node.left))
           context.report({ node, messageId: "computed" });
+      },
+    };
+  },
+};
+
+const urlMakers = new Set(["global:URL", "module:url:URL"]);
+/** 파일 주소임이 적힌 식: `import.meta.url`, `pathToFileURL(…)`, `file:` 글, 그것으로 만든 `new URL(…)`. */
+function isFileUrl(sourceCode, value, depth = 0) {
+  // 자기 이름을 다시 쓰는 초기값은 제자리로 돌아온다.
+  if (depth > 30) return false;
+  const node = unwrap(keptValue(sourceCode, unwrap(value)));
+  switch (node.type) {
+    case "Literal":
+      return typeof node.value === "string" && /^file:/i.test(node.value);
+    case "MemberExpression":
+      return node.object.type === "MetaProperty"
+        ? propertyName(node) === "url"
+        : propertyName(node) === "href" &&
+            isFileUrl(sourceCode, node.object, depth + 1);
+    case "CallExpression":
+      return originName(sourceCode, node.callee) === "module:url:pathToFileURL";
+    case "NewExpression":
+      return (
+        urlMakers.has(originName(sourceCode, node.callee) ?? "") &&
+        node.arguments.some((each) => isFileUrl(sourceCode, each, depth + 1))
+      );
+    default:
+      return false;
+  }
+}
+
+/** 받은 값이 파일 주소인지는 형이 가리지 않아(둘 다 `URL`), 그 자리에서 만든 것과 `const`에 담은 것만 본다. */
+const noFileUrlPathname = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "turn a file URL into a path with fileURLToPath",
+    },
+    schema: [],
+    messages: {
+      pathname:
+        "파일 주소의 `pathname`은 경로가 아닙니다. 공백과 한글이 `%20`처럼 남고 Windows에서는 드라이브 앞에 `/`가 붙습니다. `fileURLToPath(주소)`나 `import.meta.dirname`을 쓰세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const judge = (node, name, value) => {
+      if (name === "pathname" && isFileUrl(sourceCode, value))
+        context.report({ node, messageId: "pathname" });
+    };
+    return {
+      MemberExpression: (node) => judge(node, propertyName(node), node.object),
+      VariableDeclarator({ id, init }) {
+        if (id.type !== "ObjectPattern" || !init) return;
+        for (const property of id.properties)
+          if (property.type === "Property")
+            judge(property, keyName(property), init);
       },
     };
   },
@@ -3803,6 +3862,7 @@ export default {
     "max-comment-lines": maxCommentLinesRule,
     "no-assertion-on-parsed-data": noAssertionOnParsedData,
     "no-computed-in": noComputedIn,
+    "no-file-url-pathname": noFileUrlPathname,
     "sync-command-timeout": syncCommandTimeout,
     "no-ignored-error": noIgnoredError,
     "no-io-in-unreadable": noIoInUnreadable,

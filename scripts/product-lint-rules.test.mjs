@@ -540,6 +540,54 @@ test("code does not check a computed key with in", async () => {
       );
 });
 
+const filePathRule = ["product/no-file-url-pathname"];
+
+test("code does not take the path of a file URL from its pathname", async () => {
+  const caught = {
+    "the module's own address": `export const file = new URL(import.meta.url).pathname;\n`,
+    "a file beside the module": `export const file = new URL("./x.json", import.meta.url).pathname;\n`,
+    "a kept address": `const here = new URL(".", import.meta.url);\nexport const file = here.pathname;\n`,
+    "a destructured address": `export const { pathname } = new URL(import.meta.url);\n`,
+    "a destructured address under another name": `const here = new URL(import.meta.url);\nconst { pathname: file } = here;\nexport { file };\n`,
+    "a string key": `export const file = new URL(import.meta.url)["pathname"];\n`,
+    "a written file address": `export const file = new URL("file:///tmp/a%20b").pathname;\n`,
+    "an address made from another": `import { pathToFileURL } from "node:url";\nexport const file = new URL("x", pathToFileURL("/tmp/").href).pathname;\n`,
+  };
+  const wrong = [];
+  const check = async (code, place, expected, what) => {
+    const found = await idsOf(code, place, filePathRule);
+    if (!isDeepStrictEqual(found, expected)) wrong.push(`${place}: ${what}`);
+  };
+  const reported = [diagnostic("product/no-file-url-pathname", "pathname")];
+  for (const place of everyCodePlace)
+    for (const [shape, code] of Object.entries(caught))
+      await check(code, place, reported, shape);
+  for (const [value, use] of /** @type {const} */ ([
+    [
+      { module: "node:url", path: ["pathToFileURL"] },
+      (made) => `export const file = ${made}("/tmp/a b").pathname;\n`,
+    ],
+    [
+      { module: "node:url", path: ["URL"] },
+      (made) => `export const file = new ${made}(import.meta.url).pathname;\n`,
+    ],
+    [
+      { global: "URL", path: [] },
+      (made) => `export const file = new ${made}(import.meta.url).pathname;\n`,
+    ],
+  ]))
+    for (const { shape, code, same } of accessShapes({ value, use }))
+      await check(code, "scripts/sample.mjs", same ? reported : [], shape);
+  for (const allowed of [
+    `export const path = (request) => new URL(request.url, "http://localhost").pathname;\n`,
+    `import { fileURLToPath } from "node:url";\nexport const file = fileURLToPath(new URL("./x", import.meta.url));\n`,
+    `export const file = (at) => at.pathname;\n`,
+    `const here = new URL(".", here);\nexport const file = here.pathname;\n`,
+  ])
+    await check(allowed, "scripts/sample.mjs", [], allowed);
+  assert.deepEqual(wrong, []);
+});
+
 test("code may check a written key with in, and checks a computed key with Object.hasOwn or a Map", async () => {
   // 적어 둔 이름은 그 모양을 가진 값인지 가리는 확인이다(TypeScript가 그 이름으로 타입을 좁힌다). 물려받은 이름을 적을 일이 없다.
   const allowed = [
