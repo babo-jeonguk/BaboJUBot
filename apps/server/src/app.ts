@@ -1199,7 +1199,16 @@ export async function startServer({
       unsubscribeCleanup();
     };
     ws.on("close", unsubscribe);
-    ws.on("error", unsubscribe);
+    // `ws`는 끊긴 연결(ECONNRESET 등)을 `close`로만 알린다. 여기 오는 것은 규약에 맞지 않는 frame이나 보내기 실패다.
+    ws.on("error", (error) => {
+      unsubscribe();
+      diagnostic(
+        "warn",
+        "event-stream.connection-failed",
+        "an Event stream connection failed",
+        { cause: error }
+      );
+    });
     send({ type: "ready" });
   }
 

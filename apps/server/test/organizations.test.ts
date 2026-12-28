@@ -1,13 +1,25 @@
 import {
   eventListSchema,
+  eventStreamPath,
   organizationDetailSchema,
   organizationListSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
 import { answered, refused } from "@babojubot/contracts/testing";
 import { failureOf, testFolders } from "@babojubot/process/testing";
+import { on } from "node:events";
+import net from "node:net";
+import { acquireClosable } from "@babojubot/process/test-cleanup";
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it } from "vitest";
 import { EventStreamFailure, serveTest, type ServedTest } from "./support.ts";
+
+declare module "@babojubot/process/test-support" {
+  interface StageCodes {
+    /** 서버가 규약을 어긴 연결을 닫기까지. */
+    ORGANIZATION_STREAM_CLOSED: Record<string, never>;
+  }
+}
 
 const owner = testFolders({ tier: "process" });
 
@@ -229,5 +241,63 @@ describe("Event stream scopes", () => {
     );
     // 같은 출처는 연결된다.
     await t.subscribe({ kind: "all" }, { origin: t.baseUrl });
+  });
+
+  /** 구독을 연 뒤의 바이트를 시험이 직접 정하는 연결. */
+  async function rawSubscription(t: ServedTest) {
+    const { hostname, port } = new URL(t.baseUrl);
+    const socket = acquireClosable(
+      owner,
+      () => net.connect(Number(port), hostname),
+      "a raw Event stream connection"
+    );
+    const ready = owner.observe(
+      (async () => {
+        let text = "";
+        for await (const [chunk] of on(socket, "data")) {
+          text += String(chunk);
+          if (text.includes('{"type":"ready"}')) return;
+        }
+      })(),
+      "the ready frame"
+    );
+    socket.write(
+      [
+        `GET ${eventStreamPath} HTTP/1.1`,
+        "Host: localhost",
+        "Connection: Upgrade",
+        "Upgrade: websocket",
+        "Sec-WebSocket-Version: 13",
+        `Sec-WebSocket-Key: ${Buffer.alloc(16).toString("base64")}`,
+        "\r\n",
+      ].join("\r\n")
+    );
+    await owner.wait(ready, "EVENT_STREAM_READY");
+    return socket;
+  }
+
+  it("names why a connection failed when its peer breaks the protocol", async () => {
+    const t = await serveTest(owner);
+    const log = watchDiagnostics(owner, "warn");
+    const socket = await rawSubscription(t);
+    const closed = owner.observe(socket, "close");
+    // 클라이언트의 frame은 가려야(mask) 한다.
+    socket.write(Buffer.from([0x81, 0x01, 0x61]));
+    await owner.wait(closed, "ORGANIZATION_STREAM_CLOSED");
+    expect(log.seen()).toEqual([
+      {
+        event: "event-stream.connection-failed",
+        cause: "WS_ERR_EXPECTED_MASK",
+      },
+    ]);
+  });
+
+  it("stays quiet when a peer only drops its connection", async () => {
+    const t = await serveTest(owner);
+    const log = watchDiagnostics(owner, "warn");
+    const socket = await rawSubscription(t);
+    socket.resetAndDestroy();
+    await t.stopServer();
+    expect(log.seen()).toEqual([]);
   });
 });
