@@ -67,8 +67,13 @@ it("reports a missing program without exposing credentials or raw process errors
     }),
     "PROVIDER_EXECUTE"
   );
-  expect(result.stopReason).toBe("failed");
-  expect(JSON.stringify(result)).not.toContain("private-run-token");
+  expect(result).toEqual({
+    stopReason: "failed",
+    error: "프로바이더를 실행하지 못했습니다.",
+    summary: null,
+    usage: null,
+    nextSession: null,
+  });
 });
 it("finishes a duplex stream, normalizes missing usage and publishes no raw content", async () => {
   const root = await home();
@@ -98,9 +103,9 @@ it("finishes a duplex stream, normalizes missing usage and publishes no raw cont
     costUsd: 0.02,
   });
   expect(result.nextSession?.id).toBe("session-one");
-  expect(JSON.stringify(activities)).not.toMatch(
-    /private thinking|private raw input|private-run-token/
-  );
+  expect(activities).toEqual([
+    { type: "progress", text: "프로바이더가 작업을 시작했습니다." },
+  ]);
 });
 it("interrupts through the protocol and deletes attempt credentials after process exit", async () => {
   const root = await home();

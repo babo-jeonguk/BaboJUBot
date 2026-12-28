@@ -349,7 +349,9 @@ describe("server restart recovery", () => {
       "agent",
     ]);
     expect(conversation[2]!.body).toContain("초기 연구 승인을 요청했습니다");
-    expect(conversation[2]!.body).toContain("음성 인식 지연시간을 줄인다");
+    expect(conversation[2]!.body).toContain(
+      "“음성 인식 지연시간을 줄인다”는 기록한 목표와 달라 반영하지 않았습니다."
+    );
     const types = (await http.events(org.id)).map((e) => e.type);
     expect(
       types.filter((t) => t === "organization.goal_recorded")

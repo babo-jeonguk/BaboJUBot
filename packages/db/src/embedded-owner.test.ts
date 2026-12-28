@@ -642,6 +642,12 @@ describe(
       );
       const dataDir = await folderIn(base);
       const { stop } = await startOwned({ dataDir, persistent: true });
+      expect(inject.listens.map(({ handle }) => path.dirname(handle))).toEqual([
+        privateFolder("/tmp"),
+      ]);
+      expect(inject.listened.map((handle) => path.dirname(handle))).toEqual([
+        privateFolder("/tmp"),
+      ]);
       await stop();
     });
 

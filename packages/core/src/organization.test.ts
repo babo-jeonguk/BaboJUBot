@@ -19,7 +19,7 @@ const leadFiles = ["AGENTS.md", "SOUL.md"].map((path) => ({
   path,
   content: `${path} 내용`,
   source: `roles/lead/${path}`,
-  sourceDigest: "d",
+  sourceDigest: `${path} digest`,
 }));
 const now = () => new Date("2026-10-16T00:00:00.000Z");
 const create = (input: { completionCriteria?: string }) =>
@@ -69,16 +69,31 @@ describe("planOrganizationCreation", () => {
   });
 
   it("copies the library's Lead Role and Soul into copies the Lead owns", () => {
+    const owned = {
+      agentId: "lead-1",
+      organizationId: "org-1",
+      revision: 1,
+      createdAt: "2026-10-16T00:00:00.000Z",
+    };
     expect(plan.instructionCopies).toEqual([
-      expect.objectContaining({
+      {
+        ...owned,
         id: "copy-1",
-        agentId: "lead-1",
-        organizationId: "org-1",
         kind: "role",
         path: "AGENTS.md",
+        content: "AGENTS.md 내용",
         source: "roles/lead/AGENTS.md",
-      }),
-      expect.objectContaining({ id: "copy-2", kind: "soul", path: "SOUL.md" }),
+        sourceDigest: "AGENTS.md digest",
+      },
+      {
+        ...owned,
+        id: "copy-2",
+        kind: "soul",
+        path: "SOUL.md",
+        content: "SOUL.md 내용",
+        source: "roles/lead/SOUL.md",
+        sourceDigest: "SOUL.md digest",
+      },
     ]);
   });
 

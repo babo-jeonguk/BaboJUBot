@@ -38,9 +38,13 @@ describe("planAgentProfileChange", () => {
 
   it("records a new face without touching the name", () => {
     const appearance = { ...agent.appearance, accessory: "glasses" } as const;
-    expect(planAgentProfileChange(agent, { appearance }, [])).toMatchObject({
+    expect(planAgentProfileChange(agent, { appearance }, [])).toEqual({
       update: { appearance },
-      event: { payload: { name: null, appearance } },
+      event: {
+        organizationId: "org-1",
+        type: "agent.profile_changed",
+        payload: { by: "owner", agentId: "agent-1", name: null, appearance },
+      },
     });
   });
 

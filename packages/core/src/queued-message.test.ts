@@ -117,9 +117,26 @@ describe("planSendNow", () => {
   });
 
   it("changes only the delivery when the Lead is not running", () => {
-    expect(
-      planSendNow(queued(), { ...running, runningRunId: null })
-    ).toMatchObject({ cancellation: null });
+    expect(planSendNow(queued(), { ...running, runningRunId: null })).toEqual({
+      cancellation: null,
+      events: [
+        {
+          organizationId: "org-1",
+          type: "message.sent_now",
+          payload: { by: "owner", ...ids },
+        },
+        {
+          organizationId: "org-1",
+          type: "agent.interrupted",
+          payload: {
+            by: "owner",
+            agentId: "lead-1",
+            runId: null,
+            messageId: "msg-1",
+          },
+        },
+      ],
+    });
   });
 
   it("changes only the delivery while the organization is paused, to be delivered first after resuming", () => {

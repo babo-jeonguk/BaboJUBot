@@ -235,5 +235,5 @@ test("activity time reads as just now, minutes, hours, yesterday, days, then a d
   expect(relativeTime(ago(3 * 60 * minute), now)).toBe("3시간 전");
   expect(relativeTime(ago(30 * 60 * minute), now)).toBe("어제");
   expect(relativeTime(ago(3 * 24 * 60 * minute), now)).toBe("3일 전");
-  expect(relativeTime(ago(10 * 24 * 60 * minute), now)).toMatch(/10월 1\d일/);
+  expect(relativeTime(ago(10 * 24 * 60 * minute), now)).toBe("10월 17일");
 });

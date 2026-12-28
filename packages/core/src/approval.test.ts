@@ -123,17 +123,18 @@ describe("availableOrgTools", () => {
         );
   });
 
-  it("shows a worker in planning reads but no writes or Lead tools", () => {
-    const tools = availableOrgTools({ role: "worker", stage: "planning" });
-    expect(tools).toContain("get_task");
-    expect(tools).toContain("get_run_context");
-    for (const tool of [
-      "add_worker",
-      "create_task",
-      "send_message",
-      "request_initial_approval",
-    ] as const)
-      expect(tools).not.toContain(tool);
+  it("shows a worker in planning its reads and memory, and no other write or Lead tool", () => {
+    expect(availableOrgTools({ role: "worker", stage: "planning" })).toEqual([
+      "get_run_context",
+      "get_message",
+      "list_tasks",
+      "get_task",
+      "get_artifact",
+      "get_research_map",
+      "get_research_node",
+      "write_memory",
+      "recall_memory",
+    ]);
   });
 
   it("leaves only reads and the Lead's replies once the result is under review", () => {

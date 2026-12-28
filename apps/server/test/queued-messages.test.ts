@@ -194,8 +194,9 @@ describe("withdrawing a queued message", () => {
       agents
         .of(org.lead.id)
         .at(-1)!
-        .request.context.conversation.map((m) => m.body)
-    ).not.toContain("거둘 말");
+        .request.context.conversation.filter((m) => m.author === "owner")
+        .map((m) => m.body)
+    ).toEqual(["긴 일을 시작해 주세요", "남길 말"]);
     expect(
       (await conversation(org.id)).find((m) => m.id === kept.id)
         ?.deliveredToRunId

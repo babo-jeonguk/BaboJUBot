@@ -366,7 +366,7 @@ describe("Lead conversations", () => {
     expect(inDefault.length).toBeGreaterThan(1);
     expect(inDefault.every((m) => m.author === "agent")).toBe(true);
     expect(inDefault[0]!.body).toContain("초기 연구 승인을 받아");
-    expect(inDefault.at(-1)!.body).toContain("완료");
+    expect(inDefault.at(-1)!.body).toContain("완료, 자기 보고:");
     expect(await messagesOf(org.id, thread.conversation.id)).toEqual(inThread);
   });
 

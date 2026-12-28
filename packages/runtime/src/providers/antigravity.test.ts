@@ -422,14 +422,22 @@ describe("an error notice that gives its reason", () => {
 });
 
 it("reads message content that is not a text as an empty text", async () => {
-  // 글로 바꿔 읽으면 오류 알림이 된다.
+  // 글로 바꿔 읽거나 건너뛰어 앞 메시지를 마지막으로 두면 오류 알림이 된다.
+  const notice = "\n⚠ Agent execution terminated due to error.";
   const { result } = await run([
     ...opening,
     prompt,
-    update(["\n⚠ Agent execution terminated due to error."]),
+    update(notice, "step-1"),
+    update([notice], "step-3"),
     rpc(3, { result: { stopReason: "end_turn" } }),
   ]);
-  expect(result).toMatchObject({ stopReason: "completed" });
+  expect(result).toEqual({
+    stopReason: "completed",
+    error: null,
+    summary: null,
+    usage: null,
+    nextSession: { id: "saved" },
+  });
 });
 
 describe("an answer outside the protocol", () => {

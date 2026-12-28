@@ -436,6 +436,7 @@ it("connects through a tiered owner and fails an unanswered CONNECT with its sta
     ownedConnect(rounds.owner, at, "example.com:443")
   );
   await outer.wait(asked.arrived, "TIERED_HELPERS_ASKED");
+  expect(dials.to).toContain(at);
   clock.advance(stageTierMs.step);
   await expect(answer).rejects.toEqual(stageTimeout("CONNECT_ANSWER"));
   await rounds.finish("failed");
