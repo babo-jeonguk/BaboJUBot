@@ -8,11 +8,13 @@ export type RunRecord =
   | { event: "close-timed-out" };
 
 type Failure = { code?: unknown; name?: string };
-type TestModule = {
+type Failing = { errors(): readonly Failure[] };
+type TestModule = Failing & {
   children: {
     allTests(): Iterable<{
       result(): { state: string; errors?: readonly Failure[] };
     }>;
+    allSuites(): Iterable<Failing>;
   };
 };
 
@@ -24,14 +26,22 @@ const codeOf = ({ code, name }: Failure) =>
   typeof code === "string" ? code : (name ?? "unknown");
 
 export default class RunRecorder {
-  onTestRunEnd(modules: readonly TestModule[]) {
+  /** `failures`는 시험, 묶음, 파일, 아무도 받지 않은 오류의 차례다. 시험의 실패만 적으면 겹친 다른 실패가 보이지 않는다. */
+  onTestRunEnd(modules: readonly TestModule[], unhandled: readonly Failure[]) {
     const results = modules.flatMap((module) =>
       [...module.children.allTests()].map((test) => test.result())
     );
+    const suites = modules.flatMap((module) => [
+      ...module.children.allSuites(),
+    ]);
     record({
       event: "ended",
       passed: results.filter(({ state }) => state === "passed").length,
-      failures: results.flatMap(({ errors }) => (errors ?? []).map(codeOf)),
+      failures: [
+        ...results.flatMap(({ errors }) => errors ?? []),
+        ...[...suites, ...modules].flatMap((each) => each.errors()),
+        ...unhandled,
+      ].map(codeOf),
     });
   }
   // 프로세스를 끝내기 직전에 불리므로 동기로 적는다.

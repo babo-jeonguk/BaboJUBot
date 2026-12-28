@@ -49,6 +49,23 @@ const cases = [
     expected: [failedTest],
   },
   {
+    name: "겹친 실패",
+    workspace: "packages/db",
+    args: withConfig("overlapping.config.ts"),
+    expected: [
+      {
+        event: "ended",
+        passed: 0,
+        failures: [
+          "INTENDED_TEST_FAILURE",
+          "INTENDED_SUITE_FAILURE",
+          "INTENDED_FILE_FAILURE",
+          "INTENDED_UNHANDLED_FAILURE",
+        ],
+      },
+    ],
+  },
+  {
     name: "시험용 DB 시작 실패",
     workspace: "packages/db",
     args: withConfig("broken-setup.config.mjs"),
