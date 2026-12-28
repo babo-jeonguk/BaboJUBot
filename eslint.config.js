@@ -285,39 +285,6 @@ const webTestDbEntries = ["@babojubot/db/admin", "@babojubot/db/cluster-end"];
 const webTestDbWhy =
   "화면 시험이 DB를 직접 열거나 채우면 서버를 거치지 않은 상태로 화면을 봅니다.";
 
-// rm·rmSync는 recursive일 때만 폴더를 지운다(파일 지우기는 허용). rmdir·rmdirSync는 옵션 없이도 빈 폴더를 지운다.
-const removers = "/^(rm|rmSync|rmdir|rmdirSync)$/";
-const recursiveRemovers = "/^(rm|rmSync)$/";
-const folderRemovers = "/^(rmdir|rmdirSync)$/";
-// 폴더 지우기 도움(removeFolder·removeFolderWithin).
-const folderHelpers = "/^(removeFolder|removeFolderWithin)$/";
-const removeFolderMessage =
-  "시험의 폴더 지우기는 removeFolder(@babojubot/process/remove-folder)로 합니다. 폴더 안에서 돈 프로그램의 종료와 stdio 닫힘을 먼저 기다린 뒤 부르세요. Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다.";
-const scriptRemoveFolderMessage =
-  "스크립트의 폴더 지우기는 removeFolderWithin(@babojubot/process/test-cleanup)으로 합니다. 상한 안에서 지우고 Windows의 일시적인 잠김만 정해진 횟수 다시 시도합니다. 폴더 안에서 돈 프로그램의 끝을 확인한 뒤에만 부르세요.";
-const folderRemovalSyntax = (message, who) => ({
-  removal: {
-    selector: [
-      `CallExpression[callee.name=${recursiveRemovers}] > ObjectExpression.arguments > Property[key.name='recursive']`,
-      `CallExpression[callee.property.name=${recursiveRemovers}] > ObjectExpression.arguments > Property[key.name='recursive']`,
-      `CallExpression[callee.name=${folderRemovers}]`,
-      `CallExpression[callee.property.name=${folderRemovers}]`,
-    ].join(", "),
-    message,
-  },
-  renamedImport: {
-    selector: `ImportDeclaration[source.value=/^(node:)?fs(\\/promises)?$/] > ImportSpecifier[imported.name=${removers}][local.name!=${removers}]`,
-    message: `fs의 지우기 함수 이름을 바꿔 가져오면 폴더 지우기 검사를 피합니다. 이름 그대로 가져오세요. ${message}`,
-  },
-  inRelease: {
-    selector: [
-      `CallExpression[callee.property.name='acquire'] > :function:nth-child(2) CallExpression[callee.name=${folderHelpers}]`,
-      `CallExpression[callee.property.name='own'] > :function:first-child CallExpression[callee.name=${folderHelpers}]`,
-    ].join(", "),
-    message: `${who} 소유자의 놓기 안에서 폴더를 지우면 그 폴더를 쓰던 일의 끝 확인과 폴더 단계(FOLDER_REMOVE, 폴더 지우기 상한, 실패의 folder 필드)를 건너뜁니다. 지울 폴더는 make·adopt나 "remove folder"·removeFolders 놓기로 소유자에 맡기고, 다른 정리와 따로 지워야 하면 그 획득을 separateCleanup을 쓰는 도움 안에서 합니다(예: acquireRunFolder).`,
-  },
-});
-
 const assertions = ":matches(TSAsExpression, TSTypeAssertion)";
 const fixtureAlternatives =
   "실제 값을 흉내 내는 데이터는 완전한 값으로 만들어 `satisfies T`나 타입 표기(`const x: T = …`)로 확인하고, 있는 가짜·builder(`fakeDeclarations`·`createScriptedRuntime` 등)를 재사용하세요. 진입점이 정말 일부 필드만 쓰면 그 매개변수 타입을 그 범위(`Pick<T, …>`)로 좁힙니다.";
@@ -332,8 +299,6 @@ export const launchMessages = {
 export const restrictedSyntax = {
   runtimeLaunch: launchSyntax(launchMessages.runtime),
   processPackageLaunch: launchSyntax(launchMessages.processPackage),
-  testFolders: folderRemovalSyntax(removeFolderMessage, "시험이"),
-  scriptFolders: folderRemovalSyntax(scriptRemoveFolderMessage, "스크립트가"),
   fixtures: {
     doubleAssertion: {
       selector: `${assertions}[expression.type=/^(TSAsExpression|TSTypeAssertion)$/][expression.typeAnnotation.type=/^TS(Unknown|Any)Keyword$/]`,
@@ -347,20 +312,6 @@ export const restrictedSyntax = {
       // `as const`와 unknown·any로 바꾸는 단언은 데이터를 T로 주장하지 않아 보지 않고, never는 위 선택자가 본다.
       selector: `${assertions}[expression.type='ObjectExpression']:not([typeAnnotation.type=/^TS(Unknown|Any|Never)Keyword$/]):not([typeAnnotation.typeName.name='const'])`,
       message: `객체 리터럴에 붙인 \`{ … } as T\`는 필드를 빠뜨리거나 T에 없는 필드를 넣어도 통과합니다. ${fixtureAlternatives}`,
-    },
-  },
-  afterCommit: {
-    hubPublish: {
-      selector:
-        "CallExpression[callee.object.name='hub'][callee.property.name=/^publish/]",
-      message:
-        "저장 결과의 commit 뒤 할 일로 담아 applyAfterCommit으로 알립니다.",
-    },
-    dispatcherCall: {
-      selector:
-        "CallExpression[callee.object.name='dispatcher'][callee.property.name=/^(cancel|kick|kickOrganization|kickProvider)$/]",
-      message:
-        "저장 결과의 commit 뒤 할 일로 담아 applyAfterCommit으로 적용합니다.",
     },
   },
 };
@@ -454,9 +405,9 @@ export default defineConfig([
       "tests/no-state-between-tests": "error",
       "tests/no-exists-sync": "error",
       "tests/no-bare-file-call": "error",
+      "tests/no-assertion-in-double": "error",
       "no-restricted-syntax": [
         "error",
-        ...Object.values(restrictedSyntax.testFolders),
         ...Object.values(restrictedSyntax.fixtures),
       ],
     },
@@ -758,12 +709,8 @@ export default defineConfig([
       "apps/server/src/readiness.ts",
       ...testFiles,
     ],
-    rules: {
-      "no-restricted-syntax": [
-        "error",
-        ...Object.values(restrictedSyntax.afterCommit),
-      ],
-    },
+    plugins: { product: productRules },
+    rules: { "product/after-commit-only": "error" },
   },
   {
     files: productFiles,
@@ -829,14 +776,9 @@ export default defineConfig([
     },
   },
   {
-    files: [...scriptFiles, ...fakePrograms],
-    ignores: testFiles,
-    rules: {
-      "no-restricted-syntax": [
-        "error",
-        ...Object.values(restrictedSyntax.scriptFolders),
-      ],
-    },
+    files: [...testFiles, ...scriptFiles, ...fakePrograms],
+    plugins: { product: productRules },
+    rules: { "product/folder-removal": "error" },
   },
   {
     // 타입 표기가 없는 JS는 값이 모두 any라 no-unsafe-*는 뜻이 없고 JS에는 단언 문법이 없어, 그 규칙들은 아래 TypeScript 스크립트 설정에만 건다.

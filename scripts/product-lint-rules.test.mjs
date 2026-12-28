@@ -725,15 +725,62 @@ test("code does not assert a type on data it has just read", async () => {
     assert.deepEqual(await lint(code, productPlaces[0], parsedRule), [], shape);
 });
 
-test("the read-assertion rule does not replace the bans already on server and runtime code", async () => {
+const commitRule = ["product/after-commit-only"];
+const commitHead = `import type { AfterCommitDeps } from "./after-commit.ts";\nimport type { RunDispatcher } from "./dispatcher.ts";\nimport type { EventHub } from "./event-hub.ts";\n`;
+
+test("server code reaches the hub and the dispatcher after a commit only through applyAfterCommit", async () => {
+  const direct = {
+    "a publish": `export const run = (hub: EventHub) => hub.publish();\n`,
+    "a settings signal": `export const run = (hub: EventHub) => hub.publishSettingsChanged();\n`,
+    "a narrowed hub": `export const run = ({ hub }: AfterCommitDeps) => hub.publish();\n`,
+    "a hub under another name": `export const run = (events: EventHub) => events.publish();\n`,
+    "a private field": `export class Holder {\n  readonly #hub: EventHub;\n  constructor(hub: EventHub) {\n    this.#hub = hub;\n  }\n  run() {\n    this.#hub.publish();\n  }\n}\n`,
+    "a written key": `export const run = (hub: EventHub) => hub["publish"]();\n`,
+    "a computed key": `export const run = (hub: EventHub, key: "publish" | "publishSettingsChanged") => hub[key]();\n`,
+    "an optional hub": `export const run = (hub?: EventHub) => hub?.publish();\n`,
+    "a method handed over": `export const run = (hub: EventHub) => [1].forEach(hub.publishSettingsChanged);\n`,
+    "a method taken by destructuring": `export const run = (hub: EventHub) => {\n  const { publishSettingsChanged: tell } = hub;\n  tell();\n};\n`,
+    "a cancel": `export const run = (dispatcher: RunDispatcher) => dispatcher.cancel(null);\n`,
+    "a kick": `export const run = (runs: RunDispatcher) => runs.kick("a");\n`,
+    "an organization kick": `export const run = (runs: RunDispatcher) => runs.kickOrganization("o");\n`,
+    "a provider kick": `export const run = (deps: AfterCommitDeps) => deps.dispatcher.kickProvider("p");\n`,
+  };
+  for (const [shape, code] of Object.entries(direct))
+    await reportedAs(
+      commitHead + code,
+      "apps/server/src/app.ts",
+      commitRule,
+      [diagnostic(commitRule[0], "direct")],
+      shape
+    );
+  const allowed = {
+    "a subscription": `export const run = (hub: EventHub) => hub.subscribeSettings(() => {});\n`,
+    "a steer": `export const run = (runs: RunDispatcher) => runs.running("r");\n`,
+    "the hub handed on": `export const run = (hub: EventHub, use: (hub: EventHub) => void) => use(hub);\n`,
+    "a private field of the hub's own": `export class Holder {\n  readonly #hub: EventHub;\n  constructor(hub: EventHub) {\n    this.#hub = hub;\n  }\n  own() {\n    return this.#hub;\n  }\n}\n`,
+    "another hub": `export const run = (hub: { publish(): void }) => hub.publish();\n`,
+    "another cancel": `export const run = (dispatcher: ReadableStream) => dispatcher.cancel();\n`,
+  };
+  for (const [shape, code] of Object.entries(allowed))
+    assert.deepEqual(
+      await lint(commitHead + code, "apps/server/src/app.ts", commitRule),
+      [],
+      shape
+    );
+  for (const place of ["after-commit.ts", "dispatcher.ts", "readiness.ts"])
+    assert.deepEqual(
+      await lint(
+        `import type { EventHub } from "./event-hub.ts";\nexport const run = (hub: EventHub) => hub.publish();\n`,
+        `apps/server/src/${place}`,
+        commitRule
+      ),
+      [],
+      place
+    );
+});
+
+test("the read-assertion rule does not replace the bans already on runtime code", async () => {
   // 같은 규칙 이름을 뒤 블록이 덮어쓰면 기존 금지가 조용히 사라진다.
-  await reportedAs(
-    `declare const hub: { publish(): void };\nhub.publish();\n`,
-    "apps/server/src/app.ts",
-    ["no-restricted-syntax"],
-    [restricted(restrictedSyntax.afterCommit.hubPublish)],
-    "the server's commit-effect ban is gone"
-  );
   await reportedAs(
     `const name = ["node", "child_process"].join(":");\nconst cp = await import(name);\nvoid cp;\n`,
     "packages/runtime/src/providers/claude.ts",

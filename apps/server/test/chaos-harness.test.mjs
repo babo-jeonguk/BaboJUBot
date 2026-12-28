@@ -814,7 +814,6 @@ describe("chaos harness on a fake connection", () => {
         postgresEnd = watchClusterEnd(owner, {
           dataDir: homePostgres(ctx.home),
         });
-        expect(postgresEnd()).toMatchObject({ why: "held" });
         held.fire();
         await stopWait(ctx.signal);
       },
@@ -829,10 +828,11 @@ describe("chaos harness on a fake connection", () => {
       cap: stageTierMs.boot,
       unless: run,
     });
-    clock.advance(limits.sceneMs);
-    const { summary } = await owner.within(run, "CHAOS_RUN");
     if (home === undefined || postgresEnd === undefined)
       throw new Error("the scene did not run");
+    expect(postgresEnd()).toMatchObject({ why: "held" });
+    clock.advance(limits.sceneMs);
+    const { summary } = await owner.within(run, "CHAOS_RUN");
     const [scene] = summary.scenes;
     expect({
       outcome: scene.outcome,

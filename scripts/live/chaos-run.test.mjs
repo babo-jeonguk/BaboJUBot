@@ -123,12 +123,12 @@ async function cleanedUpWith(owner, dispose, options = {}) {
     "CHAOS_RUN_SCENE_PREPARED"
   );
   const harnessDir = options.harnessDir?.(root) ?? prepared.harnessDir;
-  let disposed = 0;
+  /** 끄기를 부른 인자들. 정리가 끄기의 실패를 받아 적으므로 단언은 본문이 한다. */
+  const disposals = [];
   const server = {
     running: false,
     dispose: async (...received) => {
-      assert.deepEqual(received, []);
-      disposed += 1;
+      disposals.push(received);
       return dispose();
     },
   };
@@ -142,7 +142,7 @@ async function cleanedUpWith(owner, dispose, options = {}) {
     await scene.harnessRemoval;
     return scene.cleanup;
   });
-  assert.equal(disposed, 1);
+  assert.deepEqual(disposals, [[]]);
   return { cleanup, harnessDir };
 }
 

@@ -30,7 +30,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 
 /** @typedef {{ code: "FILE_DID_NOT_RUN" | "UNSELECTED_FILE_RAN", suite: string, file: string }} FileProblem */
 
-/** @typedef {{ code: "TEST_FAILED" | "TEST_TODO", suite: string, file: string, test: string }} TestProblem */
+/** @typedef {{ code: "TEST_FAILED" | "TEST_TODO" | "PASSED_AFTER_FAILURE", suite: string, file: string, test: string }} TestProblem */
 
 /** @typedef {{ code: "TEST_STATUS_UNKNOWN", suite: string, file: string, test: string, status: unknown }} StatusProblem */
 
@@ -57,6 +57,8 @@ export function problemText(problem) {
       return `${suite}: failed: ${problem.file} › ${problem.test}`;
     case "TEST_TODO":
       return `${suite}: unfinished (todo): ${problem.file} › ${problem.test}; write the test out or leave it in an issue`;
+    case "PASSED_AFTER_FAILURE":
+      return `${suite}: passed only after failing: ${problem.file} › ${problem.test}; find what failed instead of running it again`;
     case "TEST_STATUS_UNKNOWN":
       return `${suite}: unknown status ${String(problem.status)}: ${problem.file} › ${problem.test}`;
     case "SKIP_UNDECLARED":
@@ -175,6 +177,14 @@ function judgeReport(name, report, os, selected) {
       // 미완성 표시(todo)는 실패해도 통과하거나 돌지 않는다. lint가 시험 코드의 표시를 막고, lint가 보지 못한 모양은 여기서 거부한다.
       else if (t.status === "todo")
         problems.push({ code: "TEST_TODO", suite: name, file, test });
+      // Vitest는 재시도(retry)로 통과한 시험도 passed로 적고 앞선 실패만 남긴다.
+      else if (t.status === "passed" && t.failureMessages?.length > 0)
+        problems.push({
+          code: "PASSED_AFTER_FAILURE",
+          suite: name,
+          file,
+          test,
+        });
       else if (!statuses.includes(t.status))
         problems.push({
           code: "TEST_STATUS_UNKNOWN",
