@@ -4,9 +4,11 @@ import {
   type CleanupNotice,
 } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
+import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { readState } from "./support/organization.ts";
 import { answered, fulfillJson, fulfillFailure } from "./support/replies.ts";
+import { routeWork } from "./support/route-work.ts";
 import { test } from "./support/shared-settings.ts";
 
 // 안내는 서버가 만들어, 이 화면 시험은 설정 응답에 네 종류를 싣는다. 서버가 싣고 내리는 일은 서버 시험이 본다(apps/server/test/cleanup.test.ts).
@@ -34,30 +36,41 @@ const container: CleanupNotice = {
 };
 
 /** 설정 응답의 안내를 `shown`으로 바꾼다. 다시 확인의 답은 시험이 정한다. */
-async function withNotices(page: Page, notices: CleanupNotice[]) {
+async function withNotices(
+  owner: TieredOwner,
+  page: Page,
+  notices: CleanupNotice[]
+) {
+  const routes = routeWork(owner, page, "the settings with notices");
   const shown = { notices, unconfirmed: [] as string[], fails: false };
-  await page.route("**/api/providers", async (route) => {
-    const response = await route.fetch();
-    const settings = await answered(response, 200, providerSettingsSchema);
-    await fulfillJson(
-      route,
-      providerSettingsSchema,
-      { ...settings, cleanup: shown.notices },
-      { response }
-    );
-  });
-  await page.route("**/api/providers/cleanup/recheck", async (route) => {
-    if (shown.fails) return fulfillFailure(route, 500, "internal");
-    const settings = await readState(
-      page.request,
-      "/api/providers",
-      providerSettingsSchema
-    );
-    await fulfillJson(route, cleanupRecheckSchema, {
-      settings: { ...settings, cleanup: shown.notices },
-      unconfirmed: shown.unconfirmed,
-    });
-  });
+  await page.route(
+    "**/api/providers",
+    routes.handler(async (route) => {
+      const response = await route.fetch();
+      const settings = await answered(response, 200, providerSettingsSchema);
+      await fulfillJson(
+        route,
+        providerSettingsSchema,
+        { ...settings, cleanup: shown.notices },
+        { response }
+      );
+    })
+  );
+  await page.route(
+    "**/api/providers/cleanup/recheck",
+    routes.handler(async (route) => {
+      if (shown.fails) return fulfillFailure(route, 500, "internal");
+      const settings = await readState(
+        page.request,
+        "/api/providers",
+        providerSettingsSchema
+      );
+      await fulfillJson(route, cleanupRecheckSchema, {
+        settings: { ...settings, cleanup: shown.notices },
+        unconfirmed: shown.unconfirmed,
+      });
+    })
+  );
   return shown;
 }
 
@@ -74,7 +87,7 @@ test("the owner sees what is left with what to do, and only a check takes it awa
   page,
   owner,
 }) => {
-  const shown = await withNotices(page, [
+  const shown = await withNotices(owner, page, [
     programs,
     supervisor,
     record,
@@ -125,7 +138,7 @@ test("the owner sees what is left with what to do, and only a check takes it awa
 });
 
 test("nothing is shown when nothing is left", async ({ page, owner }) => {
-  await withNotices(page, []);
+  await withNotices(owner, page, []);
   await openWithLiveEvents(owner, page, "/settings");
   await expect(page.getByRole("switch", { name: "격리 실행" })).toBeVisible();
   await expect(list(page)).toHaveCount(0);
