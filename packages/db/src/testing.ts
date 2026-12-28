@@ -1,4 +1,5 @@
 import type {
+  Acquiring,
   StageDeadline,
   TieredOwner,
 } from "@babojubot/process/test-cleanup";
@@ -134,6 +135,8 @@ declare module "@babojubot/process/test-support" {
     QUEUE_JOINED: Record<string, never>;
     /** 줄 세운 행을 놓기까지. */
     QUEUE_ROW_RELEASED: Record<string, never>;
+    /** 줄 세운 일 하나가 행이 놓인 뒤 끝나기까지. */
+    QUEUE_WORK_ENDED: Record<string, never>;
   }
 }
 
@@ -1258,7 +1261,7 @@ export async function queuedOn<T extends readonly unknown[]>(
     "ends by itself",
     "the transaction holding the row"
   );
-  const started: Promise<unknown>[] = [];
+  const started: Acquiring<PromiseSettledResult<unknown>>[] = [];
   const queueing = async () => {
     await owner.wait(release.arrived, "QUEUE_ROW_HELD", { unless: holding });
     const blockedBy = holder;
@@ -1288,31 +1291,44 @@ export async function queuedOn<T extends readonly unknown[]>(
           options
         );
       };
-      // drizzle 질의는 `then`을 부를 때마다 돈다. 한 번만 받아 그 Promise를 나눠 쓴다.
-      const running = (async (): Promise<unknown> => await start())();
-      running.then(
-        () => ended(),
-        (cause: unknown) => ended({ cause })
+      // 거절도 값으로 얻는다: 거절한 획득은 부른 쪽이 받아도 정리가 한 번 더 알린다.
+      started.push(
+        owner.acquire(
+          async () => {
+            // drizzle 질의는 `then`을 부를 때마다 돈다. 여기서 한 번만 받는다.
+            const [end] = await Promise.allSettled([
+              (async (): Promise<unknown> => await start())(),
+            ]);
+            ended(end.status === "rejected" ? { cause: end.reason } : {});
+            return end;
+          },
+          "ends by itself",
+          `work ${work} queued on the row`
+        )
       );
-      started.push(running);
       await joined();
     }
   };
   // 줄 세우기가 실패해도 시작한 일을 모두 끝까지 기다려, 부른 쪽이 도는 일이나 잃은 실패 없이 이어 가게 한다.
   const failures = await attemptEach([queueing, () => release.open()]);
-  const ends = await Promise.allSettled([
+  const [released, ...ends] = await Promise.allSettled([
     owner.within(holding, "QUEUE_ROW_RELEASED"),
-    ...started,
+    ...started.map((work) => owner.within(work, "QUEUE_WORK_ENDED")),
   ]);
-  for (const ended of ends)
+  const outcomes = ends.map((end) =>
+    end.status === "fulfilled" ? end.value : end
+  );
+  for (const end of [released, ...outcomes])
     if (
-      ended.status === "rejected" &&
-      !failures.some((f) => f instanceof Error && f.cause === ended.reason)
+      end.status === "rejected" &&
+      !failures.some((f) => f instanceof Error && f.cause === end.reason)
     )
-      failures.push(ended.reason);
+      failures.push(end.reason);
   if (failures.length > 0)
     throw combinedFailure(failures, "works queued on one row failed");
-  return (await Promise.all(started)) as readonly unknown[] as T;
+  return outcomes.flatMap((end) =>
+    end.status === "fulfilled" ? [end.value] : []
+  ) as readonly unknown[] as T;
 }
 
 /** 끊은 backend가 연결 목록에서 사라지기까지. 물을 때마다 그 DB에 새 연결을 연다: 풀의 연결은 끊긴 것일 수 있다. */

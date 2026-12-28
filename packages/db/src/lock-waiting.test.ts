@@ -286,6 +286,45 @@ it("waits for every started work and keeps its failure when the queue could not 
   expect(refused).toBe(true);
 });
 
+it("names a work that does not end after the row is let go, and keeps the failure of another", async () => {
+  const { db } = await acquireTestDatabase(owner);
+  const organization = await storedOrganization(db);
+  const refusal = new Error("refused after the lock");
+  const stuck = owner.gate();
+  // 끝나지 않는 일만 짧게 기다린다. 그 일은 정리가 gate를 열면 끝난다.
+  const acquire = ((
+    start: () => Promise<unknown>,
+    release: "ends by itself",
+    what?: string
+  ) =>
+    owner.acquire(
+      start,
+      release,
+      what,
+      what?.startsWith("work 0") ? { cap: 1_000 } : {}
+    )) as typeof owner.acquire;
+  const queueing = queuedOn({ ...owner, acquire }, db, { organization }, [
+    async () => {
+      await lockedName(db, organization);
+      await stuck.wait(neverAborted);
+    },
+    async () => {
+      await lockedName(db, organization);
+      throw refusal;
+    },
+  ]);
+  await expect(queueing).rejects.toMatchObject({
+    errors: [
+      {
+        name: "StageTimeout",
+        stage: "QUEUE_WORK_ENDED",
+        inProgress: [{ what: "work 0 queued on the row" }],
+      },
+      refusal,
+    ],
+  });
+});
+
 it("refuses to queue on a row that does not exist", async () => {
   const { db } = await acquireTestDatabase(owner);
   const row = { organization: randomUUID() };
