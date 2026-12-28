@@ -45,6 +45,8 @@ declare module "@babojubot/process/test-support" {
     WEB_RESULT_STATE: Record<string, never>;
     /** 조직이 정한 단계가 되기까지. */
     WEB_ORGANIZATION_STATE: Record<string, never>;
+    /** 화면이 보낸 메시지가 저장됐다는 답을 받기까지. */
+    WEB_MESSAGE_SENT: Record<string, never>;
     /** 메시지가 전달되고 답을 받기까지. */
     WEB_MESSAGE_STATE: Record<string, never>;
     /** 연구 지도의 노드·링크가 정한 상태가 되기까지. */
@@ -445,16 +447,18 @@ function messageAddress({ organizationId, conversation }: MessageTarget) {
 }
 
 /** `send`가 그 대화로 보낸 바로 그 메시지. 다른 대화로 간 것과 같은 대화로 앞서 보낸 것의 답은 집지 않는다. */
-export async function sendingMessage(
+export const sendingMessage = (
+  owner: Pick<TieredOwner, "step">,
   page: Page,
   target: MessageTarget,
   send: () => Promise<unknown>
-): Promise<SentMessage> {
-  const reply = await replyToPost(page, messageAddress(target), send);
-  if (target.conversation !== "new")
-    return answered(reply, 201, conversationMessageSchema);
-  return (await answered(reply, 201, startConversationResultSchema)).message;
-}
+) =>
+  owner.step("WEB_MESSAGE_SENT", async (): Promise<SentMessage> => {
+    const reply = await replyToPost(page, messageAddress(target), send);
+    if (target.conversation !== "new")
+      return answered(reply, 201, conversationMessageSchema);
+    return (await answered(reply, 201, startConversationResultSchema)).message;
+  });
 
 /** 메시지 ID로 그 메시지를 찾고 그 메시지가 전달된 실행 시도의 ID로 상태를 보므로, 같은 글의 앞선 메시지나 앞서 끝난 실행 시도에 속지 않는다. */
 export async function messageAnswered(

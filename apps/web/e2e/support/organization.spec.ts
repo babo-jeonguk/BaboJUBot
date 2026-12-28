@@ -16,6 +16,8 @@ import {
   StageTimeout,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
+import { insideStepMs } from "@babojubot/process/test-tiers";
+import type { Page } from "@playwright/test";
 import { z } from "zod";
 import { expect } from "./failure-of.ts";
 import {
@@ -29,7 +31,7 @@ import {
   type StateReader,
 } from "./organization.ts";
 import { test } from "./owner.ts";
-import { fulfillJson } from "./replies.ts";
+import { fulfillJson, replyToPost, UnansweredRequest } from "./replies.ts";
 import { routeWork } from "./route-work.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -197,6 +199,7 @@ test("a sent message is the one its own action posted to its conversation, whate
   await sent;
   const ids: string[] = [];
   const message = await sendingMessage(
+    owner,
     page,
     { organizationId, conversation: { existing: conversationId } },
     async () => {
@@ -215,6 +218,7 @@ test("a sent message is the one its own action posted to its conversation, whate
     ["new", `${api}/conversations`],
   ] as const) {
     const made = await sendingMessage(
+      owner,
       page,
       { organizationId, conversation },
       async () => {
@@ -223,5 +227,95 @@ test("a sent message is the one its own action posted to its conversation, whate
       }
     );
     expect(made.id).toBe(ids.at(-1));
+  }
+});
+
+/** 답을 기다리는 도움이 page에 남긴 듣기 수. Playwright `Page`는 EventEmitter지만 타입에 `listenerCount`를 드러내지 않는다. */
+const listeners = (page: Page) => {
+  const emitter = page as Page & { listenerCount(event: string): number };
+  return ["request", "response", "requestfailed"].map((event) =>
+    emitter.listenerCount(event)
+  );
+};
+
+test("a post without a reply fails at one deadline that says whether it was sent, and leaves nothing listening", async ({
+  page,
+  owner,
+}) => {
+  const path = `/api/organizations/${crypto.randomUUID()}/messages`;
+  const routes = routeWork(owner, page, "the post held without a reply");
+  const held = routes.hold();
+  const arrived = owner.signal();
+  await page.route(
+    `**${path}`,
+    routes.handler(async (route) => {
+      arrived.fire();
+      await held.released();
+      await route.abort();
+    })
+  );
+  await page.goto("/");
+  await page.setContent(
+    `<button onclick="fetch('${path}', { method: 'POST' })">보내기</button>`
+  );
+  const before = listeners(page);
+  const clock = manualClock();
+  const detail = { method: "POST", path, reason: undefined } as const;
+
+  const unsent = awaitedLater(
+    replyToPost(page, path, () => Promise.resolve(), clock)
+  );
+  clock.advance(insideStepMs);
+  await expect(unsent).rejects.toBeFailureOf(UnansweredRequest, {
+    code: "NOT_SENT",
+    detail,
+  });
+  expect(listeners(page)).toEqual(before);
+
+  const unanswered = awaitedLater(
+    replyToPost(
+      page,
+      path,
+      () => page.getByRole("button", { name: "보내기" }).click(),
+      clock
+    )
+  );
+  await owner.wait(arrived.arrived, "WEB_ROUTE_ARRIVED");
+  clock.advance(insideStepMs);
+  await expect(unanswered).rejects.toBeFailureOf(UnansweredRequest, {
+    code: "NO_REPLY",
+    detail,
+  });
+  expect(listeners(page)).toEqual(before);
+});
+
+test("an action that fails gives its own failure, whether or not its post was answered, and leaves nothing listening", async ({
+  page,
+}) => {
+  const path = `/api/organizations/${crypto.randomUUID()}/messages`;
+  await page.goto("/");
+  const before = listeners(page);
+  const clock = manualClock();
+  const failure = new Error("화면의 동작이 실패했다");
+  for (const posts of [false, true]) {
+    await expect(
+      replyToPost(
+        page,
+        path,
+        async () => {
+          if (posts)
+            expect(
+              await page.evaluate(
+                async (to) => (await fetch(to, { method: "POST" })).status,
+                path
+              )
+            ).toBe(404);
+          throw failure;
+        },
+        clock
+      )
+    ).rejects.toBe(failure);
+    expect(clock.scheduled()).toEqual([]);
+    expect(listeners(page)).toEqual(before);
   }
 });

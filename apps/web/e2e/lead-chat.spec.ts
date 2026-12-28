@@ -85,6 +85,7 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
   const input = page.getByLabel("Lead에게 보낼 메시지");
   await input.fill("데이터셋은 무엇을 쓸 계획인가요");
   const asked = await sendingMessage(
+    owner,
     page,
     { organizationId: org.id, conversation: "default" },
     () => page.getByRole("button", { name: "보내기", exact: true }).click()

@@ -39,8 +39,11 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     body: string
   ) => {
     await input.fill(body);
-    return sendingMessage(page, { organizationId: org.id, conversation }, () =>
-      page.getByRole("button", { name: "보내기", exact: true }).click()
+    return sendingMessage(
+      owner,
+      page,
+      { organizationId: org.id, conversation },
+      () => page.getByRole("button", { name: "보내기", exact: true }).click()
     );
   };
 
@@ -78,6 +81,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
 
   await input.fill("학습 데이터 후보를 비교해 주세요");
   const first = await sendingMessage(
+    owner,
     page,
     { organizationId: org.id, conversation: "new" },
     () => page.keyboard.press("Enter")
