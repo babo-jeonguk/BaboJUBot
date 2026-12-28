@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 
+import { documentReferences, headingsOf, reaches } from "./document-links.ts";
 import { afterOutput } from "./exit-after-output.ts";
 import {
   gitIgnores,
@@ -31,6 +32,8 @@ export const fileListMs = 60_000;
 
 /** @typedef {{ code: "BROKEN_LOCAL_LINK", file: string, line: number, url: string }} BrokenLocalLink */
 
+/** @typedef {{ code: "BROKEN_SECTION_LINK", file: string, line: number, url: string }} BrokenSectionLink */
+
 /** @typedef {{ code: "LINK_TO_IGNORED", file: string, line: number, url: string }} LinkToIgnored */
 
 /** @typedef {{ code: "RUN_WORKER_AGENT" }} RunWorkerAgent */
@@ -43,7 +46,7 @@ export const fileListMs = 60_000;
 
 /** @typedef {{ code: "WORKER_FILE_EDITABLE", file: string }} WorkerFileEditable */
 
-/** @typedef {RequiredMissing | IgnoredFolderPath | HtmlLinkUndecidable | BrokenLocalLink | LinkToIgnored | RunWorkerAgent | WorkerStepsUnset | WorkerActionAllowed | WorkerNoPermissions | WorkerFileEditable} ProjectCheckDetail */
+/** @typedef {RequiredMissing | IgnoredFolderPath | HtmlLinkUndecidable | BrokenLocalLink | BrokenSectionLink | LinkToIgnored | RunWorkerAgent | WorkerStepsUnset | WorkerActionAllowed | WorkerNoPermissions | WorkerFileEditable} ProjectCheckDetail */
 
 /** @param {ProjectCheckDetail} detail */
 function failureText(detail) {
@@ -56,6 +59,8 @@ function failureText(detail) {
       return `Cannot tell where an HTML link points ${detail.file}:${detail.line}: ${linkUndecidableText({ code: detail.why })}. Write it as a Markdown link.`;
     case "BROKEN_LOCAL_LINK":
       return `Broken local link ${detail.file}:${detail.line}: ${detail.url}`;
+    case "BROKEN_SECTION_LINK":
+      return `Link to a section the document does not have ${detail.file}:${detail.line}: ${detail.url}`;
     case "LINK_TO_IGNORED":
       return `Link to Git-ignored path ${detail.file}:${detail.line}: ${detail.url}`;
     case "RUN_WORKER_AGENT":
@@ -123,16 +128,48 @@ function checkProject() {
       .split("\0")
       .filter(Boolean)
   );
+  const topFolders = new Set(
+    [...repositoryFiles]
+      .filter((file) => file.includes("/"))
+      .map((file) => file.slice(0, file.indexOf("/")))
+  );
+  /** @type {Map<string, import("./document-links.ts").Headings>} */
+  const known = new Map();
+  /** @param {string} document */
+  const headings = (document) => {
+    const found =
+      known.get(document) ??
+      headingsOf(parseMarkdown(fs.readFileSync(document, "utf8")));
+    known.set(document, found);
+    return found;
+  };
   for (const relative of repositoryFiles) {
-    if (!relative.endsWith(".md")) continue;
     const location = path.join(root, relative);
-    // index에는 있지만 작업 트리에서 지운 파일은 검사하지 않는다.
+    // index에는 있지만 작업 트리에서 지운 파일은 검사하지 않는다. 폴더인 하위 저장소와 폴더 링크에는 읽을 글이 없다.
     const content = orIfMissing(
       () => fs.readFileSync(location, "utf8"),
-      hasErrorCode("ENOENT"),
+      hasErrorCode("ENOENT", "EISDIR"),
       undefined
     );
     if (content === undefined) continue;
+    if (!relative.endsWith(".md")) {
+      for (const each of documentReferences(relative, content, topFolders)) {
+        const target = path.join(root, each.path);
+        const url = `${each.path}${each.anchor === undefined ? "" : `#${each.anchor}`}${each.section === undefined ? "" : ` › ${each.section}`}`;
+        const place = { file: location, line: each.line, url };
+        if (!repositoryFiles.has(each.path) || !fs.existsSync(target))
+          throw new ProjectCheckFailure({
+            code: "BROKEN_LOCAL_LINK",
+            ...place,
+          });
+        if (!reaches(headings(target), each))
+          throw new ProjectCheckFailure({
+            code: "BROKEN_SECTION_LINK",
+            ...place,
+          });
+      }
+      continue;
+    }
     markdownFiles++;
     if (!toolDefinitions.some((prefix) => relative.startsWith(prefix)))
       for (const [index, line] of content.split("\n").entries())
@@ -151,10 +188,11 @@ function checkProject() {
         why: code,
       });
     for (const { url, line } of targets.links) {
-      if (/^(https?:|mailto:|#)/.test(url)) continue;
+      if (/^(https?:|mailto:)/.test(url)) continue;
       const hash = url.indexOf("#");
       const local = hash === -1 ? url : url.slice(0, hash);
-      const resolved = path.resolve(path.dirname(location), local);
+      const resolved =
+        local === "" ? location : path.resolve(path.dirname(location), local);
       if (!fs.existsSync(resolved))
         throw new ProjectCheckFailure({
           code: "BROKEN_LOCAL_LINK",
@@ -165,6 +203,19 @@ function checkProject() {
       if (gitIgnores(root, resolved))
         throw new ProjectCheckFailure({
           code: "LINK_TO_IGNORED",
+          file: location,
+          line,
+          url,
+        });
+      if (
+        hash !== -1 &&
+        resolved.endsWith(".md") &&
+        !reaches(headings(resolved), {
+          anchor: decodeURIComponent(url.slice(hash + 1)),
+        })
+      )
+        throw new ProjectCheckFailure({
+          code: "BROKEN_SECTION_LINK",
           file: location,
           line,
           url,
@@ -209,7 +260,7 @@ function checkProject() {
     if (!isProtected(workerRules, file))
       throw new ProjectCheckFailure({ code: "WORKER_FILE_EDITABLE", file });
   console.log(
-    `Checked local links in ${markdownFiles} Markdown files. No product functionality was tested.`
+    `Checked local links in ${markdownFiles} Markdown files and the documents that code comments point to. No product functionality was tested.`
   );
 }
 

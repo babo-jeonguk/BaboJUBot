@@ -126,7 +126,7 @@ describe("refusals of a run", () => {
     );
 
     expect(writes).toHaveBeenCalledTimes(2);
-    // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#제품-코드).
+    // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#product-code).
     expect(warned.seen()).toEqual([
       {
         event: "isolation.refusal-log-failed",

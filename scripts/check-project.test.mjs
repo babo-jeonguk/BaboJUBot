@@ -43,7 +43,7 @@ async function runChecker(owner, fixture, markdownFiles) {
   assert.deepEqual(result, {
     code: 0,
     signal: null,
-    stdout: `Checked local links in ${markdownFiles} Markdown files. No product functionality was tested.\n`,
+    stdout: `Checked local links in ${markdownFiles} Markdown files and the documents that code comments point to. No product functionality was tested.\n`,
     stderr: "",
   });
 }
@@ -62,10 +62,13 @@ async function createFixture(owner) {
   );
   for (const relative of [
     "scripts/check-project.mjs",
+    "scripts/comment-scanners.ts",
+    "scripts/document-links.ts",
     "scripts/exit-after-output.ts",
     "scripts/git-failure.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
+    "scripts/test-files.mjs",
     ".agents/scripts/run-worker.ts",
     ".agents/scripts/worker-permissions.ts",
     ".opencode/agents/dev-worker.md",
@@ -221,6 +224,64 @@ ownedTest(
   }
 );
 
+ownedTest(
+  "check-project fails on a section or document that a comment or a link names and the repository does not have",
+  "process",
+  async (owner) => {
+    const fixture = await createFixture(owner);
+    execFileSync("git", ["init"], {
+      timeout: stageTierMs.step,
+      killSignal: "SIGKILL",
+      cwd: fixture,
+      stdio: "ignore",
+    });
+    fs.writeFileSync(
+      path.join(fixture, "docs/features.md"),
+      "# Features\n\n## Saved Runs\n\n[위](#features) [절](features.md#saved-runs)\n"
+    );
+    fs.writeFileSync(
+      path.join(fixture, "code.ts"),
+      "// docs/features.md#saved-runs, docs/features.md › Saved Runs의 차례.\nexport const text = 'docs/gone.md#gone';\n"
+    );
+    await runChecker(owner, fixture, 4);
+
+    const cases = [
+      ["code.ts", "// docs/features.md#gone\n", "BROKEN_SECTION_LINK"],
+      ["code.ts", "// docs/features.md › Gone\n", "BROKEN_SECTION_LINK"],
+      ["code.ts", "// docs/gone.md\n", "BROKEN_LOCAL_LINK"],
+      ["run.sh", "# docs/features.md#gone\n", "BROKEN_SECTION_LINK"],
+      ["a.md", "[절](docs/features.md#gone)\n", "BROKEN_SECTION_LINK"],
+      ["b.md", "[절](#gone)\n", "BROKEN_SECTION_LINK"],
+    ];
+    for (const [file = "", text = "", code] of cases) {
+      const target = path.join(fixture, file);
+      const before = file === "code.ts" ? fs.readFileSync(target) : undefined;
+      fs.writeFileSync(target, text);
+      const url = text.replace(/^(\/\/|#) |^\[절\]\(|\)?\n$/g, "");
+      const detail = {
+        file: path.join(fs.realpathSync(fixture), file),
+        line: 1,
+        url,
+      };
+      assert.deepEqual(
+        await runCheckerFailure(owner, fixture),
+        {
+          code: 1,
+          stdout: "",
+          stderr: renderFailure(
+            code === "BROKEN_LOCAL_LINK"
+              ? { code, ...detail }
+              : { code: "BROKEN_SECTION_LINK", ...detail }
+          ),
+        },
+        text
+      );
+      if (before) fs.writeFileSync(target, before);
+      else fs.rmSync(target);
+    }
+  }
+);
+
 /** @typedef {import("./check-project.mjs").ProjectCheckDetail} ProjectCheckDetail */
 /** @type {{ [C in ProjectCheckDetail["code"]]: { detail: ProjectCheckDetail & { code: C }, text: string } }} */
 const failureLines = {
@@ -249,6 +310,15 @@ const failureLines = {
       url: "./missing.md",
     },
     text: "Broken local link /repo/docs/a.md:3: ./missing.md",
+  },
+  BROKEN_SECTION_LINK: {
+    detail: {
+      code: "BROKEN_SECTION_LINK",
+      file: "/repo/scripts/a.ts",
+      line: 5,
+      url: "docs/a.md#gone",
+    },
+    text: "Link to a section the document does not have /repo/scripts/a.ts:5: docs/a.md#gone",
   },
   LINK_TO_IGNORED: {
     detail: {
