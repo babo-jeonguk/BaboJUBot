@@ -3921,18 +3921,24 @@ describe("docker failures during container cleanup", () => {
   it.each(["the server closes", "its check stops"])(
     "wakes from its pause when %s, and still makes every attempt",
     async (why) => {
-      const failing = failingSettings();
+      const received = path.join(
+        await folders.within(
+          folders.make("babojubot-docker-calls-"),
+          "CONTAINER_FOLDER"
+        ),
+        "calls.jsonl"
+      );
+      const settings = {
+        ...failingSettings(),
+        docker: [
+          process.execPath,
+          "-e",
+          `require("node:fs").appendFileSync(${JSON.stringify(received)}, JSON.stringify(process.argv.slice(1)) + "\\n"); process.exitCode = 1;`,
+        ] as const,
+      };
       const warned = watchDiagnostics(folders, "warn");
       const clock = manualClock();
       const check = new AbortController();
-      let asked = 0;
-      const settings = {
-        ...failing,
-        get docker() {
-          asked++;
-          return failing.docker;
-        },
-      };
       const removing = providers.ownCall(
         neverAborted,
         () => removeContainer(settings, "babojubot-test", clock, check.signal),
@@ -3941,12 +3947,25 @@ describe("docker failures during container cleanup", () => {
       await folders.step("CONTAINER_DOCKER", () =>
         clock.whenScheduled(removeContainerPauseMs)
       );
-      if (why === "the server closes") failing.lateWork.beginClose();
+      if (why === "the server closes") settings.lateWork.beginClose();
       else check.abort();
       expect(await folders.within(removing, "CONTAINER_DOCKER")).toBe(
         "unknown"
       );
-      expect(asked).toBe(2 * removeContainerAttempts);
+      const calls = await folders.step("CONTAINER_IO", () =>
+        readFile(received, "utf8")
+      );
+      expect(
+        calls
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line) as unknown)
+      ).toEqual(
+        Array.from({ length: removeContainerAttempts }, () => [
+          ["rm", "-f", "babojubot-test"],
+          ["container", "inspect", "babojubot-test"],
+        ]).flat()
+      );
       expect(clock.scheduled()).toEqual([]);
       expect(warned.seen()).toHaveLength(1);
     }
