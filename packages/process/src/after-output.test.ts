@@ -132,13 +132,14 @@ it(
   "does not start the time of a hurried end over when it is asked again",
   needs("unblocked-pipe-writes"),
   async () => {
+    // 다시 부르는 타이머를 먼저 걸어, 프로그램이 오래 밀려도 그 만기가 늘 급한 끝의 시한보다 앞선다.
     const { child, exited } = unread(`
-  const first = afterOutput(1, "urgent");
   let asked = 0;
   const again = setInterval(() => {
     asked += 1;
     void afterOutput(2, "urgent");
   }, 10);
+  const first = afterOutput(1, "urgent");
   const code = await first;
   clearInterval(again);
   process.exit(asked > 0 && (await afterOutput(2, "urgent")) === code ? code : 9);`);
