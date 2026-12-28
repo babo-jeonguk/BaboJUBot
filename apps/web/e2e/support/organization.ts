@@ -4,7 +4,6 @@ import {
   type APIResponse,
   type Locator,
   type Page,
-  type Request,
 } from "@playwright/test";
 import {
   approvalSchema,
@@ -22,15 +21,11 @@ import {
   type ConversationMessage,
   type CreateOrganizationInput,
 } from "@babojubot/contracts";
-import {
-  awaitedLater,
-  readOnEvent,
-  type TieredOwner,
-} from "@babojubot/process/test-cleanup";
+import { readOnEvent, type TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { insideStepMs } from "@babojubot/process/test-tiers";
 import { z } from "zod";
-import { answered, replyTo, type ReplyResponse } from "./replies.ts";
+import { answered, replyToPost, type ReplyResponse } from "./replies.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -137,10 +132,6 @@ export const createdOrganization = (
     )
   );
 
-const createsOrganization = (request: Request) =>
-  request.method() === "POST" &&
-  new URL(request.url()).pathname === "/api/organizations";
-
 /**
  * 화면의 양식으로 조직을 만들고, `submit`이 보낸 바로 그 요청의 답에서 만든 조직을 읽는다. 답이 화면에 닿지 않으면
  * `UnansweredRequest`로 실패한다.
@@ -150,13 +141,13 @@ export const createdOnScreen = (
   page: Page,
   submit: () => Promise<unknown>
 ) =>
-  owner.step("WEB_ORGANIZATION_CREATED", async () => {
-    const sent = awaitedLater(
-      page.waitForRequest(createsOrganization, { timeout: insideStepMs })
-    );
-    await submit();
-    return answered(replyTo(await sent), 201, organizationDetailSchema);
-  });
+  owner.step("WEB_ORGANIZATION_CREATED", async () =>
+    answered(
+      await replyToPost(page, "/api/organizations", submit),
+      201,
+      organizationDetailSchema
+    )
+  );
 
 /** 승인 요청을 승인한다. */
 export const approved = (
@@ -440,23 +431,29 @@ export async function sentMessage(
   return "message" in body ? body.message : body;
 }
 
+/** 화면이 메시지를 보내는 대화. */
+export type MessageTarget = {
+  organizationId: string;
+  conversation: "default" | "new" | { existing: string };
+};
+
+function messageAddress({ organizationId, conversation }: MessageTarget) {
+  const api = `/api/organizations/${organizationId}`;
+  if (conversation === "default") return `${api}/messages`;
+  if (conversation === "new") return `${api}/conversations`;
+  return `${api}/conversations/${conversation.existing}/messages`;
+}
+
+/** `send`가 그 대화로 보낸 바로 그 메시지. 다른 대화로 간 것과 같은 대화로 앞서 보낸 것의 답은 집지 않는다. */
 export async function sendingMessage(
   page: Page,
+  target: MessageTarget,
   send: () => Promise<unknown>
 ): Promise<SentMessage> {
-  const posted = awaitedLater(
-    page.waitForResponse((res) => {
-      const { pathname } = new URL(res.url());
-      return (
-        res.request().method() === "POST" &&
-        /^\/api\/organizations\/[^/]+\/(messages|conversations|conversations\/[^/]+\/messages)$/.test(
-          pathname
-        )
-      );
-    })
-  );
-  await send();
-  return sentMessage(await posted);
+  const reply = await replyToPost(page, messageAddress(target), send);
+  if (target.conversation !== "new")
+    return answered(reply, 201, conversationMessageSchema);
+  return (await answered(reply, 201, startConversationResultSchema)).message;
 }
 
 /** 메시지 ID로 그 메시지를 찾고 그 메시지가 전달된 실행 시도의 ID로 상태를 보므로, 같은 글의 앞선 메시지나 앞서 끝난 실행 시도에 속지 않는다. */

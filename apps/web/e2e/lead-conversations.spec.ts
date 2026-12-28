@@ -8,6 +8,7 @@ import {
   messageAnswered,
   firstRunCompleted,
   sendingMessage,
+  type MessageTarget,
   sentMessage,
 } from "./support/organization.ts";
 import { answered } from "./support/replies.ts";
@@ -33,10 +34,13 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     name: "여러 대화 E2E 조직",
   });
   const input = page.getByLabel("Lead에게 보낼 메시지");
-  const send = async (p: Page, body: string) => {
-    await p.getByLabel("Lead에게 보낼 메시지").fill(body);
-    return sendingMessage(p, () =>
-      p.getByRole("button", { name: "보내기", exact: true }).click()
+  const send = async (
+    conversation: MessageTarget["conversation"],
+    body: string
+  ) => {
+    await input.fill(body);
+    return sendingMessage(page, { organizationId: org.id, conversation }, () =>
+      page.getByRole("button", { name: "보내기", exact: true }).click()
     );
   };
 
@@ -50,7 +54,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     owner,
     page.request,
     org.id,
-    await send(page, "기본 대화의 질문입니다")
+    await send("default", "기본 대화의 질문입니다")
   );
   await expect(
     thread(page)
@@ -73,7 +77,11 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   await expect(listOf(page).getByRole("listitem")).toHaveCount(1);
 
   await input.fill("학습 데이터 후보를 비교해 주세요");
-  const first = await sendingMessage(page, () => page.keyboard.press("Enter"));
+  const first = await sendingMessage(
+    page,
+    { organizationId: org.id, conversation: "new" },
+    () => page.keyboard.press("Enter")
+  );
   await expect(page).toHaveURL(uuidPath);
   const conversationUrl = new URL(page.url()).pathname;
   await messageAnswered(owner, page.request, org.id, first);
@@ -109,7 +117,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
     owner,
     page.request,
     org.id,
-    await send(page, "라이선스도 같이 봐 주세요")
+    await send({ existing: first.conversationId }, "라이선스도 같이 봐 주세요")
   );
   await expect(thread(other).locator('[data-author="owner"]')).toHaveText([
     /학습 데이터 후보를 비교해 주세요/,

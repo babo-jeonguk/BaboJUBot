@@ -1,10 +1,18 @@
-import type { APIResponse, Request, Response, Route } from "@playwright/test";
+import type {
+  APIResponse,
+  Page,
+  Request,
+  Response,
+  Route,
+} from "@playwright/test";
 import {
   answered as readReply,
   refused as readRefusal,
   replyOf,
 } from "@babojubot/contracts/testing";
 import { apiFailureSchema } from "@babojubot/contracts";
+import { awaitedLater } from "@babojubot/process/test-cleanup";
+import { insideStepMs } from "@babojubot/process/test-tiers";
 import type { z } from "zod";
 
 /** 시험의 요청과 화면이 보낸 요청의 답이 함께 가진 것. */
@@ -45,8 +53,24 @@ export class UnansweredRequest extends Error {
   }
 }
 
-/** 화면이 보낸 바로 그 요청의 답. 같은 주소의 다른 요청이 받은 답을 집지 않는다. */
-export async function replyTo(request: Request): Promise<Response> {
+/**
+ * `act`가 화면에서 그 주소로 보낸 POST의 답. 요청을 먼저 듣고 바로 그 요청의 답을 읽으므로, 같은 주소로 앞서 보낸 요청의 늦은 답을 집지
+ * 않는다. 답 없이 끝났으면 `UnansweredRequest`로 실패한다.
+ */
+export async function replyToPost(
+  page: Page,
+  path: string,
+  act: () => Promise<unknown>
+): Promise<Response> {
+  const posted = awaitedLater(
+    page.waitForRequest(
+      (request) =>
+        request.method() === "POST" && new URL(request.url()).pathname === path,
+      { timeout: insideStepMs }
+    )
+  );
+  await act();
+  const request = await posted;
   const response = await request.response();
   if (response === null) throw new UnansweredRequest(request);
   return response;

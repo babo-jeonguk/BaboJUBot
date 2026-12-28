@@ -1,6 +1,8 @@
 import {
   conversationMessageListSchema,
+  conversationMessageSchema,
   runSummaryListSchema,
+  startConversationResultSchema,
 } from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import {
@@ -14,6 +16,7 @@ import {
   StageTimeout,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
+import { z } from "zod";
 import { expect } from "./failure-of.ts";
 import {
   createSettledOrganization,
@@ -21,10 +24,13 @@ import {
   FirstRunFailure,
   messageAnswered,
   organizationState,
+  sendingMessage,
   sentMessage,
   type StateReader,
 } from "./organization.ts";
 import { test } from "./owner.ts";
+import { fulfillJson } from "./replies.ts";
+import { routeWork } from "./route-work.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -32,6 +38,8 @@ declare module "@babojubot/process/test-support" {
     WEB_FIRST_READ_ANSWERED: Record<string, never>;
   }
 }
+
+const sentBodySchema = z.object({ id: z.uuid(), held: z.boolean() });
 
 test("waiting for the first run refuses an organization that already ran something else", async ({
   page,
@@ -111,4 +119,109 @@ test("a wait stopped during its first read starts no second request", async ({
     "/api/health",
     `/api/organizations/${id}/queued-messages`,
   ]);
+});
+
+const conversationMessage = (id: string, conversationId: string) => ({
+  id,
+  organizationId: crypto.randomUUID(),
+  agentId: crypto.randomUUID(),
+  conversationId,
+  author: "owner" as const,
+  body: "보낸 글",
+  delivery: null,
+  sentByRunId: null,
+  deliveredToRunId: null,
+  deliveredAt: null,
+  createdAt: "2026-11-01T00:00:00.000Z",
+});
+
+test("a sent message is the one its own action posted to its conversation, whatever other reply arrives first", async ({
+  page,
+  owner,
+}) => {
+  const organizationId = crypto.randomUUID();
+  const conversationId = crypto.randomUUID();
+  const api = `/api/organizations/${organizationId}`;
+  const existing = `${api}/conversations/${conversationId}/messages`;
+  const routes = routeWork(owner, page, "stood in message replies");
+  const earlier = routes.hold();
+  // 답의 메시지 ID는 보낸 글이다. "앞선"으로 보낸 것의 답만 붙잡는다.
+  await page.route(
+    "**/api/organizations/**",
+    routes.handler(async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const { id, held } = sentBodySchema.parse(route.request().postDataJSON());
+      if (held) await earlier.released();
+      const message = conversationMessage(id, conversationId);
+      if (new URL(route.request().url()).pathname.endsWith("/conversations"))
+        await fulfillJson(
+          route,
+          startConversationResultSchema,
+          {
+            conversation: {
+              id: conversationId,
+              organizationId,
+              title: "새 대화",
+              isDefault: false,
+              createdAt: message.createdAt,
+            },
+            message,
+          },
+          { status: 201 }
+        );
+      else
+        await fulfillJson(route, conversationMessageSchema, message, {
+          status: 201,
+        });
+    })
+  );
+  await page.goto("/");
+  const post = async (path: string, held = false) => {
+    const id = crypto.randomUUID();
+    const status = await page.evaluate(
+      async ([to, body]) =>
+        (
+          await fetch(to, {
+            method: "POST",
+            body,
+            headers: { "content-type": "application/json" },
+          })
+        ).status,
+      [path, JSON.stringify({ id, held })] as const
+    );
+    expect(status).toBe(201);
+    return id;
+  };
+  const sent = page.waitForRequest((r) => r.method() === "POST");
+  const before = awaitedLater(post(existing, true));
+  await sent;
+  const ids: string[] = [];
+  const message = await sendingMessage(
+    page,
+    { organizationId, conversation: { existing: conversationId } },
+    async () => {
+      earlier.release();
+      await before;
+      await post(`/api/organizations/${crypto.randomUUID()}/messages`);
+      await post(`${api}/messages`);
+      await post(`${api}/conversations`);
+      await post(`${api}/conversations/${crypto.randomUUID()}/messages`);
+      ids.push(await post(existing));
+    }
+  );
+  expect([message.id]).toEqual(ids);
+  for (const [conversation, path] of [
+    ["default", `${api}/messages`],
+    ["new", `${api}/conversations`],
+  ] as const) {
+    const made = await sendingMessage(
+      page,
+      { organizationId, conversation },
+      async () => {
+        await post(existing);
+        ids.push(await post(path));
+      }
+    );
+    expect(made.id).toBe(ids.at(-1));
+  }
 });
