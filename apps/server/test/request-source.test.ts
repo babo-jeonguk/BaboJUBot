@@ -221,6 +221,7 @@ const bothStacks = needs(dualStack());
 for (const { listening, at, options } of [
   { listening: "0.0.0.0", at: "127.0.0.1", options: {} },
   { listening: "::", at: "[::1]", options: bothStacks },
+  { listening: "::ffff:127.0.0.1", at: "127.0.0.1", options: bothStacks },
 ])
   it(`gives runs ${at} when listening on ${listening}`, options, async () => {
     const agents = scriptedAgents({ created: proposeScript });

@@ -32,14 +32,20 @@ export function readPublicOrigins(value: string | undefined): PublicOrigin[] {
 export const authority = ({ host, port }: { host: string; port: number }) =>
   `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
-/** 연결을 받은 주소를 브라우저가 `Host`에 쓰는 모양으로. IPv4도 받는 IPv6 소켓은 IPv4 주소 앞에 `::ffff:`를 붙인다. */
+/** 소켓이 알린 주소를 브라우저가 쓰는 모양으로. IPv4를 받는 IPv6 소켓은 IPv4 주소 앞에 `::ffff:`를 붙인다. */
+export const socketAddress = (address: string) =>
+  address.replace(/^::ffff:(?=\d+\.)/, "");
+
+/** 연결을 받은 주소를 브라우저가 `Host`에 쓰는 모양으로. */
 function receivedAt({
   localAddress,
   localPort,
 }: http.IncomingMessage["socket"]) {
   if (localAddress === undefined || localPort === undefined) return undefined;
-  const host = localAddress.replace(/^::ffff:(?=\d+\.)/, "");
-  return authority({ host, port: localPort }).replace(/:80$/, "");
+  return authority({
+    host: socketAddress(localAddress),
+    port: localPort,
+  }).replace(/:80$/, "");
 }
 
 /**

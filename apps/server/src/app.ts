@@ -153,6 +153,7 @@ import { createProviderRegistry } from "./providers.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
 import {
   authority,
+  socketAddress,
   fromTrustedSource,
   refuseUntrustedSource,
   type PublicOrigin,
@@ -1430,8 +1431,9 @@ function respond<T>(
 
 /** 모든 주소로 듣는 서버를 이 컴퓨터에서 부를 주소. 실행 시도가 이 주소로 조직 도구를 부른다. */
 function reachable(address: string) {
-  if (address === "0.0.0.0") return "127.0.0.1";
-  return address === "::" ? "::1" : address;
+  const heardAt = socketAddress(address);
+  if (heardAt === "0.0.0.0") return "127.0.0.1";
+  return heardAt === "::" ? "::1" : heardAt;
 }
 
 function refuse(socket: Duplex, status: number) {
