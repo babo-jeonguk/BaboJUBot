@@ -144,7 +144,6 @@ test("a sent message is the one its own action posted to its conversation, whate
   const organizationId = crypto.randomUUID();
   const conversationId = crypto.randomUUID();
   const api = `/api/organizations/${organizationId}`;
-  const existing = `${api}/conversations/${conversationId}/messages`;
   const routes = routeWork(owner, page, "stood in message replies");
   const earlier = routes.hold();
   // 답의 메시지 ID는 보낸 글이다. "앞선"으로 보낸 것의 답만 붙잡는다.
@@ -194,6 +193,13 @@ test("a sent message is the one its own action posted to its conversation, whate
     expect(status).toBe(201);
     return id;
   };
+  const other = `/api/organizations/${crypto.randomUUID()}`;
+  const under = {
+    default: "/messages",
+    new: "/conversations",
+    existing: `/conversations/${conversationId}/messages`,
+  };
+  const existing = api + under.existing;
   const sent = page.waitForRequest((r) => r.method() === "POST");
   const before = awaitedLater(post(existing, true));
   await sent;
@@ -205,25 +211,23 @@ test("a sent message is the one its own action posted to its conversation, whate
     async () => {
       earlier.release();
       await before;
-      await post(`/api/organizations/${crypto.randomUUID()}/messages`);
-      await post(`${api}/messages`);
-      await post(`${api}/conversations`);
+      await post(other + under.existing);
+      await post(api + under.default);
+      await post(api + under.new);
       await post(`${api}/conversations/${crypto.randomUUID()}/messages`);
       ids.push(await post(existing));
     }
   );
   expect([message.id]).toEqual(ids);
-  for (const [conversation, path] of [
-    ["default", `${api}/messages`],
-    ["new", `${api}/conversations`],
-  ] as const) {
+  for (const conversation of ["default", "new"] as const) {
     const made = await sendingMessage(
       owner,
       page,
       { organizationId, conversation },
       async () => {
+        await post(other + under[conversation]);
         await post(existing);
-        ids.push(await post(path));
+        ids.push(await post(api + under[conversation]));
       }
     );
     expect(made.id).toBe(ids.at(-1));
