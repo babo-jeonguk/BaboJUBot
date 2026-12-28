@@ -89,12 +89,13 @@ function readsOutsideData(node, sourceCode) {
 }
 
 /** 읽은 값의 형을 아직 정하지 않은 표기(`unknown`, `Promise<unknown>`). */
-const leavesUnknown = (type) =>
+const leavesUnknown = (sourceCode, type) =>
   type.type === "TSUnknownKeyword" ||
   (type.type === "TSTypeReference" &&
-    type.typeName.type === "Identifier" &&
-    type.typeName.name === "Promise" &&
-    type.typeArguments?.params.every(leavesUnknown) === true);
+    originName(sourceCode, type.typeName) === "global:Promise" &&
+    type.typeArguments?.params.every((each) =>
+      leavesUnknown(sourceCode, each)
+    ) === true);
 const isTypeAssertion = (node) =>
   node.type === "TSAsExpression" || node.type === "TSTypeAssertion";
 
@@ -121,7 +122,7 @@ const noAssertionOnParsedData = {
       if (
         type &&
         value &&
-        !leavesUnknown(type) &&
+        !leavesUnknown(context.sourceCode, type) &&
         readsOutsideData(value, context.sourceCode)
       )
         context.report({ node, messageId: "asserted" });

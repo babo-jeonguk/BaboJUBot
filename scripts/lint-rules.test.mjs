@@ -1559,6 +1559,51 @@ test("an E2E may not search the whole page by text or pick by position among pag
       );
 });
 
+/** 이름이 `owner`인 Playwright 형의 값을 `held`로 받아 쓰는 표기들. 형 이름만 보면 놓친다. */
+const heldAs = (owner, member, use) => {
+  const declared = (type) => `declare const held: ${type};\n${use}`;
+  return Object.entries({
+    "a value that may be absent": declared(`${owner} | undefined`),
+    "a narrowed type": declared(`Pick<${owner}, "${member}">`),
+    "a widened type": declared(`${owner} & { label: string }`),
+    "one of two types": declared(`${owner} | { ${member}: () => Locator }`),
+    "a type parameter": `export const run = async <T extends ${owner}>(held: T) => {\n  ${use}};\n`,
+    "a value of unknown shape": declared("any"),
+  });
+};
+
+test("an E2E search of the page is found by what declares the method, not by the name of its type", async () => {
+  const text = `await held?.getByText("대기").click();\n`;
+  const position = `await held?.getByRole("link").first().click();\n`;
+  for (const place of e2ePlaces) {
+    for (const [shape, code] of heldAs("Page", "getByText", text))
+      await reportedAs(
+        e2eHead + code,
+        place,
+        locatorRules,
+        [diagnostic("tests/no-page-wide-locator", "pageText")],
+        `${place}: ${shape}`
+      );
+    for (const [shape, code] of heldAs("Page", "getByRole", position))
+      await reportedAs(
+        e2eHead + code,
+        place,
+        locatorRules,
+        [diagnostic("tests/no-page-wide-locator", "pagePosition")],
+        `${place}: ${shape}`
+      );
+    assert.deepEqual(
+      await idsOf(
+        `import type { Locator } from "@playwright/test";\ntype Page = { getByText: (text: string) => Locator };\ndeclare const held: Page;\nexport {};\n${text}`,
+        place,
+        locatorRules
+      ),
+      [],
+      `${place}: another type named Page`
+    );
+  }
+});
+
 test("an E2E may find areas on the page, search inside them, pick list items by order and wait for either of two", async () => {
   const allowed = [
     `const map = page.getByRole("region", { name: "연구 지도" });\nawait map.getByText("연구 문제").click();\nawait page.getByRole("dialog", { name: "새 연구 조직" }).getByLabel("조직 이름").fill("x");\n`,
@@ -3169,6 +3214,36 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
       );
       assert.deepEqual(sliceAt(sample, message), call, `${place}: ${shape}`);
     }
+});
+
+test("an E2E read of the UI is found by what declares the method, not by the name of its type", async () => {
+  for (const place of e2ePlaces) {
+    for (const [owner, method] of [
+      ["Locator", "count"],
+      ["Page", "title"],
+    ])
+      for (const [shape, code] of heldAs(
+        owner,
+        method,
+        `expect(await held?.${method}()).toBe(1);\n`
+      ))
+        await reportedAs(
+          oneShotHead + code,
+          place,
+          oneShotRules,
+          [diagnostic("tests/no-one-shot-ui-read", "once")],
+          `${place}: ${owner}, ${shape}`
+        );
+    assert.deepEqual(
+      await idsOf(
+        `import { expect } from "@playwright/test";\ntype Locator = { count: () => Promise<number> };\ndeclare const held: Locator;\nexport {};\nexpect(await held.count()).toBe(1);\n`,
+        place,
+        oneShotRules
+      ),
+      [],
+      `${place}: another type named Locator`
+    );
+  }
 });
 
 test("an E2E may not assert a UI state it read once and handed to a then callback", async () => {
@@ -5747,6 +5822,10 @@ const replyShapes = {
   "replies dropped after they all settled": [
     `await Promise.allSettled([request.get("/")]);\nawait Promise.race([request.get("/")]);\n`,
     [repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "a settled reply that is dropped, and a type that only shares its name": [
+    `declare const settle: () => PromiseFulfilledResult<APIResponse>;\nsettle();\n{\n  interface PromiseFulfilledResult<T> {\n    label: string;\n    of?: T;\n  }\n  const named = (): PromiseFulfilledResult<APIResponse> => ({ label: "" });\n  named();\n}\n`,
+    [repliedWith("ignored")],
   ],
   "a reply dropped by the caller of a helper": [
     `const say = () => request.post("/");\nawait say();\nawait ask();\n`,

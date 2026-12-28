@@ -691,6 +691,7 @@ test("code does not assert a type on data it has just read", async () => {
     "a declared body promise": `type Row = { id: number };\nexport const read = (res: Response) => {\n  const row: Promise<Row> = res.json();\n  return row;\n};\n`,
     "a field that names a type": `type Row = { id: number };\nexport class Kept {\n  row: Row = JSON.parse("{}");\n}\n`,
     "an assertion inside a declaration": `type Row = { id: number };\nexport const read = (text: string) => {\n  const row: Row = JSON.parse(text) as Row;\n  return row;\n};\n`,
+    "a type of its own named Promise": `type Promise<T> = { id: T };\nexport const read = (text: string) => JSON.parse(text) as Promise<unknown>;\n`,
     "a body with a fallback": `type Row = { id: number };\nexport const read = async (res: Response) =>\n  (await res.json().catch(() => undefined)) as Row | undefined;\n`,
   };
   for (const place of [...productPlaces, ...testPlaces])
