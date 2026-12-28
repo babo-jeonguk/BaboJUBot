@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { messageAuthorSchema, messageBodyMaxLength } from "./message.ts";
-import { nulFree } from "./nul-free.ts";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 export const taskTitleMaxLength = 200;
@@ -38,13 +37,30 @@ export const artifactFormats = ["markdown", "text", "binary"] as const;
 export const artifactFormatSchema = z.enum(artifactFormats);
 export type ArtifactFormat = z.infer<typeof artifactFormatSchema>;
 
+// 도구 정의의 pattern으로 그대로 나가므로 같은 뜻의 `\0` 표기를 쓰지 않는다: 일부 모델 서비스가 그 표기를 담은 요청 전체를 거부했다.
+const nulFreePattern = String.raw`^[^\x00]*$`;
+
 export const recordArtifactInputSchema = z
   .strictObject({
     taskId: z.uuid(),
     title: text(artifactTitleMaxLength),
     format: z.enum(["markdown", "text"]).optional(),
     content: z.string().min(1).max(artifactContentMaxLength).optional(),
-    path: z.string().min(1).max(4096).regex(nulFree).optional(),
+    path: z
+      .string()
+      .min(1)
+      .max(4096)
+      .superRefine((path, context) => {
+        if (path.includes("\0"))
+          context.addIssue({
+            code: "invalid_format",
+            format: "regex",
+            pattern: `/${nulFreePattern}/`,
+            input: path,
+          });
+      })
+      .meta({ pattern: nulFreePattern })
+      .optional(),
   })
   .refine(
     (input) =>

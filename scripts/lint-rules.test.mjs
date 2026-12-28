@@ -751,46 +751,19 @@ test("a Playwright fixture may take its dependencies as an empty pattern in test
     );
 });
 
-const controlRegexRules = ["no-control-regex", "product/nul-free-file-shape"];
-const nulFreeDeclaration = "export const nulFree = /^[^\\x00]*$/;\n";
-
-test("a regex may hold a control character only as the NUL-free pattern itself", async () => {
-  assert.deepEqual(
-    await lint(
-      nulFreeDeclaration,
-      "packages/contracts/src/nul-free.ts",
-      controlRegexRules
-    ),
-    []
-  );
+test("no file may hold a control character in a regex", async () => {
   for (const place of [
+    "packages/contracts/src/nul-free.ts",
     "packages/contracts/src/task.ts",
     "scripts/lint-sample.mjs",
     ...testPlaces,
   ])
     await reportedAs(
-      nulFreeDeclaration,
+      "export const nulFree = /^[^\\x00]*$/;\n",
       place,
-      controlRegexRules,
+      ["no-control-regex"],
       times(1, diagnostic("no-control-regex", "unexpected")),
       place
-    );
-});
-
-test("the file of the NUL-free pattern reports anything beside the pattern, any other control-character regex included", async () => {
-  for (const extra of [
-    "export const plain = /a/;\n",
-    "export const unitSeparator = /\\x1f/;\n",
-    "const nulFree2 = /^[^\\x00]*$/;\n",
-    'export const fromText = new RegExp("\\\\x00");\n',
-    "export const flagged = /^[^\\x00]*$/u;\n",
-  ])
-    await reportedAs(
-      nulFreeDeclaration + extra,
-      "packages/contracts/src/nul-free.ts",
-      controlRegexRules,
-      [diagnostic("product/nul-free-file-shape", "other")],
-      extra
     );
 });
 
