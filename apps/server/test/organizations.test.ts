@@ -254,10 +254,16 @@ describe("Event stream scopes", () => {
     const ready = owner.observe(
       (async () => {
         let text = "";
-        for await (const [chunk] of on(socket, "data")) {
+        for await (const [chunk] of on(socket, "data", { close: ["close"] })) {
           text += String(chunk);
           if (text.includes('{"type":"ready"}')) return;
         }
+        // 거절된 업그레이드는 HTTP 답을 남기고 닫힌다. 닫기 frame이 없는 끝의 번호는 1006이다.
+        throw new EventStreamFailure({
+          code: "CLOSED_BY_PEER",
+          closeCode: 1006,
+          reason: text.split("\r\n", 1)[0]!,
+        });
       })(),
       "the ready frame"
     );
