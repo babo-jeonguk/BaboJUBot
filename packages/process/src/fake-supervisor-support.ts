@@ -129,12 +129,14 @@ function run(config: FakeSupervisor) {
   const say = (text: string, then?: () => void) =>
     control.write(encodeMessage(text), then);
   let ending = false;
-  /** 끝이 정해지면 같은 조각에 든 다음 메시지도 처리하지 않는다. */
-  const end = (code: number) => {
+  /** 끝을 고른다. 고른 뒤에 온 것은(같은 조각의 다음 메시지, 깨진 틀, 통로의 끝) 그 끝을 바꾸지 않는다. */
+  const choose = (sendRest: (leave: () => void) => void, code: number) => {
+    if (ending) return;
     ending = true;
     const leave = async () => process.exit(await afterOutput(code, "urgent"));
-    leave().catch(breakFake);
+    sendRest(() => void leave().catch(breakFake));
   };
+  const end = (code: number) => choose((leave) => leave(), code);
   const broke = () => end(protocolBreakExit);
   const { termLog } = config;
   if (termLog) process.on("SIGTERM", () => appendFileSync(termLog, "TERM\n"));
@@ -161,10 +163,14 @@ function run(config: FakeSupervisor) {
     const pid = String(leader?.pid ?? process.pid);
     for (const answer of config.answers) say(answer.replaceAll("PID", pid));
     if (config.ending.kind === "after-answering")
-      control.end((error?: Error | null) => {
-        if (error) throw error;
-        end(0);
-      });
+      choose(
+        (leave) =>
+          control.end((error?: Error | null) => {
+            if (error) throw error;
+            leave();
+          }),
+        0
+      );
   };
   const requested = (message: string) => {
     if (message === "start") return start();
@@ -191,8 +197,9 @@ function run(config: FakeSupervisor) {
       case "when-stopped": {
         const [last, ...before] = answered.replies.toReversed();
         for (const reply of before.toReversed()) say(reply);
-        say(last!, () =>
-          setTimeout(() => end(answered.exitCode), answered.lingerMs)
+        choose(
+          (leave) => say(last!, () => setTimeout(leave, answered.lingerMs)),
+          answered.exitCode
         );
       }
     }

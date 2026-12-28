@@ -68,6 +68,30 @@ it("answers the start the server sends and its stop", async () => {
   });
 });
 
+// 끝을 고른 뒤의 명령은 그 끝을 바꾸지 않는다. 한 조각에 담아, 답이 다 나가기 전에 다음 명령이 읽힌다.
+it.each<{ when: string; ending: FakeSupervisor["ending"]; sent: string[] }>([
+  {
+    when: "it has answered the start",
+    ending: { kind: "after-answering" },
+    sent: ["start", "stop 100"],
+  },
+  {
+    when: "it has answered the stop",
+    ending: {
+      kind: "when-stopped",
+      replies: ["ended"],
+      exitCode: 0,
+      lingerMs: 0,
+    },
+    sent: ["start", "stop 100", "hello there"],
+  },
+])("keeps the end it chose once $when", async ({ ending, sent }) => {
+  const { code } = await talk({ answers: ["ok PID"], ending }, [
+    Buffer.concat(framed(...sent)),
+  ]);
+  expect(code).toBe(0);
+});
+
 // 서버가 첫 메시지를 읽기 전에 시작을 청해도, 약속을 어긴 실행기의 끝은 서버의 강제 종료여야 한다. 스스로 끝나면 둘이 경합한다.
 it("is still there after the start when only its first message is wrong", async () => {
   const { code, heard } = await talk(unnamedStart, framed("start", "stop 100"));
