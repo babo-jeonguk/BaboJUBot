@@ -274,7 +274,7 @@ export function startProcess(options: {
     /** 시작하지 못한 까닭. `causes`의 짧은 이름은 여러 까닭을 하나로 합친다. */
     startProblem?: StartFailure;
     stderr: string;
-  }>((resolve) => {
+  }>((resolve, reject) => {
     /** 남긴 자식이 출력을 쥐고 있어도 출력이 닫히기를 시간으로 기다리지 않는다: 중계를 닫고 트리를 끈 뒤 닫힌 출력을 끝까지 읽는다. */
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (closed) return;
@@ -378,21 +378,24 @@ export function startProcess(options: {
           ),
           // 프로그램은 끝났으므로 줄바꿈 없이 끝난 마지막 줄도 그 출력이다.
           () => {
-            deliverRest();
-            finished = true;
-            const also = options.alsoHandling?.();
-            const frames = Promise.all([
-              queue,
-              settled(Promise.resolve(also?.done)),
-            ]);
-            handling = withinOn(clock, frames, frameHandlingLimitMs, () => {
-              framesLeft = true;
-              also?.letGo();
-              return new RuntimeFailure(
-                "FRAMES_NOT_HANDLED",
-                `the received frames were not handled within ${frameHandlingLimitMs} ms`
-              );
-            });
+            // 넘기다 던져도 처리의 실패가 되어, 기다리는 쪽(대기하던 요청과 `done`)이 끝난다.
+            handling = (async () => {
+              deliverRest();
+              finished = true;
+              const also = options.alsoHandling?.();
+              const frames = Promise.all([
+                queue,
+                settled(Promise.resolve(also?.done)),
+              ]);
+              await withinOn(clock, frames, frameHandlingLimitMs, () => {
+                framesLeft = true;
+                also?.letGo();
+                return new RuntimeFailure(
+                  "FRAMES_NOT_HANDLED",
+                  `the received frames were not handled within ${frameHandlingLimitMs} ms`
+                );
+              });
+            })();
             // 대기하던 요청은 정리의 끝(`done`)보다 먼저 끝난다.
             void settled(handling).then(reportExit);
           },
@@ -455,7 +458,7 @@ export function startProcess(options: {
           ...(startProblem !== undefined && { startProblem }),
           stderr,
         });
-      })();
+      })().catch(reject);
     };
     finishWithoutLeader = () => finish(null, null);
     void tree.exited.then(({ code, signal }) => {

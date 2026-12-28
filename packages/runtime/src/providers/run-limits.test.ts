@@ -203,6 +203,37 @@ it(
   }
 );
 
+it("ends as failed when asking what else it received throws", async () => {
+  const logged = quietErrors();
+  const home = await place();
+  const run = providers.ownBrokenRun(
+    () =>
+      startProcess({
+        record: { home, folders: [] },
+        command: [process.execPath, "-e", ""],
+        args: [],
+        cwd: home,
+        env: { PATH: process.env.PATH },
+        onFrame: async () => {},
+        alsoHandling: () => {
+          throw Object.assign(new Error("the feed broke"), {
+            code: "FEED_BROKE",
+          });
+        },
+      }),
+    runEndMs
+  );
+  expect(
+    await folders.wait(
+      folders.observe(run.done, "the run did not finish"),
+      "RUN_LIMITS_DONE"
+    )
+  ).toMatchObject({ broken: true, ended: false, causes: ["FEED_BROKE"] });
+  expect(logged()).toEqual([
+    { event: "provider.frames-unhandled", cause: "FEED_BROKE" },
+  ]);
+});
+
 it("ends without the frame that is never handled, hands on no later one, and keeps its record", async () => {
   const logged = quietErrors();
   const clock = manualClock();
