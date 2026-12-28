@@ -1,66 +1,33 @@
-import { execFileSync } from "node:child_process";
+import {
+  type GitPlace,
+  headCommit,
+  headContains,
+  isDirty,
+  mergeBaseWithHead,
+  refCommit,
+  setRef,
+} from "./git.ts";
 
-export const gitCommandMs = 60_000;
 export const verifiedRef = "refs/worktree/babojubot/verified";
-
-export type GitPlace = { root: string; env: NodeJS.ProcessEnv };
-
-// 감싸기를 내보내거나 값으로 넘기면 lint가 경로 목록을 -z(NUL 구분)로 읽는지 판정하지 못해 막는다.
-// 줄 단위로 읽으면 따옴표·줄바꿈이 든 경로가 깨지므로, 이 파일 안에서 이름으로만 부른다.
-function git(place: GitPlace, ...args: string[]): string {
-  return execFileSync("git", ["-c", "core.quotePath=false", ...args], {
-    cwd: place.root,
-    env: place.env,
-    encoding: "utf8",
-    timeout: gitCommandMs,
-    killSignal: "SIGKILL",
-  });
-}
 
 export type Base = { commit: string; source: "option" | "ref" | "merge-base" };
 
-function statusOf(error: unknown): number | undefined {
-  if (typeof error === "object" && error !== null && "status" in error)
-    return typeof error.status === "number" ? error.status : undefined;
-  return undefined;
-}
-
 export function chooseBase(place: GitPlace, option: string | undefined): Base {
   if (option !== undefined)
-    return {
-      commit: git(place, "merge-base", "HEAD", option).trim(),
-      source: "option",
-    };
-  const verified = git(
-    place,
-    "for-each-ref",
-    "--format=%(objectname)",
-    verifiedRef
-  ).trim();
-  if (verified !== "") {
-    let ancestor = true;
-    try {
-      git(place, "merge-base", "--is-ancestor", verified, "HEAD");
-    } catch (error) {
-      if (statusOf(error) !== 1) throw error;
-      ancestor = false;
-    }
-    if (ancestor) return { commit: verified, source: "ref" };
-  }
+    return { commit: mergeBaseWithHead(place, option), source: "option" };
+  const verified = refCommit(place, verifiedRef);
+  if (verified !== undefined && headContains(place, verified))
+    return { commit: verified, source: "ref" };
   return {
-    commit: git(place, "merge-base", "HEAD", "origin/main").trim(),
+    commit: mergeBaseWithHead(place, "origin/main"),
     source: "merge-base",
   };
 }
 
 export type Start = { head: string; clean: boolean; base: Base };
 
-const headOf = (place: GitPlace) => git(place, "rev-parse", "HEAD").trim();
-const dirty = (place: GitPlace) =>
-  git(place, "status", "-z", "--porcelain", "--untracked-files=all") !== "";
-
 export function startState(place: GitPlace, base: Base): Start {
-  return { head: headOf(place), clean: !dirty(place), base };
+  return { head: headCommit(place), clean: !isDirty(place), base };
 }
 
 export type Hold =
@@ -89,10 +56,10 @@ export function advance(
   }
   if (!start.clean) return { code: "HELD", reason: "DIRTY_AT_START" };
   if (!outcome.passed) return { code: "HELD", reason: "FAILED" };
-  if (headOf(place) !== start.head)
+  if (headCommit(place) !== start.head)
     return { code: "HELD", reason: "HEAD_MOVED" };
-  if (dirty(place)) return { code: "HELD", reason: "DIRTY_AT_END" };
-  git(place, "update-ref", verifiedRef, start.head);
+  if (isDirty(place)) return { code: "HELD", reason: "DIRTY_AT_END" };
+  setRef(place, verifiedRef, start.head);
   return { code: "ADVANCED", commit: start.head };
 }
 

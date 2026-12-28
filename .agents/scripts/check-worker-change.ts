@@ -1,9 +1,17 @@
 #!/usr/bin/env node
 // The files a worker may not edit come from their definition (protected-files.ts), judged by path pieces, not by the
 // OpenCode permissions: OpenCode's `*` crosses `/`, and a check that read the same rules would miss what they let through.
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { failureMessage, invariantBroken } from "@babojubot/contracts";
+import {
+  changedFiles,
+  checkoutRoot,
+  commitOf,
+  headCommit,
+  stagedFiles,
+  untrackedFiles,
+} from "../../scripts/git.ts";
 import {
   protectedReason,
   protectedReasonText,
@@ -16,7 +24,6 @@ const USAGE =
 const OUTPUT_LINES = 40;
 // A stuck test command must not hold the parent forever; the repository's full check fits well inside this.
 export const TEST_LIMIT_MS = 30 * 60_000;
-export const gitCommandMs = 60_000;
 
 export type TestEnding =
   | { code: "EXIT"; status: number }
@@ -136,26 +143,14 @@ function fail(problems: ChangeProblem[]): never {
   process.exit(1);
 }
 
-function git(root: string, ...args: string[]) {
-  return execFileSync("git", args, {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: gitCommandMs,
-    killSignal: "SIGKILL",
-  });
-}
-
-function changedFiles(root: string, base: string) {
-  const list = (...args: string[]) =>
-    git(root, ...args)
-      .split("\0")
-      .filter(Boolean);
+/** The working tree, the index (a staged edit may be undone in the tree) and the new files, each against `base`. */
+function filesOf(root: string, base: string) {
+  const place = { root };
   return [
     ...new Set([
-      ...list("diff", "-z", "--name-only", "--no-renames", base),
-      ...list("diff", "-z", "--cached", "--name-only", "--no-renames", base),
-      ...list("ls-files", "-z", "--others", "--exclude-standard"),
+      ...changedFiles(place, base),
+      ...stagedFiles(place, base),
+      ...untrackedFiles(place),
     ]),
   ].sort();
 }
@@ -192,7 +187,7 @@ function checkChange(
   allowed: readonly ReturnType<typeof matcher>[],
   reported: ReadonlySet<string>
 ) {
-  const files = changedFiles(root, base);
+  const files = filesOf(root, base);
   if (files.length === 0) fail([{ code: "NO_FILES_CHANGED" }]);
   const problems = files.flatMap((file) => {
     const found: ChangeProblem[] = [];
@@ -212,9 +207,9 @@ function checkChange(
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const options = parseArgs(process.argv.slice(2));
-  const root = git(process.cwd(), "rev-parse", "--show-toplevel").trim();
-  const head = git(root, "rev-parse", "HEAD").trim();
-  const base = git(root, "rev-parse", `${options.base}^{commit}`).trim();
+  const root = checkoutRoot(process.cwd());
+  const head = headCommit({ root });
+  const base = commitOf({ root }, options.base);
   if (head !== base) fail([{ code: "HEAD_MOVED", base, head }]);
 
   const allowed = options.allow.map(matcher);

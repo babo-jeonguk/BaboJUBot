@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import { entryState, stageTierMs } from "@babojubot/process/test-support";
+import { entryState } from "@babojubot/process/test-support";
+import { repositoryFiles } from "./git.ts";
 import { importedSpecifiers, moduleLoads } from "./module-imports.ts";
 import { testSuites } from "./test-suites.ts";
 import { codeFormatNames } from "./test-files.mjs";
@@ -59,26 +59,12 @@ function memoryRepository({
 }
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
-const gitEnvironment = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))
-);
-const repositoryFiles = execFileSync(
-  "git",
-  ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-  {
-    cwd: repositoryRoot,
-    env: gitEnvironment,
-    encoding: "utf8",
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    maxBuffer: 64 * 1024 * 1024,
-  }
-)
-  .split("\0")
-  .filter(Boolean);
 let cachedRealRepository: Repository | undefined;
 const realRepository = () => {
-  cachedRealRepository ??= repositoryAt(repositoryRoot, repositoryFiles);
+  cachedRealRepository ??= repositoryAt(
+    repositoryRoot,
+    repositoryFiles({ root: repositoryRoot })
+  );
   return cachedRealRepository;
 };
 

@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -7,8 +6,8 @@ import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 
 import { anchorsOf, documentReferences } from "./document-links.ts";
 import { afterOutput } from "./exit-after-output.ts";
+import { ignores, repositoryFiles } from "./git.ts";
 import {
-  gitIgnores,
   ignoredDotFolderPattern,
   loadIgnoredDotFolders,
 } from "./ignored-dot-folders.mjs";
@@ -21,8 +20,6 @@ import {
   editRules,
   isProtected,
 } from "../.agents/scripts/worker-permissions.ts";
-
-export const fileListMs = 60_000;
 
 /** @typedef {{ code: "REQUIRED_MISSING", location: string }} RequiredMissing */
 
@@ -118,22 +115,9 @@ function checkProject() {
 
   // 작업 트리를 직접 훑지 않고 Git이 아는 파일만 본다. 무시된 worktree·캐시 폴더가 검사에 섞이지 않는다.
   let markdownFiles = 0;
-  const repositoryFiles = new Set(
-    execFileSync(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      {
-        cwd: root,
-        encoding: "utf8",
-        timeout: fileListMs,
-        killSignal: "SIGKILL",
-      }
-    )
-      .split("\0")
-      .filter(Boolean)
-  );
+  const files = new Set(repositoryFiles({ root }));
   const topFolders = new Set(
-    [...repositoryFiles]
+    [...files]
       .filter((file) => file.includes("/"))
       .map((file) => file.slice(0, file.indexOf("/")))
   );
@@ -147,7 +131,7 @@ function checkProject() {
     known.set(document, found);
     return found;
   };
-  for (const relative of repositoryFiles) {
+  for (const relative of files) {
     const location = path.join(root, relative);
     // index에는 있지만 작업 트리에서 지운 파일은 검사하지 않는다. 폴더인 하위 저장소와 폴더 링크에는 읽을 글이 없다.
     const content = orIfMissing(
@@ -161,7 +145,7 @@ function checkProject() {
         const target = path.join(root, each.path);
         const url = `${each.path}${each.anchor === undefined ? "" : `#${each.anchor}`}`;
         const place = { file: location, line: each.line, url };
-        if (!repositoryFiles.has(each.path) || !fs.existsSync(target))
+        if (!files.has(each.path) || !fs.existsSync(target))
           throw new ProjectCheckFailure({
             code: "BROKEN_LOCAL_LINK",
             ...place,
@@ -206,7 +190,7 @@ function checkProject() {
           line,
           url,
         });
-      if (gitIgnores(root, resolved))
+      if (ignores({ root }, resolved))
         throw new ProjectCheckFailure({
           code: "LINK_TO_IGNORED",
           file: location,

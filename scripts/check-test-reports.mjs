@@ -1,6 +1,5 @@
 // Vitest·node:test는 시험이 건너뛰어져도 0으로 끝나므로(Vitest의 passWithNoTests는 시험 파일이 없을 때만 본다) 보고서의 시험마다
 // 돌아 통과했는지, 건너뛰었으면 그 시험이 이 시스템에 없는 것을 선언했는지(`@babojubot/process/test-needs`) 판정한다.
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -21,9 +20,9 @@ import {
   suiteNamed,
   unknownSuiteMessage,
 } from "./test-suites.ts";
+import { repositoryFiles } from "./git.ts";
 import { afterOutput } from "./exit-after-output.ts";
 
-export const fileListMs = 60_000;
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 /** @typedef {{ code: "NO_TEST_FILE_RAN" | "NO_REPORT" | "UNEXPECTED_REPORT", suite: string }} SuiteProblem */
@@ -279,19 +278,7 @@ function check() {
     }
   }
   // 기대하는 시험 파일은 실행과 따로 저장소의 파일 목록에서 정한다(추적한 파일과 무시하지 않은 새 파일).
-  const files = execFileSync(
-    "git",
-    ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-    {
-      cwd: root,
-      encoding: "utf8",
-      timeout: fileListMs,
-      killSignal: "SIGKILL",
-      maxBuffer: 64 * 1024 * 1024,
-    }
-  )
-    .split("\0")
-    .filter(Boolean);
+  const files = repositoryFiles({ root });
   const { lines, problems } = judgeReports(reports, {
     os: systemOf(process.platform),
     expected,

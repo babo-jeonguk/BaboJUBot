@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  annotations,
-  checkComments,
-  withoutDeleted,
-} from "./check-comments.ts";
+import { annotations, checkComments } from "./check-comments.ts";
 import {
   type CaseLine,
   historyLikeTexts,
@@ -23,14 +19,12 @@ import {
   fileFormat,
 } from "./comment-scanners.ts";
 import { githubRepository } from "./comment-judgment.ts";
+import type { IndexEntry } from "./git.ts";
 
 const repository = "babo-jeonguk/BaboJUBot";
 
-/** `git ls-files -s -z`의 모양: `<mode> <oid> <stage>\t<path>`를 NUL로 잇는다. */
-const listing = (...entries: [mode: string, path: string][]) =>
-  entries
-    .map(([mode, path]) => `${mode} ${"0".repeat(40)} 0\t${path}\0`)
-    .join("");
+const entries = (...files: [mode: string, path: string][]): IndexEntry[] =>
+  files.map(([mode, path]) => ({ mode, path }));
 
 const failureOf = (scan: () => unknown) => {
   try {
@@ -237,7 +231,7 @@ const named = (writing: Writing, shape: string) =>
 
 const findingsOf = (path: string, text: string) => {
   const { problems, failures } = checkComments(
-    listing(["100644", path]),
+    entries(["100644", path]),
     () => text,
     repository
   );
@@ -945,7 +939,7 @@ test("the check skips code, links and files without comments, fails on an unknow
   };
   assert.deepEqual(
     checkComments(
-      listing(
+      entries(
         ["100644", "b.rs"],
         ["100644", "a.sql"],
         ["100644", "c.rs"],
@@ -973,20 +967,10 @@ test("the check skips code, links and files without comments, fails on an unknow
   );
 });
 
-test("files deleted from the work tree leave the listing", () => {
-  assert.equal(
-    withoutDeleted(
-      listing(["100644", "a.sh"], ["100644", "b c.sh"], ["100644", "d.sh"]),
-      "b c.sh\0d.sh\0"
-    ),
-    listing(["100644", "a.sh"])
-  );
-});
-
 test("the check reports a listing entry it cannot read instead of skipping it", () => {
   assert.deepEqual(
     checkComments(
-      `100644 a.sh\0${listing(["100644", "b.sh"])}`,
+      [{ unread: "100644 a.sh" }, ...entries(["100644", "b.sh"])],
       () => "# ok\n",
       repository
     ),
@@ -1018,7 +1002,7 @@ test("a manifest without this repository's GitHub address is refused by its code
 
 test("the check fails when it is given no file", () => {
   assert.deepEqual(
-    checkComments("", () => assert.fail("read"), repository),
+    checkComments([], () => assert.fail("read"), repository),
     {
       checked: 0,
       problems: [],

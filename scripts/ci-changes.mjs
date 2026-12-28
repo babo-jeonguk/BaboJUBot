@@ -1,5 +1,7 @@
 // `--full`은 비교할 기준이 없을 때(첫 push, 수동 실행)다. 영향을 모르므로 모두 돈다.
+import { buffer } from "node:stream/consumers";
 import { pathToFileURL } from "node:url";
+import { readPaths } from "./git.ts";
 import { codeFormatPattern } from "./test-files.mjs";
 
 /**
@@ -38,10 +40,8 @@ export function classify(files, { full = false } = {}) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const full = process.argv.includes("--full");
-  let input = "";
-  if (!full) for await (const chunk of process.stdin) input += chunk;
-  // `git diff -z --name-only`의 NUL 구분 목록이다. 줄 단위 목록은 줄바꿈·따옴표가 든 이름을 따옴표로 감싸 다른 경로로 만든다.
-  const files = input.split("\0").filter(Boolean);
+  // `git diff -z --name-only`의 출력이다.
+  const files = full ? [] : readPaths(await buffer(process.stdin));
   const result = classify(files, { full });
   process.stdout.write(`code=${result.code}\nfiles=${result.files}\n`);
 }

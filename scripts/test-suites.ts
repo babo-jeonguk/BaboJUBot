@@ -224,6 +224,7 @@ export const testSuites: TestSuite[] = [
       "scripts/boot-check-output.test.ts",
       "scripts/exit-after-output.test.ts",
       "scripts/gh-post.test.mjs",
+      "scripts/git.test.ts",
       "scripts/ci-test-gate.test.mjs",
       "scripts/check-test-reports.test.mjs",
       "scripts/run-node-tests.test.ts",

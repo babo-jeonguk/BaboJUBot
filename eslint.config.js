@@ -378,16 +378,6 @@ export default defineConfig([
     },
   },
   {
-    files: [
-      ...productFiles,
-      ...programFiles,
-      ...testFiles,
-      `.agents/**/*.${codeFormats}`,
-    ],
-    plugins: { product: productRules },
-    rules: { "product/git-path-list-nul": "error" },
-  },
-  {
     // check-test-exit-code.mjs가 vitest를 --globals로 돌려 넣는 이름(일부러 실패하는 시험).
     files: ["scripts/fixtures/test-exit-code/**"],
     languageOptions: { globals: globals.vitest },
@@ -900,6 +890,13 @@ export default defineConfig([
       "product/no-computed-in": "error",
       "product/no-file-url-pathname": "error",
     },
+  },
+  {
+    // 이 둘이 git을 띄우는 곳이다: 도구가 묻는 답과, 시험이 쓰는 저장소.
+    files: [`**/*.${codeFormats}`],
+    ignores: ["scripts/git.ts", "scripts/git-fixture.ts"],
+    plugins: { product: productRules },
+    rules: { "product/git-through-one-module": "error" },
   },
   {
     // db는 아래 설정이 따로 본다.

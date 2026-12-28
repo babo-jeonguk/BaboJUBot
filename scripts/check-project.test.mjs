@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +7,7 @@ import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { gitRepository } from "./git-fixture.ts";
 import { ProjectCheckFailure, renderFailure } from "./check-project.mjs";
 
 /** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
@@ -65,7 +65,7 @@ async function createFixture(owner) {
     "scripts/comment-scanners.ts",
     "scripts/document-links.ts",
     "scripts/exit-after-output.ts",
-    "scripts/git-failure.ts",
+    "scripts/git.ts",
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
     "scripts/test-files.mjs",
@@ -103,18 +103,8 @@ ownedTest(
       "[missing](./missing.md)\n\n이 폴더는 `.worktrees/other/`에 있다.\n"
     );
 
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
-    execFileSync("git", ["add", "."], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    const git = gitRepository(fixture);
+    git.add();
 
     await runChecker(owner, fixture, 4);
 
@@ -137,12 +127,7 @@ ownedTest(
     fs.rmSync(path.join(fixture, "broken link.md"));
     // index에 든 문서를 깨진 링크로 바꾸면 unstaged 수정도 읽어 실패한다.
     fs.writeFileSync(path.join(fixture, "docs/tracked.md"), "# Tracked\n");
-    execFileSync("git", ["add", "docs/tracked.md"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    git.add("docs/tracked.md");
     fs.writeFileSync(
       path.join(fixture, "docs/tracked.md"),
       "[missing](./missing.md)\n"
@@ -165,12 +150,7 @@ ownedTest(
   "process",
   async (owner) => {
     const fixture = await createFixture(owner);
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    gitRepository(fixture);
 
     fs.writeFileSync(
       path.join(fixture, "docs/code.md"),
@@ -201,12 +181,7 @@ ownedTest(
   "process",
   async (owner) => {
     const fixture = await createFixture(owner);
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    gitRepository(fixture);
     fs.writeFileSync(
       path.join(fixture, "docs/html.md"),
       '<div>\n<a/href="./missing.md">예시</a>\n</div>\n'
@@ -229,12 +204,7 @@ ownedTest(
   "process",
   async (owner) => {
     const fixture = await createFixture(owner);
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    gitRepository(fixture);
     fs.writeFileSync(
       path.join(fixture, "docs/features.md"),
       "# Features\n\n## Saved Runs\n\n[위](#features) [절](features.md#saved-runs)\n"

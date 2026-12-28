@@ -7,15 +7,15 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { entryState, stageTierMs } from "@babojubot/process/test-support";
+import { entryState } from "@babojubot/process/test-support";
 import { ESLint } from "eslint";
 import { parseDocument } from "yaml";
+import { repositoryFiles, trackedFiles } from "./git.ts";
 import { LintParseFailure } from "./lint-rule-testing.mjs";
 import {
   codeFormats,
@@ -91,18 +91,9 @@ const productPlaces = Object.freeze([
   "sample",
 ]);
 
-const trackedFiles = () =>
-  execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: repository,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(Boolean);
 /** 선언만 있는 파일(`.d.ts`)은 도는 코드가 없어 뺀다. */
 const codeInRepository = () =>
-  trackedFiles().filter(
+  trackedFiles({ root: repository }).filter(
     (file) => /\.[cm]?[jt]sx?$/.test(file) && !file.endsWith(".d.ts")
   );
 
@@ -610,19 +601,8 @@ ownedTest(
     // tsconfig는 JSON이라 시험 범위(codeFormats)를 가져올 수 없다. 저장소 파일과 형식마다 만든 표본으로 같은 범위인지 본다.
     const packages = packagesToSplit(repository);
     assert.ok(packages.length > 0, "no workspace package found");
-    const tracked = execFileSync(
-      "git",
-      ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-      {
-        timeout: stageTierMs.step,
-        killSignal: "SIGKILL",
-        cwd: repository,
-        encoding: "utf8",
-      }
-    )
-      .split("\0")
-      .filter(Boolean);
-    assert.deepEqual(splitGaps(repository, packages, tracked), []);
+    const files = repositoryFiles({ root: repository });
+    assert.deepEqual(splitGaps(repository, packages, files), []);
     const samples = [
       ...packages.flatMap((folder) => [
         `${folder}/src/sample`,
@@ -756,7 +736,7 @@ function valueStrings(value) {
 test("format lists and format globs are built from codeFormats", () => {
   // 형식 목록은 scripts/test-files.mjs의 codeFormats 하나다. 손으로 적은 형식 목록·glob은 형식이 빠진 사본이 되어 확장자만 바꾸면
   // 규칙·검사 밖이 된다. 시험 파일의 표본 이름·입력은 형식 목록이 아니어서 보지 않는다. agent 정의(.opencode)는 머리말(YAML)의 권한 경로를 본다.
-  const files = trackedFiles().filter(
+  const files = trackedFiles({ root: repository }).filter(
     (file) =>
       !path.matchesGlob(file, `**/*.{test,spec}.${codeFormats}`) &&
       (/^(?:scripts|\.agents|\.github|\.opencode)\//.test(file) ||

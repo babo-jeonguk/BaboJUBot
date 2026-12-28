@@ -1,13 +1,12 @@
 // The code worker may not edit tests (docs/agents/worker.md). Its permission file is not code, so it cannot import the
 // test scope (scripts/test-files.mjs); this test keeps the denied files in line with it.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
-import { stageTierMs } from "@babojubot/process/test-support";
 import { fileURLToPath } from "node:url";
+import { trackedFiles } from "../../scripts/git.ts";
 import { isTestFile, testFiles } from "../../scripts/test-files.mjs";
 import {
   moduleLoads,
@@ -40,14 +39,7 @@ const rules = editRules(
   )
 );
 if (!rules) throw new Error("dev-worker.md has no frontmatter");
-const tracked = execFileSync("git", ["ls-files", "-z"], {
-  timeout: stageTierMs.step,
-  killSignal: "SIGKILL",
-  cwd: root,
-  encoding: "utf8",
-})
-  .split("\0")
-  .filter(Boolean);
+const tracked = trackedFiles({ root });
 
 function unresolvedFailureOf(load: () => unknown) {
   try {
@@ -129,14 +121,7 @@ test("the code worker may edit product code", () => {
 });
 
 test("the code worker may edit a product file named like a test helper or placed like a test folder", () => {
-  const sources = execFileSync("git", ["ls-files", "-z"], {
-    timeout: stageTierMs.step,
-    killSignal: "SIGKILL",
-    cwd: root,
-    encoding: "utf8",
-  })
-    .split("\0")
-    .filter(Boolean)
+  const sources = tracked
     .map((file) => /^(?:apps|packages)\/[^/]+\/src\//.exec(file)?.[0])
     .filter((folder, index, all) => folder && all.indexOf(folder) === index);
   assert.ok(sources.length > 1);

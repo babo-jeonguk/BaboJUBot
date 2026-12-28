@@ -894,10 +894,10 @@ const commandName = (file) =>
     .toLowerCase()
     .replace(/\.exe$/, "");
 /** 명령과 인자의 글자들. 글자로 적지 않은 자리는 undefined이고, 인자를 목록으로 적지 않았으면 명령만 돌려준다. */
-function launchedWords(kind, args) {
+function launchedWords(kind, args, read = stringOf) {
   const words = (node) =>
-    node?.type === "ArrayExpression" ? node.elements.map(stringOf) : [];
-  if (kind === "first") return [stringOf(args[0]), ...words(args[1])];
+    node?.type === "ArrayExpression" ? node.elements.map(read) : [];
+  if (kind === "first") return [read(args[0]), ...words(args[1])];
   const options = kind === "ownerOption" ? args[1] : args[0];
   if (options?.type !== "ObjectExpression") return [];
   const listed = (key) =>
@@ -911,14 +911,19 @@ function launchedWords(kind, args) {
 /** 명령 줄을 셸의 구분자로 나눈 명령마다의 낱말. */
 const commandsInLine = (line) =>
   line.split(/[;&|()`{}\n]+/).map((command) => command.trim().split(/\s+/));
+/** 셸에 글로 넘긴 명령 줄(`sh -c "…"`). 한 글자 옵션은 묶어 쓸 수 있다(`-lc`). */
+function shellLine(words) {
+  const [file, ...args] = words;
+  if (file === undefined || !shells.has(commandName(file))) return undefined;
+  const at = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg ?? ""));
+  return at === -1 ? undefined : args[at + 1];
+}
 function numberCommandIn(words) {
   const [file, ...args] = words;
   if (file === undefined) return undefined;
   const name = commandName(file);
   if (shells.has(name)) {
-    // 한 글자 옵션은 묶어 쓸 수 있다(`-lc`).
-    const at = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/i.test(arg ?? ""));
-    const line = at === -1 ? undefined : args[at + 1];
+    const line = shellLine(words);
     return line === undefined
       ? undefined
       : firstNumberCommand(commandsInLine(line));
@@ -2145,256 +2150,53 @@ const noOwnUntrustedOpen = {
   },
 };
 
-const gitArrayLaunch =
-  /^module:child_process:(execFileSync|execFile|spawnSync|spawn)$/;
-const gitShellLaunch = /^module:child_process:(execSync|exec)$/;
-const gitOptionsWithValue = new Set([
-  "-c",
-  "-C",
-  "--git-dir",
-  "--work-tree",
-  "--namespace",
-  "--config-env",
-]);
-const gitDiffCommands = new Set([
-  "diff",
-  "diff-tree",
-  "diff-index",
-  "diff-files",
-  "log",
-  "show",
-  "whatchanged",
-]);
-const functionNodeTypes = new Set([
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ArrowFunctionExpression",
-]);
-
-/** git은 긴 옵션을 앞부분만 써도 받으므로(줄여 쓰기) 그 앞부분도 센다. */
-const gitListLongOptions = [
-  "--name-only",
-  "--name-status",
-  "--porcelain",
-  "--short",
-];
-
-/**
- * 옵션을 git처럼 해석하지 않고 아는 단순한 모양만 통과시킨다. 하위 명령 바로 다음의 `-z`는 앞 옵션의 값이 될 수 없다.
- * 값으로 쓰인 글자나 `--` 뒤의 경로를 옵션으로 봐도 더 보고할 뿐이고, 고치는 법은 같다(`-z`를 하위 명령 바로 다음에).
- */
-function gitPathListWithoutNul(parts) {
-  let at = 0;
-  while (at < parts.length) {
-    const part = parts[at];
-    if (!part || "unknown" in part) return { unjudged: true };
-    if (gitOptionsWithValue.has(part.value)) at += 2;
-    else if (part.value.startsWith("-")) at += 1;
-    else break;
-  }
-  const command = parts[at];
-  if (!command || "unknown" in command) return { unjudged: true };
-  const always = command.value === "ls-files" || command.value === "ls-tree";
-  if (
-    !always &&
-    command.value !== "status" &&
-    !gitDiffCommands.has(command.value)
-  )
-    return undefined;
-  const args = parts.slice(at + 1);
-  const first = args[0];
-  if (first && "value" in first && first.value === "-z") return undefined;
-  if (always) return { command: command.value };
-  const words = [];
-  for (const part of args) {
-    if (!("value" in part)) return { unjudged: true };
-    const word = part.value;
-    if (
-      (word.startsWith("-") && !word.startsWith("--") && word.length > 2) ||
-      word.startsWith("--no-")
-    )
-      return { unjudged: true };
-    words.push(word);
-  }
-  const listing = words.some((word) => {
-    const name = word.split("=", 1)[0];
-    return (
-      name === "-s" ||
-      (name.startsWith("--") &&
-        name.length > 2 &&
-        gitListLongOptions.some((option) => option.startsWith(name)))
-    );
-  });
-  return listing ? { command: command.value } : undefined;
+/** 셸이 읽는 글. 실행 중에 정해지는 자리는 낱말이 되지 않는 `$`로 둔다. */
+function lineText(sourceCode, node) {
+  const value = unwrap(keptValue(sourceCode, unwrap(node)));
+  if (value?.type === "TemplateLiteral")
+    return value.quasis.map(({ value: text }) => text.cooked ?? "").join("$");
+  if (value?.type === "BinaryExpression" && value.operator === "+")
+    return `${lineText(sourceCode, value.left)}${lineText(sourceCode, value.right)}`;
+  return stringOf(value) ?? "$";
 }
+/** 명령 줄의 명령마다 앞의 변수 정하기(`A=1 git …`)를 뺀 프로그램 이름. */
+const lineRunsGit = (line) =>
+  commandsInLine(line).some((words) => {
+    const file = words.find((word) => !/^\w+=/.test(word)) ?? "";
+    return commandName(file.replace(/^(["'])(.*)\1$/, "$2")) === "git";
+  });
 
-const gitPathListNul = {
+/** 알려진 한계: 밖에서 받은 명령(매개변수, 실행 중에 만든 글)은 따라가지 않으며 리뷰가 본다. */
+const gitThroughOneModule = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
-    docs: {
-      description: "require -z when reading a path list from git",
-    },
+    docs: { description: "launch git only from scripts/git.ts" },
     schema: [],
     messages: {
-      missing:
-        "git {{command}}의 경로 목록을 -z 없이 읽습니다. 줄 단위 출력은 줄바꿈·따옴표·탭·ASCII 밖 글자가 든 이름을 따옴표로 감싸 이스케이프하므로(core.quotePath) 그 이름을 다른 경로로 읽습니다. -z를 하위 명령 바로 다음에 두고(`git {{command}} -z …`) \\0으로 나누세요.",
-      unjudged:
-        "git 호출이 경로 목록을 -z로 읽는지 판정할 수 없습니다(하위 명령이 글자가 아님, 감싸기를 내보내거나 값으로 넘김, 또는 -z가 하위 명령 바로 다음에 없으면서 글자가 아닌 인수·짧은 옵션 묶음·--no- 옵션이 있음). -z를 하위 명령 바로 다음에 글자로 두고(`git <하위 명령> -z …`), git 인수를 넘기는 감싸기 함수는 같은 파일에서 이름으로 부르세요(내보내거나 값으로 넘기지 않음).",
+      launched:
+        "git을 직접 띄웁니다. 줄 단위 경로 목록, 다른 환경의 저장소, 끝까지 돌지 못한 git을 답으로 읽는 실수가 자리마다 다시 생깁니다. 묻는 것은 scripts/git.ts의 함수로(없으면 거기에 이름을 붙여 더하기), 시험의 저장소는 scripts/git-fixture.ts로 만드세요.",
     },
   },
   create(context) {
     const { sourceCode } = context;
-    const enclosingFunction = (node) => {
-      for (let at = node.parent; at; at = at.parent)
-        if (functionNodeTypes.has(at.type)) return at;
-      return undefined;
-    };
-    const parameter = (fn, name) => {
-      const index = (fn?.params ?? []).findIndex(
-        (param) =>
-          (param.type === "Identifier" && param.name === name) ||
-          (param.type === "RestElement" &&
-            param.argument.type === "Identifier" &&
-            param.argument.name === name)
-      );
-      return index === -1
-        ? undefined
-        : { index, rest: fn.params[index].type === "RestElement" };
-    };
-    const literal = (node) =>
-      node?.type === "Literal" && typeof node.value === "string"
-        ? node.value
-        : undefined;
-    /** 함수 `fn` 안의 인수 배열 식을 인수 조각으로: 글자, 그 함수의 매개변수(`{ param }`), 모르는 값. */
-    const partsOf = (expression, fn) => {
-      if (expression?.type === "ArrayExpression")
-        return expression.elements.flatMap((element) => {
-          const value = literal(element);
-          if (value !== undefined) return [{ value }];
-          if (
-            element?.type === "SpreadElement" &&
-            element.argument.type === "Identifier" &&
-            parameter(fn, element.argument.name)
-          )
-            return [{ param: element.argument.name }];
-          return [{ unknown: true }];
-        });
-      if (expression?.type === "Identifier" && parameter(fn, expression.name))
-        return [{ param: expression.name }];
-      return [{ unknown: true }];
-    };
-    /** 감싸기 함수 `fn`을 부른 `call`에서 매개변수 조각을 그 자리의 인수로 바꾼다. */
-    const atCall = (parts, fn, call, caller) =>
-      parts.flatMap((part) => {
-        if (!("param" in part)) return [part];
-        const found = parameter(fn, part.param);
-        if (!found) return [{ unknown: true }];
-        if (!found.rest) return partsOf(call.arguments[found.index], caller);
-        return call.arguments.slice(found.index).flatMap((argument) => {
-          const value = literal(argument);
-          if (value !== undefined) return [{ value }];
-          if (
-            argument.type === "SpreadElement" &&
-            argument.argument.type === "Identifier" &&
-            parameter(caller, argument.argument.name)
-          )
-            return [{ param: argument.argument.name }];
-          return [{ unknown: true }];
-        });
-      });
-    const functionVariable = (fn) => {
-      const declaration =
-        fn.type === "FunctionDeclaration"
-          ? fn
-          : fn.parent?.type === "VariableDeclarator" && fn.parent.init === fn
-            ? fn.parent
-            : undefined;
-      const name =
-        fn.type === "FunctionDeclaration"
-          ? fn.id?.name
-          : fn.parent?.id?.type === "Identifier"
-            ? fn.parent.id.name
-            : undefined;
-      if (!declaration || !name) return undefined;
-      return sourceCode
-        .getDeclaredVariables(declaration)
-        .find((variable) => variable.name === name);
-    };
-    /** 이름으로 내보내는 것(`export { f }`)은 부르지 않고 읽는 자리로 잡힌다. */
-    const exported = (fn) => {
-      const statement =
-        fn.type === "FunctionDeclaration" ? fn : fn.parent?.parent;
-      return (
-        statement?.parent?.type === "ExportNamedDeclaration" ||
-        statement?.parent?.type === "ExportDefaultDeclaration"
-      );
-    };
-    const follow = (parts, fn, node, seen) => {
-      if (!parts.some((part) => "param" in part)) {
-        const judged = gitPathListWithoutNul(parts);
-        if (judged && "unjudged" in judged)
-          context.report({ node, messageId: "unjudged" });
-        else if (judged)
-          context.report({
-            node,
-            messageId: "missing",
-            data: { command: judged.command },
-          });
-        return;
-      }
-      if (seen.has(fn)) return;
-      // 매개변수로 받은 git 인수는 부르는 자리에서 정해진다. 그 자리를 모두 볼 수 없으면(이름 없는 함수, 내보낸 함수, 부르지 않고
-      // 읽는 자리) 판정할 수 없다.
-      const variable = functionVariable(fn);
-      if (!variable || exported(fn)) {
-        context.report({ node, messageId: "unjudged" });
-        return;
-      }
-      for (const reference of variable.references) {
-        const call = reference.identifier.parent;
-        if (
-          call?.type !== "CallExpression" ||
-          call.callee !== reference.identifier
-        ) {
-          if (!reference.init) context.report({ node, messageId: "unjudged" });
-          continue;
-        }
-        const caller = enclosingFunction(call);
-        follow(
-          atCall(parts, fn, call, caller),
-          caller,
-          call,
-          new Set([...seen, fn])
-        );
-      }
-    };
     return {
       CallExpression(node) {
-        const origin = originName(sourceCode, node.callee) ?? "";
-        const fn = enclosingFunction(node);
-        if (gitArrayLaunch.test(origin) && literal(node.arguments[0]) === "git")
-          follow(partsOf(node.arguments[1], fn), fn, node, new Set());
-        else if (gitShellLaunch.test(origin)) {
-          const command = node.arguments[0];
-          const words =
-            command?.type === "TemplateLiteral"
-              ? command.quasis.flatMap((quasi, index) => [
-                  ...quasi.value.cooked
-                    .split(/\s+/)
-                    .filter(Boolean)
-                    .map((value) => ({ value })),
-                  ...(index < command.expressions.length
-                    ? [{ unknown: true }]
-                    : []),
-                ])
-              : (literal(command) ?? "")
-                  .split(/\s+/)
-                  .filter(Boolean)
-                  .map((value) => ({ value }));
-          if (words[0] && "value" in words[0] && words[0].value === "git")
-            follow(words.slice(1), fn, node, new Set());
-        }
+        const kind = launcherKind(context, node.callee);
+        if (!kind) return;
+        const words =
+          kind === "line"
+            ? []
+            : launchedWords(kind, node.arguments, (word) =>
+                lineText(sourceCode, word)
+              );
+        // `shell` 옵션을 주면 첫 자리도 명령 줄이다.
+        const line =
+          kind === "line"
+            ? lineText(sourceCode, node.arguments[0])
+            : (shellLine(words) ?? words[0] ?? "");
+        if (commandName(words[0] ?? "") === "git" || lineRunsGit(line))
+          context.report({ node, messageId: "launched" });
       },
     };
   },
@@ -3883,7 +3685,7 @@ export default {
     "failure-message": failureMessageOnly,
     "no-check-then-reopen": noCheckThenReopen,
     "no-own-untrusted-open": noOwnUntrustedOpen,
-    "git-path-list-nul": gitPathListNul,
+    "git-through-one-module": gitThroughOneModule,
     "no-server-not-running": noServerNotRunning,
     "no-absent-call-as-empty": noAbsentCallAsEmpty,
     "no-folded-union-branch": noFoldedUnionBranch,

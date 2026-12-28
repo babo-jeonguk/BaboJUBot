@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +7,7 @@ import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { gitRepository } from "./git-fixture.ts";
 import { parseAllDocuments } from "yaml";
 import {
   CodeMapUnreadable,
@@ -1734,6 +1734,7 @@ ownedTest(
     );
     for (const script of [
       "scripts/check-code-map.mjs",
+      "scripts/git.ts",
       "scripts/markdown.mjs",
       "scripts/package-exports.ts",
       "scripts/test-files.mjs",
@@ -1757,12 +1758,7 @@ ownedTest(
         "export function claimNextRun() {}\n",
       [area]: table(["실행 시작", "`planRunStart`·`claimNextRun`", ""]),
     });
-    execFileSync("git", ["init"], {
-      timeout: stageTierMs.step,
-      killSignal: "SIGKILL",
-      cwd: fixture,
-      stdio: "ignore",
-    });
+    gitRepository(fixture);
 
     const result = await ownedTreeRun(
       owner,
