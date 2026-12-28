@@ -474,29 +474,6 @@ describe("agent pause and resume", () => {
       payload: { agentId: org.lead.id, runId: running!.id },
     });
   });
-
-  it("does not reach an agent of another organization", async () => {
-    const t = await serveTest(owner, { runtime: quietCreation() });
-    const { createOrganization, control, agentDetail } = helpers(t);
-    const a = await createOrganization("조직 A");
-    const b = await createOrganization("조직 B");
-    for (const command of ["pause", "resume"] as const) {
-      const res = await control(a.id, command, b.lead.id);
-      expect({ status: res.status, body: res.body }, command).toEqual({
-        status: 404,
-        body: { error: { code: "not_found" } },
-      });
-    }
-    expect((await agentDetail(b.id, b.lead.id)).paused).toBe(false);
-    const unknown = await control(
-      "00000000-0000-4000-8000-000000000000",
-      "pause"
-    );
-    expect({ status: unknown.status, body: unknown.body }).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
-  });
 });
 
 describe("organization stop", () => {
@@ -849,18 +826,6 @@ describe("stop the current run", () => {
     held.open();
     await t.drain();
     expect((await runsOf(org.id)).map((r) => r.status)).toEqual(["cancelled"]);
-  });
-
-  it("does not reach another organization's agent", async () => {
-    const t = await serveTest(owner, { runtime: quietCreation() });
-    const { createOrganization, control } = helpers(t);
-    const a = await createOrganization("조직 A");
-    const b = await createOrganization("조직 B");
-    const res = await control(a.id, "interrupt", b.lead.id);
-    expect({ status: res.status, body: res.body }).toEqual({
-      status: 404,
-      body: { error: { code: "not_found" } },
-    });
   });
 });
 

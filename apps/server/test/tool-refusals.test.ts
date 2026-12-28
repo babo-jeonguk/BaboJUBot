@@ -406,7 +406,7 @@ const validInput = (tool: OrgToolName, records: Partial<Records>) =>
     ({ name }) => records[name] ?? randomUUID()
   );
 
-/** 옳은 입력은 성공하고 그 도구의 계약대로 답한다. */
+/** 옳은 입력은 성공하고 그 도구의 계약대로 답한다. 답을 돌려준다. */
 async function expectSuccess(
   t: ServedTest,
   caller: Caller,
@@ -415,7 +415,7 @@ async function expectSuccess(
 ) {
   const reply = await callTool(t, caller, tool, validInput(tool, records));
   expect([tool, reply.status]).toEqual([tool, tools[tool].success]);
-  answered(reply, tools[tool].success, orgTools[tool].output);
+  return answered(reply, tools[tool].success, orgTools[tool].output);
 }
 
 /** 거절되고, 저장에는 `stored`만 남는다. */
@@ -624,7 +624,7 @@ describe.each(["paused", "stopped"] as const)("%s", (stage) => {
   });
 });
 
-it("refuses another organization's records as unknown ones, and Lead tools to a worker", async () => {
+it("refuses another organization's records as unknown ones and Lead tools to a worker, and answers only with its own", async () => {
   const { agents, t, helpers, heldRun, conversationOf } =
     await refusalScene(owner);
   // 두 조직에서 둘씩 붙잡는 실행 시도가 기본 동시 실행 수를 넘는다.
@@ -724,9 +724,17 @@ it("refuses another organization's records as unknown ones, and Lead tools to a 
       }),
     "작업자의 거부가 다르다"
   );
+  const foreignIds = [foreign.id, ...Object.values(b.records)];
   for (const tool of orgToolNames)
-    if (tools[tool].roles === "everyone")
-      await expectSuccess(t, worker, tool, a.records);
+    if (tools[tool].roles === "everyone") {
+      const text = JSON.stringify(
+        await expectSuccess(t, worker, tool, a.records)
+      );
+      expect([tool, foreignIds.filter((id) => text.includes(id))]).toEqual([
+        tool,
+        [],
+      ]);
+    }
 
   for (const { lead, worker } of [a, b]) {
     lead.gate.open();
