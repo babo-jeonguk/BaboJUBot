@@ -271,7 +271,7 @@ Collaboration operates through durable records and `Wake`s ([ADR-0002](adr/0002-
 | Organization boundaries | Organization tools, Memory Port, messaging, Organization Folder | Per-run token scope, intra-org messaging, Explicit Sharing, workspace identity marker, optional Docker isolation |
 | Initial Research Approval | Organization lifecycle, tool gating | Planning-only permissions pre-approval; mandatory and non-disableable; Completion Criteria confirmed on approval |
 | Final Completion | Result Review Control Command, Run admission | Lead submits only; Owner decides final state; zero new Runs admitted after completion |
-| Owner Command Authority | Owner API execution boundary (local trusted) | Loopback-only server/DB (Paperclip `local_trusted` model); optional fail-closed Docker isolation |
+| Owner Command Authority | Owner API execution boundary (local trusted) | Server/DB on loopback by default (Paperclip `local_trusted` model); optional fail-closed Docker isolation |
 | Channel Reply Authority | Channel adapter | Messaging app signature/secret + paired sender-ID allowlist |
 | Approval Policy | Organization tools, Owner Control Commands | All off by default ([ADR-0003](adr/0003-configurable-approval-policy.md)); Owner-only toggles; code or instruction enforcement ([ADR-0005](adr/0005-approval-policy-enforcement-scope.md)) |
 | Pause and Abort | Run admission, cancellation | Blocks admission, cancels active Run, holds slots until Provider cleanup completes, strict row lock order |
@@ -289,7 +289,7 @@ Collaboration operates through durable records and `Wake`s ([ADR-0002](adr/0002-
 - **Final Completion:**
   - Completed Organizations admit no new Runs regardless of Wake trigger.
 - **Owner Control Command Authority:**
-  - Owner API has no login and binds server and DB strictly to loopback (matching Paperclip's `local_trusted` model). Agents access only Organization tools via per-run tokens, but any process running as the same OS user on the host is indistinguishable from the Owner.
+  - Owner API has no login and binds server and DB to loopback by default (matching Paperclip's `local_trusted` model). Agents access only Organization tools via per-run tokens, but any process running as the same OS user on the host is indistinguishable from the Owner.
   - A website open in the Owner's browser is not such a process, so the server refuses requests that come to an address it does not trust or from another origin. The check stands in front of the whole app and of upgrades rather than on each route, so a new entrypoint cannot miss it. It ignores `Forwarded` and `X-Forwarded-*`, which any sender can write.
   - Enabling optional Docker isolation (off by default; see [Isolated Execution](providers.md#isolated-execution)) removes container networking (`--network none`), exposing only the per-run Relay socket for Organization tools and allowed external destinations; Owner API and DB ports are never opened under any exception. Execution fails closed if the probe container verification fails. When isolation is off, the same-host limitation applies.
 - **Channel Reply Authority:**
