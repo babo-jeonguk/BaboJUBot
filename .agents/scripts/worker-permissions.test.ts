@@ -15,7 +15,7 @@ import {
   unfollowableText,
   type Unfollowable,
 } from "../../scripts/module-imports.ts";
-import { editRules, isProtected } from "./worker-permissions.ts";
+import { isProtected, workerDefinition } from "./worker-permissions.ts";
 import {
   SettingImportUnresolved,
   openCodeSettingBlock,
@@ -32,12 +32,12 @@ const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../.."
 );
-const rules = editRules(
+const rules = workerDefinition(
   readFileSync(
     new URL("../../.opencode/agents/dev-worker.md", import.meta.url),
     "utf8"
   )
-);
+)?.rules;
 if (!rules) throw new Error("dev-worker.md has no frontmatter");
 const tracked = trackedFiles({ root });
 
@@ -593,7 +593,7 @@ test("a worker definition whose permissions cannot be read is refused by its cod
     },
   ];
   for (const { frontmatter, code } of refusals)
-    assert.throws(() => editRules(`---\n${frontmatter}\n---\n`), {
+    assert.throws(() => workerDefinition(`---\n${frontmatter}\n---\n`), {
       name: "WorkerDefinitionUnreadable",
       code,
     });

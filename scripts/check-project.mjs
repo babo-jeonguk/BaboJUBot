@@ -17,8 +17,9 @@ import {
   parseMarkdown,
 } from "./markdown.mjs";
 import {
-  editRules,
   isProtected,
+  isShut,
+  workerDefinition,
 } from "../.agents/scripts/worker-permissions.ts";
 
 /** @typedef {{ code: "REQUIRED_MISSING", location: string }} RequiredMissing */
@@ -35,8 +36,6 @@ import {
 
 /** @typedef {{ code: "LINK_TO_IGNORED", file: string, line: number, url: string }} LinkToIgnored */
 
-/** @typedef {{ code: "RUN_WORKER_AGENT" }} RunWorkerAgent */
-
 /** @typedef {{ code: "WORKER_STEPS_UNSET" }} WorkerStepsUnset */
 
 /** @typedef {{ code: "WORKER_ACTION_ALLOWED", action: string }} WorkerActionAllowed */
@@ -45,7 +44,7 @@ import {
 
 /** @typedef {{ code: "WORKER_FILE_EDITABLE", file: string }} WorkerFileEditable */
 
-/** @typedef {RequiredMissing | IgnoredFolderPath | HtmlLinkUndecidable | BrokenLocalLink | BrokenSectionLink | SectionByTitle | LinkToIgnored | RunWorkerAgent | WorkerStepsUnset | WorkerActionAllowed | WorkerNoPermissions | WorkerFileEditable} ProjectCheckDetail */
+/** @typedef {RequiredMissing | IgnoredFolderPath | HtmlLinkUndecidable | BrokenLocalLink | BrokenSectionLink | SectionByTitle | LinkToIgnored | WorkerStepsUnset | WorkerActionAllowed | WorkerNoPermissions | WorkerFileEditable} ProjectCheckDetail */
 
 /** @param {ProjectCheckDetail} detail */
 function failureText(detail) {
@@ -64,8 +63,6 @@ function failureText(detail) {
       return `Section named by its title ${detail.file}:${detail.line}: ${detail.url} › …. Write its anchor: ${detail.url}#section.`;
     case "LINK_TO_IGNORED":
       return `Link to Git-ignored path ${detail.file}:${detail.line}: ${detail.url}`;
-    case "RUN_WORKER_AGENT":
-      return "run-worker.ts must pass --agent dev-worker";
     case "WORKER_STEPS_UNSET":
       return "dev-worker.md must set steps";
     case "WORKER_ACTION_ALLOWED":
@@ -211,31 +208,18 @@ function checkProject() {
     }
   }
 
-  // 두 worker 실행 경로(스크립트·Paseo)가 같은 agent 계약으로 돌게 한다.
-  const runWorker = fs.readFileSync(
-    path.join(root, ".agents/scripts/run-worker.ts"),
-    "utf8"
+  // Paseo와 run-worker.ts(그 인수는 run-worker.test.ts가 본다)가 함께 쓰는 worker 정의의 상한과 권한을 본다.
+  const worker = workerDefinition(
+    fs.readFileSync(path.join(root, ".opencode/agents/dev-worker.md"), "utf8")
   );
-  if (!/"--agent",\s*"dev-worker"/.test(runWorker))
-    throw new ProjectCheckFailure({ code: "RUN_WORKER_AGENT" });
-  const devWorker = fs.readFileSync(
-    path.join(root, ".opencode/agents/dev-worker.md"),
-    "utf8"
-  );
-  if (!/^steps: \d+$/m.test(devWorker))
+  if (!worker) throw new ProjectCheckFailure({ code: "WORKER_NO_PERMISSIONS" });
+  if (!worker.steps)
     throw new ProjectCheckFailure({ code: "WORKER_STEPS_UNSET" });
   for (const action of ["subagent", "webfetch", "external_directory"])
-    if (
-      !new RegExp(
-        `action: ${action}\\n\\s+resource: "\\*"\\n\\s+effect: deny`
-      ).test(devWorker)
-    )
+    if (!isShut(worker.rules, action))
       throw new ProjectCheckFailure({ code: "WORKER_ACTION_ALLOWED", action });
   // worker가 통과시킬 시험과 검사 설정을 스스로 고치지 못하게 한다. 규칙 글자가 아니라 OpenCode와 같은 판정(worker-permissions.ts)으로
   // 대표 파일이 막히는지 본다. 범위 전체는 .agents/scripts/worker-permissions.test.ts가 본다.
-  const workerRules = editRules(devWorker);
-  if (!workerRules)
-    throw new ProjectCheckFailure({ code: "WORKER_NO_PERMISSIONS" });
   for (const file of [
     "packages/core/src/run.test.ts",
     "apps/web/e2e/home.spec.ts",
@@ -245,7 +229,7 @@ function checkProject() {
     "packages/core/package.json",
     "scripts/check-project.mjs",
   ])
-    if (!isProtected(workerRules, file))
+    if (!isProtected(worker.rules, file))
       throw new ProjectCheckFailure({ code: "WORKER_FILE_EDITABLE", file });
   console.log(
     `Checked local links in ${markdownFiles} Markdown files and the documents that code comments point to. No product functionality was tested.`

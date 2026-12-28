@@ -68,7 +68,7 @@ async function createFixture(owner) {
     "scripts/ignored-dot-folders.mjs",
     "scripts/markdown.mjs",
     "scripts/test-files.mjs",
-    ".agents/scripts/run-worker.ts",
+    ".agents/scripts/json-field.ts",
     ".agents/scripts/worker-permissions.ts",
     ".opencode/agents/dev-worker.md",
   ])
@@ -269,6 +269,54 @@ ownedTest(
   }
 );
 
+ownedTest(
+  "check-project fails on a worker definition that lifts a limit, however it is written",
+  "process",
+  async (owner) => {
+    const fixture = await createFixture(owner);
+    gitRepository(fixture);
+    const definition = path.join(fixture, ".opencode/agents/dev-worker.md");
+    const real = fs.readFileSync(definition, "utf8");
+    /** @type {(rule: string) => string} */
+    const adding = (rule) => real.replace(/\n---\n/, `\n  - ${rule}\n---\n`);
+    /** @type {{ text: string, detail: ProjectCheckDetail }[]} */
+    const cases = [
+      { text: "# no limits\n", detail: { code: "WORKER_NO_PERMISSIONS" } },
+      {
+        text: real.replace(/^steps: \d+$/m, "steps: 0"),
+        detail: { code: "WORKER_STEPS_UNSET" },
+      },
+      {
+        text: adding(
+          "{ action: webfetch, resource: a.example, effect: allow }"
+        ),
+        detail: { code: "WORKER_ACTION_ALLOWED", action: "webfetch" },
+      },
+      {
+        text: adding('{ action: "*", resource: "*", effect: allow }'),
+        detail: { code: "WORKER_ACTION_ALLOWED", action: "subagent" },
+      },
+      {
+        text: adding("{ action: edit, resource: package.json, effect: allow }"),
+        detail: { code: "WORKER_FILE_EDITABLE", file: "package.json" },
+      },
+    ];
+    for (const { text, detail } of cases) {
+      fs.writeFileSync(definition, text);
+      assert.deepEqual(
+        await runCheckerFailure(owner, fixture),
+        { code: 1, stdout: "", stderr: renderFailure(detail) },
+        detail.code
+      );
+    }
+    fs.writeFileSync(
+      definition,
+      adding('{ effect: deny, resource: "*", action: webfetch }')
+    );
+    await runChecker(owner, fixture, 4);
+  }
+);
+
 /** @typedef {import("./check-project.mjs").ProjectCheckDetail} ProjectCheckDetail */
 /** @type {{ [C in ProjectCheckDetail["code"]]: { detail: ProjectCheckDetail & { code: C }, text: string } }} */
 const failureLines = {
@@ -324,10 +372,6 @@ const failureLines = {
       url: "./ignored.md",
     },
     text: "Link to Git-ignored path /repo/docs/a.md:4: ./ignored.md",
-  },
-  RUN_WORKER_AGENT: {
-    detail: { code: "RUN_WORKER_AGENT" },
-    text: "run-worker.ts must pass --agent dev-worker",
   },
   WORKER_STEPS_UNSET: {
     detail: { code: "WORKER_STEPS_UNSET" },
