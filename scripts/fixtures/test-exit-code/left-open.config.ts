@@ -4,7 +4,10 @@ import { suiteTest } from "../../../vitest.reports.ts";
 
 const { reporters } = suiteTest("contracts", {
   exclude: [],
-  reporters: ["default"],
+  reporters: [
+    "default",
+    fileURLToPath(new URL("run-record.ts", import.meta.url)),
+  ],
 });
 
 export default {
