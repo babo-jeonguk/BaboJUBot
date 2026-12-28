@@ -339,7 +339,7 @@ export default defineConfig([
     languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } },
   },
   {
-    // 주석의 설정은 설정 파일보다 우선해 막는 규칙까지 끌 수 있어 아예 읽지 않는다. 예외가 정말 필요하면 이 파일에 파일·규칙을 좁혀 이유와 함께 둔다.
+    // 주석의 설정은 설정 파일보다 우선해 막는 규칙까지 끌 수 있어 아예 읽지 않는다. 예외를 두지 않는다: 걸린 자리를 고치거나 규칙을 고친다.
     // 효과 없는 지시 주석도 본보기로 베껴지지 않게 오류로 짚는다.
     linterOptions: { noInlineConfig: true },
     plugins: comments.recommended.plugins,
