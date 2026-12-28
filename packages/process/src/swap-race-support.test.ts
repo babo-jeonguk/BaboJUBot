@@ -125,6 +125,12 @@ it("fails a round whose swap did not work", async () => {
           completed: 1,
           reason: "ENOENT",
         },
+        cause: {
+          state: "failed",
+          completed: 1,
+          code: "ENOENT",
+          message: expect.stringContaining("ENOENT"),
+        },
       })
     )
   );
