@@ -33,7 +33,12 @@ import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import type { UsageUnit } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
-import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
+import {
+  pauseOn,
+  realClock,
+  TreeLaunchRefused,
+  type Clock,
+} from "@babojubot/process";
 import {
   probeTimeoutMs,
   startupLimitMs,
@@ -316,20 +321,6 @@ export const interruptRequestMs = 1500;
 export const activationPauseMs = 1_000;
 /** 목록이 바뀌었다는 알림이 오지 않아도 활성화 시한보다 이만큼 앞서 한 번 더 묻는다. */
 export const lastAskLeadMs = 5_000;
-function pauseOn(clock: Clock, ms: number, signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) return reject(signal.reason as Error);
-    const stop = () => {
-      clock.clearTimeout(timer);
-      reject(signal.reason as Error);
-    };
-    const timer = clock.setTimeout(() => {
-      signal.removeEventListener("abort", stop);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", stop, { once: true });
-  });
-}
 /** 모델 목록은 실제로 몇 초씩 걸린다. */
 export const requestTimeoutMs = 60_000;
 export const steerTimeoutMs = 10_000;
@@ -1014,7 +1005,10 @@ export function createOpenCodeProvider(options: {
               : [lifetime.signal, step.signal]
           );
           try {
-            if (waiting) await pauseOn(clock, activationPauseMs, signal);
+            if (waiting) {
+              await pauseOn(clock, activationPauseMs, signal);
+              signal.throwIfAborted();
+            }
             // 요청 상한은 쉼 뒤에 건다(쉼은 활성화 시한에만 묶인다).
             limit = limitOf(route, timeout);
             const response = await fetch(base + route, {

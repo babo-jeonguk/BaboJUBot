@@ -40,3 +40,17 @@ export async function withinOn<T>(
     timers.clearTimeout(timer);
   }
 }
+
+/** `ms`가 지나거나 `signal`이 멈추면 끝나는 쉼. 어느 쪽이든 타이머와 듣기를 뗀다. 멈춘 까닭으로 끝내려면 부른 쪽이 신호를 본다. */
+export function pauseOn(timers: Timers, ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      timers.clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = timers.setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
