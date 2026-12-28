@@ -203,13 +203,11 @@ export function holdsOwner(owner: Pick<TieredOwner, "gate">) {
  * fixture는 본문 전에 reset과 끝을 소유자의 정리 사슬에 맡긴다.
  */
 export function holdingTest(owner: Owner & Pick<TieredOwner, "gate">) {
-  return test.extend<{ holds: Holds }>({
-    holds: async ({}, use) => {
-      const holding = holdsOwner(owner);
-      owner.own(async () => holding.end(), "the test's holds");
-      owner.atClose(() => holding.giveUp());
-      await use(holding.holds);
-    },
+  return test.extend("holds", () => {
+    const holding = holdsOwner(owner);
+    owner.own(async () => holding.end(), "the test's holds");
+    owner.atClose(() => holding.giveUp());
+    return holding.holds;
   });
 }
 

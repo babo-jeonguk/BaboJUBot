@@ -359,7 +359,7 @@ export default defineConfig([
   },
   {
     // Playwright는 fixture의 첫 인자가 객체 분해여야 의존 fixture를 읽는다(`async ({}, use) => …`). 매개변수 자리의 빈 분해만 받는다.
-    files: testFiles,
+    files: ["apps/web/e2e/**"],
     rules: {
       "no-empty-pattern": ["error", { allowObjectPatternsAsParameters: true }],
     },

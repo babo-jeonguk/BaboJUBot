@@ -733,22 +733,22 @@ test("a comment may run up to three lines, and comments apart are counted apart"
       );
 });
 
-test("a Playwright fixture may take its dependencies as an empty pattern in test code without an exception", async () => {
+test("only a Playwright fixture may take an empty pattern", async () => {
   const fixture = `export const fixtures = { baseURL: async ({}, use) => {\n  await use("http://127.0.0.1");\n} };\n`;
-  for (const place of testPlaces)
-    assert.deepEqual(
-      await lint(fixture, place, ["no-empty-pattern"]),
-      [],
-      place
-    );
-  for (const place of testPlaces)
-    await reportedAs(
-      "const {} = {};\n",
-      place,
-      ["no-empty-pattern"],
-      times(1, diagnostic("no-empty-pattern", "unexpected")),
-      place
-    );
+  const e2e = "apps/web/e2e/support/organization.ts";
+  assert.deepEqual(await lint(fixture, e2e, ["no-empty-pattern"]), []);
+  for (const [sample, places] of /** @type {const} */ ([
+    [fixture, testPlaces.filter((place) => place !== e2e)],
+    ["const {} = {};\n", testPlaces],
+  ]))
+    for (const place of places)
+      await reportedAs(
+        sample,
+        place,
+        ["no-empty-pattern"],
+        times(1, diagnostic("no-empty-pattern", "unexpected")),
+        `${place}: ${sample}`
+      );
 });
 
 test("no file may hold a control character in a regex", async () => {
