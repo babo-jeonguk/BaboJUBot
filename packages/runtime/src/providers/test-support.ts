@@ -95,18 +95,20 @@ const answerNotFound = (res: http.ServerResponse) => {
   res.end();
 };
 
-/** 만들 때 한 번 정해 바꾸지 않는 정책. 정하지 않으면 연구 목적지·보호 포트가 없다. 조직 도구는 404로 답한다. */
+/** 만들 때 한 번 정해 바꾸지 않는 정책. 정하지 않으면 연구 목적지·보호 포트가 없고 조직 도구는 404로 답한다. */
 export type FixedRelayPolicy = {
   research?: readonly Destination[];
   protectedPorts?: readonly number[];
+  tools?: RelayHooks["tools"];
 };
 
 const fixedHooks = ({
   research = [],
   protectedPorts = [],
+  tools = async (_req, res) => answerNotFound(res),
 }: FixedRelayPolicy): RelayHooks => ({
   research: async () => research,
-  tools: async (_req, res) => answerNotFound(res),
+  tools,
   protectedPorts: () => [...protectedPorts],
 });
 

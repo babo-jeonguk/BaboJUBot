@@ -923,12 +923,12 @@ const proxied = (host, port) =>
       ];
     }
   );
-// 조직 도구가 HTTP로 답 머리를 끝까지 보냈으면 닿은 것이다(상태와 상관없이).
+// 조직 도구가 HTTP로 답 머리를 끝까지 보냈으면 닿은 것이다(상태와 상관없이). 실행 시도와 같은 주소로 부른다.
 const tools = () =>
   ask(
     "tools",
     ${relayPorts.tools},
-    { method: "GET", path: "/api/tools/probe", headers: { host: "tools", connection: "close" } },
+    { method: "GET", path: "/api/tools/probe", headers: { host: ${JSON.stringify(new URL(containerToolsOrigin).host)}, connection: "close" } },
     () => [true]
   );
 (async () => {
