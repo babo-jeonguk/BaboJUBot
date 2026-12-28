@@ -196,8 +196,9 @@ export const nameChanges = (place: GitPlace, base: string) =>
     output(place, "diff", "-z", "--name-status", "--find-renames", base)
   );
 
-export const checkoutRoot = (folder: string) =>
-  line({ root: folder }, "rev-parse", "--show-toplevel");
+/** `place.root`가 든 checkout의 뿌리. */
+export const checkoutRoot = (place: GitPlace) =>
+  line(place, "rev-parse", "--show-toplevel");
 /** `revision`이 가리키는 커밋. 태그는 그것이 가리키는 커밋으로 푼다. */
 export const commitOf = (place: GitPlace, revision: string) =>
   line(

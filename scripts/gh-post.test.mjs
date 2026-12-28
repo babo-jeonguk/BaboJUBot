@@ -15,7 +15,7 @@ import {
   undecidableText,
 } from "./gh-post.mjs";
 import { GitFailure } from "./git.ts";
-import { gitRepository } from "./git-fixture.ts";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -25,6 +25,8 @@ const repository = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   ".."
 );
+
+const contextOf = (root) => loadContext({ root, env: gitEnvironment });
 
 /** @param {TieredOwner} owner */
 async function createFixture(owner) {
@@ -80,7 +82,7 @@ ownedTest(
   "quick",
   async (owner) => {
     await withFixture(owner, (fixture) => {
-      const context = loadContext(fixture);
+      const context = contextOf(fixture);
       const found = (reference, line = 1) => [
         { code: "LOCAL_ONLY_PATH", line, reference },
       ];
@@ -150,7 +152,7 @@ ownedTest(
   "quick",
   async (owner) => {
     await withFixture(owner, (fixture) => {
-      const context = loadContext(fixture);
+      const context = contextOf(fixture);
       const allowed = [
         "제품 데이터는 `BABOJUBOT_HOME` 아래에 둔다.",
         "Codex 로그인 파일 `auth.json`과 `postgres.log`, `.env`를 설명한다.",
@@ -184,7 +186,7 @@ ownedTest(
     await withFixture(owner, (fixture) => {
       const findings = findLocalOnlyReferences(
         "[보고서][r]를 본다.\n\n[r]: playwright-report/index.html",
-        loadContext(fixture)
+        contextOf(fixture)
       );
       assert.deepEqual(findings, [
         {
@@ -205,7 +207,7 @@ ownedTest(
       assert.deepEqual(
         findLocalOnlyReferences(
           "첫 줄\n자세한 건 `.scratch/x.md` 참고",
-          loadContext(fixture)
+          contextOf(fixture)
         ),
         [{ code: "LOCAL_ONLY_PATH", line: 2, reference: ".scratch" }]
       );
@@ -216,7 +218,7 @@ ownedTest(
 function post(fixture, args, { stdin = "" } = {}) {
   const calls = [];
   const outcome = postToGitHub(args, {
-    context: loadContext(fixture),
+    context: contextOf(fixture),
     cwd: fixture,
     readStdin: () => stdin,
     runGh: (ghArgs, input) => {
@@ -273,7 +275,7 @@ ownedTest(
   "quick",
   async (owner) => {
     await withFixture(owner, (fixture) => {
-      const context = loadContext(fixture);
+      const context = contextOf(fixture);
       const cases = [
         [
           "[보고서](< playwright-report/index.html>)",
@@ -359,7 +361,7 @@ ownedTest(
       git.setRef("refs/tags/fix", head);
       const unpushed = git.strayCommit("unpushed");
       git.setRef(`refs/remotes/origin/${head}/x`, head);
-      const context = loadContext(fixture);
+      const context = contextOf(fixture);
       const file = (ref, rest) =>
         `https://github.com/acme/demo/blob/${ref}/${rest}`;
       for (const [url, code] of [
@@ -413,7 +415,7 @@ ownedTest(
     await withFixture(owner, (fixture, git) => {
       git.removeOrigin();
       const url = "https://github.com/acme/demo/blob/main/docs/a.md";
-      assert.deepEqual(findLocalOnlyReferences(url, loadContext(fixture)), [
+      assert.deepEqual(findLocalOnlyReferences(url, contextOf(fixture)), [
         {
           code: "LINK_UNDECIDABLE",
           line: 1,
@@ -847,7 +849,7 @@ ownedTest("names a .git file without a gitdir line", "quick", async (owner) => {
   );
   fs.writeFileSync(path.join(dir, ".git"), "not a pointer\n");
   assert.throws(
-    () => loadContext(dir),
+    () => contextOf(dir),
     (error) => {
       assert.ok(error instanceof GitFailure);
       assert.deepEqual(
@@ -874,7 +876,7 @@ ownedTest(
     fs.writeFileSync(path.join(dir, ".gitignore"), "");
     fs.mkdirSync(path.join(dir, ".git"));
     assert.throws(
-      () => loadContext(dir).knownRef("main"),
+      () => contextOf(dir).knownRef("main"),
       (error) => {
         assert.ok(error instanceof GitFailure);
         assert.ok(error.detail.code === "GIT_FAILED");
@@ -909,7 +911,7 @@ ownedTest(
     fs.writeFileSync(path.join(dir, ".gitignore"), "");
     fs.mkdirSync(path.join(dir, ".git"));
     assert.throws(
-      () => loadContext(dir).isIgnored("docs"),
+      () => contextOf(dir).isIgnored("docs"),
       (error) => {
         assert.ok(error instanceof GitFailure);
         assert.ok(error.detail.code === "GIT_FAILED");

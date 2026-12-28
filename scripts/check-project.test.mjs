@@ -7,7 +7,7 @@ import "@babojubot/process/launcher-setup-node";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { gitRepository } from "./git-fixture.ts";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import { ProjectCheckFailure, renderFailure } from "./check-project.mjs";
 
 /** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
@@ -30,7 +30,7 @@ function runCheckerOnce(owner, fixture) {
       command: [process.execPath, "scripts/check-project.mjs"],
       args: [],
       cwd: fixture,
-      env: process.env,
+      env: gitEnvironment,
       limitMs: stageTierMs.step,
     },
     "check-project.mjs"

@@ -227,7 +227,7 @@ function checkChange(
 
 function command() {
   const options = parseArgs(process.argv.slice(2));
-  const root = checkoutRoot(process.cwd());
+  const root = checkoutRoot({ root: process.cwd() });
   const head = headCommit({ root });
   const base = commitOf({ root }, options.base);
   if (head !== base) fail([{ code: "HEAD_MOVED", base, head }]);

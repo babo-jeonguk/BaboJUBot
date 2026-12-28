@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { ownedTreeRun } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
-import { gitRepository } from "./git-fixture.ts";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import { parseAllDocuments } from "yaml";
 import {
   CodeMapUnreadable,
@@ -1766,7 +1766,7 @@ ownedTest(
         command: [process.execPath, "scripts/check-code-map.mjs"],
         args: [],
         cwd: fixture,
-        env: process.env,
+        env: gitEnvironment,
         limitMs: stageTierMs.step,
       },
       "the code-map command"

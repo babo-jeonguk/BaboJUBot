@@ -69,7 +69,9 @@ function mainCheckout(root) {
     : undefined;
 }
 
-export function loadContext(root = scriptRoot) {
+/** @param {import("./git.ts").GitPlace} place */
+export function loadContext(place = { root: scriptRoot }) {
+  const { root } = place;
   const roots = new Set([root]);
   const main = mainCheckout(root);
   if (main) roots.add(main);
@@ -94,7 +96,7 @@ export function loadContext(root = scriptRoot) {
     dotFolderPath: ignoredDotFolderPattern(loadIgnoredDotFolders(root), "g"),
     /** origin이 없으면 null이라 GitHub 주소를 판정하지 않는다. */
     get repository() {
-      origin ??= { repository: parseGitHubRepository(originUrl({ root })) };
+      origin ??= { repository: parseGitHubRepository(originUrl(place)) };
       return origin.repository;
     },
     /**
@@ -106,9 +108,9 @@ export function loadContext(root = scriptRoot) {
         refs.set(
           ref,
           /^[0-9a-f]{40}$/.test(ref)
-            ? originContains({ root }, ref)
+            ? originContains(place, ref)
             : ref !== "HEAD" &&
-                (branches ??= originBranches({ root })).includes(ref)
+                (branches ??= originBranches(place)).includes(ref)
         );
       return refs.get(ref);
     },
@@ -116,7 +118,7 @@ export function loadContext(root = scriptRoot) {
     isIgnored(relative) {
       if (!relative) return false;
       return [relative, `${relative.replace(/\/$/, "")}/`].some((candidate) =>
-        ignores({ root }, candidate)
+        ignores(place, candidate)
       );
     },
   };

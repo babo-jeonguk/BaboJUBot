@@ -131,7 +131,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 
   let root;
   try {
-    root = checkoutRoot(process.cwd());
+    root = checkoutRoot({ root: process.cwd() });
   } catch (error) {
     tell({
       code: "NOT_A_REPOSITORY",
@@ -168,7 +168,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const files = [
     ...new Set([...changedFiles(place, base.commit), ...untracked]),
   ];
-  const repository = repositoryAt(root, repositoryFiles(place));
+  const repository = repositoryAt(place, repositoryFiles(place));
   const planned = plan(files, repository);
   process.stdout.write(renderPlan(base, files.length, planned));
 

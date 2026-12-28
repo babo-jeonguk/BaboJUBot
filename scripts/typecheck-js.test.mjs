@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { repositoryFiles } from "./git.ts";
-import { gitRepository } from "./git-fixture.ts";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import {
   configInputs,
   ConfigUnreadable,
@@ -31,6 +31,7 @@ import { codeFormatNames } from "./test-files.mjs";
 /** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+const at = (folder) => ({ root: folder, env: gitEnvironment });
 
 test("pnpm typecheck runs the JS check after the package type checks", () => {
   const { scripts } = JSON.parse(
@@ -48,7 +49,7 @@ test("pnpm typecheck runs the JS check after the package type checks", () => {
 const typeScriptAreas = Object.freeze([".agents/"]);
 
 test("an area moved to TypeScript has no JS file", () => {
-  const javaScript = repositoryFiles({ root }).filter(isJavaScript);
+  const javaScript = repositoryFiles(at(root)).filter(isJavaScript);
   assert.deepEqual(
     javaScript.filter((file) =>
       typeScriptAreas.some((area) => file.startsWith(area))
@@ -96,9 +97,9 @@ test("every TypeScript file outside the packages is type-checked strictly", () =
 });
 
 test("every JS file in the repository is type-checked", () => {
-  const javaScript = repositoryFiles({ root }).filter(isJavaScript);
+  const javaScript = repositoryFiles(at(root)).filter(isJavaScript);
   assert.ok(javaScript.length > 0, "no JS file found");
-  assert.deepEqual(ownershipProblems(), []);
+  assert.deepEqual(ownershipProblems(at(root)), []);
 });
 
 ownedTest(
@@ -111,7 +112,7 @@ ownedTest(
     );
     gitRepository(mirror);
     // 검사기(javaScriptConfigs)처럼 아직 커밋하지 않은 설정도 같은 판정(isTypeScriptConfig)으로 옮긴다.
-    for (const config of repositoryFiles({ root }).filter(isTypeScriptConfig)) {
+    for (const config of repositoryFiles(at(root)).filter(isTypeScriptConfig)) {
       mkdirSync(path.join(mirror, path.dirname(config)), { recursive: true });
       copyFileSync(path.join(root, config), path.join(mirror, config));
     }
@@ -139,7 +140,7 @@ ownedTest(
     }
     /** @type {Map<string, string[]>} */
     const owners = new Map(samples.map((sample) => [sample, []]));
-    for (const { file, parsed } of javaScriptConfigs(mirror))
+    for (const { file, parsed } of javaScriptConfigs(at(mirror)))
       for (const name of parsed.fileNames)
         owners
           .get(path.relative(mirror, name).replaceAll("\\", "/"))
@@ -189,7 +190,7 @@ ownedTest(
       path.join(folder, "caller.mjs"),
       'import { pick } from "./typed.mts";\npick(1, 2);\n'
     );
-    const results = diagnosticsOf(folder);
+    const results = diagnosticsOf(at(folder));
     assert.deepEqual(
       results.map(({ file }) => file),
       ["tsconfig.json"]
@@ -227,7 +228,7 @@ ownedTest(
     repo.add();
     rmSync(path.join(folder, "deleted.mjs"));
     assert.deepEqual(
-      diagnosticsOf(folder).map(({ file, diagnostics }) => ({
+      diagnosticsOf(at(folder)).map(({ file, diagnostics }) => ({
         file,
         // 컴파일러는 없는 파일의 이름을 글에만 적는다.
         missing: diagnostics.map(({ code, messageText }) => ({
@@ -319,7 +320,7 @@ ownedTest(
       { "tsconfig.json": ["**/*"], "tools/tsconfig.json": ["**/*"] },
       ["tools/shared.mjs", "alone.mjs"]
     );
-    assert.deepEqual(ownershipProblems(folder), [
+    assert.deepEqual(ownershipProblems(at(folder)), [
       {
         code: "MULTIPLE_CONFIGS",
         file: "tools/shared.mjs",
@@ -338,7 +339,7 @@ ownedTest(
       { "tsconfig.json": ["**/*"] },
       ["ui/sample.js", "ui/sample.jsx"]
     );
-    const problems = ownershipProblems(folder);
+    const problems = ownershipProblems(at(folder));
     assert.deepEqual(problems, [
       {
         code: "NO_CONFIG",
@@ -368,7 +369,7 @@ ownedTest(
       JSON.stringify({ extends: "./config/strict.json", include: [] })
     );
     writeFileSync(path.join(folder, "notes.json"), "{}");
-    assert.deepEqual([...configInputs(folder)].sort(), [
+    assert.deepEqual([...configInputs(at(folder))].sort(), [
       "alternate-tsconfig.json",
       "config/strict.json",
     ]);

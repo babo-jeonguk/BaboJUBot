@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
 import { entryState } from "@babojubot/process/test-support";
 import { repositoryFiles } from "./git.ts";
+import { gitEnvironment } from "./git-fixture.ts";
 import { importedSpecifiers, moduleLoads } from "./module-imports.ts";
 import { testSuites } from "./test-suites.ts";
 import { codeFormatNames } from "./test-files.mjs";
@@ -59,11 +60,12 @@ function memoryRepository({
 }
 
 const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+const repositoryPlace = { root: repositoryRoot, env: gitEnvironment };
 let cachedRealRepository: Repository | undefined;
 const realRepository = () => {
   cachedRealRepository ??= repositoryAt(
-    repositoryRoot,
-    repositoryFiles({ root: repositoryRoot })
+    repositoryPlace,
+    repositoryFiles(repositoryPlace)
   );
   return cachedRealRepository;
 };

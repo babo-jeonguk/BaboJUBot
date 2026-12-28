@@ -7,6 +7,7 @@ import test from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { fileURLToPath } from "node:url";
 import { trackedFiles } from "../../scripts/git.ts";
+import { gitEnvironment } from "../../scripts/git-fixture.ts";
 import { isTestFile, testFiles } from "../../scripts/test-files.mjs";
 import {
   moduleLoads,
@@ -39,7 +40,7 @@ const rules = workerDefinition(
   )
 )?.rules;
 if (!rules) throw new Error("dev-worker.md has no frontmatter");
-const tracked = trackedFiles({ root });
+const tracked = trackedFiles({ root, env: gitEnvironment });
 
 function unresolvedFailureOf(load: () => unknown) {
   try {

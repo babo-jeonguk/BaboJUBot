@@ -16,6 +16,7 @@ import {
   systemOf,
 } from "./check-test-reports.mjs";
 import { repositoryFiles } from "./git.ts";
+import { gitEnvironment } from "./git-fixture.ts";
 import {
   UnknownSuite,
   isTestInput,
@@ -56,7 +57,7 @@ const skippedCase = (outcome) => ({
   meta: { cases: [{ id: "C17", outcome, detail: "FAT" }] },
 });
 const jobOnLinux = { need: "windows-job", system: "linux" };
-const filesHere = repositoryFiles({ root });
+const filesHere = repositoryFiles({ root, env: gitEnvironment });
 const reportsOf = (entries) => new Map(Object.entries(entries));
 /** 보고서들에 든 시험 파일을 이 표본의 저장소 파일 목록으로 써서, 묶음 정의가 고르는 파일이 모두 돈 경우로 만든다. */
 const filesIn = (entries) =>
@@ -712,7 +713,7 @@ ownedTest(
           command: [process.execPath, checker],
           args,
           cwd: root,
-          env: { ...process.env, BABOJUBOT_TEST_REPORTS: reports },
+          env: { ...gitEnvironment, BABOJUBOT_TEST_REPORTS: reports },
           limitMs: stageTierMs.step,
         },
         "the test-report checker"
@@ -864,7 +865,7 @@ function childEnv(reports) {
     NODE_TEST_CONTEXT: _context,
     BABOJUBOT_REQUIRE_TEST_REPORTS: _required,
     ...env
-  } = process.env;
+  } = gitEnvironment;
   return { ...env, BABOJUBOT_TEST_REPORTS: reports };
 }
 

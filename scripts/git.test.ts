@@ -204,7 +204,7 @@ ownedTest("commits are named by what git holds", "process", async (owner) => {
   write(root, "a/b.ts", "2\n");
   const second = git.commit("second");
   assert.equal(
-    fs.realpathSync(checkoutRoot(path.join(root, "a"))),
+    fs.realpathSync(checkoutRoot({ ...git.place, root: path.join(root, "a") })),
     fs.realpathSync(root)
   );
   assert.equal(headCommit(git.place), second);

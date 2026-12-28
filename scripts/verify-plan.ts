@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import type { GitPlace } from "./git.ts";
 import { moduleLoads } from "./module-imports.ts";
 import { codeFormatNames, isTestFile } from "./test-files.mjs";
 import {
@@ -321,18 +322,18 @@ export function plan(
 }
 
 export function repositoryAt(
-  root: string,
+  place: GitPlace,
   files: readonly string[]
 ): Repository {
   return {
     files,
     read: (file) =>
       orIfMissing(
-        () => readFileSync(path.join(root, file), "utf8"),
+        () => readFileSync(path.join(place.root, file), "utf8"),
         hasErrorCode("ENOENT"),
         ""
       ),
-    exists: (file) => existsSync(path.join(root, file)),
-    configInputs: configInputs(root),
+    exists: (file) => existsSync(path.join(place.root, file)),
+    configInputs: configInputs(place),
   };
 }
