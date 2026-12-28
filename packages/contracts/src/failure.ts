@@ -153,11 +153,46 @@ export function settled(promise: PromiseLike<unknown>): Promise<void> {
   return Promise.allSettled([promise]).then(() => undefined);
 }
 
+const shownCodes = 8;
+
+/** 묶인 실패마다 그 code를 처음 나온 차례로 한 번씩. 보일 수보다 하나 더 찾으면 멈춘다. */
+function codesIn(combined: AggregateError): string[] {
+  const codes = new Set<string>();
+  const met = new Set<unknown>();
+  const visit = (error: unknown): void => {
+    if (codes.size > shownCodes || met.has(error)) return;
+    if (!(error instanceof AggregateError) || errorCode(error) !== undefined) {
+      codes.add(errorCode(error) ?? kindOf(error));
+      return;
+    }
+    met.add(error);
+    const causes = [
+      ...(error.errors as unknown[]),
+      ...(error.cause === undefined ? [] : [error.cause]),
+    ];
+    if (causes.length === 0) codes.add(kindOf(error));
+    causes.forEach(visit);
+  };
+  visit(combined);
+  return [...codes];
+}
+
+const kindOf = (error: unknown) =>
+  error instanceof Error ? error.name : "unknown";
+
+/**
+ * 진단과 저장에 남기는 실패의 이름이다. 묶인 실패는 `EBUSY+EPERM`처럼 잇는다. 갈래는 이 글이 아니라 원래 객체로 나눈다(`hasErrorCode`,
+ * 묶였으면 `combinedParts`).
+ */
 export function failureCode(error: unknown): string {
   const code = errorCode(error);
   if (code !== undefined) return code;
-  if (error instanceof Error) return error.name;
-  return "unknown";
+  if (!(error instanceof AggregateError)) return kindOf(error);
+  const codes = codesIn(error);
+  if (codes.length === 0) return error.name;
+  return codes.length > shownCodes
+    ? [...codes.slice(0, shownCodes), "…"].join("+")
+    : codes.join("+");
 }
 
 /** 사람에게 보이는 실패 글: Error면 그 message, 아니면 값의 글. */
@@ -193,11 +228,23 @@ export function combinedFailure(
   );
 }
 
-/** `combinedFailure`의 역: 모은 실패(`AggregateError`, 겹쳐도)를 원소마다 펼치고, 하나짜리 실패는 그대로 돌려준다. */
+/**
+ * `combinedFailure`의 역: 모은 실패(`AggregateError`, 겹쳐도)를 원소마다 펼치고, 하나짜리 실패는 그대로 돌려준다. 빈 묶음과 제 안에서 다시
+ * 만난 묶음은 펼칠 것이 없어 그 묶음이 한 원소다.
+ */
 export function combinedParts(failure: unknown): unknown[] {
-  return failure instanceof AggregateError
-    ? failure.errors.flatMap(combinedParts)
-    : [failure];
+  return partsWithin(failure, []);
+}
+
+function partsWithin(failure: unknown, groups: readonly unknown[]): unknown[] {
+  if (
+    !(failure instanceof AggregateError) ||
+    failure.errors.length === 0 ||
+    groups.includes(failure)
+  )
+    return [failure];
+  const inside = [...groups, failure];
+  return failure.errors.flatMap((each) => partsWithin(each, inside));
 }
 
 /** 여러 실패를 `combinedParts`로 펼쳐 같은 객체는 한 번만, 처음 나온 차례로 남긴다. */

@@ -516,7 +516,7 @@ export function folderOutcome(end) {
 }
 
 /**
- * 여러 일을 모아 던지는 정리(`attemptAll`)는 원소마다 이것으로 감싼다: 모은 실패의 원인 코드는 하나("AggregateError")라, 원소를 아는
+ * 여러 일을 모아 던지는 정리(`attemptAll`)는 원소마다 이것으로 감싼다: 모은 실패의 원인 code는 어느 일의 것인지 말하지 않아, 원소를 아는
  * 자리에서 남겨야 어느 명령·폴더·단계가 실패했는지 터미널에 남는다.
  */
 export const reportedStep = (describe, work) => async () => {
