@@ -2,12 +2,20 @@ import { randomUUID } from "node:crypto";
 import {
   addResearchLinkInputSchema,
   addTaskCommentInputSchema,
+  agentDetailSchema,
   agentInstructionsSchema,
   apiFailureSchema,
   approvalSchema,
   approvalSummaryListSchema,
+  artifactSchema,
+  artifactSummarySchema,
   attemptAll,
   changeResearchNodeParentInputSchema,
+  cleanupRecheckSchema,
+  conversationMessageListSchema,
+  conversationMessageSchema,
+  conversationPageSchema,
+  conversationSummaryListSchema,
   createOrganizationInputSchema,
   createResearchNodeInputSchema,
   decideApprovalInputSchema,
@@ -15,14 +23,38 @@ import {
   editInstructionCopyInputSchema,
   editQueuedMessageInputSchema,
   emptyCommandInputSchema,
+  eventListSchema,
+  flowTemplateCopySchema,
+  healthSchema,
+  inboxItemStateSchema,
+  inboxSchema,
+  instructionCopySchema,
+  instructionRevisionSchema,
+  instructionRevisionSummarySchema,
   lifecycleStages,
   markConversationReadInputSchema,
+  networkPolicySchema,
+  organizationDashboardSchema,
   organizationDetailSchema,
+  organizationListSchema,
   organizationSchema,
+  outboxEntrySchema,
+  overviewSchema,
   providerChoiceSchema,
+  providerSettingsSchema,
+  researchLinkSchema,
+  researchMapSchema,
+  researchNodeDetailSchema,
+  researchNodeSchema,
   resultSubmissionSchema,
   resultSubmissionSummaryListSchema,
+  runDetailSchema,
+  runSummaryListSchema,
   sendOwnerMessageInputSchema,
+  startConversationResultSchema,
+  taskCommentSchema,
+  taskDetailSchema,
+  taskListSchema,
   updateAgentProfileInputSchema,
   updateApprovalPolicyInputSchema,
   updateHeartbeatInputSchema,
@@ -39,9 +71,10 @@ import { answered, type Reply } from "@babojubot/contracts/testing";
 import { expectStored } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
-import type { z } from "zod";
+import { z } from "zod";
 import { ownerRoutes, type OwnerRouteKey } from "../src/owner-routes.ts";
 import {
+  calledIn,
   callOk,
   refusalScene,
   researchRecords,
@@ -49,14 +82,18 @@ import {
 } from "./refusal-scene.ts";
 import {
   announcedEvents,
+  expectShown,
   fieldOf,
   filled,
   idFieldsOf,
+  namesNoRecord,
+  plainIdsIn,
   readStored,
   RecordRef,
   refsIn,
   strangers,
   type Sample,
+  type Shown,
 } from "./refusals.ts";
 import { idle, initialRequest } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
@@ -167,11 +204,15 @@ type OrganizationWrite = {
 type PlatformWrite =
   | { body: Body; judges: "input first"; success: 200 | 201 }
   | { judges: "no input"; success: 200 | 202 };
-type RouteRow<K extends OwnerRouteKey> = K extends `GET ${string}`
-  ? { path: PathSample<K> }
-  : { path: PathSample<K> } & ("id" extends PathParams<K>
-      ? OrganizationWrite
-      : PlatformWrite);
+type RouteRow<K extends OwnerRouteKey> = {
+  path: PathSample<K>;
+  /** 성공한 답의 계약. */
+  reply: z.ZodType;
+} & (K extends `GET ${string}`
+  ? { shows: Shown<RecordName> }
+  : "id" extends PathParams<K>
+    ? OrganizationWrite
+    : PlatformWrite);
 
 const command = {
   body: body(emptyCommandInputSchema, {}),
@@ -180,14 +221,17 @@ const command = {
 } as const;
 const agentWrite = {
   path: { id: organization, agentId: its("agent") },
+  reply: agentDetailSchema,
   judges: "input first",
   success: 200,
 } as const;
 const mapEdit = {
+  reply: researchNodeSchema,
   judges: "input first",
   open: "from the initial approval until the organization closes",
 } as const;
 const sending = {
+  reply: conversationMessageSchema,
   judges: "target first",
   open: "until the organization closes",
   success: 201,
@@ -202,10 +246,15 @@ const copyPath = {
 const fakeModel = { provider: "fake", model: null };
 
 const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
-  "GET /api/health": platform,
-  "GET /api/organizations": platform,
+  "GET /api/health": { ...platform, reply: healthSchema, shows: namesNoRecord },
+  "GET /api/organizations": {
+    ...platform,
+    reply: organizationListSchema,
+    shows: ["organization"],
+  },
   "POST /api/organizations": {
     ...platform,
+    reply: organizationDetailSchema,
     body: body(createOrganizationInputSchema, {
       name: "새 조직",
       goal: "목표",
@@ -213,24 +262,32 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     judges: "input first",
     success: 201,
   },
-  "GET /api/providers": platform,
+  "GET /api/providers": {
+    ...platform,
+    reply: providerSettingsSchema,
+    shows: namesNoRecord,
+  },
   "POST /api/providers/readiness": {
     ...platform,
+    reply: z.object({}),
     judges: "no input",
     success: 202,
   },
   "POST /api/providers/:providerId/readiness": {
     path: { providerId: "fake" },
+    reply: providerSettingsSchema,
     judges: "no input",
     success: 200,
   },
   "POST /api/providers/cleanup/recheck": {
     ...platform,
+    reply: cleanupRecheckSchema,
     judges: "no input",
     success: 200,
   },
   "PUT /api/providers/defaults": {
     ...platform,
+    reply: providerSettingsSchema,
     body: body(updateProviderDefaultsInputSchema, {
       leadDefault: fakeModel,
       workerDefault: fakeModel,
@@ -240,31 +297,55 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
   "PUT /api/providers/isolation": {
     ...platform,
+    reply: providerSettingsSchema,
     body: body(updateIsolationInputSchema, { isolated: false }),
     judges: "input first",
     success: 200,
   },
   "PUT /api/providers/:providerId/limit": {
     path: { providerId: "fake" },
+    reply: providerSettingsSchema,
     body: body(updateProviderLimitInputSchema, { maxConcurrentRuns: 2 }),
     judges: "input first",
     success: 200,
   },
-  "GET /api/overview": platform,
-  "GET /api/inbox": platform,
-  "GET /api/notifications": platform,
+  "GET /api/overview": {
+    ...platform,
+    reply: overviewSchema,
+    shows: ["organization", "lead", "agent"],
+  },
+  "GET /api/inbox": {
+    ...platform,
+    reply: inboxSchema,
+    shows: ["approval", "submission"],
+  },
+  "GET /api/notifications": {
+    ...platform,
+    reply: z.array(outboxEntrySchema),
+    shows: ["approval", "submission"],
+  },
 
   "PUT /api/organizations/:id/inbox/:kind/:sourceId": {
     path: { id: organization, kind: "approval", sourceId: its("approval") },
+    reply: inboxItemStateSchema,
     body: body(updateInboxItemInputSchema, { read: true }),
     judges: "input first",
     open: "every stage, once an approval is requested",
     success: 200,
   },
-  "GET /api/organizations/:id": inOrganization,
-  "GET /api/organizations/:id/network-policy": inOrganization,
+  "GET /api/organizations/:id": {
+    ...inOrganization,
+    reply: organizationDetailSchema,
+    shows: ["organization", "lead", "agent"],
+  },
+  "GET /api/organizations/:id/network-policy": {
+    ...inOrganization,
+    reply: networkPolicySchema,
+    shows: namesNoRecord,
+  },
   "PUT /api/organizations/:id/network-policy": {
     ...inOrganization,
+    reply: networkPolicySchema,
     body: body(updateNetworkPolicyInputSchema, {
       destinations: [{ host: "example.com", port: 443 }],
     }),
@@ -274,6 +355,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
   "PUT /api/organizations/:id/approval-policy": {
     ...inOrganization,
+    reply: organizationSchema,
     body: body(updateApprovalPolicyInputSchema, { publishToGitHub: true }),
     judges: "input first",
     open: "every stage",
@@ -282,16 +364,19 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "POST /api/organizations/:id/pause": {
     ...inOrganization,
     ...command,
+    reply: organizationSchema,
     open: "until the organization closes",
   },
   "POST /api/organizations/:id/resume": {
     ...inOrganization,
     ...command,
+    reply: organizationSchema,
     open: "until the organization closes",
   },
   "POST /api/organizations/:id/stop": {
     ...inOrganization,
     ...command,
+    reply: organizationSchema,
     open: "until final completion",
   },
   "POST /api/organizations/:id/agents/:agentId/pause": {
@@ -332,19 +417,36 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     body: body(updateAgentProfileInputSchema, { name: "새 이름" }),
     open: "every stage",
   },
-  "GET /api/organizations/:id/dashboard": inOrganization,
-  "GET /api/organizations/:id/events": inOrganization,
-  "GET /api/organizations/:id/conversations": inOrganization,
+  "GET /api/organizations/:id/dashboard": {
+    ...inOrganization,
+    reply: organizationDashboardSchema,
+    shows: ["organization"],
+  },
+  "GET /api/organizations/:id/events": {
+    ...inOrganization,
+    reply: eventListSchema,
+    shows: ["run", "approval", "submission"],
+  },
+  "GET /api/organizations/:id/conversations": {
+    ...inOrganization,
+    reply: conversationSummaryListSchema,
+    shows: ["conversation"],
+  },
   "POST /api/organizations/:id/conversations": {
     ...inOrganization,
     ...sending,
+    reply: startConversationResultSchema,
     body: body(sendOwnerMessageInputSchema, { body: "새 대화" }),
   },
   "GET /api/organizations/:id/conversations/:conversationId/messages": {
     path: { id: organization, conversationId: its("conversation") },
+    reply: conversationPageSchema,
+    shows: ["conversation", "message"],
   },
   "GET /api/organizations/:id/conversations/:conversationId/queued-messages": {
     path: { id: organization, conversationId: its("conversation") },
+    reply: conversationMessageListSchema,
+    shows: ["conversation", "editable", "withdrawable", "sendable"],
   },
   "POST /api/organizations/:id/conversations/:conversationId/messages": {
     ...sending,
@@ -353,6 +455,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
   "PUT /api/organizations/:id/conversations/:conversationId/read": {
     path: { id: organization, conversationId: its("conversation") },
+    reply: conversationSummaryListSchema,
     body: body(markConversationReadInputSchema, {
       upToMessageId: its("message"),
     }),
@@ -360,8 +463,16 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     open: "every stage",
     success: 200,
   },
-  "GET /api/organizations/:id/messages": inOrganization,
-  "GET /api/organizations/:id/queued-messages": inOrganization,
+  "GET /api/organizations/:id/messages": {
+    ...inOrganization,
+    reply: conversationPageSchema,
+    shows: ["conversation", "message"],
+  },
+  "GET /api/organizations/:id/queued-messages": {
+    ...inOrganization,
+    reply: conversationMessageListSchema,
+    shows: ["conversation", "editable", "withdrawable", "sendable"],
+  },
   "POST /api/organizations/:id/messages": {
     ...inOrganization,
     ...sending,
@@ -369,6 +480,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
   "POST /api/organizations/:id/messages/:messageId/edit": {
     path: { id: organization, messageId: its("editable") },
+    reply: conversationMessageSchema,
     body: body(editQueuedMessageInputSchema, { body: "고친 말" }),
     judges: "input first",
     open: "until the organization closes",
@@ -377,25 +489,38 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "POST /api/organizations/:id/messages/:messageId/withdraw": {
     ...command,
     path: { id: organization, messageId: its("withdrawable") },
+    reply: conversationMessageSchema,
     open: "every stage",
   },
   "POST /api/organizations/:id/messages/:messageId/send-now": {
     ...command,
     path: { id: organization, messageId: its("sendable") },
+    reply: conversationMessageSchema,
     open: "until the organization closes",
   },
-  "GET /api/organizations/:id/runs": inOrganization,
+  "GET /api/organizations/:id/runs": {
+    ...inOrganization,
+    reply: runSummaryListSchema,
+    shows: ["run"],
+  },
   "GET /api/organizations/:id/runs/:runId": {
     path: { id: organization, runId: its("run") },
+    reply: runDetailSchema,
+    shows: ["run"],
   },
   "GET /api/organizations/:id/agents/:agentId": {
     path: { id: organization, agentId: its("agent") },
+    reply: agentDetailSchema,
+    shows: ["agent"],
   },
   "GET /api/organizations/:id/agents/:agentId/instructions": {
     path: { id: organization, agentId: its("agent") },
+    reply: agentInstructionsSchema,
+    shows: ["agent"],
   },
   "PUT /api/organizations/:id/agents/:agentId/instructions/:copyId": {
     path: copyPath,
+    reply: instructionCopySchema,
     body: body(editInstructionCopyInputSchema, {
       content: "고친 지침",
       expectedRevision: 1,
@@ -406,28 +531,57 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
   "GET /api/organizations/:id/agents/:agentId/instructions/:copyId/revisions": {
     path: copyPath,
+    reply: z.array(instructionRevisionSummarySchema),
+    shows: ["copy"],
   },
   "GET /api/organizations/:id/agents/:agentId/instructions/:copyId/revisions/:number":
-    { path: { ...copyPath, number: "1" } },
-  "GET /api/organizations/:id/flow-template": inOrganization,
-  "GET /api/organizations/:id/tasks": inOrganization,
+    {
+      path: { ...copyPath, number: "1" },
+      reply: instructionRevisionSchema,
+      shows: ["copy"],
+    },
+  "GET /api/organizations/:id/flow-template": {
+    ...inOrganization,
+    reply: flowTemplateCopySchema,
+    shows: ["organization"],
+  },
+  "GET /api/organizations/:id/tasks": {
+    ...inOrganization,
+    reply: taskListSchema,
+    shows: ["task", "finishedTask", "linkedTask", "unlinkedTask"],
+  },
   "GET /api/organizations/:id/tasks/:taskId": {
     path: { id: organization, taskId: its("task") },
+    reply: taskDetailSchema,
+    shows: ["task", "artifact", "figure"],
   },
   "POST /api/organizations/:id/tasks/:taskId/comments": {
     path: { id: organization, taskId: its("task") },
+    reply: taskCommentSchema,
     body: body(addTaskCommentInputSchema, { body: "댓글" }),
     judges: "input first",
     open: "every stage, on records that research makes",
     success: 201,
   },
-  "GET /api/organizations/:id/artifacts": inOrganization,
+  "GET /api/organizations/:id/artifacts": {
+    ...inOrganization,
+    reply: z.array(artifactSummarySchema),
+    shows: ["artifact", "figure"],
+  },
   "GET /api/organizations/:id/artifacts/:artifactId": {
     path: { id: organization, artifactId: its("artifact") },
+    reply: artifactSchema,
+    shows: ["artifact"],
   },
-  "GET /api/organizations/:id/research-map": inOrganization,
+  "GET /api/organizations/:id/research-map": {
+    ...inOrganization,
+    reply: researchMapSchema,
+    shows: ["problem", "discarded", "orphan", "branch", "child", "spare"],
+  },
   "GET /api/organizations/:id/research-nodes/:nodeId": {
     path: { id: organization, nodeId: its("child") },
+    reply: researchNodeDetailSchema,
+    shows: ["child", "problem"],
   },
   "POST /api/organizations/:id/research-nodes": {
     ...inOrganization,
@@ -461,6 +615,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
       targetNodeId: its("problem"),
       kind: "supports",
     }),
+    reply: researchLinkSchema,
     success: 201,
   },
   "POST /api/organizations/:id/research-nodes/:nodeId/discard": {
@@ -473,23 +628,37 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     ...mapEdit,
     path: { id: organization, nodeId: its("discarded") },
   },
-  "GET /api/organizations/:id/approvals": inOrganization,
+  "GET /api/organizations/:id/approvals": {
+    ...inOrganization,
+    reply: approvalSummaryListSchema,
+    shows: ["approval"],
+  },
   "GET /api/organizations/:id/approvals/:approvalId": {
     path: { id: organization, approvalId: its("approval") },
+    reply: approvalSchema,
+    shows: ["approval"],
   },
   "POST /api/organizations/:id/approvals/:approvalId/decision": {
     path: { id: organization, approvalId: its("approval") },
+    reply: approvalSchema,
     body: body(decideApprovalInputSchema, { decision: "approve" }),
     judges: "input first",
     open: "every stage, once an approval is requested",
     success: 200,
   },
-  "GET /api/organizations/:id/results": inOrganization,
+  "GET /api/organizations/:id/results": {
+    ...inOrganization,
+    reply: resultSubmissionSummaryListSchema,
+    shows: ["submission"],
+  },
   "GET /api/organizations/:id/results/:submissionId": {
     path: { id: organization, submissionId: its("submission") },
+    reply: resultSubmissionSchema,
+    shows: ["submission"],
   },
   "POST /api/organizations/:id/results/:submissionId/decision": {
     path: { id: organization, submissionId: its("submission") },
+    reply: resultSubmissionSchema,
     body: body(decideResultInputSchema, {
       decision: "request_changes",
       note: "근거를 더해 주세요",
@@ -500,22 +669,46 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
 };
 
-/** 성공하면 Lead의 실행 시도나 조직의 단계를 바꾸는 쓰기. 다른 쓰기를 모두 본 뒤 이 차례로 부른다. */
-const movesOrganization: readonly OwnerRouteKey[] = [
+/** 성공하면 조직의 단계가 바뀌는 쓰기와 그 단계들. 적지 않은 쓰기와 단계에서는 그대로다. */
+const movesStage: Partial<Record<OwnerRouteKey, readonly LifecycleStage[]>> = {
+  "POST /api/organizations/:id/approvals/:approvalId/decision": [
+    "awaiting_approval",
+  ],
+  "POST /api/organizations/:id/results/:submissionId/decision": [
+    "paused",
+    "result_review",
+  ],
+  "POST /api/organizations/:id/pause": [
+    "goal_setting",
+    "planning",
+    "awaiting_approval",
+    "researching",
+    "result_review",
+  ],
+  "POST /api/organizations/:id/resume": ["paused"],
+  "POST /api/organizations/:id/stop": [
+    "goal_setting",
+    "planning",
+    "awaiting_approval",
+    "researching",
+    "paused",
+    "result_review",
+  ],
+};
+
+/** 성공하면 에이전트의 실행 시도를 바꾸는 쓰기. 다른 쓰기를 모두 본 뒤 이 차례로 부른다. */
+const movesRuns: readonly OwnerRouteKey[] = [
   "POST /api/organizations/:id/messages/:messageId/send-now",
   "POST /api/organizations/:id/agents/:agentId/pause",
   "POST /api/organizations/:id/agents/:agentId/resume",
   "POST /api/organizations/:id/agents/:agentId/interrupt",
   "POST /api/organizations/:id/agents/:agentId/recover",
-  "POST /api/organizations/:id/approvals/:approvalId/decision",
-  "POST /api/organizations/:id/results/:submissionId/decision",
-  "POST /api/organizations/:id/pause",
-  "POST /api/organizations/:id/resume",
-  "POST /api/organizations/:id/stop",
 ];
 
 type AnyRow = {
   path: Record<string, string | RecordRef<RecordName>>;
+  reply: z.ZodType;
+  shows?: Shown<RecordName>;
   success?: number;
   judges?: "input first" | "target first" | "no input";
   open?: keyof typeof stageAnswers;
@@ -530,9 +723,14 @@ const sampleOf = ({ path, body }: AnyRow) => ({
   ...(body && { body: body.sample }),
 });
 const organizationRows = rows.filter(({ row }) => "id" in row.path);
-const organizationReads = organizationRows.filter(({ row }) => !row.judges);
 const organizationWrites = organizationRows.flatMap(({ route, row }) =>
   row.open ? [{ route, row, open: row.open }] : []
+);
+const platformWrites = rows.filter(
+  ({ row }) => row.judges && !("id" in row.path)
+);
+const reads = rows.flatMap(({ route, row }) =>
+  row.shows ? [{ route, row, shows: row.shows }] : []
 );
 
 type Input = { path: Record<string, string>; body?: unknown };
@@ -553,15 +751,16 @@ const validInput = (row: AnyRow, records: Partial<Records>) =>
     ({ name }) => records[name] ?? randomUUID()
   );
 
-/** 옳은 입력은 성공한다. 답의 본문을 돌려준다. */
-async function answerOf(
+/** 옳은 입력은 성공하고 그 경로의 계약대로 답한다. 답을 돌려준다. */
+async function expectSuccess(
   t: ServedTest,
-  { route, row }: Pick<(typeof rows)[number], "route" | "row">,
+  { route, row }: (typeof rows)[number],
   records: Partial<Records>
 ): Promise<unknown> {
-  const { status, body } = await send(t, route, validInput(row, records));
-  expect([route, status]).toEqual([route, row.success ?? 200]);
-  return body;
+  const reply = await send(t, route, validInput(row, records));
+  const success = row.success ?? 200;
+  expect([route, reply.status]).toEqual([route, success]);
+  return answered(reply, success, row.reply);
 }
 
 /** 거절되고, 저장에는 아무것도 남지 않는다. */
@@ -738,7 +937,29 @@ const refusalStatus = {
 } as const satisfies Record<StageAnswer, number | undefined>;
 const closed: readonly LifecycleStage[] = ["completed", "stopped"];
 
-it("names a record of the organization at every ID that a request body takes", () => {
+/** 새 조직을 `stage`까지 보내 `act`을 하고, 붙잡은 실행 시도를 놓아 끝낸다. 그 사이 저장된 Event는 모두 알려진다. */
+async function inStage(
+  scene: Scene,
+  stage: LifecycleStage,
+  act: (records: Partial<Records>) => Promise<void>
+) {
+  const { t } = scene;
+  const organization = await newOrganization(scene, "단계 조직", stage);
+  const { records, release } = await reach(scene, organization, stage);
+  await t.deliverNotifications();
+  const announced = await announcedEvents(owner, t);
+  await act(records);
+  release();
+  await t.drain();
+  await announced.expectAnnounced();
+}
+
+it("names a record of the organization at every ID of a request, and says which reads answer with none", () => {
+  expect(
+    rows.flatMap(({ route, row }) =>
+      plainIdsIn(sampleOf(row)).map((at) => [route, at])
+    )
+  ).toEqual([]);
   const bodies = rows.flatMap(({ route, row }) =>
     row.body ? [{ route, body: row.body }] : []
   );
@@ -750,39 +971,59 @@ it("names a record of the organization at every ID that a request body takes", (
   ).toEqual(
     bodies.map(({ route, body }) => [route, idFieldsOf(body.schema).sort()])
   );
+  expect(
+    reads.map(({ route, shows }) => [route, shows === namesNoRecord])
+  ).toEqual(
+    reads.map(({ route, row }) => [route, idFieldsOf(row.reply).length === 0])
+  );
 });
 
 it("judges the input or the target first when both are wrong, and stores nothing", async () => {
   const t = await serveTest(owner);
-  const before = await readStored(owner, t);
-  const answers: Record<string, unknown> = {};
-  const expected: Record<string, unknown> = {};
-  const wrong = async (route: string, reply: Promise<Reply>) => {
-    const { status, body } = await reply;
-    answers[route] = [status, apiFailureSchema.parse(body).error.code];
+  const expectWrong = async (
+    route: string,
+    call: () => Promise<Reply>,
+    first: readonly [number, string]
+  ) => {
+    const before = await readStored(owner, t);
+    const { status, body } = await call();
+    expect([route, status, apiFailureSchema.parse(body).error.code]).toEqual([
+      route,
+      ...first,
+    ]);
+    expectStored(route, before, await readStored(owner, t));
   };
-  for (const { route, row } of rows) {
-    const first = row.judges && firstAnswers[row.judges];
-    if (!first) continue;
-    const { path } = validInput(row, {}) as Input;
-    await wrong(route, send(t, route, { path, body: [] }));
-    expected[route] = first;
-  }
-  for (const path of [
-    `/api/organizations/${randomUUID()}/inbox/unknown-kind/${randomUUID()}`,
-    "/api/providers/unknown-provider/limit",
-  ]) {
-    await wrong(path, t.request("PUT", path, []));
-    expected[path] = unknown;
-  }
-  expect(answers).toEqual(expected);
-  expectStored("wrong requests", before, await readStored(owner, t));
+  await attemptAll(
+    [
+      ...rows.flatMap(({ route, row }) => {
+        const first = row.judges && firstAnswers[row.judges];
+        const { path } = validInput(row, {}) as Input;
+        return first
+          ? [
+              () =>
+                expectWrong(
+                  route,
+                  () => send(t, route, { path, body: [] }),
+                  first
+                ),
+            ]
+          : [];
+      }),
+      ...[
+        `/api/organizations/${randomUUID()}/inbox/unknown-kind/${randomUUID()}`,
+        "/api/providers/unknown-provider/limit",
+      ].map(
+        (path) => () =>
+          expectWrong(path, () => t.request("PUT", path, []), unknown)
+      ),
+    ],
+    "먼저 보는 것이 다르다"
+  );
 });
 
-it("serves every route that names no organization", async () => {
+it("serves every write that names no organization", async () => {
   const { t } = await refusalScene(owner, { created: idle });
-  for (const line of rows)
-    if (!("id" in line.row.path)) await answerOf(t, line, {});
+  for (const line of platformWrites) await expectSuccess(t, line, {});
   await t.drain();
 });
 
@@ -791,39 +1032,58 @@ it.each(lifecycleStages)(
   async (stage) => {
     const scene = await refusalScene(owner, { created: idle });
     const { t } = scene;
-    const organization = await newOrganization(scene, "단계 조직", stage);
-    const { records, release } = await reach(scene, organization, stage);
-    await t.deliverNotifications();
-    const announced = await announcedEvents(owner, t);
-
-    await attemptAll(
-      organizationWrites.map(({ route, row, open }) => async () => {
-        const answer: StageAnswer = stageAnswers[open][stage];
-        const status = refusalStatus[answer];
-        if (!status) return;
-        await expectRefusal(
-          t,
-          route,
-          { what: `valid input in ${stage}`, input: validInput(row, records) },
-          [status, answer]
-        );
-      }),
-      `${stage}의 거부가 다르다`
+    const answerOf = (open: keyof typeof stageAnswers): StageAnswer =>
+      stageAnswers[open][stage];
+    const moves = (route: OwnerRouteKey) =>
+      movesStage[route]?.includes(stage) ?? false;
+    const succeeding = organizationWrites.filter(
+      ({ open }) => !refusalStatus[answerOf(open)]
     );
-    if (closed.includes(stage))
-      for (const line of organizationReads) await answerOf(t, line, records);
-    const succeeding = organizationWrites
-      .filter(({ open }) => !refusalStatus[stageAnswers[open][stage]])
-      .toSorted(
-        (a, b) =>
-          movesOrganization.indexOf(a.route) -
-          movesOrganization.indexOf(b.route)
+    const succeed = (line: (typeof rows)[number], records: Partial<Records>) =>
+      calledIn(
+        t,
+        records.organization!,
+        stage,
+        { what: line.route, moves: moves(line.route) },
+        () => expectSuccess(t, line, records)
       );
-    for (const line of succeeding) await answerOf(t, line, records);
 
-    release();
-    await t.drain();
-    await announced.expectAnnounced();
+    await inStage(scene, stage, async (records) => {
+      await attemptAll(
+        organizationWrites.map(({ route, row, open }) => async () => {
+          const answer = answerOf(open);
+          const status = refusalStatus[answer];
+          if (!status) return;
+          const input = validInput(row, records);
+          await expectRefusal(
+            t,
+            route,
+            { what: `valid input in ${stage}`, input },
+            [status, answer]
+          );
+        }),
+        `${stage}의 거부가 다르다`
+      );
+      if (closed.includes(stage))
+        for (const line of reads.filter(({ row }) => "id" in row.path))
+          expectShown(
+            line.route,
+            await succeed(line, records),
+            line.shows,
+            records as Records,
+            []
+          );
+      for (const line of succeeding
+        .filter(({ route }) => !moves(route))
+        .toSorted(
+          (a, b) => movesRuns.indexOf(a.route) - movesRuns.indexOf(b.route)
+        ))
+        await succeed(line, records);
+    });
+    for (const line of succeeding.filter(({ route }) => moves(route)))
+      await inStage(scene, stage, async (records) => {
+        await succeed(line, records);
+      });
   }
 );
 
@@ -852,7 +1112,12 @@ it("refuses another organization's records as unknown ones, and reads only its o
     const onlyAddress = refsIn(sample).length === 1;
     const { path } = validInput(row, a.records) as Input;
     return [
-      ...strangers<RecordName>(sample, a.records, b.records).filter(
+      ...strangers<RecordName>(
+        sample,
+        a.records,
+        b.records,
+        "organization"
+      ).filter(
         ({ input }) =>
           !(onlyAddress && (input as Input).path.id === b.records.organization)
       ),
@@ -879,26 +1144,37 @@ it("refuses another organization's records as unknown ones, and reads only its o
   await attemptAll(refusals, "이 조직에 없는 기록의 거부가 다르다");
 
   const foreignIds = Object.values(b.records);
-  for (const line of organizationReads) {
-    const text = JSON.stringify(await answerOf(t, line, a.records));
-    expect([line.route, foreignIds.filter((id) => text.includes(id))]).toEqual([
+  for (const line of reads)
+    expectShown(
       line.route,
-      [],
-    ]);
-  }
+      await expectSuccess(t, line, a.records),
+      line.shows,
+      a.records,
+      "id" in line.row.path ? foreignIds : []
+    );
 
-  for (const list of ["events", "runs"]) {
+  for (const [list, schema] of [
+    ["events", eventListSchema],
+    ["runs", runSummaryListSchema],
+  ] as const) {
     const of = async (agentId: string) =>
-      t.request(
-        "GET",
-        `/api/organizations/${own.id}/${list}?agentId=${agentId}`
+      answered(
+        await t.request(
+          "GET",
+          `/api/organizations/${own.id}/${list}?agentId=${agentId}`
+        ),
+        200,
+        schema
       );
-    expect([list, (await of(a.records.lead)).body]).not.toEqual([list, []]);
+    expectShown(
+      `${list} of one agent`,
+      await of(a.records.lead),
+      ["run"],
+      a.records,
+      foreignIds
+    );
     for (const agentId of [b.records.lead, randomUUID()])
-      expect([list, await of(agentId)]).toEqual([
-        list,
-        { status: 200, body: [] },
-      ]);
+      expect([list, await of(agentId)]).toEqual([list, []]);
   }
 
   for (const { release } of [a, b]) release();

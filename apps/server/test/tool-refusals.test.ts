@@ -22,23 +22,29 @@ import { expectStored, type ExpectedRow } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
+  calledIn,
   callOk,
   callTool,
   refusalScene,
   researchRecords,
+  sentBy,
   type Caller,
   type ResearchRecord,
 } from "./refusal-scene.ts";
 import {
   announcedEvents,
+  expectShown,
   fieldOf,
   filled,
   idFieldsOf,
+  namesNoRecord,
+  plainIdsIn,
   readStored,
   RecordRef,
   refsIn,
   strangers,
   type Sample,
+  type Shown,
 } from "./refusals.ts";
 import { goal, idle, initialRequest } from "./scenarios.ts";
 import type { ServedTest } from "./support.ts";
@@ -49,7 +55,12 @@ import type { ServedTest } from "./support.ts";
 const owner = testFolders({ tier: "process" });
 
 type RecordName =
-  "conversation" | "message" | "caller" | "peer" | ResearchRecord;
+  | "organization"
+  | "conversation"
+  | "message"
+  | "caller"
+  | "peer"
+  | ResearchRecord;
 type Records = Record<RecordName, string>;
 const its = (name: RecordName) => new RecordRef(name);
 
@@ -108,6 +119,21 @@ const stageAnswers = {
   },
 } satisfies Record<string, Record<LifecycleStage, StageAnswer>>;
 
+/** 읽기 도구. 도구의 형은 읽기인지 말하지 않으므로 여기에 적고, 빠진 것은 시험이 가린다. */
+const readTools = [
+  "get_run_context",
+  "get_message",
+  "get_harness_library",
+  "list_providers",
+  "list_tasks",
+  "get_task",
+  "get_artifact",
+  "get_research_map",
+  "get_research_node",
+  "recall_memory",
+] as const satisfies readonly OrgToolName[];
+type ReadTool = (typeof readTools)[number];
+
 type ToolRow<K extends OrgToolName> = {
   /** 성공하는 입력. 경로 변수는 늘 조직의 기록이다. */
   sample: Sample<OrgToolInput<K>, RecordName> &
@@ -117,7 +143,7 @@ type ToolRow<K extends OrgToolName> = {
   success: 200 | 201;
   /** 가리킨 기록이 이 조직에 없을 때 남는 것. */
   notFound: "names no record" | "stores nothing" | "stores a refused intent";
-};
+} & (K extends ReadTool ? { shows: Shown<RecordName> } : { shows?: never });
 
 const research = {
   roles: "everyone",
@@ -132,6 +158,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage",
     success: 200,
     notFound: "names no record",
+    shows: ["organization", "caller", "peer"],
   },
   send_message: {
     sample: { body: "답", conversationId: its("conversation") },
@@ -146,6 +173,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage",
     success: 200,
     notFound: "stores nothing",
+    shows: ["message"],
   },
   get_harness_library: {
     sample: {},
@@ -153,6 +181,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage",
     success: 200,
     notFound: "names no record",
+    shows: namesNoRecord,
   },
   list_providers: {
     sample: {},
@@ -160,6 +189,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage",
     success: 200,
     notFound: "names no record",
+    shows: namesNoRecord,
   },
   record_goal: {
     sample: goal,
@@ -195,6 +225,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage",
     success: 200,
     notFound: "names no record",
+    shows: ["task", "finishedTask", "linkedTask", "unlinkedTask"],
   },
   get_task: {
     sample: { taskId: its("task") },
@@ -202,6 +233,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage, on records that research makes",
     success: 200,
     notFound: "stores nothing",
+    shows: ["task", "artifact", "figure"],
   },
   start_task: { ...research, sample: { taskId: its("task") }, success: 200 },
   complete_task: {
@@ -232,6 +264,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage, on records that research makes",
     success: 200,
     notFound: "stores nothing",
+    shows: ["artifact"],
   },
   message_agent: {
     ...research,
@@ -251,6 +284,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage",
     success: 200,
     notFound: "names no record",
+    shows: ["problem", "discarded", "orphan", "branch", "child", "spare"],
   },
   get_research_node: {
     sample: { nodeId: its("child") },
@@ -258,6 +292,7 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage, on records that research makes",
     success: 200,
     notFound: "stores nothing",
+    shows: ["child", "problem"],
   },
   create_research_node: {
     ...research,
@@ -339,10 +374,11 @@ const tools: { [K in OrgToolName]: ToolRow<K> } = {
     open: "every stage",
     success: 200,
     notFound: "names no record",
+    shows: ["memory"],
   },
 };
 
-/** 성공하면 조직의 단계를 바꾸는 도구. 같은 단계의 다른 도구를 모두 본 뒤 부른다. */
+/** 성공하면 조직의 단계가 바뀌는 도구. 한 단계에 하나뿐이라 그 단계의 다른 도구를 모두 본 뒤 부른다. */
 const movesStage: readonly OrgToolName[] = [
   "record_goal",
   "request_initial_approval",
@@ -366,9 +402,11 @@ const refusedCall = (
   generated: ["id", "created_at"],
 });
 
+/** `request_digest`는 제품의 셈을 베끼지 않고는 적을 수 없어 있는지만 본다. 다른 입력을 가리는지는 `idempotency.test.ts`가 본다. */
 const refusedIntent = (
   { organizationId, agentId, runId }: Caller,
-  tool: OrgToolName
+  tool: OrgToolName,
+  input: unknown
 ): ExpectedRow => ({
   table: "tool_operations",
   row: {
@@ -383,15 +421,20 @@ const refusedIntent = (
     refusal: "not_found",
     result: null,
     settle_attempts: 0,
+    request: JSON.stringify(sentBy(tool, input)),
   },
-  generated: ["id", "created_at", "request", "request_digest"],
+  generated: ["id", "created_at", "request_digest"],
 });
 
-function whenNotFound(caller: Caller, tool: OrgToolName): ExpectedRow[] {
+function whenNotFound(
+  caller: Caller,
+  tool: OrgToolName,
+  input: unknown
+): ExpectedRow[] {
   const { notFound } = tools[tool];
   switch (notFound) {
     case "stores a refused intent":
-      return [refusedIntent(caller, tool)];
+      return [refusedIntent(caller, tool, input)];
     case "stores nothing":
       return [];
     case "names no record":
@@ -464,10 +507,13 @@ async function expectStage(
 ) {
   const answerOf = (tool: OrgToolName): StageAnswer =>
     stageAnswers[tools[tool].open][stage];
-  const input = (tool: OrgToolName) => ({
-    what: `valid input in ${stage}`,
-    input: validInput(tool, records),
-  });
+  const calls = new Map(
+    orgToolNames.map((tool) => [
+      tool,
+      { what: `valid input in ${stage}`, input: validInput(tool, records) },
+    ])
+  );
+  const input = (tool: OrgToolName) => calls.get(tool)!;
   await attemptAll(
     orgToolNames.map((tool) => async () => {
       const answer = answerOf(tool);
@@ -484,7 +530,7 @@ async function expectStage(
           return expectRefusal(t, caller, tool, input(tool), {
             status: 404,
             code: answer,
-            stored: whenNotFound(caller, tool),
+            stored: whenNotFound(caller, tool, input(tool).input),
           });
         case "invalid_token":
           return expectRefusal(t, caller, tool, input(tool), {
@@ -519,7 +565,14 @@ async function expectStage(
       ),
     `${stage}에서 조직이나 에이전트를 고르는 칸의 거부가 다르다`
   );
-  for (const tool of open) await expectSuccess(t, caller, tool, records);
+  for (const tool of open)
+    await calledIn(
+      t,
+      caller.organizationId,
+      stage,
+      { what: tool, moves: movesStage.includes(tool) },
+      () => expectSuccess(t, caller, tool, records)
+    );
 }
 
 it.each(orgToolNames)(
@@ -527,12 +580,29 @@ it.each(orgToolNames)(
   (tool) => {
     const { sample, notFound } = tools[tool];
     const refs = refsIn<RecordName>(sample);
+    expect(plainIdsIn(sample)).toEqual([]);
     expect([...new Set(refs.map(({ at }) => fieldOf(at)))].sort()).toEqual(
       [...idFieldsOf(orgTools[tool].input), ...orgTools[tool].params].sort()
     );
     expect(notFound === "names no record").toBe(refs.length === 0);
   }
 );
+
+it("says of every read tool which records it answers with", () => {
+  expect(orgToolNames.filter(isOrgToolRead)).toEqual(
+    orgToolNames.filter((tool) =>
+      (readTools as readonly OrgToolName[]).includes(tool)
+    )
+  );
+  expect(
+    readTools.map((tool) => [tool, tools[tool].shows === namesNoRecord])
+  ).toEqual(
+    readTools.map((tool) => [
+      tool,
+      idFieldsOf(orgTools[tool].output).length === 0,
+    ])
+  );
+});
 
 it("answers every tool by the stage of the organization, from goal setting to final completion", async () => {
   const { agents, t, helpers, heldRun, legacyOrganization, conversationOf } =
@@ -545,6 +615,7 @@ it("answers every tool by the stage of the organization, from goal setting to fi
     message = (await say(org.id, "목표를 정해 주세요")).id;
   });
   const known = {
+    organization: org.id,
     conversation: await conversationOf(org.id),
     message,
     caller: org.lead.id,
@@ -652,6 +723,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
       })
     );
     const records = {
+      organization: id,
       conversation: await conversationOf(id),
       message,
       caller: peer,
@@ -676,7 +748,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
           expectRefusal(t, caller, tool, call, {
             status: 404,
             code: "not_found",
-            stored: whenNotFound(caller, tool),
+            stored: whenNotFound(caller, tool, call.input),
           })
       );
     }),
@@ -685,24 +757,21 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
   await attemptAll(
     orgToolNames.flatMap((tool) => {
       const caller = callers[tools[tool].roles];
-      const input = validInput(tool, a.records) as Record<string, unknown>;
-      return orgTools[tool].params.map(
-        (param) => () =>
-          expectRefusal(
-            t,
-            caller,
-            tool,
-            {
-              what: `a malformed ${param}`,
-              input: { ...input, [param]: "not-a-uuid" },
-            },
-            {
-              status: 404,
-              code: "not_found",
-              stored: whenNotFound(caller, tool),
-            }
-          )
-      );
+      const valid = validInput(tool, a.records) as Record<string, unknown>;
+      return orgTools[tool].params.map((param) => () => {
+        const input = { ...valid, [param]: "not-a-uuid" };
+        return expectRefusal(
+          t,
+          caller,
+          tool,
+          { what: `a malformed ${param}`, input },
+          {
+            status: 404,
+            code: "not_found",
+            stored: whenNotFound(caller, tool, input),
+          }
+        );
+      });
     }),
     "형식이 틀린 ID의 거부가 다르다"
   );
@@ -724,17 +793,16 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
       }),
     "작업자의 거부가 다르다"
   );
-  const foreignIds = [foreign.id, ...Object.values(b.records)];
+  const foreignIds = Object.values(b.records);
   for (const tool of orgToolNames)
-    if (tools[tool].roles === "everyone") {
-      const text = JSON.stringify(
-        await expectSuccess(t, worker, tool, a.records)
-      );
-      expect([tool, foreignIds.filter((id) => text.includes(id))]).toEqual([
+    if (tools[tool].roles === "everyone")
+      expectShown(
         tool,
-        [],
-      ]);
-    }
+        await expectSuccess(t, worker, tool, a.records),
+        tools[tool].shows ?? [],
+        a.records,
+        foreignIds
+      );
 
   for (const { lead, worker } of [a, b]) {
     lead.gate.open();

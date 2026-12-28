@@ -1,13 +1,16 @@
 import {
   conversationSummaryListSchema,
+  organizationDetailSchema,
   orgTools,
   splitOrgToolInput,
+  type LifecycleStage,
   type OrgToolInput,
   type OrgToolName,
 } from "@babojubot/contracts";
 import { answered, type Reply } from "@babojubot/contracts/testing";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import type { testFolders } from "@babojubot/process/testing";
+import { expect } from "vitest";
 import { capturingTokens, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
 
@@ -78,6 +81,44 @@ export async function refusalScene(
   return { agents, t, helpers, heldRun, legacyOrganization, conversationOf };
 }
 
+/** 조직이 정말 `stage`일 때 부르고, 성공한 뒤 단계가 `moves`대로 바뀌거나 그대로인지 본다. */
+export async function calledIn<T>(
+  t: ServedTest,
+  organizationId: string,
+  stage: LifecycleStage,
+  { what, moves }: { what: string; moves: boolean },
+  call: () => Promise<T>
+): Promise<T> {
+  const stageNow = async () =>
+    answered(
+      await t.request("GET", `/api/organizations/${organizationId}`),
+      200,
+      organizationDetailSchema
+    ).stage;
+  expect([what, "is called in", await stageNow()]).toEqual([
+    what,
+    "is called in",
+    stage,
+  ]);
+  const answer = await call();
+  expect([what, "moves the stage", (await stageNow()) !== stage]).toEqual([
+    what,
+    "moves the stage",
+    moves,
+  ]);
+  return answer;
+}
+
+/** 이 입력으로 부를 때 서버가 받는 경로 변수와 본문. */
+export function sentBy(tool: OrgToolName, input: unknown) {
+  const fields = input as Record<string, unknown>;
+  const { params } = orgTools[tool];
+  return {
+    params: Object.fromEntries(params.map((name) => [name, fields[name]])),
+    body: splitOrgToolInput(tool, fields).rest,
+  };
+}
+
 export function callTool(
   t: ServedTest,
   { token }: Pick<Caller, "token">,
@@ -138,6 +179,10 @@ export async function researchRecords(t: ServedTest, caller: Caller) {
   const discarded = await node("experiment", problem);
   await callOk(t, caller, "discard_research_node", { nodeId: discarded }, 200);
   const taskId = await task("작업");
+  const memory = await made("write_memory", {
+    scope: "organization",
+    content: "기억",
+  });
   const artifact = (title: string) =>
     made("record_artifact", {
       taskId,
@@ -146,6 +191,7 @@ export async function researchRecords(t: ServedTest, caller: Caller) {
       content: title,
     });
   return {
+    memory,
     problem,
     discarded,
     task: taskId,

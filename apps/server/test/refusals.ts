@@ -9,7 +9,7 @@ import { expect } from "vitest";
 import { z } from "zod";
 import type { ServedTest } from "./support.ts";
 
-// 진입점마다 거부를 보는 표(`tool-refusals.test.ts`)가 함께 쓰는 것: 표본 입력에서 ID 자리를 하나씩 바꾸기, 거부 앞뒤의 저장, 알린 Event.
+// 진입점마다 거부를 보는 표(`tool-refusals.test.ts`, `owner-refusals.test.ts`)가 함께 쓰는 것: 표본 입력의 ID 자리를 바꾸기, 답이 담은 기록, 거부 앞뒤의 저장, 알린 Event.
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -39,14 +39,26 @@ type Ref<N extends string> = { at: string; name: N };
 
 const inside = (at: string, key: string) => (at ? `${at}.${key}` : key);
 
-/** 표본에서 기록을 가리키는 자리들. 자리는 점으로 이은 칸 이름이고 배열의 원소는 그 번호다. */
-export function refsIn<N extends string>(sample: unknown, at = ""): Ref<N>[] {
-  if (sample instanceof RecordRef) return [{ at, name: sample.name as N }];
-  if (typeof sample !== "object" || sample === null) return [];
-  return Object.entries(sample).flatMap(([key, value]) =>
-    refsIn<N>(value, inside(at, key))
+/** 값의 끝들. 자리는 점으로 이은 칸 이름이고 배열의 원소는 그 번호다. */
+function leavesOf(value: unknown, at = ""): { at: string; leaf: unknown }[] {
+  if (value instanceof RecordRef || typeof value !== "object" || value === null)
+    return [{ at, leaf: value }];
+  return Object.entries(value).flatMap(([key, inner]) =>
+    leavesOf(inner, inside(at, key))
   );
 }
+
+/** 표본에서 기록을 가리키는 자리들. */
+export const refsIn = <N extends string>(sample: unknown): Ref<N>[] =>
+  leavesOf(sample).flatMap(({ at, leaf }) =>
+    leaf instanceof RecordRef ? [{ at, name: leaf.name as N }] : []
+  );
+
+/** 표본에 기록이 아니라 글로 적은 ID의 자리들. 이 자리는 다른 조직의 기록으로 바꿔 부르지 못하므로 없어야 한다. */
+export const plainIdsIn = (sample: unknown): string[] =>
+  leavesOf(sample).flatMap(({ at, leaf }) =>
+    z.guid().safeParse(leaf).success ? [at] : []
+  );
 
 /** 표본의 기록 자리마다 `idAt`이 준 ID를 넣은 실제 입력. */
 export function filled<N extends string>(
@@ -99,21 +111,65 @@ export function idFieldsOf(schema: z.ZodType): string[] {
   return [...new Set(walk(root, ""))];
 }
 
-/** 한 자리만 바꾼 요청 둘: 다른 조직의 같은 이름 기록과 없는 기록. 다른 자리는 모두 부른 조직의 기록이다. */
+/**
+ * 이 조직에 없는 기록을 가리키는 요청들. 자리마다 그 자리만 다른 조직의 같은 이름 기록이나 없는 기록으로 바꾼다. 기록이 둘 이상이면 모두 같은 다른
+ * 조직의 것인 요청도 있다: 서로 맞는 기록이라 조직을 견주어야만 거절된다. `address`는 부르는 조직을 가리키는 이름이다.
+ */
 export function strangers<N extends string>(
   sample: unknown,
   own: Record<N, string>,
-  foreign: Record<N, string>
+  foreign: Record<N, string>,
+  address?: N
 ): { what: string; input: unknown }[] {
-  return refsIn<N>(sample).flatMap(({ at, name }) =>
-    [
-      { what: `another organization's ${at}`, id: foreign[name] },
-      { what: `an unknown ${at}`, id: randomUUID() },
-    ].map(({ what, id }) => ({
-      what,
-      input: filled<N>(sample, (ref) => (ref.at === at ? id : own[ref.name])),
-    }))
-  );
+  const refs = refsIn<N>(sample);
+  const together = refs.filter(({ name }) => name !== address).length > 1;
+  return [
+    ...refs.flatMap(({ at, name }) =>
+      [
+        { what: `another organization's ${at}`, id: foreign[name] },
+        { what: `an unknown ${at}`, id: randomUUID() },
+      ].map(({ what, id }) => ({
+        what,
+        input: filled<N>(sample, (ref) => (ref.at === at ? id : own[ref.name])),
+      }))
+    ),
+    ...(together
+      ? [
+          {
+            what: "only another organization's records",
+            input: filled<N>(sample, ({ name }) =>
+              name === address ? own[name] : foreign[name]
+            ),
+          },
+        ]
+      : []),
+  ];
+}
+
+/** 답의 계약에 기록의 ID가 없다. */
+export const namesNoRecord = "names no record";
+/** 읽기의 답에 반드시 있어야 하는 자기 기록. */
+export type Shown<N extends string> =
+  readonly [N, ...N[]] | typeof namesNoRecord;
+
+/** 답이 `shows`의 자기 기록을 모두 담고, 다른 조직의 ID는 글 속에도 담지 않는다. */
+export function expectShown<N extends string>(
+  what: string,
+  answer: unknown,
+  shows: Shown<N> | readonly [],
+  own: Record<N, string>,
+  foreign: readonly string[]
+) {
+  const values = new Set(leavesOf(answer).map(({ leaf }) => leaf));
+  const text = JSON.stringify(answer);
+  expect({
+    what,
+    missing:
+      shows === namesNoRecord
+        ? []
+        : shows.filter((name) => !values.has(own[name])),
+    foreign: foreign.filter((id) => text.includes(id)),
+  }).toEqual({ what, missing: [], foreign: [] });
 }
 
 type RefusalOwner = Pick<TieredOwner, "step">;
