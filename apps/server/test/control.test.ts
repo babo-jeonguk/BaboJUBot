@@ -205,6 +205,34 @@ describe("organization pause and resume", () => {
     ]);
   });
 
+  it("keeps the wakes of a paused organization across a restart until it is resumed", async () => {
+    const agents = scriptedAgents({ created: idle });
+    const t = await serveTest(owner, { runtime: agents.runtime });
+    const { createOrganization, say, control } = helpers(t);
+    const org = await createOrganization("멈춘 채 다시 시작한 조직");
+    answered(await control(org.id, "pause"), 200, organizationSchema);
+    await say(org.id, "멈춘 동안의 메시지");
+    await t.stopServer();
+
+    const restarted = await serveTest(owner, {
+      db: t.db,
+      dataDir: t.dataDir,
+      runtime: agents.runtime,
+    });
+    await restarted.drain();
+    expect(agents.of(org.lead.id)).toEqual([]);
+
+    answered(
+      await helpers(restarted).control(org.id, "resume"),
+      200,
+      organizationSchema
+    );
+    await restarted.drain();
+    expect(
+      agents.of(org.lead.id).map((run) => bodies(run.request.wakeReasons))
+    ).toEqual([["멈춘 동안의 메시지"]]);
+  });
+
   it("wakes the held agents after a resume even when finding them fails once", async () => {
     const { db } = await acquireTestDatabase(owner);
     const injected = new Error("temporary lookup failure");

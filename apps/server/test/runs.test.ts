@@ -19,6 +19,7 @@ import {
   createScriptedRuntime,
   leadReplyScript,
   type Script,
+  relayIdentityHeaders,
 } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -706,6 +707,34 @@ describe("organization tools", () => {
       await stream.expectNoEvents();
     }
   );
+
+  it("refuses a token over the relay of another organization or another run", async () => {
+    const gate = owner.gate();
+    const capture = tokenCapture(gate);
+    const t = await serveTest(owner, {
+      runtime: quietCreation(capture.runtime),
+    });
+    const { createOrganization, say, runs } = helpers(t);
+    const org = await createOrganization("중계 조직");
+    const token = await heldRun(say, org.id, capture.tokens, gate);
+    const [run] = await runs(org.id);
+    const over = (organizationId: string, runId: string) =>
+      t.request("GET", "/api/tools/run-context", undefined, {
+        authorization: `Bearer ${token}`,
+        [relayIdentityHeaders.organization]: organizationId,
+        [relayIdentityHeaders.run]: runId,
+      });
+    answered(await over(org.id, run!.id), 200, orgTools.get_run_context.output);
+    for (const [what, reply] of [
+      ["organization", await over(crypto.randomUUID(), run!.id)],
+      ["run", await over(org.id, crypto.randomUUID())],
+    ] as const)
+      expect([what, reply]).toEqual([
+        what,
+        { status: 401, body: { error: { code: "invalid_token" } } },
+      ]);
+    gate.open();
+  });
 });
 
 describe("run activity", () => {

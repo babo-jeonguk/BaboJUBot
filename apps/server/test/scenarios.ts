@@ -7,6 +7,8 @@ import {
   conversationPageSchema,
   eventListSchema,
   organizationDetailSchema,
+  resultSubmissionSchema,
+  resultSubmissionSummaryListSchema,
   taskDetailSchema,
   taskListSchema,
   type RunRequest,
@@ -200,6 +202,38 @@ export const ok = (record: ToolCallRecord | undefined) => {
   return record.output as { id: string };
 };
 
+/** Lead가 스스로 맡은 작업의 산출물을 근거로 결과를 제출하고, 그 작업이 깨운 실행 시도는 맥락만 읽고 끝난다. */
+const submitting = (leadId: string): Script[] => [
+  {
+    steps: [
+      {
+        do: "call",
+        tool: "create_task",
+        input: () => ({ title: "정리", assigneeAgentId: leadId }),
+      },
+      {
+        do: "call",
+        tool: "record_artifact",
+        input: (state) => ({
+          taskId: ok(state.calls.at(-1)).id,
+          title: "보고서",
+          format: "text",
+          content: "내용",
+        }),
+      },
+      {
+        do: "call",
+        tool: "submit_result",
+        input: (state) => ({
+          summary: "결과",
+          artifactIds: [ok(state.calls.at(-1)).id],
+        }),
+      },
+    ],
+  },
+  { steps: [...idleSteps] },
+];
+
 /**
  * `serverHelpers`의 `create`가 차례로 기다리는 서버 작업 수: 조직 만들기 요청과 생성 깨우기의 `drain`. 나머지 helper(`get`·`say`·
  * `tasksOf`·`taskDetail`·`eventsOf`)는 요청 하나라 1로 센다.
@@ -281,7 +315,39 @@ export function serverHelpers(t: () => TestServerClient) {
     return { id: org.id, lead, workers };
   }
 
-  return { get, create, say, tasksOf, taskDetail, eventsOf, researching };
+  /** `researching`이 만든 조직의 Lead가 근거를 붙인 결과를 제출하고, 사용자가 최종 완료를 정한다. */
+  async function complete(
+    agents: ReturnType<typeof scriptedAgents>,
+    { id, lead }: { id: string; lead: { id: string } }
+  ) {
+    agents.queue(lead.id, ...submitting(lead.id));
+    await say(id, "결과를 정리해 주세요");
+    await t().drain();
+    const [submission] = await get(
+      `/api/organizations/${id}/results`,
+      resultSubmissionSummaryListSchema
+    );
+    answered(
+      await t().request(
+        "POST",
+        `/api/organizations/${id}/results/${submission!.id}/decision`,
+        { decision: "complete" }
+      ),
+      200,
+      resultSubmissionSchema
+    );
+  }
+
+  return {
+    get,
+    create,
+    say,
+    tasksOf,
+    taskDetail,
+    eventsOf,
+    researching,
+    complete,
+  };
 }
 
 /** DB에 바로 넣을 조직 만들기. 제품의 길을 거치지 않으므로 그 Lead의 생성 깨우기는 아무도 촉진하지 않는다. */

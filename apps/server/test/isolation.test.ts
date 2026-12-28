@@ -1234,6 +1234,29 @@ describe("organization network allow list", () => {
     return { port: (server.address() as net.AddressInfo).port, accepted };
   }
 
+  /** 본문이 여는 중계 세션: 준비까지 기다리고, 닫기는 소유자가 맡는다. */
+  async function openRelay(
+    hub: ReturnType<typeof doubleParts>["hub"],
+    organizationId: string,
+    agentId: string
+  ) {
+    const session = owner.acquire(
+      () =>
+        hub.open({
+          identity: { organizationId, agentId, runId: crypto.randomUUID() },
+          required: [],
+        }),
+      (opened, deadline) =>
+        deadline.within(opened.close(), "ISOLATION_RELAY_CLOSE"),
+      "a relay session"
+    );
+    await owner.wait(
+      owner.observe(session.ready, "the relay session's readiness"),
+      "ISOLATION_RELAY_READY"
+    );
+    return session;
+  }
+
   it("is empty for a new organization and only the owner replaces it, normalized, leaving an Event", async () => {
     const t = await serveTest(owner, { runtime: scriptedAgents().runtime });
     const { get, create } = helpers(t);
@@ -1343,24 +1366,8 @@ describe("organization network allow list", () => {
       port: target.port,
       addresses: ["127.0.0.1", "::1"],
     };
-    /** 본문이 여는 중계 세션: 준비까지 기다리고, 닫기는 소유자가 맡는다. */
-    const relayFor = async (organizationId: string, agentId: string) => {
-      const session = owner.acquire(
-        () =>
-          parts.hub.open({
-            identity: { organizationId, agentId, runId: crypto.randomUUID() },
-            required: [],
-          }),
-        (opened, deadline) =>
-          deadline.within(opened.close(), "ISOLATION_RELAY_CLOSE"),
-        "a relay session"
-      );
-      await owner.wait(
-        owner.observe(session.ready, "the relay session's readiness"),
-        "ISOLATION_RELAY_READY"
-      );
-      return session;
-    };
+    const relayFor = (organizationId: string, agentId: string) =>
+      openRelay(parts.hub, organizationId, agentId);
     const destination = `localhost:${target.port}`;
 
     const planning = await create("승인 전 조직");
@@ -1462,6 +1469,49 @@ describe("organization network allow list", () => {
     );
     await owner.wait(stoppedClose, "ISOLATION_TUNNEL_CLOSED");
     await owner.end(againTunnel);
+    expect(await answeredOver(relay.directory, destination)).toEqual({
+      status: 403,
+      refusal: "destination_not_allowed",
+    });
+    await owner.end(relay);
+  });
+
+  it("closes and refuses research destinations once the owner completes the research", async () => {
+    const agents = scriptedAgents();
+    const parts = doubleParts();
+    const fake = fakeDocker(parts);
+    const t = await serveTest(owner, {
+      runtime: agents.runtime,
+      isolation: { docker: fake.docker, protectedPorts: [] },
+    });
+    const { researching, complete } = helpers(t);
+    const target = await echo();
+    const org = await researching(agents, "완료할 조직");
+    answered(
+      await t.request("PUT", `/api/organizations/${org.id}/network-policy`, {
+        destinations: [
+          {
+            host: "localhost",
+            port: target.port,
+            addresses: ["127.0.0.1", "::1"],
+          },
+        ],
+      }),
+      200,
+      networkPolicySchema
+    );
+    const destination = `localhost:${target.port}`;
+    const relay = await openRelay(parts.hub, org.id, org.lead.id);
+    const tunnel = connecting(relay.directory, destination);
+    const open = await owner.within(tunnel, "ISOLATION_CONNECT");
+    expect(open.status).toBe(200);
+    const closed = owner.observe(
+      open.tunnel.closed,
+      "the closing of the connection after the final completion"
+    );
+    await complete(agents, org);
+    await owner.wait(closed, "ISOLATION_TUNNEL_CLOSED");
+    await owner.end(tunnel);
     expect(await answeredOver(relay.directory, destination)).toEqual({
       status: 403,
       refusal: "destination_not_allowed",

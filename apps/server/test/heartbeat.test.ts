@@ -17,6 +17,7 @@ import {
   quietCreation,
   reasons,
   scriptedAgents,
+  serverHelpers,
 } from "./scenarios.ts";
 import { acquireServer, serveTest, type ServedTest } from "./support.ts";
 
@@ -293,6 +294,60 @@ describe("heartbeat", () => {
       "heartbeat",
     ]);
   });
+
+  it.each(["stopped", "completed"] as const)(
+    "wakes nobody in a %s organization whose heartbeat is due",
+    async (closed) => {
+      const time = clock();
+      const agents = scriptedAgents();
+      const t = await serveTest(owner, {
+        runtime: agents.runtime,
+        now: time.now,
+      });
+      const { researching, complete } = serverHelpers(() => t);
+      const { agent, setHeartbeat, runs } = helpers(t);
+      const org = await researching(agents, "닫을 조직");
+      const open = await researching(agents, "열린 조직");
+      for (const { id, lead } of [org, open])
+        answered(
+          await setHeartbeat(id, lead.id, {
+            enabled: true,
+            intervalMinutes: 10,
+          }),
+          200,
+          agentDetailSchema
+        );
+      switch (closed) {
+        case "stopped":
+          answered(
+            await t.request("POST", `/api/organizations/${org.id}/stop`),
+            200,
+            organizationSchema
+          );
+          break;
+        case "completed":
+          await complete(agents, org);
+      }
+      await t.drain();
+      const seen = async () => ({
+        runs: await runs(org.id),
+        heartbeat: (await agent(org.id, org.lead.id)).heartbeat,
+      });
+      const before = await seen();
+      agents.queue(open.lead.id, idle);
+
+      time.advance(minutes(30));
+      await t.tickHeartbeats();
+      await t.drain();
+      expect(await seen()).toEqual(before);
+      expect(
+        agents
+          .of(open.lead.id)
+          .at(-1)!
+          .request.wakeReasons.map((r) => r.kind)
+      ).toEqual(["heartbeat"]);
+    }
+  );
 
   it("checks the input, the organization, and closed organizations", async () => {
     const t = await serveTest(owner, { runtime: quietCreation() });
