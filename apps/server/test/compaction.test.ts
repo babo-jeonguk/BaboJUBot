@@ -100,6 +100,7 @@ it("compacts a due paused session without creating a run or activity and denies 
   const { createScriptedRuntime } = await import("@babojubot/runtime");
   let now = new Date("2026-01-01T00:00:00Z"),
     calls = 0;
+  const maintenanceReplies: Awaited<ReturnType<typeof answerOf>>[] = [];
   const inner = createScriptedRuntime();
   const t = await serveTest(owner, {
     now: () => now,
@@ -150,35 +151,15 @@ it("compacts a due paused session without creating a run or activity and denies 
             body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
             signal,
           });
-        const listed = answered(
+        maintenanceReplies.push(
           await answerOf(await invoke("tools/list", {})),
-          200,
-          toolListReplySchema
+          await answerOf(
+            await invoke("tools/call", {
+              name: "get_run_context",
+              arguments: {},
+            })
+          )
         );
-        expect(listed.result.tools.length).toBeGreaterThan(0);
-        expect(listed.result.tools.map((t) => t.name)).toContain(
-          "get_run_context"
-        );
-        const deniedResponse = await invoke("tools/call", {
-          name: "get_run_context",
-          arguments: {},
-        });
-        const denied = await answerOf(deniedResponse);
-        answered(denied, 200, toolRefusalReplySchema);
-        expect(denied.body).toEqual({
-          jsonrpc: "2.0",
-          id: 1,
-          result: {
-            isError: true,
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ error: { code: "forbidden" } }),
-              },
-            ],
-            structuredContent: { error: { code: "forbidden" } },
-          },
-        });
         return { ok: true, nextSession: input.session };
       },
     },
@@ -208,6 +189,26 @@ it("compacts a due paused session without creating a run or activity and denies 
   now = new Date("2026-01-01T00:54:00Z");
   await t.tickCompactions();
   expect(calls).toBe(1);
+  expect(maintenanceReplies).toHaveLength(2);
+  const [listed, denied] = maintenanceReplies;
+  expect(
+    answered(listed!, 200, toolListReplySchema).result.tools.map((t) => t.name)
+  ).toContain("get_run_context");
+  answered(denied!, 200, toolRefusalReplySchema);
+  expect(denied!.body).toEqual({
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ error: { code: "forbidden" } }),
+        },
+      ],
+      structuredContent: { error: { code: "forbidden" } },
+    },
+  });
   expect(
     (await t.request("GET", `/api/organizations/${org.id}/runs`)).body
   ).toEqual(runs.body);
@@ -221,7 +222,8 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
   const { createScriptedRuntime } = await import("@babojubot/runtime");
   const inner = createScriptedRuntime();
   let now = new Date("2026-01-01T00:00:00Z"),
-    runs = 0;
+    runs = 0,
+    resumed: unknown;
   const began = owner.signal();
   const done = owner.gate();
   const t = await serveTest(owner, {
@@ -231,11 +233,7 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
       capabilities: { ...inner.capabilities, precompact: true },
       async execute(input) {
         runs++;
-        if (runs === 2)
-          expect(input.previousSession).toEqual({
-            id: "saved",
-            compacted: true,
-          });
+        if (runs === 2) resumed = input.previousSession;
         return {
           stopReason: "completed",
           error: null,
@@ -289,6 +287,7 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
   await owner.within(tick, "SERVER_COMPACTION_TICK");
   await t.drain();
   expect(runs).toBe(2);
+  expect(resumed).toEqual({ id: "saved", compacted: true });
 });
 it.each([
   ["had not finished", { ok: false, nextSession: null }, { id: "saved" }],

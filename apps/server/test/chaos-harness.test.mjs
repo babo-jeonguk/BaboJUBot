@@ -563,13 +563,16 @@ describe("chaos harness verdicts", () => {
       ["accepted_then_killed_steer_reaches_run_after_restart", "failed"],
       ["steer_in_flight_when_killed_is_not_lost", "failed"],
     ]);
-    for (const c of steerKillChecks({
-      source: "live",
-      ...hit,
-      acceptedBeforeKill: false,
-    }))
-      if (c.outcome === "not_run")
-        expect(c.reason).toBe("강제 종료 전에 끼워 넣기가 수락되지 않음");
+    expect(
+      steerKillChecks({
+        source: "live",
+        ...hit,
+        acceptedBeforeKill: false,
+      }).map((c) => [c.outcome, c.reason])
+    ).toEqual([
+      ["not_run", "강제 종료 전에 끼워 넣기가 수락되지 않음"],
+      ["passed", undefined],
+    ]);
   });
 
   it("judges a steer only by what the provider was asked", () => {

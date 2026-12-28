@@ -825,8 +825,9 @@ describe("server start recovery barrier", () => {
     // `held`가 열기 전에는 끝나지 않으므로, 그 알림도 이때까지 나갈 수 없다.
     const beforeRecovery = await stream.received();
     expect(runtime.executions()).toEqual([]);
-    for (const event of beforeRecovery.events)
-      expect(event.type).toBe("message.created");
+    expect(beforeRecovery.events.map((event) => event.type)).toEqual([
+      "message.created",
+    ]);
     expect(await statement(() => runStatus(data.db, late!.runId))).toBe(
       "running"
     );

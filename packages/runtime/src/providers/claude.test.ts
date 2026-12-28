@@ -155,33 +155,25 @@ it("delivers steering to the active stream and rejects unknown and finished runs
       "CLAUDE_STEER"
     )
   ).toBe("rejected");
+  const steered: { unknownRun: string; activeRun: string }[] = [];
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
       emit: async () => {
-        expect(
-          await folders.within(
-            required(
-              provider.adapter,
-              "steer"
-            )({
-              ...message,
-              runId: crypto.randomUUID(),
-            }),
+        const steer = required(provider.adapter, "steer");
+        steered.push({
+          unknownRun: await folders.within(
+            steer({ ...message, runId: crypto.randomUUID() }),
             "CLAUDE_STEER"
-          )
-        ).toBe("rejected");
-        expect(
-          await folders.within(
-            required(provider.adapter, "steer")(message),
-            "CLAUDE_STEER"
-          )
-        ).toBe("accepted");
+          ),
+          activeRun: await folders.within(steer(message), "CLAUDE_STEER"),
+        });
       },
     }),
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("completed");
+  expect(steered).toEqual([{ unknownRun: "rejected", activeRun: "accepted" }]);
   expect(
     await folders.within(
       required(provider.adapter, "steer")(message),

@@ -624,10 +624,12 @@ describe("the queue cap", () => {
     ] as const) {
       const { plan, stored } = await attempt("하나 더", delivery, to);
       expect(stored).toEqual(refused("queue_full"));
-      if (plan.conversation)
+      const planned = plan.conversation ? [plan.conversation.id] : [];
+      expect(planned).toHaveLength(to === "new" ? 1 : 0);
+      for (const id of planned)
         expect(
           await owner.step("DATABASE_QUERY", () =>
-            findConversation(t.db, orgId, plan.conversation!.id)
+            findConversation(t.db, orgId, id)
           )
         ).toBeUndefined();
     }
