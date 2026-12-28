@@ -1016,6 +1016,65 @@ describe("isolated runs", () => {
     });
   });
 
+  it("answers MCP through the relay at the container's address, not at a foreign name", async () => {
+    const parts = doubleParts();
+    const fake = fakeDocker(parts);
+    const answers: [string, number][] = [];
+    const { connection } = realConnection(parts.works, {
+      onRequest: async (request, signal) => {
+        const { token, toolsBaseUrl } = request.access;
+        await inRelaySessions(
+          parts.hub,
+          [{ identity: request.identity, required: [] }],
+          signal,
+          async ([session]) => {
+            for (const host of [new URL(toolsBaseUrl).host, "outside.example"])
+              answers.push([
+                host,
+                (
+                  await overSocket(
+                    path.join(session!.directory, "tools.sock"),
+                    "/api/tools/mcp",
+                    signal,
+                    {
+                      method: "POST",
+                      headers: {
+                        host,
+                        authorization: `Bearer ${token}`,
+                        "content-type": "application/json",
+                      },
+                      body: JSON.stringify({
+                        jsonrpc: "2.0",
+                        id: 1,
+                        method: "ping",
+                      }),
+                    }
+                  )
+                ).status,
+              ]);
+          },
+          "the MCP requests over the relay failed"
+        );
+      },
+    });
+    const t = await serveTest(owner, {
+      providers: [...createFakeProviders(1), connection],
+      isolation: { docker: fake.docker, protectedPorts: [54329] },
+    });
+    answered(
+      await t.request("PUT", "/api/providers/isolation", { isolated: true }),
+      200,
+      providerSettingsSchema
+    );
+    await readinessResettled(owner, t);
+    await helpers(t).createOrganization("real");
+    await t.drain();
+    expect(answers).toEqual([
+      [new URL(containerToolsOrigin).host, 200],
+      ["outside.example", 403],
+    ]);
+  });
+
   it("answers a broken request through the relay with the same JSON error as the user API", async () => {
     const parts = doubleParts();
     const fake = fakeDocker(parts);

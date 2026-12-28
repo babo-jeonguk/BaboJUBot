@@ -29,6 +29,7 @@ import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import { stopRequest } from "../src/stop-request.ts";
 import { waitForPath } from "./path-wait.ts";
+import { requestFrom } from "./request-from.ts";
 import {
   ChildOutputEnded,
   openEventStream,
@@ -547,6 +548,42 @@ it.each(["-1", "0", "1.5", "Infinity", "2147483648", "soon"])(
     );
   }
 );
+
+it("refuses to start with an origin that is not exact, without showing the value", async () => {
+  const external = await externalDatabase();
+  const child = await startMain({
+    DATABASE_URL: external.url,
+    BABOJUBOT_PUBLIC_ORIGINS:
+      "https://research.example, https://owner:secret@research.example",
+  });
+  const { code } = await waitExit(child);
+  await outputClosed(child);
+  expect(code, child.stderrText()).toBe(1);
+  expect(child.stdoutText()).toBe("");
+  expect(stderrLines(child)).toContain(
+    "ServerStartRefused: BABOJUBOT_PUBLIC_ORIGINS must list exact origins such as https://research.example separated by commas (no path, trailing slash, wildcard, user info, uppercase or default port); entry 2 is not one"
+  );
+  expect(child.stderrText()).not.toContain("secret");
+});
+
+it("answers at the origins it was given", async () => {
+  const external = await externalDatabase();
+  const child = await startMain({
+    DATABASE_URL: external.url,
+    BABOJUBOT_PUBLIC_ORIGINS: "https://research.example",
+  });
+  await child.ready();
+  const health = async (host: string) =>
+    (
+      await requestFrom(
+        owner,
+        { host, origin: `https://${host}` },
+        `${serverUrl(child)}/api/health`
+      )
+    ).status;
+  expect(await health("research.example")).toBe(200);
+  expect(await health("outside.example")).toBe(403);
+});
 
 type Exit = {
   code: number | null;

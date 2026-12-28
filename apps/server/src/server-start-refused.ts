@@ -4,7 +4,9 @@ export type ServerStartRefusal =
   | { code: "PROVIDERS_AND_RUNTIME" }
   | { code: "HTTP_SERVER_IN_USE" }
   | { code: "PROVIDER_CONNECTIONS_INVALID"; reason: string }
-  | { code: "SHUTDOWN_DEADLINE_INVALID"; value: string };
+  | { code: "SHUTDOWN_DEADLINE_INVALID"; value: string }
+  /** 값에는 비밀번호가 섞여 있을 수 있어 몇째 값인지만 싣는다. */
+  | { code: "PUBLIC_ORIGIN_INVALID"; position: number };
 
 function startRefusalMessage(detail: ServerStartRefusal) {
   switch (detail.code) {
@@ -18,6 +20,8 @@ function startRefusalMessage(detail: ServerStartRefusal) {
       return detail.reason;
     case "SHUTDOWN_DEADLINE_INVALID":
       return `BABOJUBOT_SHUTDOWN_TIMEOUT_MS must be a whole number of milliseconds from 1 to 2147483647, got "${detail.value}"`;
+    case "PUBLIC_ORIGIN_INVALID":
+      return `BABOJUBOT_PUBLIC_ORIGINS must list exact origins such as https://research.example separated by commas (no path, trailing slash, wildcard, user info, uppercase or default port); entry ${detail.position} is not one`;
   }
 }
 

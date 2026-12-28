@@ -33,7 +33,6 @@ import {
   markConversationReadInputSchema,
   organizationCommands,
   orgToolsBasePath,
-  orIfUnreadable,
   sendOwnerMessageInputSchema,
   editQueuedMessageInputSchema,
   conversationPageQuerySchema,
@@ -152,6 +151,12 @@ import { registerOwnerRoutes } from "./owner-routes.ts";
 import { ownerRefusalResponses, type OwnerRefusal } from "./problems.ts";
 import { createProviderRegistry } from "./providers.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
+import {
+  authority,
+  fromTrustedSource,
+  refuseUntrustedSource,
+  type PublicOrigin,
+} from "./request-source.ts";
 import { ReadinessMonitor } from "./readiness.ts";
 import { RefusalLog } from "./refusal-log.ts";
 import {
@@ -179,6 +184,8 @@ export type ServerOptions = {
   server: http.Server;
   port: number;
   host?: string;
+  /** 이 컴퓨터의 이름과 들은 주소 말고 서버를 부를 수 있는 출처. */
+  publicOrigins?: readonly PublicOrigin[];
   webDistDir?: string;
   providers?: ProviderConnection[];
   /** `providers`와 함께 쓰지 않는다. */
@@ -243,6 +250,7 @@ export async function startServer({
   server,
   port,
   host = "127.0.0.1",
+  publicOrigins = [],
   webDistDir,
   providers,
   runtime,
@@ -360,6 +368,7 @@ export async function startServer({
 
   const app = express();
   trackHandlers(app, work);
+  app.use(refuseUntrustedSource(publicOrigins));
   app.use(express.json({ limit: jsonBodyLimitBytes }));
   const compactionTools = compactions.router();
   const { router: organizationTools, settle: settleIntent } = orgToolsRouter({
@@ -1178,9 +1187,9 @@ export async function startServer({
     socket: Duplex,
     head: Buffer
   ) {
+    if (!fromTrustedSource(req, publicOrigins)) return refuse(socket, 403);
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname !== eventStreamPath) return refuse(socket, 404);
-    if (!isSameOrigin(req)) return refuse(socket, 403);
     const organizationId = url.searchParams.get("organizationId");
     let scope: StreamScope = { kind: "all" };
     if (organizationId !== null) {
@@ -1308,7 +1317,7 @@ export async function startServer({
       server.listen(port, host, resolve);
     });
     const address = server.address() as net.AddressInfo;
-    url = `http://${host}:${address.port}`;
+    url = `http://${authority({ host: reachable(address.address), port: address.port })}`;
     // 감독 실행기를 준비하지 못해도 서버는 뜨고, 실행 시도는 띄우지 않고 그 이유로 실패한다.
     // 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
     await prepareRunSupervisor();
@@ -1414,11 +1423,10 @@ function respond<T>(
   res.status(status).json(body(outcome.value));
 }
 
-/** 브라우저는 WebSocket에 동일 출처 정책을 적용하지 않는다. Origin이 없는 연결(브라우저가 아닌 client)은 허용한다. */
-function isSameOrigin(req: http.IncomingMessage) {
-  const origin = req.headers.origin;
-  if (origin === undefined) return true;
-  return orIfUnreadable(() => new URL(origin).host === req.headers.host, false);
+/** 모든 주소로 듣는 서버를 이 컴퓨터에서 부를 주소. 실행 시도가 이 주소로 조직 도구를 부른다. */
+function reachable(address: string) {
+  if (address === "0.0.0.0") return "127.0.0.1";
+  return address === "::" ? "::1" : address;
 }
 
 function refuse(socket: Duplex, status: number) {

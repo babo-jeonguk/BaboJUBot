@@ -127,6 +127,8 @@ type OwnedStream = Subscription & {
   once: (event: "close", listener: () => void) => void;
 };
 
+type StreamSource = { origin?: string; host?: string };
+
 export type TestServerClient = {
   baseUrl: string;
   db: TestDatabase["db"];
@@ -162,10 +164,10 @@ export type TestServerClient = {
   stopServer: () => Promise<void>;
   /** 서버를 끄는 중이면 지금 하는 단계(정리 시한이 지났을 때 알리는 값). */
   stopProgress: () => string;
-  /** 구독 준비(`ready`)까지 기다린 Event stream 연결. `origin`을 주면 브라우저처럼 Origin header를 보낸다. */
+  /** 구독 준비(`ready`)까지 기다린 Event stream 연결. `origin`을 주면 브라우저처럼 Origin header를 보내고, `host`를 주면 그 이름으로 부른다. */
   subscribe: (
     scope: StreamScope,
-    options?: { origin?: string }
+    options?: StreamSource
   ) => Promise<Subscription>;
 };
 
@@ -186,6 +188,10 @@ export type TestServerOptions = {
   isolation?: ServerOptions["isolation"];
   /** 빌드한 화면 디렉터리. 있으면 API 밖의 경로에 SPA로 낸다. */
   webDistDir?: string;
+  /** 듣는 주소. 기본은 제품처럼 127.0.0.1이다. */
+  host?: string;
+  /** 서버를 부를 수 있는 다른 출처. */
+  publicOrigins?: ServerOptions["publicOrigins"];
   /** 끝을 기다리지 않는 일의 장부. 그 상한이나 끝을 시험이 볼 때만 준다. */
   lateWork?: LateWork;
 };
@@ -814,11 +820,11 @@ export async function serveTest(
         owner.end(server),
       ]);
     },
-    subscribe: (scope, { origin } = {}) => {
+    subscribe: (scope, source = {}) => {
       const stream = ownedEventStream(
         owner,
         eventStreamUrl(server.url, scope),
-        origin
+        source
       );
       streams.add(stream.stream);
       return stream.subscribed;
@@ -830,14 +836,17 @@ export async function serveTest(
 function ownedEventStream(
   owner: TieredStreamOwner,
   url: string,
-  origin: string | undefined
+  { origin, host }: StreamSource
 ) {
   // 연결은 공용 소켓 획득(`acquireClosable`)으로 얻는다. WebSocket에는 `destroy`가 없어, 놓기의 끊기는 구독의 즉시 끊기(시험이 청한
   // 닫힘이라 구독이 실패로 보지 않는다)로 둔다.
   // 만들기는 획득 안에서 동기로 돈다: 획득이 돌려줄 때 준비 기다림이 이미 있다.
   const made: { ready?: () => Promise<void> } = {};
   const opening = (bounds: StreamBounds) => () => {
-    const opened = eventStreamOn(new WebSocket(url, { origin }), bounds);
+    const opened = eventStreamOn(
+      new WebSocket(url, { origin, ...(host && { headers: { host } }) }),
+      bounds
+    );
     made.ready = opened.ready;
     return opened.stream;
   };
@@ -852,9 +861,9 @@ function ownedEventStream(
 export function openEventStream(
   owner: TieredStreamOwner,
   url: string,
-  { origin }: { origin?: string } = {}
+  source: StreamSource = {}
 ): Promise<Subscription> {
-  return ownedEventStream(owner, url, origin).subscribed;
+  return ownedEventStream(owner, url, source).subscribed;
 }
 
 type EventStreamDetail =

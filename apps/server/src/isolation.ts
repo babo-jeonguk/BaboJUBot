@@ -15,6 +15,7 @@ import {
   type RelayHooks,
 } from "@babojubot/runtime";
 import type { LateWork } from "@babojubot/process";
+import { authority } from "./request-source.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { track, type ServerWork } from "./server-work.ts";
 
@@ -56,9 +57,6 @@ export type IsolationTarget = Pick<
   ProviderConnection,
   "isolatable" | "credentialRelay"
 >;
-
-const authority = ({ host, port }: { host: string; port: number }) =>
-  `${host.includes(":") ? `[${host}]` : host}:${port}`;
 
 /** 로그인 원본은 컨테이너에 넣지 않으므로, 중계가 없거나 검증되지 않았으면 다른 경로로 원본을 넘기지 않고 실행하지 않는다. */
 function relayRefusal(
