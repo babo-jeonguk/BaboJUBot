@@ -318,7 +318,10 @@ it("names a work that does not end after the row is let go, and keeps the failur
       {
         name: "StageTimeout",
         stage: "QUEUE_WORK_ENDED",
-        inProgress: [{ what: "work 0 queued on the row" }],
+        // 그 순간 도는 것이 모두 실린다: 느린 컴퓨터에서는 work 1도 있을 수 있다.
+        inProgress: expect.arrayContaining([
+          expect.objectContaining({ what: "work 0 queued on the row" }),
+        ]),
       },
       refusal,
     ],
