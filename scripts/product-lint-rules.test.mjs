@@ -553,6 +553,8 @@ test("code does not take the path of a file URL from its pathname", async () => 
     "a written file address": `export const file = new URL("file:///tmp/a%20b").pathname;\n`,
     "a worked out path on a written file address": `export const file = (name) => new URL(name, "file:///tmp/").pathname;\n`,
     "a written file address with a base": `export const file = new URL("FILE:///tmp/a", "https://example.org").pathname;\n`,
+    "a file address object before a web address": `const page = new URL("file:///tmp/a");\nexport const file = new URL(page, "https://example.org").pathname;\n`,
+    "a written file address after a space": `export const file = new URL(" file:///tmp/a").pathname;\n`,
     "a path that a colon follows": `export const file = new URL("./a:b.json", import.meta.url).pathname;\n`,
     "an address made from another": `import { pathToFileURL } from "node:url";\nexport const file = new URL("x", pathToFileURL("/tmp/").href).pathname;\n`,
   };
@@ -591,8 +593,12 @@ test("code does not take the path of a file URL from its pathname", async () => 
     `export const path = new URL("https://example.org/a", import.meta.url).pathname;\n`,
     "export const path = new URL(`HTTPS://example.org/${name}`, import.meta.url).pathname;\n",
     `const page = "https://example.org/a";\nexport const path = new URL(page, import.meta.url).pathname;\n`,
+    `const page = new URL("https://example.org/a");\nexport const path = new URL(page, import.meta.url).pathname;\n`,
+    `const page = new URL("https://example.org/a");\nexport const path = new URL(page.href, import.meta.url).pathname;\n`,
+    `export const path = new URL(" \\n\\0https://example.org/a", import.meta.url).pathname;\n`,
     `export function Made() {\n  this.path = new.target.url.pathname;\n  this.other = new URL("./a", new.target.url).pathname;\n}\n`,
     `const here = new URL(".", here);\nexport const file = here.pathname;\n`,
+    `const here = new URL(here, here);\nexport const file = here.pathname;\n`,
   ])
     await check(allowed, "scripts/sample.mjs", [], allowed);
   assert.deepEqual(wrong, []);

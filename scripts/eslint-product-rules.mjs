@@ -177,43 +177,41 @@ const noComputedIn = {
 };
 
 const urlMakers = new Set(["global:URL", "module:url:URL"]);
-/** 적힌 글이 스킴으로 시작하면 그 스킴. 상대 주소와 글이 아닌 것은 undefined다. */
-function writtenScheme(sourceCode, value) {
+/** URL 파서처럼 앞의 공백과 제어 문자(`!`보다 앞선 글자)는 떼고 읽는다. */
+const schemeAtStart = /^[^!-\u{10ffff}]*([A-Za-z][A-Za-z\d+.-]*):/u;
+/** 식이 뜻하는 주소의 스킴. 상대 주소이거나 알 수 없으면 undefined다. */
+function schemeOf(sourceCode, value, seen = new Set()) {
+  if (!value) return undefined;
   const node = unwrap(keptValue(sourceCode, unwrap(value)));
-  const text =
-    node.type === "TemplateLiteral"
-      ? node.quasis[0].value.cooked
-      : stringOf(node);
-  return /^([a-z][a-z\d+.-]*):/i.exec(text ?? "")?.[1]?.toLowerCase();
-}
-/** 파일 주소임이 적힌 식: `import.meta.url`, `pathToFileURL(…)`, `file:` 글, 그것으로 만든 `new URL(…)`. */
-function isFileUrl(sourceCode, value, depth = 0) {
   // 자기 이름을 다시 쓰는 초기값은 제자리로 돌아온다.
-  if (depth > 30) return false;
-  const node = unwrap(keptValue(sourceCode, unwrap(value)));
+  if (seen.has(node)) return undefined;
+  seen.add(node);
+  const inside = (each) => schemeOf(sourceCode, each, seen);
   switch (node.type) {
     case "Literal":
-    case "TemplateLiteral":
-      return writtenScheme(sourceCode, node) === "file";
+    case "TemplateLiteral": {
+      const text = stringOf(node) ?? node.quasis?.[0].value.cooked ?? "";
+      return schemeAtStart.exec(text)?.[1]?.toLowerCase();
+    }
     case "MemberExpression":
-      return node.object.type === "MetaProperty"
-        ? node.object.meta.name === "import" && propertyName(node) === "url"
-        : propertyName(node) === "href" &&
-            isFileUrl(sourceCode, node.object, depth + 1);
+      if (node.object.type === "MetaProperty")
+        return node.object.meta.name === "import" &&
+          propertyName(node) === "url"
+          ? "file"
+          : undefined;
+      return propertyName(node) === "href" ? inside(node.object) : undefined;
     case "CallExpression":
-      return originName(sourceCode, node.callee) === "module:url:pathToFileURL";
+      return originName(sourceCode, node.callee) === "module:url:pathToFileURL"
+        ? "file"
+        : undefined;
     case "NewExpression": {
-      const [first] = node.arguments;
-      if (!first || !urlMakers.has(originName(sourceCode, node.callee) ?? ""))
-        return false;
-      // 스킴이 적힌 첫 인수는 기준 주소를 쓰지 않는다.
-      const scheme = writtenScheme(sourceCode, first);
-      return scheme === undefined
-        ? node.arguments.some((each) => isFileUrl(sourceCode, each, depth + 1))
-        : scheme === "file";
+      if (!urlMakers.has(originName(sourceCode, node.callee) ?? ""))
+        return undefined;
+      const [address, base] = node.arguments;
+      return inside(address) ?? inside(base);
     }
     default:
-      return false;
+      return undefined;
   }
 }
 
@@ -234,7 +232,7 @@ const noFileUrlPathname = {
   create(context) {
     const { sourceCode } = context;
     const judge = (node, name, value) => {
-      if (name === "pathname" && isFileUrl(sourceCode, value))
+      if (name === "pathname" && schemeOf(sourceCode, value) === "file")
         context.report({ node, messageId: "pathname" });
     };
     return {
