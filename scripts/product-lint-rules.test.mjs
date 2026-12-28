@@ -562,7 +562,10 @@ test("code does not take the path of a file URL from its pathname", async () => 
   for (const place of everyCodePlace)
     for (const [shape, code] of Object.entries(caught))
       await check(code, place, reported, shape);
-  for (const [value, use] of /** @type {const} */ ([
+  for (const [
+    value,
+    use,
+  ] of /** @type {[import("./lint-access-shapes.mjs").AccessShapeOptions["value"], (made: string) => string][]} */ ([
     [
       { module: "node:url", path: ["pathToFileURL"] },
       (made) => `export const file = ${made}("/tmp/a b").pathname;\n`,
