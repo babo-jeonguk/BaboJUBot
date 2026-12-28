@@ -123,6 +123,27 @@ export function scriptedAgents({
   };
 }
 
+/** 에이전트마다 마지막 실행 시도의 신원과 토큰을 붙잡는 프로바이더. 붙잡은 토큰으로 시험이 직접 도구를 부른다. */
+export function capturingTokens(inner: RuntimeAdapter) {
+  const runs = new Map<string, { runId: string; token: string }>();
+  const runtime: RuntimeAdapter = {
+    ...inner,
+    execute(request, control) {
+      runs.set(request.identity.agentId, {
+        runId: request.identity.runId,
+        token: request.access.token,
+      });
+      return inner.execute(request, control);
+    },
+  };
+  const runOf = (agentId: string) => runs.get(agentId)!;
+  return {
+    runtime,
+    runOf,
+    tokenOf: (agentId: string) => runOf(agentId).token,
+  };
+}
+
 /** 대본 실행의 도구 호출 하나를 결과로 줄인다: 성공은 도구 이름만, 실패는 그 상태와 오류 code까지. */
 export const toolCallOutcome = (call: ScriptState["calls"][number]) =>
   call.ok

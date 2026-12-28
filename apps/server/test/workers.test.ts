@@ -10,7 +10,6 @@ import {
   orgToolNames,
   orgTools,
   organizationDetailSchema,
-  type RuntimeAdapter,
   type WakeReason,
   organizationSchema,
 } from "@babojubot/contracts";
@@ -23,6 +22,7 @@ import {
   goal,
   idle,
   reasons,
+  capturingTokens,
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
@@ -46,18 +46,6 @@ const workerDecisions = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter(
     (r) => r.kind === "approval_decision" && r.approvalKind === "add_worker"
   );
-
-function capturingTokens(inner: RuntimeAdapter) {
-  const tokens = new Map<string, string>();
-  const runtime: RuntimeAdapter = {
-    ...inner,
-    execute(request, control) {
-      tokens.set(request.identity.agentId, request.access.token);
-      return inner.execute(request, control);
-    },
-  };
-  return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
-}
 
 /** 승인 정책이 켜진 작업자 추가의 답에서 결정을 기다리는 승인 요청의 ID. */
 function pendingApprovalId(reply: Reply) {

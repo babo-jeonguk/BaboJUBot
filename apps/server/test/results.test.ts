@@ -11,7 +11,6 @@ import {
   type Event,
   type OrganizationCommand,
   type OrgToolMethod,
-  type RuntimeAdapter,
   type WakeReason,
   apiFailureSchema,
   organizationSchema,
@@ -27,6 +26,7 @@ import {
   idle,
   ok,
   reasons,
+  capturingTokens,
   scriptedAgents,
   serverHelpers,
   toolCallOutcome,
@@ -56,18 +56,6 @@ function requestBody(method: OrgToolMethod, body: unknown) {
 }
 const changesRequested = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter((r) => r.kind === "result_changes_requested");
-function capturingTokens(inner: RuntimeAdapter) {
-  const tokens = new Map<string, string>();
-  const runtime: RuntimeAdapter = {
-    ...inner,
-    execute(request, control) {
-      tokens.set(request.identity.agentId, request.access.token);
-      return inner.execute(request, control);
-    },
-  };
-  return { runtime, tokenOf: (agentId: string) => tokens.get(agentId)! };
-}
-
 function helpers(t: ServedTest) {
   const { get, say, taskDetail, tasksOf, eventsOf, researching } =
     serverHelpers(() => t);
