@@ -82,11 +82,16 @@ const gateWroteLine = "chaos gate wrote";
  */
 function gateChannel(child) {
   let news = Promise.withResolvers();
+  const leaderEnd = child.exited.then(() => {
+    channel.leaderGone = true;
+    channel.wake();
+  });
   const channel = {
     child,
     /** 관문이 알린 횟수. 무엇을 썼는지는 파일을 다시 읽어 안다. */
     writes: 0,
     leaderGone: false,
+    leaderEnd,
     /** 서버가 끝날 때 출력의 닫힘이 먼저 보일 수 있어, 둘 가운데 먼저 온 것이 통로의 끝이다. */
     ended: () => channel.leaderGone || !!child.stdout?.closed,
     next: () => news.promise,
@@ -97,12 +102,6 @@ function gateChannel(child) {
     },
   };
   child.stdout?.once("close", channel.wake);
-  const gone = () => {
-    channel.leaderGone = true;
-    channel.wake();
-  };
-  // 거절의 원인은 끝을 기다리는 쪽이 같은 약속에서 읽는다.
-  child.exited.then(gone, gone);
   return channel;
 }
 
@@ -316,7 +315,7 @@ export function chaosServer({
   /** 사고 재현: 서버 프로세스만 강제로 끝내고 내장 DB와 프로바이더 프로세스는 남긴다. 스스로 끝난 서버는 재현한 사고가 아니다. */
   async function kill() {
     if (current === undefined) return;
-    const { child, leaderGone } = current;
+    const { child, leaderGone, leaderEnd } = current;
     if (leaderGone)
       throw new ChaosServerFailure({
         code: "ENDED_BEFORE_KILL",
@@ -327,7 +326,7 @@ export function chaosServer({
     const pid = child.pid;
     await observeWithin(
       timers,
-      child.exited,
+      leaderEnd,
       serverKillWaitMs,
       () =>
         new ChaosServerFailure({
