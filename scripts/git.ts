@@ -211,9 +211,11 @@ export const commitOf = (place: GitPlace, revision: string) =>
 export const headCommit = (place: GitPlace) => commitOf(place, "HEAD");
 export const mergeBaseWithHead = (place: GitPlace, revision: string) =>
   line(place, "merge-base", "HEAD", revision);
-/** ref가 없으면 undefined다. */
+/** 정확히 그 이름의 ref가 없으면 undefined다. `for-each-ref`는 그 이름 아래의 ref도 답한다. */
 export const refCommit = (place: GitPlace, ref: string) =>
-  line(place, "for-each-ref", "--format=%(objectname)", ref) || undefined;
+  lines(place, "for-each-ref", "--format=%(objectname) %(refname)", ref)
+    .find((each) => each.endsWith(` ${ref}`))
+    ?.split(" ", 1)[0];
 export const setRef = (place: GitPlace, ref: string, commit: string) => {
   output(place, "update-ref", ref, commit);
 };

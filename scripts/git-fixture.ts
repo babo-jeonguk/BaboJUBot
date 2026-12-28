@@ -61,7 +61,7 @@ export function gitRepository(root: string) {
     linkRef(ref: string, target: string) {
       git("symbolic-ref", ref, target);
     },
-    /** ref가 가리키는 커밋. 없으면 빈 글이다. */
+    /** 그 이름과 그 아래의 ref들이 가리키는 커밋. 없으면 빈 글이다. */
     refCommit: (ref: string) =>
       git("for-each-ref", "--format=%(objectname)", ref),
     setOrigin(url: string) {

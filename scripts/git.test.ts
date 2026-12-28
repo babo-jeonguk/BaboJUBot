@@ -213,6 +213,11 @@ ownedTest("commits are named by what git holds", "process", async (owner) => {
   assert.equal(headContains(git.place, git.strayCommit("stray")), false);
   assert.equal(refCommit(git.place, "refs/heads/main"), second);
   assert.equal(refCommit(git.place, "refs/heads/none"), undefined);
+  git.setRef("refs/heads/topic/one", first);
+  git.setRef("refs/heads/topic/two", second);
+  assert.equal(refCommit(git.place, "refs/heads/topic/one"), first);
+  // 아래에 다른 ref를 둔 이름은 ref가 아니다.
+  assert.equal(refCommit(git.place, "refs/heads/topic"), undefined);
 
   assert.equal(originUrl(git.place), undefined);
   git.setOrigin("https://github.com/acme/demo.git");
@@ -272,6 +277,27 @@ ownedTest(
     assert.equal(absent.code, "GIT_NOT_COMPLETED");
     assert.ok(absent.cause instanceof Error && "code" in absent.cause);
     assert.equal(absent.cause.code, "ENOENT");
+  },
+  needs("posix-shell")
+);
+
+ownedTest(
+  "an index record that cannot be read is handed on and the rest are still read",
+  "process",
+  async (owner) => {
+    const root = await folder(owner);
+    const listing = fakeGit(
+      root,
+      `case "$*" in
+*--deleted*) printf '%s\\0' gone.ts ;;
+*) printf '%s\\0' '100644 a1 0\ta.ts' '100644 b.ts' '100644 c1 0\tgone.ts' '100755 d1 0\td.sh' ;;
+esac`
+    );
+    assert.deepEqual(indexEntries(listing), [
+      { mode: "100644", path: "a.ts" },
+      { unread: "100644 b.ts" },
+      { mode: "100755", path: "d.sh" },
+    ]);
   },
   needs("posix-shell")
 );
