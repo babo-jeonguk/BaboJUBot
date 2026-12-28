@@ -18,7 +18,8 @@ import {
   serverHelpers,
   toolCallOutcome,
 } from "./scenarios.ts";
-import { allOwned, serveTest, type ServedTest } from "./support.ts";
+import { queuedOn } from "@babojubot/db/testing";
+import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -888,35 +889,35 @@ describe("research map", () => {
     const t = await serveTest(owner, { runtime: agents.runtime });
     const { researching, edit, mapOf } = helpers(t);
     const org = await researching(agents, "동시 편집 조직");
-    for (let round = 0; round < 3; round++) {
-      const make = async (title: string) =>
-        answered(
-          await edit("POST", org.id, "/research-nodes", {
-            kind: "problem",
-            title,
-          }),
-          201,
-          researchNodeSchema
-        ).id;
-      const [x, y] = [await make(`X${round}`), await make(`Y${round}`)];
-      const results = await allOwned([
-        edit("POST", org.id, `/research-nodes/${x}/parent`, {
-          parentNodeId: y,
+    const make = async (title: string) =>
+      answered(
+        await edit("POST", org.id, "/research-nodes", {
+          kind: "problem",
+          title,
         }),
-        edit("POST", org.id, `/research-nodes/${y}/parent`, {
-          parentNodeId: x,
-        }),
-      ]);
-      expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
-      expect(results.find((r) => r.status === 409)).toEqual({
-        status: 409,
-        body: { error: { code: "primary_cycle" } },
-      });
-      const nodes = (await mapOf(org.id)).nodes.filter(
-        (n) => n.id === x || n.id === y
-      );
-      expect(nodes.filter((n) => n.parentNodeId !== null)).toHaveLength(1);
-    }
+        201,
+        researchNodeSchema
+      ).id;
+    const [x, y] = [await make("X"), await make("Y")];
+    // 노드 만들기가 깨운 실행도 조직 행을 기다리므로 먼저 끝낸다.
+    await t.drain();
+    const under = (node: string, parentNodeId: string) => () =>
+      edit("POST", org.id, `/research-nodes/${node}/parent`, { parentNodeId });
+    const [first, second] = await queuedOn(
+      owner,
+      t.db,
+      { organization: org.id },
+      [under(x, y), under(y, x)]
+    );
+    expect(first.status).toBe(200);
+    expect(second).toEqual({
+      status: 409,
+      body: { error: { code: "primary_cycle" } },
+    });
+    const parents = (await mapOf(org.id)).nodes
+      .filter((n) => n.id === x || n.id === y)
+      .map((n) => [n.id, n.parentNodeId]);
+    expect(Object.fromEntries(parents)).toEqual({ [x]: y, [y]: null });
     await t.drain();
   });
 });

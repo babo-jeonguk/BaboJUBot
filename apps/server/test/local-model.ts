@@ -24,11 +24,8 @@ export type ModelRequest = {
   raw: string;
   body: z.infer<typeof modelRequestBodySchema>;
 };
-/**
- * 그 요청이 처리하는 깨우기의 본문. 제품은 마지막 사용자 메시지에 실행 맥락 JSON(`wakeReasons`)을 보낸다.
- * 맥락의 대화에는 앞선 메시지도 있으므로 표지는 이번 깨우기에서만 찾는다.
- */
-export function wakeText(request: ModelRequest) {
+/** 제품이 마지막 사용자 메시지에 보낸 실행 맥락 JSON. JSON이 아니면 없다. */
+function wakeContext(request: ModelRequest) {
   const content = request.body.messages
     ?.filter((m) => m.role === "user")
     .at(-1)?.content;
@@ -42,13 +39,20 @@ export function wakeText(request: ModelRequest) {
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    if (error instanceof SyntaxError) return "";
+    if (error instanceof SyntaxError) return undefined;
     throw error;
   }
-  return (wakeContextSchema.parse(parsed).wakeReasons ?? [])
+  return wakeContextSchema.parse(parsed);
+}
+/** 그 요청이 처리하는 깨우기의 본문. 맥락의 대화에는 앞선 메시지도 있으므로 표지는 이번 깨우기에서만 찾는다. */
+export function wakeText(request: ModelRequest) {
+  return (wakeContext(request)?.wakeReasons ?? [])
     .map((wake) => (typeof wake.body === "string" ? wake.body : ""))
     .join("\n");
 }
+/** 그 요청을 보낸 실행 시도의 조직과 에이전트. */
+export const senderOf = (request: ModelRequest) =>
+  wakeContext(request)?.identity;
 /** 거부된 `\0` 표기. JSON 본문에서는 역슬래시가 두 번 나온다. */
 export const refusedPattern = String.raw`"^[^\\0]*$"`;
 
@@ -65,6 +69,8 @@ export async function startLocalModel(
    */
   let toolCalls:
     ((request: ModelRequest) => ModelToolCall[] | undefined) | undefined;
+  /** 요청에 답하기 전에 기다릴 것을 정한다. 없으면 바로 답한다. */
+  let hold: ((request: ModelRequest) => Promise<void> | undefined) | undefined;
   const server = http.createServer(
     answering(async (req, res) => {
       let raw = "";
@@ -76,6 +82,7 @@ export async function startLocalModel(
       const body = modelRequestBodySchema.parse(JSON.parse(raw));
       const request = { raw, body };
       requests.push(request);
+      await hold?.(request);
       const last = wakeText(request);
       const refuse = (status: number, code: string) => {
         res.writeHead(status, { "content-type": "application/json" });
@@ -196,6 +203,11 @@ export async function startLocalModel(
       plan: ((request: ModelRequest) => ModelToolCall[] | undefined) | undefined
     ) {
       toolCalls = plan;
+    },
+    holdRequests(
+      plan: ((request: ModelRequest) => Promise<void> | undefined) | undefined
+    ) {
+      hold = plan;
     },
   };
 }

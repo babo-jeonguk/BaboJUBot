@@ -10,7 +10,6 @@ import {
   orgToolNames,
   orgTools,
   organizationDetailSchema,
-  type ApprovalStatus,
   type RuntimeAdapter,
   type WakeReason,
   organizationSchema,
@@ -27,7 +26,8 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import { allOwned, serveTest, type ServedTest } from "./support.ts";
+import { queuedOn } from "@babojubot/db/testing";
+import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -46,17 +46,6 @@ const workerDecisions = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter(
     (r) => r.kind === "approval_decision" && r.approvalKind === "add_worker"
   );
-
-function addedWorkers(status: ApprovalStatus): number {
-  switch (status) {
-    case "approved":
-      return 1;
-    case "pending":
-    case "rejected":
-    case "changes_requested":
-      return 0;
-  }
-}
 
 function capturingTokens(inner: RuntimeAdapter) {
   const tokens = new Map<string, string>();
@@ -502,26 +491,21 @@ describe("add_worker approval policy", () => {
     const approvalId = pendingApprovalId(await s.addWorker());
     await s.finish();
 
-    const results = await allOwned([
-      decide(s.org.id, approvalId, { decision: "approve" }),
-      decide(s.org.id, approvalId, { decision: "reject", note: "아니오" }),
-      decide(s.org.id, approvalId, { decision: "approve" }),
+    const results = await queuedOn(owner, t.db, { organization: s.org.id }, [
+      () => decide(s.org.id, approvalId, { decision: "approve" }),
+      () =>
+        decide(s.org.id, approvalId, { decision: "reject", note: "아니오" }),
+      () => decide(s.org.id, approvalId, { decision: "approve" }),
     ]);
-    expect(
-      results
-        .filter((r) => r.status !== 200)
-        .map((r) => ({ status: r.status, body: r.body }))
-    ).toEqual([
-      { status: 409, body: { error: { code: "already_decided" } } },
-      { status: 409, body: { error: { code: "already_decided" } } },
-    ]);
-    const winners = results.filter((r) => r.status === 200);
-    expect(winners).toHaveLength(1);
+    expect(results.map((r) => r.status)).toEqual([200, 409, 409]);
+    for (const r of results.slice(1))
+      expect({ status: r.status, body: r.body }).toEqual({
+        status: 409,
+        body: { error: { code: "already_decided" } },
+      });
     await t.drain();
-    const winner = answered(winners[0]!, 200, approvalSchema);
-    expect(await workersOf(s.org.id)).toHaveLength(
-      before.length + addedWorkers(winner.status)
-    );
+    expect(answered(results[0], 200, approvalSchema).status).toBe("approved");
+    expect(await workersOf(s.org.id)).toHaveLength(before.length + 1);
     expect(workerDecisions(s.agents.of(s.org.lead.id))).toHaveLength(1);
     expect(
       (await eventsOf(s.org.id)).filter((e) => e.type === "approval.decided")
@@ -530,38 +514,26 @@ describe("add_worker approval policy", () => {
 
   it("decides each call by the policy at the moment it is stored, even when a policy change races it", async () => {
     const s = await leadSession("정책 경합 조직");
-    const { setPolicy, eventsOf } = s;
-    const results = await allOwned([
-      s.addWorker(),
-      setPolicy(s.org.id, { addWorker: true }),
-      s.addWorker(),
-    ]);
+    // 호출은 정책이 아직 꺼져 있을 때 들어오고, 정책이 바뀐 뒤에 저장된다.
+    const [policy, call] = await queuedOn(
+      owner,
+      s.t.db,
+      { organization: s.org.id },
+      [() => s.setPolicy(s.org.id, { addWorker: true }), () => s.addWorker()]
+    );
+    answered(policy, 200, organizationSchema);
+    const approvalId = pendingApprovalId(call);
     await s.finish();
-    const [first, policy, last] = results;
-    answered(policy!, 200, organizationSchema);
-    const events = await eventsOf(s.org.id);
-    const changedAt = events.find(
-      (e) => e.type === "organization.approval_policy_changed"
-    )!.id;
-    for (const res of [first!, last!]) {
-      // 201과 202 가운데 어느 쪽이어야 하는지는 아래에서 Event의 차례로 가린다.
-      const outcome = answered(
-        res,
-        res.status === 202 ? 202 : 201,
-        orgTools.add_worker.output
-      );
-      const id =
-        outcome.status === "added" ? outcome.agent.id : outcome.approval.id;
-      const event = events.find((e) =>
-        e.type === "worker.added"
-          ? e.payload.workerAgentId === id
-          : e.type === "approval.requested" && e.payload.approvalId === id
-      )!;
-      expect(res.status).toBe(event.id < changedAt ? 201 : 202);
-      expect(event.type).toBe(
-        event.id < changedAt ? "worker.added" : "approval.requested"
-      );
-    }
+    const told = (await s.eventsOf(s.org.id)).filter(
+      (e) =>
+        e.type === "organization.approval_policy_changed" ||
+        e.type === "worker.added" ||
+        (e.type === "approval.requested" && e.payload.approvalId === approvalId)
+    );
+    expect(told.map((e) => e.type)).toEqual([
+      "organization.approval_policy_changed",
+      "approval.requested",
+    ]);
   });
 
   it("changes the policy only by the owner's control command, recording each change as an Event", async () => {

@@ -12,7 +12,6 @@ import {
   organizationDetailSchema,
   runDetailSchema,
   runSummaryListSchema,
-  type ApprovalStatus,
   type RequestInitialApprovalInput,
   type RunRequest,
   agentDetailSchema,
@@ -28,7 +27,7 @@ import {
 } from "@babojubot/runtime";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { insertLegacyOrganization } from "@babojubot/db/testing";
+import { insertLegacyOrganization, queuedOn } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
@@ -44,20 +43,6 @@ const owner = testFolders({ tier: "process" });
 const harnessDir = path.resolve(import.meta.dirname, "../../../harness");
 const library = (file: string) =>
   fs.readFileSync(path.join(harnessDir, file), "utf8");
-
-function approvalEffects(status: ApprovalStatus): {
-  workers: number;
-  decision: "approve" | "reject";
-} {
-  switch (status) {
-    case "approved":
-      return { workers: 2, decision: "approve" };
-    case "pending":
-    case "rejected":
-    case "changes_requested":
-      return { workers: 0, decision: "reject" };
-  }
-}
 
 const goal = {
   goal: "음성 인식 오류율을 절반으로 줄인다",
@@ -789,30 +774,27 @@ describe("goal and initial research approval", () => {
       helpers(t);
     const { org, approvalId } = await awaitingApproval("한 번만 결정");
 
-    const results = await allOwned([
-      decide(org.id, approvalId, { decision: "approve" }),
-      decide(org.id, approvalId, { decision: "reject", note: "아니오" }),
-      decide(org.id, approvalId, {
-        decision: "request_changes",
-        note: "수정",
-      }),
-      decide(org.id, approvalId, { decision: "approve" }),
+    const results = await queuedOn(owner, t.db, { organization: org.id }, [
+      () => decide(org.id, approvalId, { decision: "approve" }),
+      () => decide(org.id, approvalId, { decision: "reject", note: "아니오" }),
+      () =>
+        decide(org.id, approvalId, {
+          decision: "request_changes",
+          note: "수정",
+        }),
+      () => decide(org.id, approvalId, { decision: "approve" }),
     ]);
-    expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409, 409]);
-    for (const r of results.filter((r) => r.status !== 200))
+    expect(results.map((r) => r.status)).toEqual([200, 409, 409, 409]);
+    for (const r of results.slice(1))
       expect({ status: r.status, body: r.body }).toEqual({
         status: 409,
         body: { error: { code: "already_decided" } },
       });
     await t.drain();
 
-    const winner = answered(
-      results.find((r) => r.status === 200)!,
-      200,
-      approvalSchema
-    );
+    expect(answered(results[0], 200, approvalSchema).status).toBe("approved");
     expect(await approval(org.id, approvalId)).toMatchObject({
-      status: winner.status,
+      status: "approved",
     });
     const decided = (await events(org.id)).filter(
       (e) => e.type === "approval.decided"
@@ -821,10 +803,10 @@ describe("goal and initial research approval", () => {
     const workers = (await organization(org.id)).agents.filter(
       (a) => a.role === "worker"
     );
-    expect(workers).toHaveLength(approvalEffects(winner.status).workers);
+    expect(workers).toHaveLength(2);
 
     const again = await decide(org.id, approvalId, {
-      decision: approvalEffects(winner.status).decision,
+      decision: "approve",
       note: "다시",
     });
     expect({ status: again.status, body: again.body }).toEqual({
@@ -849,34 +831,31 @@ describe("goal and initial research approval", () => {
         body
       );
 
-    const results = await allOwned([
-      decide(org.id, approvalId, { decision: "approve" }),
-      reply({ decision: "reject", note: "아니오" }),
-      decide(org.id, approvalId, {
-        decision: "request_changes",
-        note: "수정",
-      }),
-      reply({ decision: "approve" }),
+    const results = await queuedOn(owner, t.db, { organization: org.id }, [
+      () => decide(org.id, approvalId, { decision: "approve" }),
+      () => reply({ decision: "reject", note: "아니오" }),
+      () =>
+        decide(org.id, approvalId, {
+          decision: "request_changes",
+          note: "수정",
+        }),
+      () => reply({ decision: "approve" }),
     ]);
-    expect(results.map((r) => r.status).sort()).toEqual([200, 409, 409, 409]);
-    for (const r of results.filter((r) => r.status !== 200))
+    expect(results.map((r) => r.status)).toEqual([200, 409, 409, 409]);
+    for (const r of results.slice(1))
       expect({ status: r.status, body: r.body }).toEqual({
         status: 409,
         body: { error: { code: "already_decided" } },
       });
     await t.drain();
 
-    const winner = answered(
-      results.find((r) => r.status === 200)!,
-      200,
-      approvalSchema
-    );
+    expect(answered(results[0], 200, approvalSchema).status).toBe("approved");
     expect(
       (await events(org.id)).filter((e) => e.type === "approval.decided")
     ).toHaveLength(1);
     expect(
       (await organization(org.id)).agents.filter((a) => a.role === "worker")
-    ).toHaveLength(approvalEffects(winner.status).workers);
+    ).toHaveLength(2);
     expect(
       lead.requests
         .flatMap((r) => r.wakeReasons)

@@ -11,7 +11,6 @@ import {
   type Event,
   type OrganizationCommand,
   type OrgToolMethod,
-  type ResultSubmissionStatus,
   type RuntimeAdapter,
   type WakeReason,
   apiFailureSchema,
@@ -32,6 +31,7 @@ import {
   serverHelpers,
   toolCallOutcome,
 } from "./scenarios.ts";
+import { queuedOn } from "@babojubot/db/testing";
 import { allOwned, serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -45,19 +45,6 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-function resultEffects(status: ResultSubmissionStatus): {
-  stage: "completed" | "researching";
-  changes: number;
-} {
-  switch (status) {
-    case "completed":
-      return { stage: "completed", changes: 0 };
-    case "pending":
-      return { stage: "researching", changes: 0 };
-    case "changes_requested":
-      return { stage: "researching", changes: 1 };
-  }
-}
 function requestBody(method: OrgToolMethod, body: unknown) {
   switch (method) {
     case "GET":
@@ -864,42 +851,34 @@ describe("result submission and final completion", () => {
     const org = await submitted(agents, "동시 결정 조직");
     agents.queue(org.lead.id, idle);
 
-    const results = await allOwned([
-      decide(org.id, org.submissionId, {
-        decision: "request_changes",
-        note: "보강",
-      }),
-      decide(org.id, org.submissionId, { decision: "complete" }),
-      decide(org.id, org.submissionId, { decision: "complete" }),
+    const results = await queuedOn(owner, t.db, { organization: org.id }, [
+      () =>
+        decide(org.id, org.submissionId, {
+          decision: "request_changes",
+          note: "보강",
+        }),
+      () => decide(org.id, org.submissionId, { decision: "complete" }),
+      () => decide(org.id, org.submissionId, { decision: "complete" }),
     ]);
-    expect(
-      results
-        .filter((r) => r.status !== 200)
-        .map((r) => ({
-          status: r.status,
-          body: r.body,
-        }))
-    ).toEqual([
-      { status: 409, body: { error: { code: "already_decided" } } },
-      { status: 409, body: { error: { code: "already_decided" } } },
-    ]);
-    const winners = results.filter((r) => r.status === 200);
-    expect(winners).toHaveLength(1);
+    expect(results.map((r) => r.status)).toEqual([200, 409, 409]);
+    for (const r of results.slice(1))
+      expect({ status: r.status, body: r.body }).toEqual({
+        status: 409,
+        body: { error: { code: "already_decided" } },
+      });
     await t.drain();
-    const winner = answered(winners[0]!, 200, resultSubmissionSchema);
+    expect(answered(results[0], 200, resultSubmissionSchema).status).toBe(
+      "changes_requested"
+    );
     const decided = (await resultEvents(org.id)).filter(
       (e) => e.type === "result.decided"
     );
     expect(decided).toHaveLength(1);
     expect((await submission(org.id, org.submissionId)).status).toBe(
-      winner.status
+      "changes_requested"
     );
-    expect((await organization(org.id)).stage).toBe(
-      resultEffects(winner.status).stage
-    );
-    expect(changesRequested(agents.of(org.lead.id))).toHaveLength(
-      resultEffects(winner.status).changes
-    );
+    expect((await organization(org.id)).stage).toBe("researching");
+    expect(changesRequested(agents.of(org.lead.id))).toHaveLength(1);
   });
 
   it("keeps submissions and their evidence inside their organization", async () => {

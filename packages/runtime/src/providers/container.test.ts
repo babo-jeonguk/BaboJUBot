@@ -1554,6 +1554,8 @@ async function relayed(
   const firstClose = folders.signal();
   let asked = 0;
   const secondAsk = folders.signal();
+  let together = 1;
+  const unanswered: http.ServerResponse[] = [];
   // 서버마다 따로 소유자가 얻어 한 서버를 닫지 못해도 다른 서버를 닫는다. 이것을 쓰는 시험은 따로 닫지 않는다.
   const listen = async (handler: http.RequestListener, what: string) => {
     const server = await acquireListener(
@@ -1576,8 +1578,12 @@ async function relayed(
       });
       return;
     }
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end("{}");
+    unanswered.push(res);
+    if (unanswered.length < together) return;
+    for (const answer of unanswered.splice(0)) {
+      answer.writeHead(200, { "content-type": "application/json" });
+      answer.end("{}");
+    }
   }, "the mock upstream");
   const relay = connect(upstream);
   const tools = await listen((req, res) => {
@@ -1595,6 +1601,10 @@ async function relayed(
     seen,
     urls,
     closed,
+    /** 상류가 요청 `count`개를 받은 뒤에야 함께 답하게 한다. */
+    answerTogether: (count: number) => {
+      together = count;
+    },
     /** 상류가 첫 요청을 받은 때. */
     requested: firstRequest.arrived,
     /** 프로그램들이 중계에 두 번째로 물은 때. */
@@ -1983,6 +1993,7 @@ describe(
 
     it("gives two runs of one organization at the same time each its own grant", async () => {
       const t = await codexSetup();
+      t.network.answerTogether(2);
 
       const results = await Promise.all(
         [1, 2].map(() =>

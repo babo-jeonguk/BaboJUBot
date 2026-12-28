@@ -29,7 +29,8 @@ import {
   scriptedAgents,
   serverHelpers,
 } from "./scenarios.ts";
-import { allOwned, serveTest, type ServedTest } from "./support.ts";
+import { queuedOn } from "@babojubot/db/testing";
+import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -331,18 +332,20 @@ describe("Role·Soul·Skill copy editing", () => {
     const org = await researching(agents, "충돌 조직");
     const role = await copyAt(org.id, org.lead.id, "AGENTS.md");
 
-    const [first, second] = await allOwned(
-      ["# 탭 A\n", "# 탭 B\n"].map((content) =>
-        save(org.id, org.lead.id, role.id, { content, expectedRevision: 1 })
-      )
+    const saves = (content: string) => () =>
+      save(org.id, org.lead.id, role.id, { content, expectedRevision: 1 });
+    const [first, second] = await queuedOn(
+      owner,
+      t.db,
+      { organization: org.id },
+      [saves("# 탭 A\n"), saves("# 탭 B\n")]
     );
-    const winners = [first!, second!].filter((r) => r.status === 200);
-    const losers = [first!, second!].filter((r) => r.status !== 200);
-    expect(losers.map((r) => ({ status: r.status, body: r.body }))).toEqual([
-      { status: 409, body: { error: { code: "revision_conflict" } } },
-    ]);
-    expect(winners).toHaveLength(1);
-    const winner = answered(winners[0]!, 200, instructionCopySchema);
+    const winner = answered(first, 200, instructionCopySchema);
+    expect(winner.content).toBe("# 탭 A\n");
+    expect({ status: second.status, body: second.body }).toEqual({
+      status: 409,
+      body: { error: { code: "revision_conflict" } },
+    });
     expect(await copyAt(org.id, org.lead.id, "AGENTS.md")).toEqual(winner);
     expect(await revisions(org.id, org.lead.id, role.id)).toHaveLength(2);
     expect(await editEvents(org.id)).toHaveLength(1);

@@ -109,6 +109,8 @@ async function upstream() {
   const streams: http.ServerResponse[] = [];
   const seenChanged = new EventEmitter();
   const closedChanged = new EventEmitter();
+  let rejectedTogether = 1;
+  const unrejected: http.ServerResponse[] = [];
   const echoRead = owner.gate();
   // 붙잡은 스트림의 끝은 상류가 얻은 일이다: 시험 본문이 그 끝을 단계로 확인한다.
   const echoEnds: Acquiring<unknown>[] = [];
@@ -117,8 +119,12 @@ async function upstream() {
     seenChanged.emit("seen");
     req.resume();
     if (req.url?.startsWith("/base/v1/rejected")) {
-      res.writeHead(401, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "invalid login" }));
+      unrejected.push(res);
+      if (unrejected.length < rejectedTogether) return;
+      for (const answer of unrejected.splice(0)) {
+        answer.writeHead(401, { "content-type": "application/json" });
+        answer.end(JSON.stringify({ error: "invalid login" }));
+      }
       return;
     }
     if (req.url?.startsWith("/base/v1/unchanged")) {
@@ -208,6 +214,10 @@ async function upstream() {
     streams,
     server,
     opened: () => opened,
+    /** 거부할 요청 `count`개를 받은 뒤에야 함께 거부하게 한다. */
+    rejectTogether: (count: number) => {
+      rejectedTogether = count;
+    },
     finishEchoStream: () => echoRead.open(),
     echoStreamEnded: async () => {
       const ending = echoEnds.shift();
@@ -1565,6 +1575,7 @@ describe("the credential relay with runs that overlap", () => {
       relay.grant(scope()),
       relay.grant(scope()),
     ];
+    up.rejectTogether(grants.length);
     const notified: boolean[] = [];
     relay.onFailure(() => notified.push(relay.failed()));
     const statuses = await Promise.all(
@@ -1578,10 +1589,10 @@ describe("the credential relay with runs that overlap", () => {
         )
       )
     );
-    expect(statuses).not.toContain(200);
+    // 먼저 읽힌 거부 하나가 답이 되고, 이미 상류에 닿은 나머지 요청은 그 자리에서 끊긴다.
+    expect(statuses.sort()).toEqual([0, 0, 503]);
     expect(relay.failed()).toBe(true);
-    expect(notified.length).toBeGreaterThanOrEqual(1);
-    expect(notified.every(Boolean)).toBe(true);
+    expect(notified).toEqual([true]);
     expect(grants.every((grant) => grant.failed.aborted)).toBe(true);
     for (const [n, grant] of grants.entries())
       expect(
@@ -1596,12 +1607,12 @@ describe("the credential relay with runs that overlap", () => {
     await probeAfterNewLogin(relay, url, () => {
       login = "new-login";
     });
-    // 처음 보낸 요청은 중계가 끊기 전에 이미 상류로 나갔을 수 있어 늦게 도착할 수 있다(아래 시험이 그 순서를 강제한다).
-    const initials = grants.map((_, n) => `initial-${n}`);
-    const reached = arrived(up.seen).filter((name) => name !== "probe");
-    for (const name of reached) expect(initials).toContain(name);
-    expect(new Set(reached).size).toBe(reached.length);
-    expect(arrived(up.seen)).toContain("probe");
+    expect(arrived(up.seen).sort()).toEqual([
+      "initial-0",
+      "initial-1",
+      "initial-2",
+      "probe",
+    ]);
   });
 
   it("a run's first request that reaches the upstream only after the login was rejected is not a retry: every run's retry is refused and none reaches the upstream", async () => {

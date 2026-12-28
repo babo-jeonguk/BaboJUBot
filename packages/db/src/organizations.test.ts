@@ -29,7 +29,7 @@ import {
   type OwnedTestDatabase,
   databaseRefusal,
   lockWaiting,
-  settledSteps,
+  queuedOn,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
 import { listAgentsWithPendingWakes } from "./runs.ts";
@@ -517,19 +517,19 @@ describe("agent names", () => {
       "이름 경합 조직",
       "Analyst 1"
     );
-    const results = await settledSteps([
+    const renames = (agent: string, name: string) => () =>
       owner.step("DATABASE_QUERY", () =>
-        updateAgentProfile(t.db, orgId, lead.id, { name: "Analyst 2" })
-      ),
-      owner.step("DATABASE_QUERY", () =>
-        updateAgentProfile(t.db, orgId, worker.id, { name: "analyst 2" })
-      ),
-    ]);
-    expect(
-      results.map((r) => (r.kind === "ok" ? r.kind : r.reason)).sort()
-    ).toEqual(["name_taken", "ok"]);
-    const names = (await namesOf(orgId))!.map((n) => n.toLowerCase());
-    expect(names.filter((n) => n === "analyst 2")).toHaveLength(1);
+        updateAgentProfile(t.db, orgId, agent, { name })
+      );
+    const [first, second] = await queuedOn(
+      owner,
+      t.db,
+      { organization: orgId },
+      [renames(lead.id, "Analyst 2"), renames(worker.id, "analyst 2")]
+    );
+    expect(first.kind).toBe("ok");
+    expect(second).toEqual({ kind: "refused", reason: "name_taken" });
+    expect(await namesOf(orgId)).toEqual(["Analyst 2", "Analyst 1"]);
   });
 
   it("answers name_taken when a write outside the organization lock takes the name first", async () => {

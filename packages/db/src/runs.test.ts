@@ -28,7 +28,7 @@ import {
   lockRunningRun,
   requestCancellation,
 } from "./rows.ts";
-import { organizations, runs } from "./schema.ts";
+import { agents, organizations, runs } from "./schema.ts";
 import { toolWrite } from "./tool-calls.ts";
 import {
   acquireTestDatabase,
@@ -36,7 +36,7 @@ import {
   lockWaiting,
   type OwnedTestDatabase,
   databaseRefusal,
-  settledSteps,
+  queuedOn,
   listConversationMessages,
 } from "./testing.ts";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
@@ -48,6 +48,10 @@ declare module "@babojubot/process/test-support" {
     DATABASE_QUERY: Record<string, never>;
     /** 다른 연결이 잠금을 기다리기 시작하기까지. */
     RUNS_LOCK_WAIT: Record<string, never>;
+    /** 에이전트 행을 잠그기까지. */
+    RUNS_AGENT_LOCKED: Record<string, never>;
+    /** 에이전트 행을 놓기까지. */
+    RUNS_AGENT_RELEASED: Record<string, never>;
     /** 조직 행을 잠근 채 단계 전이가 시작되기까지. */
     RUNS_ORGANIZATION_LOCKED: Record<string, never>;
     /** 실행 시도 종료 결함을 거는 단계. */
@@ -198,42 +202,47 @@ describe("provider connection admission", () => {
     ];
     const elsewhere = await waiting(other);
 
-    const claims = await settledSteps(orgs.map((o) => o.claim()));
-    const started = claims.filter((c) => c !== undefined);
-    expect(started).toHaveLength(1);
-    const claimedOrg = orgs.find((o) => o.lead.id === started[0]!.run.agentId)!;
-    expect({ ...started[0]!.run }).toEqual({
-      id: started[0]!.run.id,
-      organizationId: claimedOrg.lead.organizationId,
-      agentId: claimedOrg.lead.id,
+    const [started, ...refused] = await queuedOn(
+      owner,
+      t.db,
+      { providerLimit: shared },
+      orgs.map((o) => o.claim)
+    );
+    expect(refused).toEqual([undefined, undefined]);
+    const [claimedOrg, ...waitingOrgs] = orgs;
+    expect({ ...started!.run }).toEqual({
+      id: started!.run.id,
+      organizationId: claimedOrg!.lead.organizationId,
+      agentId: claimedOrg!.lead.id,
       provider: shared,
       model: null,
       instructionsBundleVersion: null,
       sessionBefore: null,
       sessionTaskId: null,
       sessionGeneration: 0,
-      startedAt: started[0]!.run.startedAt,
+      startedAt: started!.run.startedAt,
     });
     // 다른 연결은 그 연결의 상한만 따른다.
     expect(await elsewhere.claim()).toBeDefined();
 
     // 상한을 넘는 깨우기는 그대로 기다리며, 가장 오래 기다린 에이전트부터 다시 촉진할 수 있다.
-    const waiters = orgs
-      .filter((_, i) => claims[i] === undefined)
-      .map((o) => o.lead.id);
     expect(
       await owner.step("DATABASE_QUERY", () =>
         listAgentsWithPendingWakes(t.db, { provider: shared })
       )
-    ).toEqual(waiters);
+    ).toEqual(waitingOrgs.map((o) => o.lead.id));
 
     await owner.step("DATABASE_QUERY", () =>
-      finishRun(t.db, started[0]!.run.id, completed, source)
+      finishRun(t.db, started!.run.id, completed, source)
     );
-    const next = await settledSteps(
-      orgs.filter((_, i) => claims[i] === undefined).map((o) => o.claim())
+    const [next, last] = await queuedOn(
+      owner,
+      t.db,
+      { providerLimit: shared },
+      waitingOrgs.map((o) => o.claim)
     );
-    expect(next.filter((c) => c !== undefined)).toHaveLength(1);
+    expect(next?.run.agentId).toBe(waitingOrgs[0]!.lead.id);
+    expect(last).toBeUndefined();
   });
 
   it("keeps runs going when the cap drops, admits again only below the new cap, and treats 0 as unlimited", async () => {
@@ -453,12 +462,15 @@ describe("wake queue admission", () => {
     const sent = [];
     for (const body of ["a", "b", "c"]) sent.push(await send(body));
 
-    const claims = await settledSteps(Array.from({ length: 6 }, () => claim()));
-
-    const started = claims.filter((c) => c !== undefined);
-    expect(started).toHaveLength(1);
+    const [started, ...refused] = await queuedOn(
+      owner,
+      t.db,
+      { agent: lead.id },
+      Array.from({ length: 6 }, () => claim)
+    );
+    expect(refused).toEqual(Array.from({ length: 5 }, () => undefined));
     // 개수가 아니라 보낸 메시지 셋을 도착 순서대로 한 번씩 받았는지 본다.
-    expect(started[0]!.wakeReasons.map(messageIdOf)).toEqual(
+    expect(started?.wakeReasons.map(messageIdOf)).toEqual(
       sent.map((message) => message.id)
     );
     const runs = await owner.step("DATABASE_QUERY", () =>
@@ -476,10 +488,28 @@ describe("wake queue admission", () => {
     await a.send("a");
     await b.send("b");
 
-    const [runA, runB] = await settledSteps([a.claim(), b.claim()]);
-
-    expect(runA).toBeDefined();
-    expect(runB).toBeDefined();
+    const gate = owner.gate();
+    const holding = owner.acquire(
+      () =>
+        t.db.transaction(async (tx) => {
+          await tx
+            .select()
+            .from(agents)
+            .where(eq(agents.id, a.lead.id))
+            .for("update");
+          await gate.wait(neverAborted);
+        }),
+      "ends by itself",
+      "the transaction holding the first agent"
+    );
+    await owner.wait(gate.arrived, "RUNS_AGENT_LOCKED", { unless: holding });
+    const claimingA = awaitedLater(a.claim());
+    await someoneWaitsForALock();
+    // A의 시작이 줄에 선 동안 B의 시작은 끝까지 간다.
+    expect((await b.claim())?.run.agentId).toBe(b.lead.id);
+    gate.open();
+    await owner.within(holding, "RUNS_AGENT_RELEASED");
+    expect((await claimingA)?.run.agentId).toBe(a.lead.id);
   });
 });
 

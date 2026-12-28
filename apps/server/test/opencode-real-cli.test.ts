@@ -26,11 +26,12 @@ import {
   modelSecret,
   refusedPattern,
   rejectMarker,
+  senderOf,
   startLocalModel,
   wakeText,
   type ModelRequest,
 } from "./local-model.ts";
-import { allOwned, serveTest } from "./support.ts";
+import { allOwned, neverAborted, serveTest } from "./support.ts";
 import { readCommand } from "@babojubot/process";
 import { probeEnvironment, stageTierMs } from "@babojubot/process/test-support";
 import { fakePrograms } from "@babojubot/process/fake-program";
@@ -45,6 +46,8 @@ declare module "@babojubot/process/test-support" {
     OPENCODE_DATA_FOLDER: Record<string, never>;
     /** 시험이 DB에서 실행 의도를 읽기까지. */
     OPENCODE_INTENTS_READ: Record<string, never>;
+    /** 함께 보낸 메시지로 시작한 실행 시도의 요청이 가짜 모델에 붙잡히기까지. */
+    OPENCODE_REQUEST_HELD: Record<string, never>;
   }
 }
 
@@ -113,6 +116,49 @@ const mainRequests = (requests: ModelRequest[]) =>
   requests.filter((request) => (request.body.tools ?? []).length > 0);
 const userText = (request: ModelRequest) =>
   JSON.stringify(request.body.messages?.filter((m) => m.role === "user") ?? []);
+
+type LocalModel = Awaited<ReturnType<typeof startLocalModel>>;
+type Sending = {
+  what: string;
+  organizationId: string;
+  agentId: string;
+  send: () => Promise<unknown>;
+};
+
+/**
+ * 함께 보낸 메시지의 실행 시도들을 겹친다: 가짜 모델이 저마다의 요청을 붙잡고, 모두 붙잡힌 것을 본 뒤 함께 놓는다.
+ * 실행 시도는 에이전트로 가리고, 대화 제목 짓기 요청은 붙잡지 않는다. 오지 않은 요청은 `what`으로 알린다.
+ */
+async function overlapped(model: LocalModel, sendings: readonly Sending[]) {
+  const gate = owner.gate();
+  const held = sendings.map(({ what, organizationId, agentId }) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    return {
+      organizationId,
+      agentId,
+      reached: resolve,
+      arrival: owner.observe(promise, `the model request for ${what}`),
+    };
+  });
+  model.holdRequests((request) => {
+    const sender = senderOf(request);
+    const run = held.find(
+      ({ organizationId, agentId }) =>
+        sender?.organizationId === organizationId && sender.agentId === agentId
+    );
+    if (!run || mainRequests([request]).length === 0) return undefined;
+    run.reached();
+    return gate.wait(neverAborted);
+  });
+  await allOwned(sendings.map(({ send }) => send()));
+  // 실행 시도마다 OpenCode를 새로 띄운 뒤에야 요청이 온다.
+  await allOwned(
+    held.map(({ arrival }) =>
+      owner.wait(arrival, "OPENCODE_REQUEST_HELD", { cap: stageTierMs.boot })
+    )
+  );
+  gate.open();
+}
 
 async function served() {
   const program = opencode.value!;
@@ -193,6 +239,7 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
   it("sends the planning tools without record_artifact and the research tools with the accepted NUL rule, resumes the session, and keeps organizations apart under concurrency", async () => {
     const {
       t,
+      model,
       agents,
       get,
       researching,
@@ -242,18 +289,30 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     });
     answered(limit, 200, providerSettingsSchema);
 
-    // 같은 조직의 서로 다른 에이전트와 다른 조직의 Lead가 동시에 돈다.
-    await allOwned<unknown>([
-      say(a.id, "조직 A 첫 질문"),
-      comment(a.id, task.id, "조직 A 작업자 첫 댓글"),
-      say(b.id, "조직 B 첫 질문"),
-    ]);
+    // 같은 조직의 서로 다른 에이전트와 다른 조직의 Lead가 동시에 돌고, 이어진 세션으로 다시 동시에 돈다.
+    const inTurn = (turn: "첫" | "후속") => [
+      {
+        what: `조직 A Lead의 ${turn} 질문`,
+        organizationId: a.id,
+        agentId: a.lead.id,
+        send: () => say(a.id, `조직 A ${turn} 질문`),
+      },
+      {
+        what: `조직 A 작업자의 ${turn} 댓글`,
+        organizationId: a.id,
+        agentId: worker.id,
+        send: () => comment(a.id, task.id, `조직 A 작업자 ${turn} 댓글`),
+      },
+      {
+        what: `조직 B Lead의 ${turn} 질문`,
+        organizationId: b.id,
+        agentId: b.lead.id,
+        send: () => say(b.id, `조직 B ${turn} 질문`),
+      },
+    ];
+    await overlapped(model, inTurn("첫"));
     await t.drain();
-    await allOwned<unknown>([
-      say(a.id, "조직 A 후속 질문"),
-      comment(a.id, task.id, "조직 A 작업자 후속 댓글"),
-      say(b.id, "조직 B 후속 질문"),
-    ]);
+    await overlapped(model, inTurn("후속"));
     await t.drain();
 
     const concurrent = [
@@ -273,15 +332,6 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
           error: null,
         });
     }
-    // 목록은 최근 순이므로 마지막이 첫 실행 시도다.
-    const firstRuns = runsPerAgent.map((runs) => runs.at(-1)!);
-    const latestStart = Math.max(
-      ...firstRuns.map((r) => Date.parse(r.startedAt))
-    );
-    const earliestEnd = Math.min(
-      ...firstRuns.map((r) => Date.parse(r.finishedAt!))
-    );
-    expect(latestStart).toBeLessThan(earliestEnd);
 
     const ofA = requestsOf(a.id, [b.id, planning.id]);
     const ofB = requestsOf(b.id, [a.id, planning.id]);
