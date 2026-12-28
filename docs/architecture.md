@@ -83,7 +83,7 @@ apps/server ──> @babojubot/db ─────────┐
 ```
 
 - `@babojubot/process` depends only on `@babojubot/contracts` and `cross-spawn`; `runtime`, `db`, `server`, and dev scripts depend on it.
-- `@babojubot/files` depends only on `@babojubot/contracts/failure` and `/diagnostic` (so it can run inside separate helper processes) and exposes a single entry point, `@babojubot/files`. Any open of a path modifiable by an untrusted party (such as an isolated Agent) must go through `@babojubot/files`; duplicating that open sequence outside is blocked by `product/no-own-untrusted-open`. Tests use only `@babojubot/process` cleanup helpers.
+- `@babojubot/files` depends only on `@babojubot/contracts/failure` and `/diagnostic` (so it can run inside separate helper processes) and exposes a single entry point, `@babojubot/files`. Any open of a path modifiable by an untrusted party (such as an isolated Agent) must go through `@babojubot/files`; `product/no-own-untrusted-open` blocks a copy of its no-follow and identity checks outside, not a plain open. Tests use only `@babojubot/process` cleanup helpers.
 
 | `@babojubot/process` Entry Point | Exports | Allowed Consumers |
 | --- | --- | --- |
