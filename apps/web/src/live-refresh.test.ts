@@ -98,12 +98,8 @@ function observe(queryKey: readonly unknown[], queryFn: () => Promise<number>) {
   return unsubscribe;
 }
 
-let queuedSeen: string[][];
 function startLiveRefresh() {
-  queuedSeen = [];
-  const live = createLiveRefresh(client, {
-    onQueued: (hashes) => queuedSeen.push(hashes),
-  });
+  const live = createLiveRefresh(client);
   owner.restore(() => {
     live.dispose();
   }, "the live refresh");
@@ -124,24 +120,20 @@ describe("live refresh", () => {
     server.version = 1;
     live.refresh({ queryKey: key });
     await flush();
-    // 첫 신호는 조회를 시작할 뿐이다. 진행 중에 온 신호부터 끝난 뒤 다시 불러오기로 표시되고, 한 번만 알린다.
-    expect(queuedSeen).toEqual([]);
     for (let v = 2; v <= 10; v++) {
       server.version = v;
       live.refresh({ queryKey: key });
     }
     await flush();
     expect(server.running).toBe(1);
-    const hash = JSON.stringify(key);
-    expect(queuedSeen).toEqual([[hash]]);
+    expect(server.calls).toBe(2);
 
+    // 진행 중에 온 신호는 몇 개든 끝난 뒤 한 번 다시 불러온다.
     await server.release();
     expect(data(key)).toBe(1);
-    // 다시 불러오기를 시작하면 표시가 풀린다.
-    expect(queuedSeen).toEqual([[hash], []]);
+    expect(server.calls).toBe(3);
     await server.release();
     expect(data(key)).toBe(10);
-    expect(queuedSeen).toEqual([[hash], []]);
     expect(server.pending()).toBe(0);
     expect(server.calls).toBe(3);
     expect(server.maxRunning).toBe(1);
@@ -254,6 +246,8 @@ describe("live refresh", () => {
     expect(data(["organizations", "a"])).toBe(0);
     await a.release();
     expect(data(["organizations", "a"])).toBe(1);
+    // 조회를 시작한 신호는 그 조회로 끝난다.
+    expect([a, b].map((server) => server.calls)).toEqual([2, 2]);
   });
 
   test("a failed fetch releases the query and a signal that came during it still fetches again", async () => {

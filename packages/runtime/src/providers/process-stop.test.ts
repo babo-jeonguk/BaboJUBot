@@ -2,6 +2,7 @@ import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { dockerArgsIn } from "../testing.ts";
 import {
   acquireLifelines,
   type TieredLifelineWatch,
@@ -148,11 +149,11 @@ describe("stopping a tree", () => {
       expect(exit).toMatchObject({ broken: true, ended: false });
       expect(exit.causes).toContain("CREATION_UNCONFIRMED");
       const verbs = await folders.step("PROCESS_STOP_IO", async () =>
-        (await readFile(path.join(root, "calls.jsonl"), "utf8"))
-          .trim()
-          .split("\n")
-          .map((line) => (JSON.parse(line) as { args: string[] }).args[0])
+        dockerArgsIn(
+          await readFile(path.join(root, "calls.jsonl"), "utf8")
+        ).map(([verb]) => verb)
       );
+      expect(verbs).toContain("run");
       expect(verbs).not.toContain("rm");
     }
   );

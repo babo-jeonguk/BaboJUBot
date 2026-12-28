@@ -1,20 +1,15 @@
+import { organizationDetailSchema } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import {
+  approved,
+  createdOrganization,
   firstApprovalId,
-  goalInput,
   inboxOrganizationLinks,
+  openInbox,
   readState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
-
-async function openInbox(page: Page) {
-  const button = page
-    .getByRole("navigation", { name: "연구 조직" })
-    .getByRole("button", { name: /^Inbox/ });
-  if ((await button.getAttribute("aria-expanded")) !== "true")
-    await button.click();
-}
 
 test("the owner turns on the worker approval policy in settings, sees it in another tab, and decides the Lead's worker requests from the Inbox", async ({
   page,
@@ -22,20 +17,13 @@ test("the owner turns on the worker approval policy in settings, sees it in anot
   owner,
 }) => {
   const name = "작업자 정책 E2E 조직";
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const org = (await created.json()) as { id: string };
+  const org = await createdOrganization(page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  const approved = await page.request.post(
-    api(`/approvals/${approvalId}/decision`),
-    { data: { decision: "approve" } }
-  );
-  expect(approved.ok()).toBe(true);
+  await approved(page.request, org.id, approvalId);
   const workerCount = async () =>
     (
-      await readState<{ agents: { role: string }[] }>(page.request, api(""))
+      await readState(page.request, api(""), organizationDetailSchema)
     ).agents.filter((a) => a.role === "worker").length;
   expect(await workerCount()).toBe(2);
 

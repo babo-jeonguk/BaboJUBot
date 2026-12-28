@@ -10,6 +10,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
+import { z } from "zod";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { LoginInputCancelled, runLogin } from "./login.ts";
@@ -401,13 +402,15 @@ async function runInPty(dir: string, sends: Array<[string, string]>) {
     signal: null,
     stderr: "",
   });
-  const result = JSON.parse(run.stdout) as {
-    transcript: string;
-    code: number | null;
-    driverFailure?: string;
-  };
-  expect(result.driverFailure).toBeUndefined();
-  return result as { transcript: string; code: number };
+  const { driverFailure, ...result } = z
+    .object({
+      transcript: z.string(),
+      code: z.number().nullable(),
+      driverFailure: z.string().optional(),
+    })
+    .parse(JSON.parse(run.stdout));
+  expect(driverFailure).toBeUndefined();
+  return result;
 }
 
 it(

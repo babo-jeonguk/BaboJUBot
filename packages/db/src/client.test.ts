@@ -47,6 +47,10 @@ import {
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   entryState,
+  isMaybe,
+  isObjectOf,
+  isOneOf,
+  readJson,
   watchDiagnostics,
   stageTierMs,
   testedRoundsOn,
@@ -607,14 +611,10 @@ describe("embedded Postgres lifetime", () => {
     await owner.wait(outputEnded, "CLIENT_CHILD_OUTPUT_END");
 
     // 왜 끝났는지와 Postgres가 남긴 로그의 끝은 구조 필드로 본다.
-    const detail = JSON.parse(output) as {
-      code: string;
-      reason: string;
-      logTail: string;
-    };
-    expect(detail.code).toBe("EMBEDDED_EXITED_BEFORE_READY");
-    expect(typeof detail.logTail).toBe("string");
-    expect(detail.logTail).not.toBe("");
+    expect(JSON.parse(output)).toMatchObject({
+      code: "EMBEDDED_EXITED_BEFORE_READY",
+      logTail: expect.stringMatching(/[^]/),
+    });
   });
 
   // 종료 신호와 종료 순서는 프로그램이 정한다. DB를 불러오거나 열기만 해도 신호를 가로채 먼저 끝내면
@@ -727,7 +727,7 @@ describe("a Postgres left by a killed process", () => {
     );
     expect(others).toEqual([]);
     const recordFile = path.join(owners, generation!);
-    const record: unknown = await fixture(() =>
+    const record = await fixture((): unknown =>
       JSON.parse(fs.readFileSync(recordFile, "utf8"))
     );
     expect(record).toEqual({
@@ -973,9 +973,8 @@ describe("a Postgres left by a killed process", () => {
         reader.next("CLIENT_CHILD_READY", { cap: stageTierMs.boot })
       )
     );
-    const messages = firstLines.map(
-      (line): { opened?: true; failure?: unknown } =>
-        JSON.parse(line) as { opened?: true; failure?: unknown }
+    const messages = firstLines.map((line) =>
+      readJson(line, isObjectOf({ opened: isMaybe(isOneOf(true)) }))
     );
     const winners = messages.flatMap((message, index) =>
       message.opened === true ? [index] : []

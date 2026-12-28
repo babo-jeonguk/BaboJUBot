@@ -1,3 +1,13 @@
+import {
+  conversationMessageSchema,
+  eventListSchema,
+  organizationDetailSchema,
+  organizationSchema,
+  providerSettingsSchema,
+  runSummaryListSchema,
+} from "@babojubot/contracts";
+import { toolListReplySchema, toolRefusalReplySchema } from "./mcp-replies.ts";
+import { answered } from "@babojubot/contracts/testing";
 import { expect, it, vi } from "vitest";
 import {
   answerOf,
@@ -34,21 +44,34 @@ function reservationNow(
 }
 it("persists compaction settings with provider defaults and rejects invalid ranges", async () => {
   const t = await serveTest(owner);
-  const before = await t.request("GET", "/api/providers");
-  expect(before.body.compaction).toEqual({
+  const before = answered(
+    await t.request("GET", "/api/providers"),
+    200,
+    providerSettingsSchema
+  );
+  expect(before.compaction).toEqual({
     thresholdTokens: 400000,
     ratio: 0.9,
   });
   const defaults = {
-    leadDefault: before.body.leadDefault,
-    workerDefault: before.body.workerDefault,
+    leadDefault: before.leadDefault,
+    workerDefault: before.workerDefault,
   };
-  const saved = await t.request("PUT", "/api/providers/defaults", {
-    ...defaults,
-    compaction: { thresholdTokens: 50000, ratio: 0.5 },
-  });
-  expect(saved.status).toBe(200);
-  expect((await t.request("GET", "/api/providers")).body.compaction).toEqual({
+  answered(
+    await t.request("PUT", "/api/providers/defaults", {
+      ...defaults,
+      compaction: { thresholdTokens: 50000, ratio: 0.5 },
+    }),
+    200,
+    providerSettingsSchema
+  );
+  const compactionNow = async () =>
+    answered(
+      await t.request("GET", "/api/providers"),
+      200,
+      providerSettingsSchema
+    ).compaction;
+  expect(await compactionNow()).toEqual({
     thresholdTokens: 50000,
     ratio: 0.5,
   });
@@ -68,7 +91,7 @@ it("persists compaction settings with provider defaults and rejects invalid rang
       body: { error: { code: "invalid_input" } },
     });
   }
-  expect((await t.request("GET", "/api/providers")).body.compaction).toEqual({
+  expect(await compactionNow()).toEqual({
     thresholdTokens: 50000,
     ratio: 0.5,
   });
@@ -127,10 +150,11 @@ it("compacts a due paused session without creating a run or activity and denies 
             body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
             signal,
           });
-        const listed = (await answerOf(await invoke("tools/list", {})))
-          .body as {
-          result: { tools: { name: string }[] };
-        };
+        const listed = answered(
+          await answerOf(await invoke("tools/list", {})),
+          200,
+          toolListReplySchema
+        );
         expect(listed.result.tools.length).toBeGreaterThan(0);
         expect(listed.result.tools.map((t) => t.name)).toContain(
           "get_run_context"
@@ -139,14 +163,9 @@ it("compacts a due paused session without creating a run or activity and denies 
           name: "get_run_context",
           arguments: {},
         });
-        expect(deniedResponse.status).toBe(200);
-        const denied = (await answerOf(deniedResponse)).body as {
-          jsonrpc: string;
-          id: number;
-          result: { isError: boolean };
-        };
-        expect(denied.result.isError).toBe(true);
-        expect(denied).toEqual({
+        const denied = await answerOf(deniedResponse);
+        answered(denied, 200, toolRefusalReplySchema);
+        expect(denied.body).toEqual({
           jsonrpc: "2.0",
           id: 1,
           result: {
@@ -164,17 +183,25 @@ it("compacts a due paused session without creating a run or activity and denies 
       },
     },
   });
-  const org = (
+  const org = answered(
     await t.request("POST", "/api/organizations", {
       name: "압축 검사",
       goal: "검증",
       completionCriteria: "확인",
-    })
-  ).body;
+    }),
+    201,
+    organizationDetailSchema
+  );
   await t.drain();
-  await t.request("POST", `/api/organizations/${org.id}/pause`, {});
+  answered(
+    await t.request("POST", `/api/organizations/${org.id}/pause`, {}),
+    200,
+    organizationSchema
+  );
   const runs = await t.request("GET", `/api/organizations/${org.id}/runs`);
+  answered(runs, 200, runSummaryListSchema);
   const events = await t.request("GET", `/api/organizations/${org.id}/events`);
+  answered(events, 200, eventListSchema);
   now = new Date("2026-01-01T00:53:59Z");
   await t.tickCompactions();
   expect(calls).toBe(0);
@@ -233,26 +260,28 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
       },
     },
   });
-  const org = (
+  const org = answered(
     await t.request("POST", "/api/organizations", {
       name: "경쟁",
       goal: "검증",
       completionCriteria: "확인",
-    })
-  ).body;
+    }),
+    201,
+    organizationDetailSchema
+  );
   await t.drain();
   now = new Date("2026-01-01T00:54:00Z");
   const tick = t.startCompactionTick();
   // 붙잡은 압축을 푼 뒤에 다음 실행 시도를 본다.
   await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
   const lead = await t.watchAgent(leadOf(org));
-  expect(
-    (
-      await t.request("POST", `/api/organizations/${org.id}/messages`, {
-        body: "계속",
-      })
-    ).status
-  ).toBe(201);
+  answered(
+    await t.request("POST", `/api/organizations/${org.id}/messages`, {
+      body: "계속",
+    }),
+    201,
+    conversationMessageSchema
+  );
   // 메시지의 촉진을 처리한 뒤에 본다. 압축 중이면 실행 시도를 시작하지 않고 처리가 끝난다.
   await lead.handled();
   expect(runs).toBe(1);
@@ -318,13 +347,15 @@ it.each([
         },
       },
     });
-    const org = (
+    const org = answered(
       await t.request("POST", "/api/organizations", {
         name: "멈춘 압축",
         goal: "검증",
         completionCriteria: "확인",
-      })
-    ).body;
+      }),
+      201,
+      organizationDetailSchema
+    );
     await t.drain();
     now = new Date("2026-01-01T00:54:00Z");
     // 압축 시한 확인(250ms 간격의 setInterval)을 시험이 돌린다. 제품에서 setInterval은 주기 확인만 쓰고, 그 밖의 타이머는 실제 시간 그대로다.
@@ -332,13 +363,13 @@ it.each([
     const tick = t.startCompactionTick();
     await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
     const lead = await t.watchAgent(leadOf(org));
-    expect(
-      (
-        await t.request("POST", `/api/organizations/${org.id}/messages`, {
-          body: "계속",
-        })
-      ).status
-    ).toBe(201);
+    answered(
+      await t.request("POST", `/api/organizations/${org.id}/messages`, {
+        body: "계속",
+      }),
+      201,
+      conversationMessageSchema
+    );
     await lead.handled();
     expect(runs).toBe(1);
     now = new Date("2026-01-01T01:08:59Z");
@@ -394,20 +425,30 @@ it.each(["expired", "stopped", "ordinary-run"] as const)(
         },
       },
     });
-    const org = (
+    const org = answered(
       await t.request("POST", "/api/organizations", {
         name: "예약",
         goal: "검증",
         completionCriteria: "확인",
-      })
-    ).body;
+      }),
+      201,
+      organizationDetailSchema
+    );
     await t.drain();
     if (scenario === "stopped")
-      await t.request("POST", `/api/organizations/${org.id}/stop`, {});
+      answered(
+        await t.request("POST", `/api/organizations/${org.id}/stop`, {}),
+        200,
+        organizationSchema
+      );
     if (scenario === "ordinary-run") {
-      await t.request("POST", `/api/organizations/${org.id}/messages`, {
-        body: "계속",
-      });
+      answered(
+        await t.request("POST", `/api/organizations/${org.id}/messages`, {
+          body: "계속",
+        }),
+        201,
+        conversationMessageSchema
+      );
       await t.drain();
     }
     now = reservationNow(scenario);
@@ -453,13 +494,15 @@ it("uses spare provider capacity for another organization while one compaction i
   const organizations: string[] = [];
   for (const name of ["첫 조직", "다른 조직"])
     organizations.push(
-      (
+      answered(
         await t.request("POST", "/api/organizations", {
           name,
           goal: "검증",
           completionCriteria: "확인",
-        })
-      ).body.id
+        }),
+        201,
+        organizationDetailSchema
+      ).id
     );
   await t.drain();
   now = new Date("2026-01-01T00:54:00Z");
@@ -513,8 +556,7 @@ it("reuses the preceding MCP catalog even when that run changes the organization
       }),
       signal,
     });
-    return ((await answerOf(res)).body as { result: { tools: unknown } }).result
-      .tools;
+    return answered(await answerOf(res), 200, toolListReplySchema).result.tools;
   };
   const t = await serveTest(owner, {
     now: () => now,
@@ -540,16 +582,22 @@ it("reuses the preceding MCP catalog even when that run changes the organization
       },
     },
   });
-  const org = (
+  const org = answered(
     await t.request("POST", "/api/organizations", {
       name: "목록 보존",
       goal: "검증",
       completionCriteria: "확인",
-    })
-  ).body;
+    }),
+    201,
+    organizationDetailSchema
+  );
   await t.drain();
   expect(
-    (await t.request("GET", `/api/organizations/${org.id}`)).body.stage
+    answered(
+      await t.request("GET", `/api/organizations/${org.id}`),
+      200,
+      organizationDetailSchema
+    ).stage
   ).toBe("awaiting_approval");
   now = new Date("2026-01-01T00:54:00Z");
   await t.tickCompactions();
@@ -590,11 +638,15 @@ it.each([
       },
     };
     const t = await serveTest(owner, { now: () => now, runtime });
-    await t.request("POST", "/api/organizations", {
-      name: "재시작",
-      goal: "검증",
-      completionCriteria: "확인",
-    });
+    answered(
+      await t.request("POST", "/api/organizations", {
+        name: "재시작",
+        goal: "검증",
+        completionCriteria: "확인",
+      }),
+      201,
+      organizationDetailSchema
+    );
     await t.drain();
     await t.stopServer();
     now = new Date(Date.UTC(2026, 0, 1, 0, minutes));

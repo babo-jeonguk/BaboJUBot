@@ -9,6 +9,7 @@ import {
   watchDiagnostics,
 } from "./diagnostic-watch-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
+import { JsonReadFailure } from "./json-read-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
@@ -301,7 +302,7 @@ const brokenFields = '[a.b] it failed {"broken":}';
 const unreadable = failureOf(NotOneDiagnosticLine, {
   code: "NOT_ONE_DIAGNOSTIC_LINE",
   given: [brokenFields],
-  cause: expect.any(SyntaxError),
+  cause: failureOf(JsonReadFailure, { code: "NOT_JSON" }),
 });
 
 it("refuses a watched diagnostic whose fields are not JSON, and says why", () => {

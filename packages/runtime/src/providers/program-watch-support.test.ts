@@ -214,9 +214,8 @@ describe("judging a run when it returns", () => {
 
 describe("what is watched", () => {
   it("refuses a module that has no startProcess, so no run goes unwatched", async () => {
-    // `importOriginal()`처럼 모듈의 모양을 형 검사가 모르는 자리다.
-    const imported: Parameters<typeof watchPrograms>[0] = JSON.parse("{}");
-    await expect(async () => watchPrograms(imported)).rejects.toEqual(
+    // @ts-expect-error `importOriginal()`처럼 모듈의 모양을 형 검사가 모르는 자리에서는 이런 값도 온다.
+    await expect(async () => watchPrograms({})).rejects.toEqual(
       failureOf(ProgramWatchFailure, { detail: { code: "NO_START_PROCESS" } })
     );
   });

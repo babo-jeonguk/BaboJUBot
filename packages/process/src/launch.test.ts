@@ -88,7 +88,9 @@ vi.mock("node:child_process", async (original) => {
             return true;
           };
         const value: unknown = Reflect.get(target, key, target);
-        return typeof value === "function" ? value.bind(target) : value;
+        return typeof value === "function"
+          ? (value.bind(target) as unknown)
+          : value;
       },
     });
   };

@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   inboxSchema,
   needsAttention,
@@ -13,6 +14,9 @@ import {
   type ResultSubmissionStatus,
   type RuntimeAdapter,
   type WakeReason,
+  apiFailureSchema,
+  organizationSchema,
+  taskCommentSchema,
 } from "@babojubot/contracts";
 import { listRuns } from "@babojubot/db";
 import { testFolders } from "@babojubot/process/testing";
@@ -81,23 +85,25 @@ function helpers(t: ServedTest) {
   const { get, say, taskDetail, tasksOf, eventsOf, researching } =
     serverHelpers(() => t);
 
-  const organization = async (orgId: string) =>
-    organizationDetailSchema.parse(await get(`/api/organizations/${orgId}`));
-  const submissions = async (orgId: string) =>
-    resultSubmissionSummaryListSchema.parse(
-      await get(`/api/organizations/${orgId}/results`)
+  const organization = (orgId: string) =>
+    get(`/api/organizations/${orgId}`, organizationDetailSchema);
+  const submissions = (orgId: string) =>
+    get(
+      `/api/organizations/${orgId}/results`,
+      resultSubmissionSummaryListSchema
     );
-  const submission = async (orgId: string, submissionId: string) =>
-    resultSubmissionSchema.parse(
-      await get(`/api/organizations/${orgId}/results/${submissionId}`)
+  const submission = (orgId: string, submissionId: string) =>
+    get(
+      `/api/organizations/${orgId}/results/${submissionId}`,
+      resultSubmissionSchema
     );
-  const runsOf = async (orgId: string) =>
-    runSummaryListSchema.parse(await get(`/api/organizations/${orgId}/runs`));
+  const runsOf = (orgId: string) =>
+    get(`/api/organizations/${orgId}/runs`, runSummaryListSchema);
   /** 앞서 결정한 초기 연구 승인 요청도 결정 기록으로 Inbox에 남아 있어 결과 제출 항목만 고른다. */
   const inbox = async () =>
-    inboxSchema
-      .parse(await get("/api/inbox"))
-      .filter((i) => i.kind === "result_submission");
+    (await get("/api/inbox", inboxSchema)).filter(
+      (i) => i.kind === "result_submission"
+    );
   async function expectKeptDecided(submissionId: string, status: string) {
     const items = await inbox();
     expect(items).toEqual([
@@ -322,12 +328,16 @@ describe("result submission and final completion", () => {
     });
 
     agents.queue(org.lead.id, idle);
-    const res = await decide(org.id, org.submissionId, {
-      decision: "request_changes",
-      note: "평가셋 근거를 더 붙여 주세요",
-    });
-    expect(res.status).toBe(200);
-    expect(resultSubmissionSchema.parse(res.body)).toMatchObject({
+    expect(
+      answered(
+        await decide(org.id, org.submissionId, {
+          decision: "request_changes",
+          note: "평가셋 근거를 더 붙여 주세요",
+        }),
+        200,
+        resultSubmissionSchema
+      )
+    ).toMatchObject({
       id: org.submissionId,
       status: "changes_requested",
       decisionNote: "평가셋 근거를 더 붙여 주세요",
@@ -405,12 +415,16 @@ describe("result submission and final completion", () => {
     } = helpers(t);
     const org = await submitted(agents, "최종 완료 조직");
 
-    const res = await decide(org.id, org.submissionId, {
-      decision: "complete",
-      note: "기준을 충족했습니다",
-    });
-    expect(res.status).toBe(200);
-    expect(resultSubmissionSchema.parse(res.body)).toMatchObject({
+    expect(
+      answered(
+        await decide(org.id, org.submissionId, {
+          decision: "complete",
+          note: "기준을 충족했습니다",
+        }),
+        200,
+        resultSubmissionSchema
+      )
+    ).toMatchObject({
       status: "completed",
       decisionNote: "기준을 충족했습니다",
     });
@@ -436,12 +450,15 @@ describe("result submission and final completion", () => {
       status: 409,
       body: { error: { code: "organization_closed" } },
     });
-    const comment = await t.request(
-      "POST",
-      `/api/organizations/${org.id}/tasks/${org.task.id}/comments`,
-      { body: "완료 뒤 댓글" }
+    answered(
+      await t.request(
+        "POST",
+        `/api/organizations/${org.id}/tasks/${org.task.id}/comments`,
+        { body: "완료 뒤 댓글" }
+      ),
+      201,
+      taskCommentSchema
     );
-    expect(comment.status).toBe(201);
     await t.drain();
     expect(await runsOf(org.id)).toEqual(runsAfterCompletion);
     expect((await chatMessages(t, org.id)).map((m) => m.body)).not.toContain(
@@ -492,9 +509,11 @@ describe("result submission and final completion", () => {
     await say(org.id, "3번 근거는 어떤 데이터로 만들었나요?");
     await owner.wait(gate.arrived, "RESULTS_LEAD_HELD");
 
-    expect(
-      (await decide(org.id, org.submissionId, { decision: "complete" })).status
-    ).toBe(200);
+    answered(
+      await decide(org.id, org.submissionId, { decision: "complete" }),
+      200,
+      resultSubmissionSchema
+    );
     expect(
       await t.request("POST", `/api/organizations/${org.id}/messages`, {
         body: "완료 뒤 메시지",
@@ -645,7 +664,13 @@ describe("result submission and final completion", () => {
           path,
           requestBody(method, attempt)
         );
-        return { name, status: res.status, code: res.body?.error?.code };
+        // 성공한 답은 그 도구의 계약으로, 나머지는 실패 계약으로 읽는다. 상태는 아래 표가 견준다.
+        if (res.status === 200) {
+          answered(res, 200, orgTools[name].output);
+          return { name, status: res.status, code: undefined };
+        }
+        const { error } = answered(res, res.status, apiFailureSchema);
+        return { name, status: res.status, code: error.code };
       })
     );
     expect(toolAnswers.filter(({ status }) => status === 500)).toEqual([]);
@@ -764,12 +789,15 @@ describe("result submission and final completion", () => {
 
     // 세 조직의 준비는 차례로 한다: 준비마다 서버 전체를 기다리는 `drain`을 부르므로 함께 돌리면 서로의 실행 시도를 기다려 독립이 아니다.
     const changing = await submitted(agents, "멈춘 채 수정 요청");
-    await control(changing.id, "pause");
-    const changed = await decide(changing.id, changing.submissionId, {
-      decision: "request_changes",
-      note: "근거를 더 모아 주세요",
-    });
-    expect(changed.status).toBe(200);
+    answered(await control(changing.id, "pause"), 200, organizationSchema);
+    answered(
+      await decide(changing.id, changing.submissionId, {
+        decision: "request_changes",
+        note: "근거를 더 모아 주세요",
+      }),
+      200,
+      resultSubmissionSchema
+    );
     expect(await organization(changing.id)).toMatchObject({
       stage: "researching",
       pausedFrom: null,
@@ -787,14 +815,14 @@ describe("result submission and final completion", () => {
 
     const completing = await submitted(agents, "멈춘 채 최종 완료");
 
-    await control(completing.id, "pause");
-    expect(
-      (
-        await decide(completing.id, completing.submissionId, {
-          decision: "complete",
-        })
-      ).status
-    ).toBe(200);
+    answered(await control(completing.id, "pause"), 200, organizationSchema);
+    answered(
+      await decide(completing.id, completing.submissionId, {
+        decision: "complete",
+      }),
+      200,
+      resultSubmissionSchema
+    );
     expect(await organization(completing.id)).toMatchObject({
       stage: "completed",
       pausedFrom: null,
@@ -808,7 +836,7 @@ describe("result submission and final completion", () => {
     }
 
     const stopped = await submitted(agents, "중단 뒤 결정");
-    await control(stopped.id, "stop");
+    answered(await control(stopped.id, "stop"), 200, organizationSchema);
     const refused = await decide(stopped.id, stopped.submissionId, {
       decision: "complete",
     });
@@ -858,7 +886,7 @@ describe("result submission and final completion", () => {
     const winners = results.filter((r) => r.status === 200);
     expect(winners).toHaveLength(1);
     await t.drain();
-    const winner = resultSubmissionSchema.parse(winners[0]!.body);
+    const winner = answered(winners[0]!, 200, resultSubmissionSchema);
     const decided = (await resultEvents(org.id)).filter(
       (e) => e.type === "result.decided"
     );
@@ -973,14 +1001,14 @@ describe("demo Lead result submission", () => {
     expect(detail.artifacts.map((x) => x.id)).toEqual([org.artifact.id]);
     expect(detail.summary).toContain("오류 유형 분류");
 
-    expect(
-      (
-        await decide(org.id, first!.id, {
-          decision: "request_changes",
-          note: "한계도 적어 주세요",
-        })
-      ).status
-    ).toBe(200);
+    answered(
+      await decide(org.id, first!.id, {
+        decision: "request_changes",
+        note: "한계도 적어 주세요",
+      }),
+      200,
+      resultSubmissionSchema
+    );
     await t.drain();
     const [second] = await submissions(org.id);
     expect(second).toMatchObject({

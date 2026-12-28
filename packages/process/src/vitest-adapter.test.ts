@@ -5,6 +5,13 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
+import {
+  isJsonObject,
+  isListOf,
+  isObjectOf,
+  isText,
+  readJson,
+} from "./json-read-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { missingOn, testSystem } from "./test-needs-support.ts";
 import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
@@ -35,17 +42,21 @@ const childConfig = fileURLToPath(
   new URL("./vitest-adapter-run/vitest.config.ts", import.meta.url)
 );
 
-type ChildReport = {
-  testResults: {
-    assertionResults: {
-      title: string;
-      fullName: string;
-      status: string;
-      failureMessages: string[];
-      meta: Record<string, unknown>;
-    }[];
-  }[];
-};
+const isChildReport = isObjectOf({
+  testResults: isListOf(
+    isObjectOf({
+      assertionResults: isListOf(
+        isObjectOf({
+          title: isText,
+          fullName: isText,
+          status: isText,
+          failureMessages: isListOf(isText),
+          meta: isJsonObject,
+        })
+      ),
+    })
+  ),
+});
 
 /** 자식 vitest로 시험 파일 하나를 돌린다. 준비 → 본문 → 정리·종료를 단계로 기다리고 보고서의 시험마다 상태·실패 수·기록을 돌려준다. */
 async function childRun(file: string) {
@@ -81,9 +92,10 @@ async function childRun(file: string) {
   const [code] = await owner.wait(closed, "VITEST_CHILD_EXIT", {
     cap: bodyTierMs.process,
   });
-  const { testResults } = JSON.parse(
-    await owner.step("VITEST_CHILD_REPORT", () => readFile(report, "utf8"))
-  ) as ChildReport;
+  const { testResults } = readJson(
+    await owner.step("VITEST_CHILD_REPORT", () => readFile(report, "utf8")),
+    isChildReport
+  );
   return {
     code,
     output: output.join("\n"),

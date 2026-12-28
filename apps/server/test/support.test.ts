@@ -1,8 +1,13 @@
 import http from "node:http";
 import type net from "node:net";
 import path from "node:path";
-import type { Event } from "@babojubot/contracts";
-import { combinedFailure } from "@babojubot/contracts";
+import {
+  combinedFailure,
+  type Event,
+  type ProviderReadiness,
+  type ProviderSettings,
+  type ProviderSummary,
+} from "@babojubot/contracts";
 import { acquireTestDatabase } from "@babojubot/db/testing";
 import { realClock, TreeStopFailure } from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
@@ -21,6 +26,7 @@ import {
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
+import { ReplyFailure } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -39,7 +45,6 @@ import {
   serverCalls,
   testedRound,
   TreeCallFailure,
-  UnreadAnswer,
 } from "./support.ts";
 import { ServerStartRefused } from "../src/index.ts";
 
@@ -123,7 +128,7 @@ describe("waiting for owned waits together", () => {
 });
 
 describe("requests to the test server", () => {
-  it("fails an answer whose body is not JSON with its status, its text and the reading failure", async () => {
+  it("fails an answer whose body is not JSON with its status and the reading failure", async () => {
     const server = await acquireListener(
       owner,
       () =>
@@ -139,8 +144,8 @@ describe("requests to the test server", () => {
     expect(
       await owner.rejection(calls.send("GET", "/"), "SERVER_REQUEST")
     ).toEqual(
-      failureOf(UnreadAnswer, {
-        detail: { code: "NOT_JSON", status: 502, text: "bad gateway" },
+      failureOf(ReplyFailure, {
+        detail: { code: "NOT_JSON", status: 502 },
         cause: expect.any(SyntaxError),
       })
     );
@@ -495,6 +500,32 @@ it("keeps the folder and fails the cleanup when a start that was not expected to
   expect(entryState(dataDir)).toBe("present");
 });
 
+const provider = (
+  id: string,
+  readiness: Partial<ProviderReadiness>
+): ProviderSummary => ({
+  id,
+  label: id,
+  models: [],
+  maxConcurrentRuns: 1,
+  capabilities: {
+    steer: false,
+    resume: false,
+    reinjectInstructionsOnResume: false,
+    usageTokens: false,
+    usageCost: false,
+    precompact: false,
+  },
+  readiness: {
+    status: "unknown",
+    reason: null,
+    checkedAt: null,
+    checking: false,
+    ...readiness,
+  },
+  loginCommand: null,
+});
+
 // 준비 확인은 실제 서버로는 어느 단계에 머무는지 가를 수 없어(요청 단계와 설정 신호 기다림의 상한이 같다) 도움 자체를 시험한다.
 // 실제 서버의 준비 확인이 끝나는 길은 `serveTest`를 쓰는 시험마다 지나가고, 정리 뒤 폴더가 지워지는 것은 첫 서버 시험이 본다.
 it("fails at the settings signal it waited for when the providers keep checking past its limit", async () => {
@@ -519,20 +550,19 @@ it("fails at the settings signal it waited for when the providers keep checking 
           }),
       },
       async () => ({
+        status: 200,
         body: {
+          leadDefault: { provider: "ready", model: null },
+          workerDefault: { provider: "ready", model: null },
           providers: [
-            { id: "held", readiness: { checking: true, reason: null } },
-            { id: "ready", readiness: { checking: false, reason: null } },
-            {
-              id: "unchecked",
-              readiness: { checking: false, reason: "not_checked" },
-            },
-            {
-              id: "refused",
-              readiness: { checking: false, reason: "program_missing" },
-            },
+            provider("held", { checking: true, reason: null }),
+            provider("ready", { status: "ready" }),
+            provider("unchecked", { reason: "not_checked" }),
+            provider("refused", { reason: "program_missing" }),
           ],
-        },
+          isolated: false,
+          cleanup: [],
+        } satisfies ProviderSettings,
       })
     )
   );

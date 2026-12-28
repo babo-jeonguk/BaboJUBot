@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { attemptAll } from "@babojubot/contracts";
+import { z } from "zod";
 import { runTree, type TreeRun } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
@@ -398,7 +399,9 @@ function pinnedResult(run: TreeRun, index: number): PinnedResult {
   const at = run.stdout.indexOf(0x0a);
   return {
     code: 0,
-    parts: JSON.parse(run.stdout.subarray(0, at).toString("utf8")) as string[],
+    parts: z
+      .array(z.string())
+      .parse(JSON.parse(run.stdout.subarray(0, at).toString("utf8"))),
     bytes: run.stdout.subarray(at + 1),
   };
 }

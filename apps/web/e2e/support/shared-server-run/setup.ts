@@ -5,8 +5,8 @@ import {
   failOnPurpose,
   recordCleanup,
   writeState,
-  type SharedServerAfter,
 } from "./state.ts";
+import type { SharedServerAfter } from "./state-shape.ts";
 import { openClusterEnd } from "@babojubot/db/cluster-end";
 
 // 공용 서버가 뜨면 안쪽 시험이 서버에 닿을 주소와 바깥 시험이 볼 폴더를 적고, 정리가 끝나면 그 결과와 그때 본 서버·Postgres의 끝을 적는다.

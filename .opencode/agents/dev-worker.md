@@ -22,6 +22,12 @@ permissions:
   # A sub folder's own helper denials come after that allow. The denials below (secrets, test files, settings) come
   # later and still win everywhere.
   - action: edit
+    resource: "*packages/contracts/src/testing.*"
+    effect: deny
+  - action: edit
+    resource: "*packages/contracts/src/*/*"
+    effect: allow
+  - action: edit
     resource: "*packages/runtime/src/testing.*"
     effect: deny
   - action: edit
@@ -736,6 +742,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/inside-folder-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/json-read-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/json-read-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/launcher-setup-support.ts"

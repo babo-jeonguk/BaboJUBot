@@ -1,10 +1,16 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import type { z } from "zod";
 import { answering } from "@babojubot/runtime/testing";
 import {
   acquireListener,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
+import {
+  modelRequestBodySchema,
+  textPartSchema,
+  wakeContextSchema,
+} from "./model-request.ts";
 
 /**
  * 실제 OpenCode가 부르는 OpenAI 호환 가짜 모델. 받은 요청 본문을 모두 남기고, 계정·실제 모델 없이 답한다.
@@ -16,13 +22,7 @@ export const rejectMarker = "#147-reject";
 export const authMarker = "#147-auth";
 export type ModelRequest = {
   raw: string;
-  body: {
-    messages?: { role: string; content: unknown }[];
-    tools?: {
-      function: { name: string; parameters: Record<string, unknown> };
-    }[];
-    stream?: boolean;
-  };
+  body: z.infer<typeof modelRequestBodySchema>;
 };
 /**
  * 그 요청이 처리하는 깨우기의 본문. 제품은 마지막 사용자 메시지에 실행 맥락 JSON(`wakeReasons`)을 보낸다.
@@ -36,20 +36,16 @@ export function wakeText(request: ModelRequest) {
     typeof content === "string"
       ? content
       : Array.isArray(content)
-        ? content
-            .map((part) =>
-              typeof part?.text === "string" ? (part.text as string) : ""
-            )
-            .join("")
+        ? content.map((part) => textPartSchema.parse(part).text ?? "").join("")
         : "";
-  let parsed: { wakeReasons?: { body?: unknown }[] };
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(text) as { wakeReasons?: { body?: unknown }[] };
+    parsed = JSON.parse(text);
   } catch (error) {
     if (error instanceof SyntaxError) return "";
     throw error;
   }
-  return (parsed.wakeReasons ?? [])
+  return (wakeContextSchema.parse(parsed).wakeReasons ?? [])
     .map((wake) => (typeof wake.body === "string" ? wake.body : ""))
     .join("\n");
 }
@@ -77,7 +73,7 @@ export async function startLocalModel(
         res.writeHead(404).end();
         return;
       }
-      const body = JSON.parse(raw) as ModelRequest["body"];
+      const body = modelRequestBodySchema.parse(JSON.parse(raw));
       const request = { raw, body };
       requests.push(request);
       const last = wakeText(request);

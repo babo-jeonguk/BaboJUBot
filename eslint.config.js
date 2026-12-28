@@ -233,6 +233,12 @@ function launchBoundary(files, owners, options, syntax) {
 // `@babojubot/process/recovery`는 어느 목록에도 없다: runtime의 재시작 복구(providers/recovery.ts)만 쓰고 그 파일은 이 규칙 밖이다.
 const dbScopeWhy =
   "db(Control Plane)가 프로바이더 adapter 패키지(runtime)에 기대면 저장소가 실행 계층에 묶입니다.";
+/** 시험이 응답을 읽는 입구(`testing`)는 제품이 가져오지 않는다. */
+const contractsProductEntries = [
+  "@babojubot/contracts",
+  "@babojubot/contracts/failure",
+  "@babojubot/contracts/diagnostic",
+];
 const processEntries = {
   product: ["@babojubot/process", "@babojubot/process/remove-folder"],
   // `test-cleanup`은 사고 재현 스크립트가 쓰는 프로세스 확인·정리다.
@@ -622,6 +628,15 @@ export default defineConfig([
       "tests/no-one-shot-ui-read": "error",
       "tests/no-page-wide-locator": "error",
       "tests/no-request-in-ui-poll": "error",
+      "tests/no-layout-read-outside-settled": "error",
+    },
+  },
+  {
+    // 신호를 확인한 뒤에 자리를 재는 입구다.
+    files: ["apps/web/e2e/support/{layout,contrast}.ts"],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-layout-read-outside-settled": ["error", { readsLayout: true }],
     },
   },
   {
@@ -653,6 +668,22 @@ export default defineConfig([
       "@typescript-eslint/await-thenable": "error",
       "tests/no-dropped-handler-errors": "error",
       "tests/no-unmarked-later-await": "error",
+      "tests/no-unread-reply": "error",
+    },
+  },
+  {
+    // 시험도 형을 모르는 값(any)은 모양을 확인하고 읽는다. JS에는 형 표기와 단언 문법이 없어 TypeScript에만 건다.
+    // no-unsafe-assignment는 러너의 대역(`expect.any`)이 any라 걸지 않는다. 담은 값은 읽는 자리에서 막힌다.
+    files: typedTestFiles.filter((file) =>
+      typeScriptFormatNames.some((name) => file.endsWith(`.${name}`))
+    ),
+    plugins: { product: productRules },
+    rules: {
+      "product/no-assertion-on-parsed-data": "error",
+      "@typescript-eslint/no-unsafe-member-access": "error",
+      "@typescript-eslint/no-unsafe-call": "error",
+      "@typescript-eslint/no-unsafe-return": "error",
+      "@typescript-eslint/no-unsafe-argument": "error",
     },
   },
   {
@@ -665,6 +696,12 @@ export default defineConfig([
         { detachesEveryRoute: true },
       ],
     },
+  },
+  {
+    // 화면에 대신 주는 JSON 답을 계약으로 확인하고 내는 유일한 자리다.
+    files: ["apps/web/e2e/support/replies.ts"],
+    plugins: { tests: testRules },
+    rules: { "tests/no-unread-reply": ["error", { fulfillsJson: true }] },
   },
   {
     rules: {
@@ -917,6 +954,7 @@ export default defineConfig([
             "@babojubot/process": processEntries.product,
             "@babojubot/db": ["@babojubot/db"],
             "@babojubot/files": ["@babojubot/files"],
+            "@babojubot/contracts": contractsProductEntries,
           },
           why: "runtime·프로세스 바탕·파일 열기의 안쪽 파일이나 시험 도움에 기대면 그 패키지 안을 바꿀 때 함께 깨지고, 그 모양이 다른 영역으로 퍼집니다.",
         },
@@ -953,6 +991,7 @@ export default defineConfig([
             "@babojubot/process": processEntries.product,
             // 다른 제품 코드처럼 db 자신의 시험·개발 도구 입구(testing·test-cluster·admin)도 가져오지 않는다(입구 파일로 판정).
             "@babojubot/db": ["@babojubot/db"],
+            "@babojubot/contracts": contractsProductEntries,
           },
           why: dbScopeWhy,
         },
@@ -988,6 +1027,7 @@ export default defineConfig([
             "@babojubot/process": [],
             "@babojubot/db": [],
             "@babojubot/files": [],
+            "@babojubot/contracts": contractsProductEntries,
           },
           why: "화면은 브라우저에서 돌아 서버 쪽 패키지를 쓸 수 없습니다.",
         },
@@ -1115,12 +1155,6 @@ export default defineConfig([
     { message: launchMessages.processPackage },
     restrictedSyntax.processPackageLaunch
   ),
-  {
-    // 테스트는 응답 JSON을 그대로 다룬다.
-    files: ["**/test/**", `**/*.test.${codeFormats}`],
-    ignores: fakeProgramsAmongTests,
-    rules: { "@typescript-eslint/no-explicit-any": "off" },
-  },
   {
     files: ["apps/web/src/**"],
     extends: [reactHooks.configs.flat.recommended],

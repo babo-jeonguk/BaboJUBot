@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   cleanupRecheckSchema,
   providerSettingsSchema,
@@ -18,14 +19,17 @@ it("tells of what is left with the settings, signals each change, and drops it w
     t.request("GET", "/api/providers")
   );
   const notices = async () =>
-    providerSettingsSchema.parse(
-      (await t.request("GET", "/api/providers")).body
+    answered(
+      await t.request("GET", "/api/providers"),
+      200,
+      providerSettingsSchema
     ).cleanup;
-  const recheck = async () => {
-    const answer = await t.request("POST", "/api/providers/cleanup/recheck");
-    expect(answer.status).toBe(200);
-    return cleanupRecheckSchema.parse(answer.body);
-  };
+  const recheck = async () =>
+    answered(
+      await t.request("POST", "/api/providers/cleanup/recheck"),
+      200,
+      cleanupRecheckSchema
+    );
   const signalled = async (change: () => unknown) => {
     const { settingsSignals } = await stream.received();
     await change();

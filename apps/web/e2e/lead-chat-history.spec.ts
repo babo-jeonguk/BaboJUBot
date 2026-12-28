@@ -1,16 +1,23 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { runEnded, type RunStatus } from "@babojubot/contracts";
+import {
+  agentDetailSchema,
+  conversationMessageListSchema,
+  runEnded,
+  runSummaryListSchema,
+} from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { settledBoxes } from "./support/layout.ts";
+import { settledBoxes, type AllShown } from "./support/layout.ts";
 import {
-  goalInput,
+  createdOrganization,
   heldRuns,
   leadComposer,
   organizationState,
+  toldLead,
 } from "./support/organization.ts";
+import { answered } from "./support/replies.ts";
 import { test } from "./support/owner.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { routeWork } from "./support/route-work.ts";
 
 type HeldRuns = ReturnType<typeof heldRuns>;
 type Org = { id: string; leadId: string; api: (path: string) => string };
@@ -22,14 +29,7 @@ async function createOrganization(
   page: Page,
   name: string
 ): Promise<Org> {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as {
-    id: string;
-    agents: { id: string; role: string }[];
-  };
+  const org = await createdOrganization(page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const result = {
     id: org.id,
@@ -47,8 +47,11 @@ async function settled(owner: Owner, page: Page, org: Org) {
     { request: page.request, organizationId: org.id },
     async (get) => {
       // 줄이 빈 것을 먼저 봐야, 그 메시지를 받아 새로 시작한 실행이 실행 목록에 든다.
-      const queued = await get<unknown[]>("/queued-messages");
-      const list = await get<{ status: RunStatus }[]>("/runs");
+      const queued = await get(
+        "/queued-messages",
+        conversationMessageListSchema
+      );
+      const list = await get("/runs", runSummaryListSchema);
       return { list, queued };
     },
     ({ list, queued }) =>
@@ -58,9 +61,6 @@ async function settled(owner: Owner, page: Page, org: Org) {
   );
 }
 
-const post = async (page: Page, url: string, data: unknown = {}) =>
-  expect((await page.request.post(url, { data })).ok()).toBe(true);
-
 /** 대화에는 앞서 보낸 같은 문구가 남아 있을 수 있어 문구로 찾지 않고 서버의 실행 상태를 본다. */
 async function holdLead(owner: Owner, page: Page, org: Org, held: HeldRuns) {
   await held.holdLead();
@@ -68,7 +68,7 @@ async function holdLead(owner: Owner, page: Page, org: Org, held: HeldRuns) {
     owner,
     "WEB_RUN_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ status: RunStatus }[]>("/runs"),
+    (get) => get("/runs", runSummaryListSchema),
     ([latest]) => latest?.status === "running"
   );
 }
@@ -84,17 +84,28 @@ async function seedTranscript(
   for (let round = 0; round < rounds; round++) {
     await holdLead(owner, page, org, held);
     for (let i = 1; i <= 20; i++)
-      await post(page, org.api("/messages"), {
-        body: `기록 ${round + 1}-${i}`,
-      });
-    await post(page, org.api(`/agents/${org.leadId}/interrupt`));
+      await toldLead(page.request, org.id, `기록 ${round + 1}-${i}`);
+    await answered(
+      page.request.post(org.api(`/agents/${org.leadId}/interrupt`), {
+        data: {},
+      }),
+      200,
+      agentDetailSchema
+    );
     await settled(owner, page, org);
   }
 }
 
-/** 이전 메시지를 붙인 뒤 보던 자리를 되잡는 일이 다음 frame에 끝날 수 있어 자리 잡은 값을 잰다. */
-const offsetIn = async (scroller: Locator, message: Locator) => {
-  const [outer, inner] = await settledBoxes([scroller, message]);
+/** 스크롤 영역의 위끝에서 그 메시지까지의 거리. */
+const offsetIn = async (
+  scroller: Locator,
+  message: Locator,
+  shown: AllShown
+) => {
+  const [outer, inner] = await settledBoxes({
+    shown,
+    of: [scroller, message],
+  });
   return inner.y - outer.y;
 };
 
@@ -113,39 +124,43 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   const older = page.getByRole("button", { name: "이전 메시지 보기" });
   await expect(older).toBeVisible();
 
-  const held = heldRoutes(owner, page, "the held older messages");
+  const routes = routeWork(owner, page, "the held older messages");
+  const held = routes.hold();
   await page.route(
     (url) =>
       url.pathname === org.api("/messages") && url.searchParams.has("before"),
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
       await held.released();
       await route.continue();
-    }
+    })
   );
   const top = messages.first();
   const topId = await top.getAttribute("data-message-id");
   await scroller.hover();
   await page.mouse.wheel(0, -100_000);
-  await expect(page.getByRole("list", { name: "대화" })).toHaveAttribute(
-    "aria-busy",
-    "true"
-  );
+  // 이전 메시지는 맨 위에 닿기 전에 부르기 시작한다. 응답을 붙잡은 동안 끝까지 올라간 뒤에 잰다.
+  await expect(scroller).toHaveJSProperty("scrollTop", 0);
   const before = await offsetIn(
     scroller,
-    scroller.locator(`[data-message-id="${topId}"]`)
+    scroller.locator(`[data-message-id="${topId}"]`),
+    [
+      {
+        at: page.getByRole("list", { name: "대화" }),
+        attribute: ["aria-busy", "true"],
+      },
+    ]
   );
   held.release();
-  await expect(messages).toHaveCount(100);
   await expect(page.getByRole("list", { name: "대화" })).not.toHaveAttribute(
     "aria-busy"
   );
   const after = await offsetIn(
     scroller,
-    scroller.locator(`[data-message-id="${topId}"]`)
+    scroller.locator(`[data-message-id="${topId}"]`),
+    [{ at: messages, count: 100 }]
   );
   expect(Math.abs(after - before)).toBeLessThan(40);
-  await held.end();
 
   await older.focus();
   await page.keyboard.press("Enter");
@@ -157,11 +172,18 @@ test("the Lead chat shows the latest 50 messages and loads older ones on scroll-
   await scroller.evaluate((el) => el.scrollTo(0, 0));
   await expect(toBottom).toBeVisible();
   const loaded = await messages.count();
-  await post(page, org.api("/messages"), { body: "새 소식이 있나요?" });
+  const arrivals = page
+    .getByRole("main")
+    .locator('[aria-live="polite"]')
+    .filter({ hasText: /^새 메시지/ });
+  await expect(arrivals).toHaveCount(0);
+  await toldLead(page.request, org.id, "새 소식이 있나요?");
   const asked = scroller.locator('[data-author="owner"]').last();
   await expect(asked).toContainText("새 소식이 있나요?");
-  expect(await scroller.evaluate((el) => el.scrollTop)).toBeLessThan(200);
-  await expect(messages.nth(loaded)).toBeAttached();
+  // 새 메시지 수는 목록이 늘 때의 스크롤을 정한 뒤에 센다. 보낸 말과 Lead의 답을 모두 센 뒤에 본다.
+  await expect(arrivals).toHaveText("새 메시지 2개");
+  await expect(scroller).toHaveJSProperty("scrollTop", 0);
+  await expect(messages).toHaveCount(loaded + 2);
 
   // 맨 아래에서 64px보다 멀면 `맨 아래로` 버튼이 있고 그 안이면 없다.
   await scroller.evaluate((el) =>
@@ -208,12 +230,8 @@ test("keeps only the latest window while following live messages at the bottom, 
   await scroller.hover();
   await page.mouse.wheel(0, -100_000);
   await expect(messages.nth(trimmed)).toBeAttached();
-  while (await older.count()) {
-    await older.click();
-    await expect(page.getByRole("list", { name: "대화" })).not.toHaveAttribute(
-      "aria-busy"
-    );
-  }
+  // 한 번 더 받으면 첫 메시지까지 모두 있다.
+  await expect(older).toHaveCount(0);
   await expect(scroller.getByText("기록 1-1", { exact: true })).toHaveCount(1);
 });
 
@@ -235,8 +253,7 @@ test("stays at the bottom while the queue above the composer and the composer it
   await expect(scroller.locator('[data-author="owner"]').last()).toContainText(
     "실행 유지 연습"
   );
-  for (let i = 1; i <= 5; i++)
-    await post(page, org.api("/messages"), { body: `줄 ${i}` });
+  for (let i = 1; i <= 5; i++) await toldLead(page.request, org.id, `줄 ${i}`);
   await expect(
     leadComposer(page).getByText("줄 세운 메시지 5/20")
   ).toBeVisible();

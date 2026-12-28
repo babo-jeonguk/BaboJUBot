@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   researchMapSchema,
   researchNodeDetailSchema,
@@ -30,13 +31,12 @@ const owner = testFolders({ tier: "process" });
 
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
-  const mapOf = async (orgId: string) =>
-    researchMapSchema.parse(
-      await served.get(`/api/organizations/${orgId}/research-map`)
-    );
-  const nodeDetail = async (orgId: string, nodeId: string) =>
-    researchNodeDetailSchema.parse(
-      await served.get(`/api/organizations/${orgId}/research-nodes/${nodeId}`)
+  const mapOf = (orgId: string) =>
+    served.get(`/api/organizations/${orgId}/research-map`, researchMapSchema);
+  const nodeDetail = (orgId: string, nodeId: string) =>
+    served.get(
+      `/api/organizations/${orgId}/research-nodes/${nodeId}`,
+      researchNodeDetailSchema
     );
   const mapEvents = async (orgId: string) =>
     (await served.eventsOf(orgId)).filter(
@@ -57,8 +57,7 @@ function helpers(t: ServedTest) {
         title,
         parentNodeId,
       });
-      expect(res.status, JSON.stringify(res.body)).toBe(201);
-      return researchNodeSchema.parse(res.body).id;
+      return answered(res, 201, researchNodeSchema).id;
     };
     const P = await create("problem", "오류율이 높은 원인");
     const H = await create("hypothesis", "잡음이 많은 구간이 원인이다", P);
@@ -501,8 +500,7 @@ describe("research map", () => {
       title: "사용자가 세운 가설",
       parentNodeId: root,
     });
-    expect(created.status).toBe(201);
-    const child = researchNodeSchema.parse(created.body);
+    const child = answered(created, 201, researchNodeSchema);
     expect(child).toMatchObject({
       parentNodeId: root,
       status: "proposed",
@@ -519,7 +517,7 @@ describe("research map", () => {
         title: "두 번째 문제",
       }),
     ];
-    const second = researchNodeSchema.parse(responses[1]!.body);
+    const second = answered(responses[1]!, 201, researchNodeSchema);
     responses.push(
       await edit("POST", org.id, `/research-nodes/${child.id}/parent`, {
         parentNodeId: second.id,
@@ -555,8 +553,7 @@ describe("research map", () => {
       }),
     ]);
     const again = await edit("POST", org.id, `/research-nodes/${root}/discard`);
-    expect(again.status).toBe(200);
-    expect(again.body).toMatchObject({
+    expect(answered(again, 200, researchNodeSchema)).toMatchObject({
       status: "discarded",
       statusBeforeDiscard: "in_progress",
       updatedAt: discarded.updatedAt,
@@ -567,7 +564,7 @@ describe("research map", () => {
       org.id,
       `/research-nodes/${root}/restore`
     );
-    expect(restored.body).toMatchObject({
+    expect(answered(restored, 200, researchNodeSchema)).toMatchObject({
       status: "in_progress",
       statusBeforeDiscard: null,
     });
@@ -609,7 +606,7 @@ describe("research map", () => {
       events[0]!.payload.editId,
     ]);
     expect(mapEdits([next!])).toEqual(
-      events.slice(1).map((e) =>
+      events.slice(1).map((e): unknown =>
         expect.objectContaining({
           editId: e.payload.editId,
           operation: e.payload.operation,
@@ -893,13 +890,13 @@ describe("research map", () => {
     const org = await researching(agents, "동시 편집 조직");
     for (let round = 0; round < 3; round++) {
       const make = async (title: string) =>
-        researchNodeSchema.parse(
-          (
-            await edit("POST", org.id, "/research-nodes", {
-              kind: "problem",
-              title,
-            })
-          ).body
+        answered(
+          await edit("POST", org.id, "/research-nodes", {
+            kind: "problem",
+            title,
+          }),
+          201,
+          researchNodeSchema
         ).id;
       const [x, y] = [await make(`X${round}`), await make(`Y${round}`)];
       const results = await allOwned([

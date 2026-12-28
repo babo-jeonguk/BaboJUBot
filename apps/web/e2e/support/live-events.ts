@@ -16,6 +16,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 화면을 열고 Event stream 구독이 성립하기까지. */
     WEB_LIVE_READY: Record<string, never>;
+    /** 붙잡은 Event stream에 그 조직의 다음 Event가 오기까지. */
+    WEB_LIVE_EVENT: Record<string, never>;
   }
 }
 
@@ -54,6 +56,10 @@ export async function openWithLiveEvents(
     { box: true }
   );
 }
+
+/** 이 화면에는 Event가 닿지 않는다. 연 뒤에 다시 부르는 조회는 모두 이 화면이 스스로 한 일 때문이다. 화면을 열기 전에 부른다. */
+export const cutOffFromEvents = (page: Page) =>
+  page.routeWebSocket(/\/api\/events/, () => {});
 
 /** 화면(`path`)의 Event stream이 ready frame을 내기 전에 그 기다림이 실패했다. */
 export type LiveEventsFailureDetail =

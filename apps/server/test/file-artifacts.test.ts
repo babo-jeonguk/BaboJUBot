@@ -5,7 +5,12 @@ import {
   artifactSchema,
   runSummaryListSchema,
   type RunRequest,
+  conversationMessageSchema,
+  orgToolErrorSchema,
+  orgTools,
 } from "@babojubot/contracts";
+import { toolRefusalReplySchema, toolReplySchema } from "./mcp-replies.ts";
+import { answered } from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
@@ -98,18 +103,18 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     status: 422,
     body: { error: { code: "invalid_input" } },
   });
-  expect(malformedMcp.body.result.structuredContent).toEqual(
-    malformedHttp.body
-  );
+  expect(
+    answered(malformedMcp, 200, toolRefusalReplySchema).result.structuredContent
+  ).toEqual(answered(malformedHttp, 422, orgToolErrorSchema));
   const registered = await t.request(
     "POST",
     "/api/tools/artifacts",
     input,
     headers
   );
-  expect(registered.status).toBe(201);
-  expect(registered.body.content).toBe("# 등록 원문\n근거");
-  expect(registered.body.file).toMatchObject({
+  const artifact = answered(registered, 201, artifactSchema);
+  expect(artifact.content).toBe("# 등록 원문\n근거");
+  expect(artifact.file).toMatchObject({
     name: "보고서.md",
     path: "보고서.md",
     mediaType: "text/markdown",
@@ -117,11 +122,15 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   await owner.step("FILE_ARTIFACTS_PREPARE", () =>
     writeFile(path.join(workspace.cwd, "보고서.md"), "변경")
   );
-  const saved = await t.request(
-    "GET",
-    `/api/organizations/${org.id}/artifacts/${registered.body.id}`
+  const saved = answered(
+    await t.request(
+      "GET",
+      `/api/organizations/${org.id}/artifacts/${artifact.id}`
+    ),
+    200,
+    artifactSchema
   );
-  expect(saved.body.content).toBe("# 등록 원문\n근거");
+  expect(saved.content).toBe("# 등록 원문\n근거");
   await owner.step("FILE_ARTIFACTS_PREPARE", () =>
     rm(path.join(workspace.cwd, "보고서.md"))
   );
@@ -136,7 +145,10 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     },
     headers
   );
-  expect(replay.body.result.structuredContent).toEqual(registered.body);
+  expect(
+    answered(replay, 200, toolReplySchema(orgTools.record_artifact.output))
+      .result.structuredContent
+  ).toEqual(artifact);
   // 반대 방향: MCP로 등록하고 원본을 지운 뒤 HTTP로 다시 부르면 같은 최초 결과다.
   await owner.step("FILE_ARTIFACTS_PREPARE", () =>
     writeFile(path.join(workspace.cwd, "mcp.md"), "# MCP 원문")
@@ -154,7 +166,12 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     },
     mcpHeaders
   );
-  expect(viaMcp.body.result.structuredContent).toMatchObject({
+  const recordedViaMcp = answered(
+    viaMcp,
+    200,
+    toolReplySchema(orgTools.record_artifact.output)
+  ).result.structuredContent;
+  expect(recordedViaMcp).toMatchObject({
     title: "MCP 보고서",
     content: "# MCP 원문",
   });
@@ -167,8 +184,7 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     mcpInput,
     mcpHeaders
   );
-  expect(viaHttp.status).toBe(201);
-  expect(viaHttp.body).toEqual(viaMcp.body.result.structuredContent);
+  expect(answered(viaHttp, 201, artifactSchema)).toEqual(recordedViaMcp);
   const other = await t.request(
     "POST",
     "/api/tools/artifacts",
@@ -235,8 +251,9 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     ...input,
     path: "missing.txt",
   });
-  expect(refusedMcp.body.result.isError).toBe(true);
-  expect(refusedMcp.body.result.structuredContent).toEqual(refusedHttp.body);
+  expect(
+    answered(refusedMcp, 200, toolRefusalReplySchema).result.structuredContent
+  ).toEqual(answered(refusedHttp, 422, orgToolErrorSchema));
   expect(refusedHttp).toEqual({
     status: 422,
     body: { error: { code: "file_not_found", message: expect.any(String) } },
@@ -259,8 +276,7 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     ...input,
     path: path.join(workspace.cwd, "절대.md"),
   });
-  expect(absolute.status).toBe(201);
-  expect(absolute.body).toMatchObject({
+  expect(answered(absolute, 201, artifactSchema)).toMatchObject({
     content: "절대 경로 본문",
     file: { name: "절대.md", path: "절대.md" },
   });
@@ -289,7 +305,7 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     ...input,
     path: "empty.txt",
   });
-  expect(empty.body).toMatchObject({
+  expect(answered(empty, 201, artifactSchema)).toMatchObject({
     format: "text",
     content: "",
     file: { size: 0 },
@@ -298,16 +314,16 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     ...input,
     path: "data.bin",
   });
-  expect(binary.body).toMatchObject({
+  expect(answered(binary, 201, artifactSchema)).toMatchObject({
     format: "binary",
     content: "",
     file: { size: 3 },
   });
   const submitted = await t.tool(request.access.token, "POST", "/results", {
     summary: "검증 완료",
-    artifactIds: [registered.body.id],
+    artifactIds: [artifact.id],
   });
-  expect(submitted.status).toBe(201);
+  answered(submitted, 201, orgTools.submit_result.output);
   gate.open();
   await t.drain();
   await t.stopServer();
@@ -321,9 +337,9 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   });
   const preserved = await restarted.request(
     "GET",
-    `/api/organizations/${org.id}/artifacts/${registered.body.id}`
+    `/api/organizations/${org.id}/artifacts/${artifact.id}`
   );
-  expect(artifactSchema.parse(preserved.body).content).toBe(
+  expect(answered(preserved, 200, artifactSchema).content).toBe(
     "# 등록 원문\n근거"
   );
   let nextRequest!: RunRequest;
@@ -336,7 +352,7 @@ it("passes organization and personal folders, freezes files, replays across HTTP
     `/api/organizations/${org.id}/messages`,
     { body: "폴더 다시 준비" }
   );
-  expect(message.status).toBe(201);
+  answered(message, 201, conversationMessageSchema);
   await restarted.drain();
   const restartedDirectories = await owner.step(
     "FILE_ARTIFACTS_READ_CHECK",
@@ -379,11 +395,13 @@ it("starts and serves other organizations when one organization's folder path is
       `/api/organizations/${orgId}/messages`,
       { body }
     );
-    expect(res.status).toBe(201);
+    answered(res, 201, conversationMessageSchema);
   };
   const runsOf = async (orgId: string) =>
-    runSummaryListSchema.parse(
-      (await restarted.request("GET", `/api/organizations/${orgId}/runs`)).body
+    answered(
+      await restarted.request("GET", `/api/organizations/${orgId}/runs`),
+      200,
+      runSummaryListSchema
     );
   let healthyRequest!: RunRequest;
   agents.queue(healthy.lead.id, (r) => {

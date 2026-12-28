@@ -1,13 +1,20 @@
+import {
+  agentDetailSchema,
+  organizationDashboardSchema,
+  overviewSchema,
+} from "@babojubot/contracts";
 import { expect, type APIRequestContext, type Locator } from "@playwright/test";
 import { withServerClock } from "./support/isolated-server.ts";
 import {
-  goalInput,
+  createdOrganization,
   readState,
   firstRunCompleted,
+  toldLead,
 } from "./support/organization.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 
 // 기록 시각과 대시보드 기준 시각은 모두 멈춘 서버 시계이고, 브라우저 시간대는 서버가 자르는 시간대와 같게 정한다.
 // 날짜·오늘은 서버 응답(`days`)이 정하고 브라우저 시계는 쓰지 않으므로 브라우저 시계는 고정하지 않는다(apps/web/src/dashboard-query.test.ts).
@@ -39,21 +46,11 @@ async function createOrganization(
   request: APIRequestContext,
   name: string
 ) {
-  const created = await request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as {
-    id: string;
-    agents: { id: string; role: string }[];
-  };
+  const org = await createdOrganization(request, { name });
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   await firstRunCompleted(owner, request, org.id);
-  const say = async (body: string) =>
-    expect(
-      (await request.post(api("/messages"), { data: { body } })).status()
-    ).toBe(201);
+  const say = (body: string) => toldLead(request, org.id, body);
   return { id: org.id, name, leadId, api, say };
 }
 
@@ -89,9 +86,10 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   const rateChart = page.getByRole("figure", { name: "실행 성공률" });
   const serverDays = async () =>
     (
-      await readState<{ timeZone: string; days: { date: string }[] }>(
+      await readState(
         server.request,
-        org.api(`/dashboard?timeZone=${encodeURIComponent(timeZone)}`)
+        org.api(`/dashboard?timeZone=${encodeURIComponent(timeZone)}`),
+        organizationDashboardSchema
       )
     ).days.map((d) => d.date);
   const shownDays = (chart: Locator) =>
@@ -136,9 +134,11 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   await expect(orgCard(other.id).getByTestId("room-headcount")).toHaveText(
     /^작업 중 0/
   );
-  const overview = await readState<{
-    runs: { running: number; cancelling: number };
-  }>(server.request, "/api/overview");
+  const overview = await readState(
+    server.request,
+    "/api/overview",
+    overviewSchema
+  );
   await expect(home.getByTestId("running-run-count")).toHaveText(
     String(overview.runs.running - overview.runs.cancelling)
   );
@@ -170,19 +170,19 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   await page.goBack();
   await page.goto(at(`/orgs/${org.id}/dashboard`));
 
-  expect(
-    (
-      await server.request.post(org.api(`/agents/${org.leadId}/pause`), {
-        data: {},
-      })
-    ).status()
-  ).toBe(200);
+  await answered(
+    server.request.post(org.api(`/agents/${org.leadId}/pause`), { data: {} }),
+    200,
+    agentDetailSchema
+  );
   await expect(running).toContainText("지금 실행 중인 에이전트가 없습니다");
   await expect(page.getByTestId("metric-runs")).toContainText("취소됨 1");
   await expect(homeCard.getByTestId("room-headcount")).toHaveText(/^작업 중 0/);
-  await server.request.post(org.api(`/agents/${org.leadId}/resume`), {
-    data: {},
-  });
+  await answered(
+    server.request.post(org.api(`/agents/${org.leadId}/resume`), { data: {} }),
+    200,
+    agentDetailSchema
+  );
 
   await expect(page.getByTestId("metric-success")).toContainText("100%");
   await expect(bar(rateChart, day)).toHaveAttribute(
@@ -254,11 +254,7 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
       url.searchParams.get("timeZone") !== "UTC",
     (route) =>
       route.request().method() === "GET"
-        ? route.fulfill({
-            status: 422,
-            contentType: "application/json",
-            body: JSON.stringify({ error: { code: "invalid_time_zone" } }),
-          })
+        ? fulfillFailure(route, 422, "invalid_time_zone")
         : route.fallback()
   );
   await unknownZone.goto(at(`/orgs/${org.id}/dashboard`));
@@ -278,6 +274,8 @@ test("the dashboard and home follow a running agent, metrics and the 14 days liv
   await unknownZone.close();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByTestId("metric-runs")).toBeVisible();
-  await expectNoHorizontalOverflow(page);
+  await expectNoHorizontalOverflow(page, [
+    { at: page.getByTestId("metric-runs"), count: 1 },
+    { at: page.getByRole("figure"), count: 4 },
+  ]);
 });

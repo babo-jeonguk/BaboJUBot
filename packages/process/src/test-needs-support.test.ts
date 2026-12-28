@@ -16,6 +16,16 @@ import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { readCommand, runCommand } from "./bounded-command.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { listenAttempt } from "./listen-attempt.ts";
+import {
+  isEither,
+  isMaybe,
+  isNumber,
+  isObjectOf,
+  isOneOf,
+  isText,
+  readJson,
+  type Is,
+} from "./json-read-support.ts";
 import { OutputLines, lineMatching } from "./ready-line-support.ts";
 import { testFolders } from "./test-folders.ts";
 import {
@@ -134,6 +144,14 @@ type Asked = {
   stdout: string;
   stderr: string;
 };
+const isAsked: Is<Asked> = isObjectOf({
+  pid: isNumber,
+  error: isMaybe(isText),
+  status: isEither(isNumber, isOneOf(null)),
+  signal: isEither(isText, isOneOf(null)),
+  stdout: isText,
+  stderr: isText,
+});
 const ownGroup = `
 const { error, status, signal, stdout, stderr } = require("node:child_process").spawnSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" });
 console.log(JSON.stringify({ pid: process.pid, error: error?.code, status, signal, stdout: stdout ?? "", stderr: stderr ?? "" }));`;
@@ -259,7 +277,7 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
         "NEED_CHILD_READY",
         { unless: owner.observe(lines, "end") }
       );
-      return groupSeen(JSON.parse(line) as Asked);
+      return groupSeen(readJson(line, isAsked));
     },
   },
   "posix-open-errors": {

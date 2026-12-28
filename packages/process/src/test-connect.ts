@@ -43,10 +43,15 @@ export async function ownedConnect(
       headers,
       createConnection: () => socket,
     });
-    signal.addEventListener("abort", () => request.destroy(signal.reason), {
-      once: true,
-    });
     return new Promise<Omit<ConnectAnswer, "closed">>((resolve, reject) => {
+      signal.addEventListener(
+        "abort",
+        () => {
+          reject(signal.reason);
+          request.destroy();
+        },
+        { once: true }
+      );
       request.once("error", reject);
       request.once("connect", (response, tunnel: net.Socket, head: Buffer) => {
         // CONNECT 답 뒤 Node는 요청이 붙인 소켓 처리기를 뗀다. 같은 동기 단계에서 터널의 오류를 받는다.

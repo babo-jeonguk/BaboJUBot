@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { dockerArgsIn } from "../testing.ts";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
 import { brokenRun, faultOf, runtimeFakes } from "./fake-programs-support.ts";
@@ -57,15 +58,11 @@ async function fakeDocker(
   };
   /** `run`을 뺀 docker 명령들(지우기·확인). */
   const removals = async () =>
-    (
+    dockerArgsIn(
       await folders.step("LEFTOVER_TEST_IO", () =>
         readFile(path.join(state, "calls.jsonl"), "utf8")
       )
-    )
-      .trim()
-      .split("\n")
-      .map((line) => (JSON.parse(line) as { args: string[] }).args)
-      .filter(([verb]) => verb !== "run");
+    ).filter(([verb]) => verb !== "run");
   return { settings, removals };
 }
 

@@ -1,6 +1,7 @@
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, claudeCallLimits } from "./test-support.ts";
@@ -1021,15 +1022,20 @@ it("cancels a run that is waiting for a background command", async () => {
   expect(result.stopReason).toBe("cancelled");
 });
 
+const recordedFixture = z.looseObject({
+  steps: z.array(z.record(z.string(), z.unknown())),
+});
 /** 백그라운드 작업이 알리기 전에 끝나는 녹화를 고쳐 재생한다. */
 async function runBackgroundLost(
   change: (fixture: { steps: Record<string, unknown>[] }) => void
 ) {
-  const fixture = JSON.parse(
-    await folders.step("CLAUDE_FIXTURE_READ", () =>
-      readFile(
-        path.resolve("test-fixtures/claude-background-lost.synthetic.json"),
-        "utf8"
+  const fixture = recordedFixture.parse(
+    JSON.parse(
+      await folders.step("CLAUDE_FIXTURE_READ", () =>
+        readFile(
+          path.resolve("test-fixtures/claude-background-lost.synthetic.json"),
+          "utf8"
+        )
       )
     )
   );

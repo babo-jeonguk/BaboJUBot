@@ -1,7 +1,17 @@
 import { expect, type Page } from "@playwright/test";
-import { animationsEnded, settled } from "../e2e/support/layout.ts";
-import { firstApprovalId, goalInput } from "../e2e/support/organization.ts";
+import {
+  settledGroups,
+  type AllShown,
+  type Box,
+} from "../e2e/support/layout.ts";
+import {
+  approved,
+  createdOrganization,
+  firstApprovalId,
+} from "../e2e/support/organization.ts";
 import { test } from "../e2e/support/owner.ts";
+import { answered } from "../e2e/support/replies.ts";
+import { researchLinkSchema, researchNodeSchema } from "@babojubot/contracts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 
 // 연구 지도 성능 측정. 손으로 `pnpm --filter @babojubot/web run bench`로 돌린다. 화면은 프로덕션 빌드(vite preview)이고 값은 헤드리스
@@ -20,6 +30,8 @@ const sizes = (process.env.MAP_PERF_SIZES ?? "50,200,500")
       );
     return size;
   });
+/** 승인 때 Lead가 만드는 노드의 수. */
+const approvedNodes = 2;
 const linkRatios = [0, 0.2, 1];
 const viewports = [
   { width: 1280, height: 800 },
@@ -41,16 +53,9 @@ async function researchingOrganization(
   page: Page,
   name: string
 ) {
-  const org = (await (
-    await page.request.post("/api/organizations", {
-      data: { name, ...goalInput },
-    })
-  ).json()) as { id: string };
+  const org = await createdOrganization(page.request, { name });
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, approvalId);
   return org.id;
 }
 
@@ -67,18 +72,18 @@ async function seedNodes(page: Page, orgId: string, count: number) {
         ? undefined
         : parents[Math.floor(rand() * parents.length)];
     const depth = parent ? parent.depth + 1 : 0;
-    const res = await page.request.post(
-      `/api/organizations/${orgId}/research-nodes`,
-      {
+    const { id } = await answered(
+      page.request.post(`/api/organizations/${orgId}/research-nodes`, {
         data: {
           kind: kinds[depth],
           title: nodeTitle(i),
           parentNodeId: parent?.id,
         },
-      }
+      }),
+      201,
+      researchNodeSchema
     );
-    expect(res.status()).toBe(201);
-    nodes.push({ id: ((await res.json()) as { id: string }).id, depth });
+    nodes.push({ id, depth });
   }
   return nodes;
 }
@@ -96,17 +101,17 @@ async function seedLinks(
     const source = pick();
     let target = pick();
     while (target === source) target = pick();
-    const res = await page.request.post(
-      `/api/organizations/${orgId}/research-links`,
-      {
+    await answered(
+      page.request.post(`/api/organizations/${orgId}/research-links`, {
         data: {
           sourceNodeId: source,
           targetNodeId: target,
           kind: linkKinds[i % linkKinds.length],
         },
-      }
+      }),
+      201,
+      researchLinkSchema
     );
-    expect(res.status()).toBe(201);
   }
 }
 
@@ -143,60 +148,75 @@ async function fps(page: Page, fn: () => Promise<void>) {
   return Math.round((frames * 1000) / (Date.now() - t0));
 }
 
-const cardsInView = (page: Page) =>
-  page.evaluate(() => {
-    const c = document
-      .querySelector('[data-testid="map-canvas"]')!
-      .getBoundingClientRect();
-    return [
-      ...document.querySelectorAll<HTMLElement>('[data-testid="map-node"]'),
-    ]
-      .map((e) => ({ id: e.dataset.nodeId!, r: e.getBoundingClientRect() }))
-      .filter(
-        ({ r }) =>
-          r.top > c.top + 4 &&
-          r.bottom < c.bottom - 4 &&
-          r.left > c.left + 4 &&
-          r.right < c.right - 4
-      )
-      .map(({ id, r }) => ({
-        id,
-        x: r.left + r.width / 2,
-        y: r.top + r.height / 2,
-      }));
+const nodeCards = (page: Page) => page.getByTestId("map-node");
+const mapCanvas = (page: Page) => page.getByTestId("map-canvas");
+
+const middle = ({ x, y, width, height }: Box) => ({
+  x: x + width / 2,
+  y: y + height / 2,
+});
+const inside = (canvas: Box) => (card: Box) =>
+  card.y > canvas.y + 4 &&
+  card.y + card.height < canvas.y + canvas.height - 4 &&
+  card.x > canvas.x + 4 &&
+  card.x + card.width < canvas.x + canvas.width - 4;
+/** 카드를 모두 감싸는 상자. */
+function around(cards: Box[]): Box {
+  const x = Math.min(...cards.map((c) => c.x));
+  const y = Math.min(...cards.map((c) => c.y));
+  return {
+    x,
+    y,
+    width: Math.max(...cards.map((c) => c.x + c.width)) - x,
+    height: Math.max(...cards.map((c) => c.y + c.height)) - y,
+  };
+}
+
+/** 한눈에 맞춘 뒤의 관계. 노드가 많으면 배율의 하한에 걸려 카드가 canvas 밖으로 넘치므로, 카드 전체의 가운데로 확인한다. */
+function centred(canvas: Box, cards: Box[]) {
+  const [a, b] = [middle(canvas), middle(around(cards))];
+  return Math.abs(a.x - b.x) < 4 && Math.abs(a.y - b.y) < 4;
+}
+
+/** 지도의 카드 상자를 앞 동작의 결과가 그려진 뒤에 잰다. */
+async function mapBoxes(
+  page: Page,
+  shown: AllShown,
+  holds: (canvas: Box, cards: Box[]) => boolean
+) {
+  const [[canvas], cards] = await settledGroups({
+    shown,
+    of: [mapCanvas(page), nodeCards(page)],
+    holds: ([[canvas], cards]) => canvas !== undefined && holds(canvas, cards),
   });
-
-/** 다음 측정이 앞 동작의 화면 이동·배치·패널 효과와 겹치지 않게 한다. */
-async function mapSettled(page: Page) {
-  await animationsEnded(page);
-  await settled(() =>
-    page.evaluate(() => {
-      const viewport = document.querySelector(".react-flow__viewport");
-      const nodes = [
-        ...document.querySelectorAll<HTMLElement>('[data-testid="map-node"]'),
-      ];
-      if (viewport === null || nodes.length === 0) return undefined;
-      return [
-        viewport.getAttribute("style"),
-        nodes.map((e) => {
-          const r = e.getBoundingClientRect();
-          return [r.x, r.y, r.width, r.height];
-        }),
-      ];
-    })
-  );
+  return { canvas: canvas!, cards };
 }
 
-async function cards(page: Page, n: number) {
-  let found = await cardsInView(page);
-  if (found.length < n) {
+/** canvas 안에 있는 카드. `n`개보다 적으면 한눈에 맞춘다. */
+async function cardsInView(page: Page, shown: AllShown, n: number) {
+  let { canvas, cards } = await mapBoxes(page, shown, () => true);
+  if (cards.filter(inside(canvas)).length < n) {
     await page.locator(".react-flow__controls-fitview").click();
-    await mapSettled(page);
-    found = await cardsInView(page);
+    ({ canvas, cards } = await mapBoxes(page, shown, centred));
   }
+  const found = cards.flatMap((card, at) =>
+    inside(canvas)(card) ? [{ at, ...middle(card) }] : []
+  );
   if (found.length < n) throw new Error(`화면 안 카드가 ${n}개보다 적다`);
-  return found;
+  return { cards, found };
 }
+
+const idOf = async (page: Page, card: { at: number }) =>
+  (await nodeCards(page).nth(card.at).getAttribute("data-node-id"))!;
+
+/** 첫 카드에서 잰 다른 카드들의 자리가 같다. 화면을 옮겨도 그대로다. */
+const sameShape = (a: Box[], b: Box[]) =>
+  a.length === b.length &&
+  a.every(
+    (card, i) =>
+      Math.abs(card.x - a[0]!.x - (b[i]!.x - b[0]!.x)) < 1 &&
+      Math.abs(card.y - a[0]!.y - (b[i]!.y - b[0]!.y)) < 1
+  );
 
 /** 클릭부터 그 노드의 패널이 그려진 다음 프레임까지. 화면 안에서 프레임마다 보고, 끝없이 돌지 않게 설정의 상한 안에서 기다린다. */
 async function selectMs(page: Page, id: string) {
@@ -230,8 +250,15 @@ async function selectMs(page: Page, id: string) {
 async function measure(
   page: Page,
   orgId: string,
-  target: { id: string },
-  farTitle: string
+  {
+    target,
+    farTitle,
+    total,
+  }: {
+    target: { id: string };
+    farTitle: string;
+    total: number;
+  }
 ): Promise<Omit<Row, "nodes" | "links" | "viewport">> {
   const opened = Date.now();
   await page.goto(`/orgs/${orgId}/map`, { waitUntil: "commit" });
@@ -241,9 +268,9 @@ async function measure(
     { polling: "raf" }
   );
   const openMs = Date.now() - opened;
-  await mapSettled(page);
-
-  const canvas = (await page.getByTestId("map-canvas").boundingBox())!;
+  const drawn = [{ at: nodeCards(page), count: total }] as const;
+  // 카드를 그린 다음 frame에 한눈에 맞춘다.
+  const { canvas } = await mapBoxes(page, drawn, centred);
   const start = await page.evaluate((box) => {
     for (let y = box.y + 20; y < box.y + box.height - 60; y += 15)
       for (let x = box.x + 60; x < box.x + box.width - 20; x += 15)
@@ -267,6 +294,15 @@ async function measure(
     await page.mouse.up();
   });
 
+  const turned = await page.evaluateHandle(() => {
+    const wheel = { travelled: 0 };
+    addEventListener(
+      "wheel",
+      ({ deltaY }) => (wheel.travelled += Math.abs(deltaY)),
+      { capture: true, passive: true }
+    );
+    return wheel;
+  });
   const zoomFps = await fps(page, async () => {
     await page.mouse.move(
       canvas.x + canvas.width / 2,
@@ -274,10 +310,13 @@ async function measure(
     );
     for (let i = 0; i < 30; i++) await page.mouse.wheel(0, i < 15 ? -60 : 60);
   });
-  await mapSettled(page);
+  await page.waitForFunction((wheel) => wheel.travelled >= 30 * 60, turned);
 
   // 보기 상태의 노드 끌기는 하위 노드도 함께 옮긴다.
-  const [grab] = await cards(page, 1);
+  const {
+    cards: laidOut,
+    found: [grab],
+  } = await cardsInView(page, drawn, 1);
   const dragFps = await fps(page, async () => {
     await page.mouse.move(grab!.x, grab!.y);
     await page.mouse.down();
@@ -286,15 +325,25 @@ async function measure(
     await page.mouse.up();
   });
   await page.getByRole("button", { name: /자동 정렬로 되돌리기/ }).click();
-  await mapSettled(page);
+  await mapBoxes(page, drawn, (_, cards) => sameShape(cards, laidOut));
 
-  const [first] = await cards(page, 1);
-  const select = await selectMs(page, first!.id);
-  await mapSettled(page);
-  const second = (await cards(page, 2)).find((c) => c.id !== first!.id)!;
-  const reselect = await selectMs(page, second.id);
-
+  const [first] = (await cardsInView(page, drawn, 1)).found;
+  const firstId = await idOf(page, first!);
+  const select = await selectMs(page, firstId);
   const panel = page.getByRole("complementary", { name: "노드 상세" });
+  const chosen = [
+    {
+      at: panel.locator(
+        `[data-testid="node-detail"][data-node-id="${firstId}"]`
+      ),
+      count: 1,
+    },
+  ] as const;
+  const second = (await cardsInView(page, chosen, 2)).found.find(
+    ({ at }) => at !== first!.at
+  )!;
+  const reselect = await selectMs(page, await idOf(page, second));
+
   await panel.getByRole("button", { name: "보조 연결" }).click();
   const findStart = Date.now();
   await panel.getByLabel("연결할 노드 검색").fill(farTitle);
@@ -345,7 +394,11 @@ for (const size of sizes)
           nodes: size,
           links,
           viewport: width,
-          ...(await measure(page, orgId, nodes[0]!, nodeTitle(size - 1))),
+          ...(await measure(page, orgId, {
+            target: nodes[0]!,
+            farTitle: nodeTitle(size - 1),
+            total: size + approvedNodes,
+          })),
         };
         console.log(JSON.stringify(row));
         await info.attach("research-map-perf.json", {

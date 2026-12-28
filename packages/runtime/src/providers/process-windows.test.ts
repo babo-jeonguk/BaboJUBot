@@ -80,7 +80,7 @@ async function observedScene() {
         )
       )
     ).flatMap((result) =>
-      result.status === "rejected" ? [result.reason] : []
+      result.status === "rejected" ? [result.reason as unknown] : []
     );
     if (failures.length)
       throw combinedFailure(

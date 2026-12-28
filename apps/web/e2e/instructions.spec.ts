@@ -1,28 +1,26 @@
 import { expect, type Page } from "@playwright/test";
-import { goalInput, readState } from "./support/organization.ts";
+import {
+  agentInstructionsSchema,
+  instructionCopySchema,
+} from "@babojubot/contracts";
+import { createdOrganization, readState } from "./support/organization.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
-
-type Copy = { id: string; path: string; content: string; revision: number };
 
 test("the owner edits an agent's Role copy, keeps the draft through a failure, a file switch and a conflict, and reads the old revision while another tab follows live", async ({
   page,
   context,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "사본 편집 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "사본 편집 E2E 조직",
   });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as {
-    id: string;
-    agents: { id: string; role: string }[];
-  };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = `/api/organizations/${org.id}/agents/${leadId}/instructions`;
   const copies = async () =>
-    (await readState<{ copies: Copy[] }>(page.request, api)).copies;
+    (await readState(page.request, api, agentInstructionsSchema)).copies;
   const original = (await copies()).find((c) => c.path === "AGENTS.md")!;
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${leadId}`);
@@ -94,11 +92,7 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
     (route) => {
       if (failed || route.request().method() !== "PUT") return route.fallback();
       failed = true;
-      return route.fulfill({
-        status: 500,
-        contentType: "application/json",
-        body: '{"error":{"code":"internal"}}',
-      });
+      return fulfillFailure(route, 500, "internal");
     }
   );
   const save = section(page).getByRole("button", { name: "저장", exact: true });
@@ -135,10 +129,13 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   await section(page).getByRole("button", { name: "✎ 편집" }).click();
   const mine = edited + "\n충돌 중에도 남아야 하는 줄\n";
   await editor.fill(mine);
-  const elsewhere = await page.request.put(`${api}/${original.id}`, {
-    data: { content: "# 다른 탭이 먼저 저장\n", expectedRevision: 2 },
-  });
-  expect(elsewhere.status()).toBe(200);
+  await answered(
+    page.request.put(`${api}/${original.id}`, {
+      data: { content: "# 다른 탭이 먼저 저장\n", expectedRevision: 2 },
+    }),
+    200,
+    instructionCopySchema
+  );
   const conflict = section(page).getByRole("alert");
   await expect(conflict).toContainText(
     "다른 곳에서 먼저 저장했습니다 (revision 3)"

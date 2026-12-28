@@ -1,21 +1,19 @@
+import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
-import { goalInput, readState } from "./support/organization.ts";
+import { agentDetailSchema } from "@babojubot/contracts";
+import { createdOrganization, readState } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/owner.ts";
+import { fulfillFailure } from "./support/replies.ts";
 
 test("the owner turns an agent's heartbeat on, changes its interval, sees the next heartbeat in another tab, and turns it off", async ({
   page,
   context,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "heartbeat E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "heartbeat E2E 조직",
   });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as {
-    id: string;
-    agents: { id: string; role: string }[];
-  };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const path = `/orgs/${org.id}/agents/${leadId}`;
   await openWithLiveEvents(owner, page, path);
@@ -48,11 +46,7 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
   await page.route(`**${heartbeatApi}`, (route) => {
     if (failed || route.request().method() !== "PUT") return route.fallback();
     failed = true;
-    return route.fulfill({
-      status: 500,
-      contentType: "application/json",
-      body: '{"error":{"code":"internal"}}',
-    });
+    return fulfillFailure(route, 500, "internal");
   });
   await save(page).click();
   await expect(section(page).getByRole("alert")).toContainText(
@@ -70,11 +64,13 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
     await expect(interval(p)).toHaveValue("15");
   }
   await expect(section(page).getByRole("alert")).toHaveCount(0);
-  const saved = await readState<{ heartbeat: { nextAt: string } }>(
+  const saved = await readState(
     page.request,
-    `/api/organizations/${org.id}/agents/${leadId}`
+    `/api/organizations/${org.id}/agents/${leadId}`,
+    agentDetailSchema
   );
-  const nextAt = saved.heartbeat.nextAt;
+  const { nextAt } = saved.heartbeat;
+  assert(nextAt !== null);
   const minutesAhead = (Date.parse(nextAt) - Date.now()) / 60_000;
   expect(minutesAhead).toBeGreaterThan(13);
   expect(minutesAhead).toBeLessThanOrEqual(15);

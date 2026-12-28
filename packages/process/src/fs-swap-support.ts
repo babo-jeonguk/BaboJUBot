@@ -65,7 +65,7 @@ async function release(name: Swappable, result: unknown) {
     typeof result.close !== "function"
   )
     throw new Error("open returned no handle to close after the failed swap");
-  await result.close();
+  await Reflect.apply(result.close, result, []);
 }
 
 type Real<N extends Swappable> = Pick<typeof fsPromises, "rename"> &

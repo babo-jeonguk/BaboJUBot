@@ -4,6 +4,8 @@ import type net from "node:net";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { environmentSchema, jsonLines, runMountsIn } from "../testing.ts";
+import { z } from "zod";
 import { fixtureFile, runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
@@ -146,35 +148,23 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   const loginAt = (organizationId: string) =>
     path.join(organization(organizationId), ...connection.place);
   /** 프로그램이 돌기 전에는 파일이 없다. */
-  const records = async (file: string) =>
+  const records = async <T>(file: string, each: z.ZodType<T>) =>
     folders.step("LOGIN_PREP_CONTAINER_IO", async () =>
-      (
+      jsonLines(
         await orIfMissing(
           () => readFile(file, "utf8"),
           hasErrorCode("ENOENT"),
           ""
-        )
+        ),
+        each
       )
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as unknown)
     );
-  const dumps = async () => (await records(dump)) as NodeJS.ProcessEnv[];
+  const dumps = () => records(dump, environmentSchema);
   /** 컨테이너 실행마다 붙인 자리와 그 안에서 로그인 내용이 든 파일(실행 중에 훑은 것). */
-  const mountScans = async () =>
-    (await records(scans)) as { sources: string[]; holding: string[] }[];
+  const mountScans = () => records(scans, z.unknown());
   const runMounts = async () =>
     folders.step("LOGIN_PREP_CONTAINER_IO", async () =>
-      (await readFile(path.join(state, "calls.jsonl"), "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as { args: string[] })
-        .filter((call) => call.args.includes("run"))
-        .map((call) =>
-          call.args.flatMap((arg, i) =>
-            arg === "--mount" ? [call.args[i + 1]!] : []
-          )
-        )
+      runMountsIn(await readFile(path.join(state, "calls.jsonl"), "utf8"))
     );
   return {
     root,

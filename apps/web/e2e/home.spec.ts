@@ -1,8 +1,21 @@
+import {
+  organizationDetailSchema,
+  runDetailSchema,
+  runSummaryListSchema,
+  taskListSchema,
+  type RunDetail,
+} from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { expectNoHorizontalOverflow, settled } from "./support/layout.ts";
+import {
+  expectNoHorizontalOverflow,
+  settledBoxes,
+  settledGroups,
+} from "./support/layout.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
+  approved,
+  commanded,
   createSettledOrganization,
   firstApprovalId,
   heldRuns,
@@ -10,11 +23,9 @@ import {
   messageAnswered,
   organizationState,
   readState,
-  sentMessage,
+  toldLead,
 } from "./support/organization.ts";
 import { test } from "./support/owner.ts";
-
-type Agent = { id: string; name: string; role: string };
 
 /** 다른 spec이 남긴 조직이 있으므로 화면 확인은 이 조직들의 방으로 좁힌다. */
 async function createOrganization(
@@ -27,25 +38,17 @@ async function createOrganization(
     completionCriteria: "근거 메모",
   });
   const api = (path: string) => `/api/organizations/${id}${path}`;
-  const get = <T>(path: string) => readState<T>(page.request, api(path));
-  const say = async (body: string) =>
-    sentMessage(await page.request.post(api("/messages"), { data: { body } }));
+  const say = (body: string) => toldLead(page.request, id, body);
   const approvalId = await firstApprovalId(owner, page.request, id);
   return {
     id,
     name,
     api,
-    get,
     say,
-    agents: async () => (await get<{ agents: Agent[] }>("")).agents,
+    agents: async () =>
+      (await readState(page.request, api(""), organizationDetailSchema)).agents,
     async approve() {
-      expect(
-        (
-          await page.request.post(api(`/approvals/${approvalId}/decision`), {
-            data: { decision: "approve" },
-          })
-        ).ok()
-      ).toBe(true);
+      await approved(page.request, id, approvalId);
       await reportsHandled(owner, page, id);
     },
     /** 이어서 부르면 부탁이 앞의 실행에 묶이지 않도록, 부탁을 받은 실행이 끝난 뒤에 돌아온다. */
@@ -68,19 +71,14 @@ async function reportsHandled(
 ) {
   const at = { request: page.request, organizationId };
   const tasks = await initialTasksCompleted(owner, at.request, organizationId);
-  type Handled = {
-    id: string;
-    status: string;
-    wakeReasons: { kind: string; taskId?: string }[];
-  };
   await organizationState(
     owner,
     "WEB_RUN_STATE",
     at,
     async (read) => {
-      const runs: Handled[] = [];
-      for (const { id } of await read<{ id: string }[]>("/runs"))
-        runs.push(await read<Handled>(`/runs/${id}`));
+      const runs: RunDetail[] = [];
+      for (const { id } of await read("/runs", runSummaryListSchema))
+        runs.push(await read(`/runs/${id}`, runDetailSchema));
       return runs;
     },
     (runs) =>
@@ -111,26 +109,31 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     "홈 E2E 승인 기다리는 방"
   );
   const closed = await createOrganization(owner, page, "홈 E2E 중단한 방");
-  expect(
-    (await page.request.post(closed.api("/stop"), { data: {} })).ok()
-  ).toBe(true);
+  await commanded(page.request, closed.id, "stop");
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWithLiveEvents(owner, page, "/");
   const main = page.getByRole("main");
   const room = (org: Org) => main.locator(`section[data-org-id="${org.id}"]`);
-  const order = async () => {
-    const ids = await main
-      .locator("section[data-org-id]")
-      .evaluateAll((s) => s.map((e) => e.getAttribute("data-org-id")));
-    return [first, second, later].map((o) => ids.indexOf(o.id));
-  };
+  const created = [first.id, second.id, later.id];
+  /** 이 시험이 만든 방이 만든 차례대로 놓였다. 다른 시험의 방은 사이에 있을 수 있다. */
+  const inCreationOrder = () =>
+    expect
+      .poll(() =>
+        main
+          .locator("section[data-org-id]")
+          .evaluateAll(
+            (rooms, created) =>
+              rooms
+                .map((room) => room.getAttribute("data-org-id") ?? "")
+                .filter((id) => created.includes(id)),
+            created
+          )
+      )
+      .toEqual(created);
 
   await expect(room(later)).toBeVisible();
-  const [a, b, c] = await order();
-  expect(a).toBeGreaterThanOrEqual(0);
-  expect(a).toBeLessThan(b!);
-  expect(b).toBeLessThan(c!);
+  await inCreationOrder();
   await expect(room(later).getByTestId("decision-bubble")).toHaveText(
     "?계획 승인"
   );
@@ -160,10 +163,11 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     new RegExp(`^작업 중 0\\s*/ ${workers.length + 1}명$`)
   );
 
-  const [task] =
-    await first.get<{ id: string; title: string; assigneeAgentId: string }[]>(
-      "/tasks"
-    );
+  const [task] = await readState(
+    page.request,
+    first.api("/tasks"),
+    taskListSchema
+  );
   const worker = workers.find((w) => w.id === task!.assigneeAgentId)!;
   await heldRuns(owner, page.request, first.id).holdTask(task!.id);
   const seat = room(first).getByRole("link", {
@@ -192,34 +196,29 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await expect(
     room(second).getByRole("link", { name: /· 마지막 실행 실패$/ })
   ).toBeVisible();
-  expect(await order()).toEqual([a, b, c]);
+  await inCreationOrder();
 
   // 여섯 명(Lead 포함)까지는 반 폭에 한 줄로 앉고, 일곱 명이 되면 한 줄 전체를 쓴다.
   for (let n = workers.length + 1; n < 6; n++) await first.addWorker();
   const grid = main.locator(".room-grid").first();
-  const widthOf = async () => {
-    const [box, all] = await Promise.all([
-      room(first).boundingBox(),
-      grid.boundingBox(),
-    ]);
-    return box!.width / all!.width;
+  /** 그 인원이 그려진 뒤 방이 한 줄에서 차지하는 비율. */
+  const share = async (people: RegExp, holds: (share: number) => boolean) => {
+    await settledBoxes({
+      shown: [{ at: room(first).getByTestId("room-headcount"), text: people }],
+      of: [room(first), grid],
+      holds: ([own, all]) => holds(own.width / all.width),
+    });
   };
-  await expect(room(first).getByTestId("room-headcount")).toHaveText(/ 6명$/);
-  // 새 자리는 다음 그리기에서 놓인다. 7명일 때처럼 자리 잡을 때까지 다시 잰다.
-  await expect.poll(widthOf).toBeLessThan(0.55);
-  const tops = await settled(() =>
-    room(first)
-      .locator(".room-desks .seat")
-      .evaluateAll((seats) =>
-        seats.map((s) => Math.round(s.getBoundingClientRect().top))
-      )
-  );
-  expect(tops).toHaveLength(5);
-  expect(new Set(tops).size).toBe(1);
+  await share(/ 6명$/, (share) => share < 0.55);
+  const seats = room(first).locator(".room-desks .seat");
+  await settledGroups({
+    shown: [{ at: seats, count: 5 }],
+    of: [seats],
+    holds: ([seats]) => new Set(seats.map(({ y }) => Math.round(y))).size === 1,
+  });
   await first.addWorker();
-  await expect(room(first).getByTestId("room-headcount")).toHaveText(/ 7명$/);
-  await expect.poll(widthOf).toBeGreaterThan(0.95);
-  expect(await order()).toEqual([a, b, c]);
+  await share(/ 7명$/, (share) => share > 0.95);
+  await inCreationOrder();
 
   const closedToggle = main.locator("summary", { hasText: "끝난 조직" });
   await expect(room(closed)).toBeHidden();
@@ -236,10 +235,11 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   await expect(inbox).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  // 붙은 Inbox 닫힘과 좁은 화면 배치는 다음 frame의 media query 변화로 그려진다. 닫힌 뒤에 잰다.
-  await expect(inbox).toBeHidden();
-  await expect(room(later)).toBeVisible();
-  await expectNoHorizontalOverflow(page);
+  // 붙은 Inbox 닫힘과 좁은 화면 배치는 다음 frame의 media query 변화로 그려진다.
+  await expectNoHorizontalOverflow(page, [
+    { at: inbox, count: 0 },
+    { at: room(later), count: 1 },
+  ]);
   await page.setViewportSize({ width: 1440, height: 900 });
 
   await room(first)

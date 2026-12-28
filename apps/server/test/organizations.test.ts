@@ -1,7 +1,10 @@
 import {
   eventListSchema,
   organizationDetailSchema,
+  organizationListSchema,
+  runSummaryListSchema,
 } from "@babojubot/contracts";
+import { answered, refused } from "@babojubot/contracts/testing";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { EventStreamFailure, serveTest, type ServedTest } from "./support.ts";
@@ -20,8 +23,7 @@ function helpers(t: ServedTest) {
       goal,
       ...input,
     });
-    expect(res.status).toBe(201);
-    return organizationDetailSchema.parse(res.body);
+    return answered(res, 201, organizationDetailSchema);
   };
   return { create };
 }
@@ -39,8 +41,7 @@ describe("creating an organization", () => {
     // 생성으로 깨어난 Lead가 초기 연구 승인을 요청하면 승인 대기로 넘어간다. 사용자의 목표·기준은 그대로다.
     await t.drain();
     const res = await t.request("GET", `/api/organizations/${created.id}`);
-    expect(res.status).toBe(200);
-    const org = organizationDetailSchema.parse(res.body);
+    const org = answered(res, 200, organizationDetailSchema);
     expect(org).toMatchObject({
       id: created.id,
       name: "음성 인식 오류 분석",
@@ -54,6 +55,7 @@ describe("creating an organization", () => {
     });
 
     const list = await t.request("GET", "/api/organizations");
+    answered(list, 200, organizationListSchema);
     expect(list.body).toContainEqual({
       id: org.id,
       name: org.name,
@@ -102,22 +104,33 @@ describe("creating an organization", () => {
       },
     });
     await t.drain();
-    const log = eventListSchema.parse(
-      (await t.request("GET", `/api/organizations/${org.id}/events`)).body
+    const log = answered(
+      await t.request("GET", `/api/organizations/${org.id}/events`),
+      200,
+      eventListSchema
     );
     expect(log[0]).toEqual(event);
     const started = log.find((e) => e.type === "run.started");
     expect(started).toMatchObject({ payload: { agentId: lead.id } });
     expect(log.map((e) => e.type)).toContain("approval.requested");
-    const runs = (await t.request("GET", `/api/organizations/${org.id}/runs`))
-      .body as { wakeReasons?: unknown }[];
+    const runs = answered(
+      await t.request("GET", `/api/organizations/${org.id}/runs`),
+      200,
+      runSummaryListSchema
+    );
     expect(runs).toHaveLength(1);
   });
 
   it("rejects input other than a name, a goal and completion criteria and writes nothing", async () => {
     const t = await serveTest(owner);
     const all = await t.subscribe({ kind: "all" });
-    const before = (await t.request("GET", "/api/organizations")).body.length;
+    const organizations = async () =>
+      answered(
+        await t.request("GET", "/api/organizations"),
+        200,
+        organizationListSchema
+      );
+    const before = (await organizations()).length;
 
     for (const body of [
       { name: "   ", goal },
@@ -127,15 +140,13 @@ describe("creating an organization", () => {
       { name: "x", goal, id: crypto.randomUUID() },
       {},
     ]) {
-      const res = await t.request("POST", "/api/organizations", body);
-      expect(res, JSON.stringify(body)).toMatchObject({
-        status: 422,
-        body: { error: { code: "invalid_input" } },
-      });
+      refused(
+        await t.request("POST", "/api/organizations", body),
+        422,
+        "invalid_input"
+      );
     }
-    expect((await t.request("GET", "/api/organizations")).body).toHaveLength(
-      before
-    );
+    expect(await organizations()).toHaveLength(before);
     await all.expectNoEvents();
     const badJson = await t.request("POST", "/api/organizations", "{not json");
     expect({ status: badJson.status, body: badJson.body }).toEqual({
@@ -143,9 +154,7 @@ describe("creating an organization", () => {
       body: { error: { code: "invalid_json" } },
     });
 
-    expect((await t.request("GET", "/api/organizations")).body).toHaveLength(
-      before
-    );
+    expect(await organizations()).toHaveLength(before);
     await all.expectNoEvents();
   });
 

@@ -2,7 +2,10 @@ import { appendFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
+import { providerSettingsSchema } from "@babojubot/contracts";
+import { z } from "zod";
 import { openWithLiveEvents } from "../live-events.ts";
+import { answered } from "../replies.ts";
 import {
   holdSharedSettings,
   readSettings,
@@ -12,8 +15,11 @@ import {
 } from "../shared-settings.ts";
 
 /** 안쪽 시험이 일부러 내는 실패: 설정 저장을 붙잡은 채 본문의 실패, 되돌리기 PUT 하나(`failingPut`)의 실패. */
-export type IntendedCheckDetail =
-  { code: "MID_SAVE_BODY" } | { code: "PUT_REFUSED"; path: string };
+const intendedCheckDetailSchema = z.discriminatedUnion("code", [
+  z.strictObject({ code: z.literal("MID_SAVE_BODY") }),
+  z.strictObject({ code: z.literal("PUT_REFUSED"), path: z.string() }),
+]);
+export type IntendedCheckDetail = z.infer<typeof intendedCheckDetailSchema>;
 
 function intendedMessage(detail: IntendedCheckDetail) {
   switch (detail.code) {
@@ -36,17 +42,36 @@ export class IntendedCheckFailure extends Error {
 }
 
 /** 안쪽 실행이 바깥 시험(../shared-settings.spec.ts)에 남기는 기록 한 줄. 일어난 차례대로 적는다. */
-export type Entry =
-  | { step: "api put"; path: string }
+const entrySchema = z.discriminatedUnion("step", [
+  z.strictObject({ step: z.literal("api put"), path: z.string() }),
   /** 서버에 닿았으면 응답 상태, 끊겼으면 브라우저의 실패 문구. */
-  | { step: "late page write"; outcome: number | string }
-  | {
-      step: "late write answered";
-      status: number;
-      thresholdTokens: number | undefined;
-    }
+  z.strictObject({
+    step: z.literal("late page write"),
+    outcome: z.union([z.number(), z.string()]),
+  }),
+  z.strictObject({
+    step: z.literal("late write answered"),
+    status: z.number(),
+    thresholdTokens: z.number().optional(),
+  }),
   /** 안쪽 시험이 일부러 낸 실패. 던지는 곳이 남긴다. */
-  | { step: "failed on purpose"; detail: IntendedCheckDetail };
+  z.strictObject({
+    step: z.literal("failed on purpose"),
+    detail: intendedCheckDetailSchema,
+  }),
+]);
+export type Entry = z.infer<typeof entrySchema>;
+
+const entriesSchema = z.array(entrySchema);
+
+/** 기록 파일의 글에서 줄마다의 기록을 읽는다. */
+export const entriesOf = (log: string) =>
+  entriesSchema.parse(
+    log
+      .trim()
+      .split("\n")
+      .map((line): unknown => JSON.parse(line))
+  );
 
 export function record(entry: Entry) {
   appendFileSync(
@@ -106,7 +131,11 @@ export async function leaveSettingsMidSave(
     ["/api/providers/fake/limit", { maxConcurrentRuns: 7 }],
   ];
   for (const [path, data] of changes)
-    expect((await page.request.put(path, { data })).status()).toBe(200);
+    await answered(
+      page.request.put(path, { data }),
+      200,
+      providerSettingsSchema
+    );
   // 성공 응답만으로는 저장됐는지 모르고, 저장되지 않았으면 되돌리기를 시험하지 못한다.
   expect(await readSettings(page.request), "바꾼 전역 설정").toMatchObject({
     leadDefault: { provider: "fake-2", model: "fake-2-max" },
@@ -136,28 +165,24 @@ export async function leaveSettingsMidSave(
 /** 화면이 전역 설정 변경 하나를 보내고, 그것이 서버에 닿았는지를 기록에 남긴다. */
 export async function sendFromPage(page: Page) {
   const path = "/api/providers/isolation";
+  const { isolated } = await readSettings(page.request);
   const sent = page.waitForRequest(
     (r) => r.method() === "PUT" && new URL(r.url()).pathname === path
   );
   // 브라우저의 fetch 결과는 쓰지 않는다. 서버에 닿았는지는 아래에서 Playwright가 본 요청의 응답·실패로 판정한다.
   // 화면 안의 기다림에는 설정의 상한이 닿지 않아, 답이 오지 않는 요청은 여기서 끊는다(net::ERR_ABORTED로 남는다).
   const fetched = page.evaluate(
-    async ({ target, ms }) => {
-      const signal = AbortSignal.timeout(ms);
-      const settings = (await (
-        await fetch("/api/providers", { signal })
-      ).json()) as { isolated: boolean };
-      return fetch(target, {
+    ({ target, change, ms }) =>
+      fetch(target, {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ isolated: !settings.isolated }),
-        signal,
+        body: JSON.stringify(change),
+        signal: AbortSignal.timeout(ms),
       }).then(
         (response) => response.status,
         (error: unknown) => String(error)
-      );
-    },
-    { target: path, ms: stageTierMs.step }
+      ),
+    { target: path, change: { isolated: !isolated }, ms: stageTierMs.step }
   );
   const [request] = await Promise.all([sent, fetched]);
   const response = await request.response();

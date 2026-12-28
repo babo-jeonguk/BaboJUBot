@@ -26,7 +26,8 @@ test("text is measured only while no animation runs, even when one starts right 
       return running;
     };
   });
-  expect(await lowContrastTexts(page, animations)).toEqual([]);
+  const shown = [{ at: page.locator("#text"), text: "Readable" }] as const;
+  expect(await lowContrastTexts(page, shown, animations)).toEqual([]);
   // 움직임을 보지 않고 재면 효과가 시작하지도 않아 위 단언만으로는 갈리지 않는다.
   await expect(page.locator("#text")).toHaveAttribute("data-effect", "started");
 });

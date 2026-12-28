@@ -1,11 +1,17 @@
 import { expect, type Page, type Request } from "@playwright/test";
 import {
-  goalInput,
+  conversationSummaryListSchema,
+  organizationSchema,
+} from "@babojubot/contracts";
+import {
+  createdOrganization,
   messageAnswered,
   firstRunCompleted,
   sendingMessage,
   sentMessage,
 } from "./support/organization.ts";
+import { answered } from "./support/replies.ts";
+import { effectsRan } from "./support/focus.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { expectNoHorizontalOverflow, settledBoxes } from "./support/layout.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -23,10 +29,9 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   owner,
   context,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "여러 대화 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "여러 대화 E2E 조직",
   });
-  const org = (await created.json()) as { id: string };
   const input = page.getByLabel("Lead에게 보낼 메시지");
   const send = async (p: Page, body: string) => {
     await p.getByLabel("Lead에게 보낼 메시지").fill(body);
@@ -148,7 +153,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
         await nextHeld.released();
       }
       const response = await route.fetch();
-      const list = (await response.json()) as { id: string; unread: boolean }[];
+      const list = await answered(response, 200, conversationSummaryListSchema);
       if (
         holding &&
         list.some((c) => c.id === unseenConversation.id && c.unread)
@@ -163,11 +168,13 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   );
   // 승인 정책을 바꾸면 Event 하나만 남고 아무도 깨우지 않는다. 그 Event를 받은 다른 탭이 대화 목록을 다시 불러온다.
   const changePolicy = async (addWorker: boolean) => {
-    const changed = await page.request.put(
-      `/api/organizations/${org.id}/approval-policy`,
-      { data: { addWorker } }
+    await answered(
+      page.request.put(`/api/organizations/${org.id}/approval-policy`, {
+        data: { addWorker },
+      }),
+      200,
+      organizationSchema
     );
-    expect(changed.status()).toBe(200);
   };
   await changePolicy(true);
   // 옛 목록(읽지 않음)이 붙잡힌 뒤에 대화를 열어, 읽음 기록은 그 목록보다 늦게 서버에 닿는다.
@@ -185,7 +192,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   await expect(thread(other).locator('[data-author="agent"]')).toContainText(
     "평가 지표를 정리해 주세요"
   );
-  expect((await read).ok()).toBe(true);
+  await answered(read, 200, conversationSummaryListSchema);
   await expect(unread).toHaveCount(0);
 
   // 옛 목록을 놓은 뒤 Event를 하나 더 낸다. 화면은 도는 목록 조회를 처리한 뒤에야 다음 조회를 내므로, 그 조회가 오면 옛 목록의
@@ -199,6 +206,7 @@ test("starts a second conversation, gets the Lead's reply there, and leaves the 
   await delivered;
   await changePolicy(false);
   await owner.wait(next.arrived, "WEB_ROUTE_ARRIVED");
+  await effectsRan(other);
   await expect(unread).toHaveCount(0);
   holdingNext = false;
   nextHeld.release();
@@ -215,10 +223,9 @@ test("on a narrow screen the conversation list opens from the chat header and th
   page,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "좁은 화면 대화 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "좁은 화면 대화 조직",
   });
-  const org = (await created.json()) as { id: string };
   const started = await page.request.post(
     `/api/organizations/${org.id}/conversations`,
     { data: { body: "좁은 화면에서 이어 갈 대화" } }
@@ -236,14 +243,21 @@ test("on a narrow screen the conversation list opens from the chat header and th
   await expect(sheet).toBeHidden();
   await expect(page).toHaveURL(new RegExp(`/chat/${conversation.id}$`));
   await messageAnswered(owner, page.request, org.id, startedMessage);
-  await expect(thread(page).locator('[data-author="agent"]')).toContainText(
-    "좁은 화면에서 이어 갈 대화"
-  );
   const input = page.getByLabel("Lead에게 보낼 메시지");
   await expect(input).toBeInViewport();
-  const [box] = await settledBoxes([input]);
-  expect(box.y + box.height).toBeGreaterThan(844 * 0.7);
-  await expectNoHorizontalOverflow(page);
+  const shown = [
+    {
+      at: thread(page).locator('[data-author="agent"]'),
+      text: /좁은 화면에서 이어 갈 대화/,
+    },
+    { at: sheet, count: 0 },
+  ] as const;
+  await settledBoxes({
+    shown,
+    of: [input],
+    holds: ([{ y, height }]) => y + height > 844 * 0.7,
+  });
+  await expectNoHorizontalOverflow(page, shown);
 
   await page.getByRole("link", { name: "새 대화" }).click();
   await expect(page).toHaveURL(/\/chat\/new$/);

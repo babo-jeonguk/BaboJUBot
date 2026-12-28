@@ -1,7 +1,13 @@
 import { expect, type Page } from "@playwright/test";
 import {
+  agentDetailSchema,
+  organizationDetailSchema,
+  type AgentAppearance,
+} from "@babojubot/contracts";
+import {
+  approved,
+  createdOrganization,
   firstApprovalId,
-  goalInput,
   readState,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
@@ -22,21 +28,31 @@ const shot = async (page: Page, name: string) => {
   await page.screenshot({ path: `${shots}/${name}.png` });
 };
 
-type Org = { id: string; agents: { id: string; role: string; name: string }[] };
+/** 지금 색과 다른, 꾸미기 창에서 고를 색. */
+function otherColor(current: AgentAppearance["color"]): {
+  value: AgentAppearance["color"];
+  label: string;
+} {
+  switch (current) {
+    case "lilac":
+      return { value: "sky", label: "하늘색" };
+    case "sky":
+    case "mint":
+    case "peach":
+    case "lemon":
+    case "rose":
+    case "sand":
+    case "slate":
+      return { value: "lilac", label: "라벤더색" };
+  }
+}
 
 async function teamOrganization(owner: TieredOwner, page: Page, name: string) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const { id } = (await created.json()) as Org;
+  const { id } = await createdOrganization(page.request, { name });
   const api = (path: string) => `/api/organizations/${id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, id);
-  const decided = await page.request.post(
-    api(`/approvals/${approvalId}/decision`),
-    { data: { decision: "approve" } }
-  );
-  expect(decided.status()).toBe(200);
-  const org = await readState<Org>(page.request, api(""));
+  await approved(page.request, id, approvalId);
+  const org = await readState(page.request, api(""), organizationDetailSchema);
   expect(org.agents.filter((a) => a.role === "worker")).toHaveLength(2);
   return { ...org, api };
 }
@@ -58,13 +74,20 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
     chart.getByRole("link", {
       name: typeof name === "string" ? new RegExp(name) : name,
     });
-  const [leadBox, workerBox, otherBox] = await settledBoxes([
-    node(lead.name),
-    node(worker!.name),
-    node(other!.name),
-  ]);
-  expect(workerBox.y).toBeGreaterThan(leadBox.y + leadBox.height);
-  expect(Math.abs(workerBox.y - otherBox.y)).toBeLessThan(2);
+  // 카드를 그린 다음 frame에 한눈에 맞춘다. 맞춘 뒤에는 Lead가 캔버스 가운데에 있다.
+  const [leadBox] = await settledBoxes({
+    shown: [{ at: chart.locator("[data-agent-node]"), count: 3 }],
+    of: [
+      node(lead.name),
+      node(worker!.name),
+      node(other!.name),
+      chart.locator(".react-flow"),
+    ],
+    holds: ([lead, worker, other, canvas]) =>
+      worker.y > lead.y + lead.height &&
+      Math.abs(worker.y - other.y) < 2 &&
+      Math.abs(lead.x + lead.width / 2 - (canvas.x + canvas.width / 2)) < 2,
+  });
   await expect(chart.locator(".react-flow__edge")).toHaveCount(2);
   await expect(node(lead.name)).toContainText("Research Lead");
   await expect(node(worker!.name)).toContainText("작업자");
@@ -110,15 +133,13 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
 
   // 기본 얼굴은 매번 새 ID에서 정해지므로, 저장으로 바뀌는 것이 보이게 지금 얼굴을 읽어 그와 다른 색을 고른다.
   const current = (
-    await readState<{ appearance: { color: string } }>(
+    await readState(
       page.request,
-      org.api(`/agents/${worker!.id}`)
+      org.api(`/agents/${worker!.id}`),
+      agentDetailSchema
     )
   ).appearance;
-  const color =
-    current.color === "lilac"
-      ? { value: "sky", label: "하늘색" }
-      : { value: "lilac", label: "라벤더색" };
+  const color = otherColor(current.color);
   await page.getByRole("button", { name: "얼굴 꾸미기" }).click();
   const dialog = page.getByRole("dialog", { name: "얼굴 꾸미기" });
   await dialog.getByRole("radio", { name: color.label }).check();
@@ -131,9 +152,10 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   await shot(page, "face-customizer-1440");
   await dialog.getByRole("button", { name: "저장" }).click();
   await expect(dialog).toBeHidden();
-  const saved = await readState<{ appearance: unknown }>(
+  const saved = await readState(
     page.request,
-    org.api(`/agents/${worker!.id}`)
+    org.api(`/agents/${worker!.id}`),
+    agentDetailSchema
   );
   expect(saved.appearance).toEqual({
     color: color.value,
@@ -174,21 +196,22 @@ test("the org chart stacks the team under the Lead at 390px without overflowing,
   await page.goto(`/orgs/${org.id}/agents`);
   const chart = page.getByRole("region", { name: "조직도" });
   const links = chart.getByRole("link");
-  await expect(links).toHaveCount(3);
-  // 좁은 화면 배치도 한눈에 맞추기가 다음 frame에 돈다. 자리 잡은 위치를 잰다.
-  const boxes = await settledBoxes(
-    [lead, ...workers].map((a) =>
-      chart.getByRole("link", { name: new RegExp(a.name) })
-    )
-  );
+  const shown = [{ at: links, count: 3 }] as const;
+  const node = (name: string) =>
+    chart.getByRole("link", { name: new RegExp(name) });
+  // 폭을 잰 뒤에 세로로 쌓는다. 작업자끼리도 위아래로 놓이는 것은 이 배치뿐이다.
+  const boxes = await settledBoxes({
+    shown,
+    of: [node(lead.name), node(workers[0]!.name), node(workers[1]!.name)],
+    holds: ([lead, first, second]) =>
+      first.y > lead.y + lead.height && second.y > first.y + first.height,
+  });
   for (const box of boxes) {
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(390);
   }
-  expect(boxes[1]!.y).toBeGreaterThan(boxes[0]!.y + boxes[0]!.height);
-  expect(boxes[2]!.y).toBeGreaterThan(boxes[1]!.y + boxes[1]!.height);
-  expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
-  await expectNoHorizontalOverflow(page);
+  expect(boxes[1].x).toBeGreaterThan(boxes[0].x);
+  await expectNoHorizontalOverflow(page, shown);
   await expect(chart.locator(".face-eye").first()).toHaveCSS(
     "animation-name",
     "none"

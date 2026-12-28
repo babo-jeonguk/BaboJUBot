@@ -3,13 +3,16 @@ import net from "node:net";
 import {
   attemptAll,
   eventStreamPath,
+  providerSettingsSchema,
   streamFrameSchema,
   type Event,
   type NotificationChannel,
   type ProviderConnection,
+  type ProviderSettings,
   type RuntimeAdapter,
   type StreamScope,
 } from "@babojubot/contracts";
+import { answered, replyOf, type Reply } from "@babojubot/contracts/testing";
 import { acquireTestDatabase, type TestDatabase } from "@babojubot/db/testing";
 import {
   refuseRealUserInRunFolder,
@@ -126,13 +129,13 @@ export type TestServerClient = {
     path: string,
     body?: unknown,
     headers?: Record<string, string>
-  ) => Promise<{ status: number; body: any }>;
+  ) => Promise<Reply>;
   tool: (
     token: string | undefined,
     method: string,
     path: string,
     body?: unknown
-  ) => Promise<{ status: number; body: any }>;
+  ) => Promise<Reply>;
   /**
    * 서버가 깨운 실행 시도가 모두 끝날 때까지 기다린다(`SERVER_DRAIN` 단계 하나). 대신 깨우지 않으므로, 서버가 깨우기를 빠뜨렸으면 남은
    * 에이전트를 밝히고 실패한다. 서버가 돌고 있지 않아도 실패한다.
@@ -179,32 +182,12 @@ export type TestServerOptions = {
   webDistDir?: string;
 };
 
-/** 시험 서버가 요청 하나에 준 답(응답 본문은 JSON, 빈 본문은 `undefined`). */
-type Answer = Awaited<ReturnType<TestServerClient["request"]>>;
-
-type UnreadAnswerDetail = { code: "NOT_JSON"; status: number; text: string };
-
-/** 시험 서버가 JSON이 아닌 본문으로 답했다. `status`와 받은 글(`text`)이 그대로 있고, `cause`는 JSON 읽기의 실패다. */
-export class UnreadAnswer extends Error {
-  override readonly name = "UnreadAnswer";
-  readonly code: UnreadAnswerDetail["code"];
-  readonly detail: UnreadAnswerDetail;
-  constructor(detail: UnreadAnswerDetail, cause: unknown) {
-    super(
-      `the test server answered ${detail.status} with a body that is not JSON: ${JSON.stringify(detail.text.slice(0, 500))}`,
-      { cause }
-    );
-    this.code = detail.code;
-    this.detail = detail;
-  }
-}
-
 /** 시험 서버(`base`)에 요청 하나를 보내고 답을 끝까지 읽는 실제 일. 상한은 이 일을 얻고 기다리는 자리가 건다(`serverCalls`). */
 function answer(
   base: string,
   signal: AbortSignal | undefined,
   ...[method, path, body, headers = {}]: Parameters<TestServerClient["request"]>
-): Promise<Answer> {
+): Promise<Reply> {
   return (async () => {
     const res = await fetch(base + path, {
       method,
@@ -224,23 +207,9 @@ function answer(
   })();
 }
 
-/** 시험 서버의 답을 끝까지 읽는다(본문은 JSON, 빈 본문은 `undefined`). JSON이 아니면 상태·받은 글과 함께 `UnreadAnswer`로 실패한다. */
-export async function answerOf(res: Response): Promise<Answer> {
-  const text = await res.text();
-  return {
-    status: res.status,
-    body: text ? jsonOf(res.status, text) : undefined,
-  };
-}
-
-const jsonOf = (status: number, text: string): unknown => {
-  try {
-    return JSON.parse(text);
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    throw new UnreadAnswer({ code: "NOT_JSON", status, text }, error);
-  }
-};
+/** 받은 HTTP 답을 끝까지 읽는다. */
+export const answerOf = async (res: Response): Promise<Reply> =>
+  replyOf(res.status, await res.text());
 
 /**
  * 시험 서버(`base`는 지금 주소를 준다: 다시 띄운 서버는 주소가 바뀐다)에 보내는 HTTP 요청. 파일마다 HTTP 몸과 시한을 따로 두지 않는다.
@@ -250,7 +219,7 @@ const jsonOf = (status: number, text: string): unknown => {
 type Request = Parameters<TestServerClient["request"]>;
 export type ServerCalls = {
   request: TestServerClient["request"];
-  send: (...request: Request) => Acquiring<Answer>;
+  send: (...request: Request) => Acquiring<Reply>;
 };
 type TieredCallOwner = Pick<TieredOwner, "acquire" | "step" | "within">;
 
@@ -276,13 +245,8 @@ export function serverCalls(
   };
 }
 
-function unsettledProviders(body: {
-  providers: {
-    id: string;
-    readiness: { checking: boolean; reason: string | null };
-  }[];
-}) {
-  return body.providers
+function unsettledProviders({ providers }: ProviderSettings) {
+  return providers
     .filter((p) => p.readiness.checking || p.readiness.reason === "not_checked")
     .map(
       (p) => `${p.id} (${p.readiness.checking ? "checking" : "not_checked"})`
@@ -296,14 +260,16 @@ function unsettledProviders(body: {
 export function readinessSettled(
   owner: Pick<TieredOwner, "step" | "observe" | "wait">,
   stream: Pick<Subscription, "received" | "settingsChanged">,
-  providers: () => Promise<{ body: Parameters<typeof unsettledProviders>[0] }>
+  providers: () => Promise<Reply>
 ) {
   return owner.step(
     "SERVER_READINESS",
     async () => {
       for (;;) {
         const { settingsSignals } = await stream.received();
-        const unsettled = unsettledProviders((await providers()).body);
+        const unsettled = unsettledProviders(
+          answered(await providers(), 200, providerSettingsSchema)
+        );
         if (unsettled.length === 0) return;
         await ownedArrival(
           owner,

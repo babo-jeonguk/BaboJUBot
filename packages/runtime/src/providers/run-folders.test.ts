@@ -23,6 +23,7 @@ import {
 } from "@babojubot/process/test-support";
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { expect, it, vi } from "vitest";
+import { z } from "zod";
 import { makeFolder } from "./owned-folder.ts";
 import {
   collectRunFolders,
@@ -325,11 +326,13 @@ it(
     const [run] = names.filter((name) => name.endsWith(".json"));
     expect(names).toHaveLength(2);
     expect(
-      JSON.parse(readFileSync(path.join(records, run!), "utf8")).folders
-    ).toEqual([path.basename(folderRecord!, ".folder")]);
-    const { path: made } = JSON.parse(
-      readFileSync(path.join(records, folderRecord!), "utf8")
-    ) as { path: string };
+      JSON.parse(readFileSync(path.join(records, run!), "utf8"))
+    ).toMatchObject({ folders: [path.basename(folderRecord!, ".folder")] });
+    const { path: made } = z
+      .object({ path: z.string() })
+      .parse(
+        JSON.parse(readFileSync(path.join(records, folderRecord!), "utf8"))
+      );
 
     server.kill("SIGKILL");
     await folders.step(

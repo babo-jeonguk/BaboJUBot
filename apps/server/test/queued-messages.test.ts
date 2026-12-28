@@ -7,7 +7,9 @@ import {
   type RunResult,
   type RuntimeAdapter,
   type WakeReason,
+  organizationSchema,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { testFolders } from "@babojubot/process/testing";
@@ -41,8 +43,7 @@ function helpers(t: ServedTest) {
     delivery: "next_run" | "interrupt" = "next_run"
   ) => {
     const res = await post(orgId, "/messages", { body, delivery });
-    expect(res.status).toBe(201);
-    return conversationMessageSchema.parse(res.body);
+    return answered(res, 201, conversationMessageSchema);
   };
   const withdraw = (orgId: string, messageId: string) =>
     post(orgId, `/messages/${messageId}/withdraw`);
@@ -52,17 +53,14 @@ function helpers(t: ServedTest) {
     post(orgId, `/messages/${messageId}/edit`, { body });
   const conversation = (orgId: string) => chatMessages(t, orgId);
   const runsOf = async (orgId: string) =>
-    runSummaryListSchema.parse(
-      await served.get(`/api/organizations/${orgId}/runs`)
-    );
+    served.get(`/api/organizations/${orgId}/runs`, runSummaryListSchema);
   async function createOrganization(name: string) {
     const res = await t.request("POST", "/api/organizations", {
       name,
       ...goal,
     });
-    expect(res.status).toBe(201);
+    const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   }
   /** `received`는 받은 사용자 메시지를 실행 시도 순서대로 돌려준다. 끝까지 간 실행 시도만 담으므로 취소된 실행 시도가 받은 메시지는 빠진다. */
@@ -139,10 +137,10 @@ describe("interrupt order", () => {
     const t = await serveTest(owner, { runtime: agents.runtime });
     const { createOrganization, post, send } = helpers(t);
     const org = await createOrganization("일시정지 중 순서 조직");
-    expect((await post(org.id, "/pause")).status).toBe(200);
+    answered(await post(org.id, "/pause"), 200, organizationSchema);
     await send(org.id, "멈춘 동안 하나");
     await send(org.id, "멈춘 동안 둘", "interrupt");
-    expect((await post(org.id, "/resume")).status).toBe(200);
+    answered(await post(org.id, "/resume"), 200, organizationSchema);
     await t.drain();
     expect(
       agents.of(org.lead.id).map((r) => bodies(r.request.wakeReasons))
@@ -164,8 +162,7 @@ describe("withdrawing a queued message", () => {
     });
 
     const res = await withdraw(org.id, dropped.id);
-    expect(res.status).toBe(200);
-    expect(conversationMessageSchema.parse(res.body)).toMatchObject({
+    expect(answered(res, 200, conversationMessageSchema)).toMatchObject({
       id: dropped.id,
       body: "거둘 말",
       deliveredToRunId: null,
@@ -228,7 +225,7 @@ describe("withdrawing a queued message", () => {
       });
 
     const queued = await (async () => {
-      expect((await post(org.id, "/pause")).status).toBe(200);
+      answered(await post(org.id, "/pause"), 200, organizationSchema);
       return send(org.id, "멈춘 동안 보낸 말");
     })();
     const missing = { status: 404, body: { error: { code: "not_found" } } };
@@ -249,7 +246,7 @@ describe("withdrawing a queued message", () => {
     expect({ status: leadMessage.status, body: leadMessage.body }).toEqual(
       missing
     );
-    expect((await withdraw(org.id, queued.id)).status).toBe(200);
+    answered(await withdraw(org.id, queued.id), 200, conversationMessageSchema);
   });
 });
 
@@ -260,15 +257,14 @@ describe("paused and finished organizations", () => {
     const { createOrganization, post, send, sendNow, withdraw, eventsOf } =
       helpers(t);
     const org = await createOrganization("일시정지 줄 조직");
-    expect((await post(org.id, "/pause")).status).toBe(200);
+    answered(await post(org.id, "/pause"), 200, organizationSchema);
     const one = await send(org.id, "멈춘 동안 하나");
     await send(org.id, "멈춘 동안 둘");
     const three = await send(org.id, "멈춘 동안 셋");
 
     // 진행 중 실행 시도가 없으니 취소할 것 없이 전달 방식만 바뀐다. 활동 기록에는 실행 중이 아니었다고 남는다.
     const sentNow = await sendNow(org.id, three.id);
-    expect(sentNow.status).toBe(200);
-    expect(sentNow.body).toMatchObject({
+    expect(answered(sentNow, 200, conversationMessageSchema)).toMatchObject({
       id: three.id,
       delivery: "interrupt",
     });
@@ -279,23 +275,27 @@ describe("paused and finished organizations", () => {
     ).toEqual([
       { by: "owner", agentId: org.lead.id, runId: null, messageId: three.id },
     ]);
-    expect((await withdraw(org.id, one.id)).status).toBe(200);
+    answered(await withdraw(org.id, one.id), 200, conversationMessageSchema);
 
-    expect((await post(org.id, "/resume")).status).toBe(200);
+    answered(await post(org.id, "/resume"), 200, organizationSchema);
     await t.drain();
     expect(
       agents.of(org.lead.id).map((r) => bodies(r.request.wakeReasons))
     ).toEqual([["멈춘 동안 셋"], ["멈춘 동안 둘"]]);
 
     // 조직이 아니라 Lead만 일시정지여도 같다.
-    expect((await post(org.id, `/agents/${org.lead.id}/pause`)).status).toBe(
-      200
+    answered(
+      await post(org.id, `/agents/${org.lead.id}/pause`),
+      200,
+      agentDetailSchema
     );
     await send(org.id, "Lead가 멈춘 동안 하나");
     const five = await send(org.id, "Lead가 멈춘 동안 둘");
-    expect((await sendNow(org.id, five.id)).status).toBe(200);
-    expect((await post(org.id, `/agents/${org.lead.id}/resume`)).status).toBe(
-      200
+    answered(await sendNow(org.id, five.id), 200, conversationMessageSchema);
+    answered(
+      await post(org.id, `/agents/${org.lead.id}/resume`),
+      200,
+      agentDetailSchema
     );
     await t.drain();
     expect(
@@ -333,12 +333,12 @@ describe("paused and finished organizations", () => {
     await send(org.id, "긴 일을 시작해 주세요");
     await owner.wait(held.arrived, "QUEUED_RUN_HELD");
     const running = (await runsOf(org.id)).find((r) => r.status === "running");
-    expect((await post(org.id, "/pause")).status).toBe(200);
+    answered(await post(org.id, "/pause"), 200, organizationSchema);
 
     // 일시정지가 취소한 실행 시도가 아직 정리 중이어도, 붙잡힌 메시지가 중단할 실행 시도는 없다.
     await send(org.id, "멈춘 동안 줄 선 말");
     const later = await send(org.id, "멈춘 동안 지금 보낸 말");
-    expect((await sendNow(org.id, later.id)).status).toBe(200);
+    answered(await sendNow(org.id, later.id), 200, conversationMessageSchema);
     const fresh = await send(org.id, "멈춘 동안 중단하고 보낸 말", "interrupt");
     expect(
       (await eventsOf(org.id))
@@ -357,7 +357,7 @@ describe("paused and finished organizations", () => {
         cancelReason: "organization_paused",
       })
     );
-    expect((await post(org.id, "/resume")).status).toBe(200);
+    answered(await post(org.id, "/resume"), 200, organizationSchema);
     await t.drain();
     expect(received).toEqual([
       ["멈춘 동안 지금 보낸 말", "멈춘 동안 중단하고 보낸 말"],
@@ -378,10 +378,10 @@ describe("paused and finished organizations", () => {
       conversation,
     } = helpers(t);
     const org = await createOrganization("끝난 조직");
-    expect((await post(org.id, "/pause")).status).toBe(200);
+    answered(await post(org.id, "/pause"), 200, organizationSchema);
     const one = await send(org.id, "멈춘 동안 하나");
     const two = await send(org.id, "멈춘 동안 둘");
-    expect((await post(org.id, "/stop")).status).toBe(200);
+    answered(await post(org.id, "/stop"), 200, organizationSchema);
 
     const closed = {
       status: 409,
@@ -394,7 +394,7 @@ describe("paused and finished organizations", () => {
       await edit(org.id, one.id, "끝난 뒤 고침"),
     ])
       expect({ status: res.status, body: res.body }).toEqual(closed);
-    expect((await withdraw(org.id, two.id)).status).toBe(200);
+    answered(await withdraw(org.id, two.id), 200, conversationMessageSchema);
     expect((await conversation(org.id)).map((m) => m.body)).toEqual([
       "멈춘 동안 하나",
     ]);
@@ -407,7 +407,7 @@ describe("editing a queued message", () => {
     const t = await serveTest(owner, { runtime: agents.runtime });
     const { createOrganization, post, send, edit, conversation } = helpers(t);
     const org = await createOrganization("고치기 조직");
-    expect((await post(org.id, "/pause")).status).toBe(200);
+    answered(await post(org.id, "/pause"), 200, organizationSchema);
     await send(org.id, "하나");
     const middle = await send(org.id, "둘");
     await send(org.id, "셋");
@@ -417,8 +417,7 @@ describe("editing a queued message", () => {
     });
 
     const res = await edit(org.id, middle.id, "둘 고침");
-    expect(res.status).toBe(200);
-    expect(conversationMessageSchema.parse(res.body)).toMatchObject({
+    expect(answered(res, 200, conversationMessageSchema)).toMatchObject({
       id: middle.id,
       body: "둘 고침",
       delivery: "next_run",
@@ -442,7 +441,7 @@ describe("editing a queued message", () => {
       });
     }
 
-    expect((await post(org.id, "/resume")).status).toBe(200);
+    answered(await post(org.id, "/resume"), 200, organizationSchema);
     await t.drain();
     expect(
       agents.of(org.lead.id).map((r) => bodies(r.request.wakeReasons))
@@ -462,12 +461,15 @@ describe("the queue cap", () => {
     const { createOrganization, post, send, get, withdraw, conversation } =
       helpers(t);
     const org = await createOrganization("가득 찬 줄 조직");
-    expect((await post(org.id, "/pause")).status).toBe(200);
+    answered(await post(org.id, "/pause"), 200, organizationSchema);
     const first = await send(org.id, "줄 0");
     for (let i = 1; i < maxQueuedMessages; i++) await send(org.id, `줄 ${i}`);
     expect(
-      agentDetailSchema.parse(
-        await get(`/api/organizations/${org.id}/agents/${org.lead.id}`)
+      (
+        await get(
+          `/api/organizations/${org.id}/agents/${org.lead.id}`,
+          agentDetailSchema
+        )
       ).queuedMessageCount
     ).toBe(maxQueuedMessages);
 
@@ -484,7 +486,7 @@ describe("the queue cap", () => {
     }
     expect(await conversation(org.id)).toHaveLength(maxQueuedMessages);
 
-    expect((await withdraw(org.id, first.id)).status).toBe(200);
+    answered(await withdraw(org.id, first.id), 200, conversationMessageSchema);
     await send(org.id, "자리가 났다");
     expect((await conversation(org.id)).at(-1)?.body).toBe("자리가 났다");
   });
@@ -508,8 +510,7 @@ describe("sending a queued message now", () => {
     });
 
     const res = await sendNow(org.id, now.id);
-    expect(res.status).toBe(200);
-    expect(conversationMessageSchema.parse(res.body)).toMatchObject({
+    expect(answered(res, 200, conversationMessageSchema)).toMatchObject({
       id: now.id,
       delivery: "interrupt",
     });

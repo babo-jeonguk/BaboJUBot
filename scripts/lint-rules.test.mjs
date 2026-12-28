@@ -3037,6 +3037,71 @@ test("an E2E may not assert a UI state it read once from a locator", async () =>
       `async function countOf(l: Locator) {\n  return l.count();\n}\nconst n = await countOf(box);\nexpect(n).toBe(1);\n`,
       "l.count()",
     ],
+    evaluate: [
+      `expect(await box.evaluate((el) => el.scrollTop)).toBe(0);\n`,
+      "box.evaluate((el) => el.scrollTop)",
+    ],
+    evaluateAll: [
+      `expect(await box.evaluateAll((all) => all.length)).toBe(1);\n`,
+      "box.evaluateAll((all) => all.length)",
+    ],
+    "evaluate on the page": [
+      `expect(await page.evaluate(() => scrollY)).toBe(0);\n`,
+      "page.evaluate(() => scrollY)",
+    ],
+    "the page address": [`expect(page.url()).toBe("/");\n`, "page.url()"],
+    "the page address in parts": [
+      `expect(page.url().split("/").pop()).toBe("x");\n`,
+      "page.url()",
+    ],
+    "a read kept in an object": [
+      `const seen = { n: await box.count(), limit: 2 };\nexpect(seen.n).toBe(1);\n`,
+      "box.count()",
+    ],
+    "an object of reads as the subject": [
+      `expect({ n: await box.count() }).toEqual({ n: 1 });\n`,
+      "box.count()",
+    ],
+    "an object of reads taken apart": [
+      `const { n: found } = { n: await box.count() };\nexpect(found).toBe(1);\n`,
+      "box.count()",
+    ],
+    "reads gathered together": [
+      `const [title, n] = await Promise.all([page.getAttribute("a", "b"), box.count()]);\nexpect(n).toBe(1);\nexport { title };\n`,
+      "box.count()",
+    ],
+    "reads gathered until all settle": [
+      `const [seen] = await Promise.allSettled([box.count()]);\nif (seen!.status === "fulfilled") expect(seen!.value).toBe(1);\n`,
+      "box.count()",
+    ],
+    "the first of the reads to end": [
+      `expect(await Promise.race([box.count()])).toBe(1);\n`,
+      "box.count()",
+    ],
+    "the first of the reads to succeed": [
+      `const n = await Promise.any([box.count()]);\nexpect(n).toBe(1);\n`,
+      "box.count()",
+    ],
+    "a helper returning an object of reads": [
+      `const stateOf = async () => ({ n: await box.count() });\nconst { n } = await stateOf();\nexpect(n).toBe(1);\n`,
+      "box.count()",
+    ],
+    "a read in a mapping callback": [
+      `const order = async () => {\n  const ids = await box.evaluateAll((all) => all.map((e) => e.id));\n  return ["a", "b"].map((id) => ids.indexOf(id));\n};\nconst [a, b] = await order();\nexpect(a).toBeLessThan(b!);\n`,
+      "box.evaluateAll((all) => all.map((e) => e.id))",
+    ],
+    "an object of reads from a mapping callback handed over by name": [
+      `const readOf = async (l: Locator) => ({ n: await l.count() });\nconst [only] = await Promise.all([box].map(readOf));\nexpect(only!.n).toBe(1);\n`,
+      "l.count()",
+    ],
+    "each of the reads in a loop": [
+      `for (const text of await box.allTextContents()) expect(text).toBe("a");\n`,
+      "box.allTextContents()",
+    ],
+    "a read in a template": [
+      'expect(`${await box.count()}개`).toBe("1개");\n',
+      "box.count()",
+    ],
     // 다시 시도하는 자리 밖에서 읽고 그 안에서 단언하면 다시 읽지 않는다.
     "a read outside the retried block": [
       `const n = await box.count();\nawait expect(async () => {\n  expect(n).toBe(1);\n}).toPass();\n`,
@@ -3061,6 +3126,11 @@ test("an E2E may not assert a UI state it read once and handed to a then callbac
   const found = {
     "an expression callback": `await box.count().then((n) => expect(n).toBe(3));\n`,
     "a block callback": `await box.isChecked().then((checked) => {\n  expect(checked).toBe(true);\n});\n`,
+    "a callback handed over by name": `const check = (n: number) => {\n  expect(n).toBe(3);\n};\nawait box.count().then(check);\n`,
+    "a declared callback handed over by name": `function check(n: number) {\n  expect(n).toBe(3);\n}\nawait box.count().then(check);\n`,
+    "a callback after another": `await box\n  .textContent()\n  .then((text) => text!.trim())\n  .then((text) => expect(text).toBe("x"));\n`,
+    "a converting callback handed over by name": `const trimmed = (text: string | null) => text!.trim();\nconst text = await box.textContent().then(trimmed);\nexpect(text).toBe("x");\n`,
+    "a callback for each of the reads": `(await box.allTextContents()).forEach((text) => {\n  expect(text).toBe("x");\n});\n`,
     "a destructured callback parameter": `await box.allTextContents().then(([first]) => expect(first).toBe("저장"));\n`,
   };
   for (const [shape, code] of Object.entries(found))
@@ -3084,6 +3154,11 @@ test("an E2E may wait with web-first assertions, compare against a value read be
     `const read = (l: Locator) => l.getAttribute("d");\nawait expect(async () => {\n  expect(await read(box)).toBe("M0");\n}).toPass();\n`,
     `async function settledCount() {\n  expect(await box.count()).toBe(1);\n}\nawait expect(settledCount).toPass();\n`,
     `await expect\n  .poll(async () => {\n    const n = await box.count();\n    expect(n).toBeGreaterThan(0);\n    return n;\n  })\n  .toBe(2);\n`,
+    `const top = () => box.evaluate((el) => el.scrollTop);\nconst before = await top();\nawait expect.poll(top).toBeLessThan(before);\n`,
+    `const at = page.url();\nawait box.click();\nawait expect(page).toHaveURL(at);\n`,
+    `await box.evaluate((el) => el.scrollTo(0, 0));\nawait expect(box).toHaveJSProperty("scrollTop", 0);\n`,
+    `const seen = { n: await box.count(), limit: 2 };\nexpect(seen.limit).toBe(2);\n`,
+    `const [n, limit] = await Promise.all([box.count(), Promise.resolve(2)]);\nexpect(limit).toBe(2);\nawait expect(box).toHaveCount(n + 1);\n`,
     `const fake = { count: async () => 1, isChecked: async () => true };\nexpect(await fake.count()).toBe(1);\nexpect(await fake.isChecked()).toBe(true);\n`,
   ];
   for (const code of allowed)
@@ -5473,6 +5548,40 @@ test("the Playwright time limit rule leaves only the inner test that is refused 
 });
 
 // 서버의 상태는 소유자의 단계 하나로 다시 읽는다. `expect.poll`은 화면을 잰 값에만 쓴다.
+const layoutRule = ["tests/no-layout-read-outside-settled"];
+const layoutRead = diagnostic("tests/no-layout-read-outside-settled", "layout");
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const layoutShapes = {
+  "a locator's box": [
+    `export const box = await area.boundingBox();\n`,
+    [layoutRead],
+  ],
+  "a place read in the page": [
+    `export const top = await area.evaluate((el) => el.getBoundingClientRect().top);\nexport const rects = await page.evaluate(() => document.body["getClientRects"]().length);\n`,
+    [layoutRead, layoutRead],
+  ],
+  "a box reader taken out of its locator": [
+    `export const { boundingBox } = area;\n`,
+    [layoutRead],
+  ],
+  "a size and a scroll place": [
+    `export const wide = await area.evaluate((el) => el.scrollWidth + el.scrollTop);\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(layoutShapes))
+  test(`the layout rule judges ${shape}`, async () => {
+    for (const place of [...e2ePlaces, "apps/web/bench/research-map.bench.ts"])
+      await reportedAs(
+        e2eHead + code,
+        place,
+        layoutRule,
+        expected,
+        `${place}: ${shape}`
+      );
+  });
+
 const uiPollRule = ["tests/no-request-in-ui-poll"];
 const requested = diagnostic("tests/no-request-in-ui-poll", "request");
 const uiPollHead = `import { expect, type APIRequestContext, type Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const request: APIRequestContext;\n`;
@@ -5522,6 +5631,142 @@ for (const [shape, [code, expected]] of Object.entries(uiPollShapes))
         uiPollHead + code,
         place,
         uiPollRule,
+        expected,
+        `${place}: ${shape}`
+      );
+  });
+
+// 답은 상태와 계약을 함께 보는 입구로만 읽는다.
+const replyRule = ["tests/no-unread-reply"];
+const repliedWith = (kind) => diagnostic("tests/no-unread-reply", kind);
+const replyHead = `import { expect, type APIRequestContext, type APIResponse, type Page, type Route } from "@playwright/test";\nimport type { Reply } from "@babojubot/contracts/testing";\ndeclare const page: Page;\ndeclare const route: Route;\ndeclare const request: APIRequestContext;\ndeclare const answer: APIResponse;\ndeclare const ask: () => Promise<Reply>;\ndeclare const read: (response: Promise<APIResponse>) => Promise<string>;\nexport {};\n`;
+/** @satisfies {Record<string, [string, ReturnType<typeof diagnostic>[]]>} */
+const replyShapes = {
+  "a body read by json()": [
+    `export const body: unknown = await answer.json();\n`,
+    [repliedWith("json")],
+  ],
+  "a json taken out of the reply": [
+    `const { json } = answer;\nexport const body: unknown = await json();\n`,
+    [repliedWith("json")],
+  ],
+  "a json read through a computed name": [
+    `export const body: unknown = await answer["json"]();\n`,
+    [repliedWith("json")],
+  ],
+  "a body read from a narrowed reply": [
+    `declare const narrow: Pick<APIResponse, "json">;\nexport const body: unknown = await narrow.json();\n`,
+    [repliedWith("json")],
+  ],
+  "a body the page received": [
+    `const response = await page.waitForResponse("/");\nexport const body: unknown = await response.json();\n`,
+    [repliedWith("json")],
+  ],
+  "a body of a fetch": [
+    `const response = await fetch("http://127.0.0.1:1/");\nexport const body: unknown = await response.json();\n`,
+    [repliedWith("json")],
+  ],
+  "a reply seen only as ok": [
+    `expect(answer.ok()).toBe(true);\n`,
+    [repliedWith("ok")],
+  ],
+  "a reply seen only by toBeOK": [
+    `await expect(answer).toBeOK();\n`,
+    [repliedWith("ok")],
+  ],
+  "a fetch seen only as ok": [
+    `expect((await fetch("http://127.0.0.1:1/")).ok).toBe(true);\n`,
+    [repliedWith("ok")],
+  ],
+  "a request whose reply is dropped": [
+    `await page.request.post("/");\nvoid request.get("/");\nrequest.put("/");\n`,
+    [repliedWith("ignored"), repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "replies dropped together": [
+    `await Promise.all([request.get("/"), request.get("/a")]);\nawait Promise.all(["/", "/a"].map((path) => request.get(path)));\n`,
+    [repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "a fetch whose reply is dropped": [
+    `await fetch("http://127.0.0.1:1/");\nvoid fetch("http://127.0.0.1:1/");\nawait Promise.all([fetch("http://127.0.0.1:1/"), fetch("http://127.0.0.1:1/a")]);\n`,
+    [repliedWith("ignored"), repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "replies dropped after they all settled": [
+    `await Promise.allSettled([request.get("/")]);\nawait Promise.race([request.get("/")]);\n`,
+    [repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "a reply dropped by the caller of a helper": [
+    `const say = () => request.post("/");\nawait say();\nawait ask();\n`,
+    [repliedWith("ignored"), repliedWith("ignored")],
+  ],
+  "a type asserted on a reply's body": [
+    `export const { id } = (await ask()).body as { id: string };\nexport const kept = (await ask()).body as unknown;\n`,
+    [repliedWith("asserted")],
+  ],
+  "a type asserted on a body taken out of the reply": [
+    `const { body } = await ask();\nexport const { id } = body as { id: string };\nexport const kept = body as unknown;\n`,
+    [repliedWith("asserted")],
+  ],
+  "a type asserted on a renamed body": [
+    `const { body: got } = await ask();\nexport const { id } = <{ id: string }>got;\n`,
+    [repliedWith("asserted")],
+  ],
+  "a type asserted on a parameter's body": [
+    `export const idOf = ({ body }: Reply) => (body as { id: string }).id;\n`,
+    [repliedWith("asserted")],
+  ],
+  "a type asserted on a body that is not a reply's": [
+    `const { body } = { body: 1 as unknown };\nexport const count = body as number;\n`,
+    [],
+  ],
+  "a json reply stood in by hand": [
+    `await route.fulfill({ status: 500, json: { error: { code: "internal" } } });\n`,
+    [repliedWith("handwritten")],
+  ],
+  "json text stood in by hand": [
+    `await route.fulfill({ status: 500, contentType: "application/json", body: "{}" });\nawait route.fulfill({ headers: { "Content-Type": "application/problem+json" }, body: "{}" });\n`,
+    [repliedWith("handwritten"), repliedWith("handwritten")],
+  ],
+  "a stand-in of an unknown type": [
+    `declare const contentType: string;\nawait route.fulfill({ contentType, body: "{}" });\n`,
+    [repliedWith("handwritten")],
+  ],
+  "a stand-in whose headers do not say their names": [
+    `const headers: Record<string, string> = { "Content-Type": "application/json" };\nawait route.fulfill({ status: 500, headers, body: "{}" });\n`,
+    [repliedWith("handwritten")],
+  ],
+  "a stand-in whose headers name a text type": [
+    `await route.fulfill({ headers: { "Content-Type": "text/html", "x-a": "b" }, body: "<p></p>" });\nawait route.fulfill({ headers: { "x-a": "b" }, body: "text" });\n`,
+    [],
+  ],
+  "a stand-in kept in a variable": [
+    `const replies = [{ status: 500, json: {} }, { status: 409, json: {} }];\nawait route.fulfill(replies[0]!);\n`,
+    [repliedWith("handwritten")],
+  ],
+  "a page, a text and a passed-on reply stood in": [
+    `await route.fulfill({ contentType: "text/html", body: "<p></p>" });\nawait route.fulfill({ body: "text" });\nawait route.fulfill({ response: answer });\nawait route.fulfill();\n`,
+    [],
+  ],
+  "a reply handed to the entry": [
+    `await read(request.get("/"));\nexport const text = await answer.text();\nexpect(answer.status()).toBe(404);\n`,
+    [],
+  ],
+  "a page opened and a response awaited": [
+    `await page.goto("/");\nawait page.waitForResponse("/");\n`,
+    [],
+  ],
+  "an object of its own with json and ok": [
+    `const own = { json: () => 1, ok: true };\nexport const values = [own.json(), own.ok];\n`,
+    [],
+  ],
+};
+
+for (const [shape, [code, expected]] of Object.entries(replyShapes))
+  test(`the reply rule judges ${shape}`, async () => {
+    for (const place of e2ePlaces)
+      await reportedAs(
+        replyHead + code,
+        place,
+        replyRule,
         expected,
         `${place}: ${shape}`
       );
@@ -6203,6 +6448,7 @@ const typeJudgedRules = {
   "tests/no-playwright-timeout-override": "apps/web/e2e/home.spec.ts",
   "tests/no-poll-wait": "packages/db/src/client.test.ts",
   "tests/no-request-in-ui-poll": "apps/web/e2e/home.spec.ts",
+  "tests/no-unread-reply": "apps/web/e2e/home.spec.ts",
   "tests/no-unmarked-later-await": "packages/db/src/client.test.ts",
 };
 

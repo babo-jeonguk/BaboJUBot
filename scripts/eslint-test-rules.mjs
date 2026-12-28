@@ -574,31 +574,134 @@ const locatorReads = new Map([
   ["allInnerTexts", "toHaveText"],
   ["inputValue", "toHaveValue"],
   ["count", "toHaveCount"],
+  ["evaluate", "toHaveJSProperty"],
+  ["evaluateAll", "toHaveCount"],
 ]);
-const pageReads = new Map([["title", "toHaveTitle"]]);
+const pageReads = new Map([
+  ["title", "toHaveTitle"],
+  ["url", "toHaveURL"],
+  ["evaluate", "toHaveJSProperty"],
+]);
 const conversions = ["global:Number", "global:String", "global:Boolean"];
+const gathers = ["global:Promise.all", "global:Promise.resolve"];
+/** 모은 값을 다른 모양으로 담거나 그 가운데 하나만 준다. 담긴 자리는 모르는 것으로 둔다. */
+const regathers = [
+  "global:Promise.allSettled",
+  "global:Promise.race",
+  "global:Promise.any",
+];
+/** 받은 값을 처리기의 첫 인수로 넘기는 메서드. */
+const feedsHandler = new Set([
+  "then",
+  "map",
+  "flatMap",
+  "forEach",
+  "filter",
+  "find",
+  "every",
+  "some",
+]);
+/** 처리기가 돌려준 값들을 배열에 모아 돌려주는 메서드. */
+const collectsHandled = new Set(["map", "flatMap"]);
+/** 처리기가 돌려준 값이 부른 결과에 담기는 메서드. */
+const returnsHandled = new Set(["then", "step", ...collectsHandled]);
+/** 처리기가 돌려준 값의 `path`가 부른 결과에서는 어디인지. 모은 배열의 몇째인지는 모른다. */
+const handledPath = (call, path) =>
+  collectsHandled.has(methodOf(call)) ? [] : path;
 
-function carriesRead(parent, child, sourceCode) {
+/**
+ * 읽은 값이 담긴 자리(`path`, 바깥 껍질이 뒤)에서 `key`를 꺼낸 뒤의 자리. 다른 칸을 꺼냈으면 undefined다. 자리를 모르면(`[]`) 어느 칸이든 그
+ * 값으로 본다.
+ */
+function pathAfter(path, key) {
+  const top = path.at(-1);
+  if (top === undefined) return path;
+  if (key === undefined || (typeof top === "number" && isNaN(Number(key))))
+    return [];
+  return String(top) === String(key) ? path.slice(0, -1) : undefined;
+}
+
+/** 구조 분해 `pattern`이 읽은 값에 붙이는 이름과, 그 이름에 남은 자리. */
+function namesBound(pattern, path) {
+  switch (pattern?.type) {
+    case "Identifier":
+      return [{ name: pattern, path }];
+    case "AssignmentPattern":
+      return namesBound(pattern.left, path);
+    case "RestElement":
+      return namesBound(pattern.argument, []);
+    case "ArrayPattern":
+      return pattern.elements.flatMap((element, at) => {
+        if (element?.type === "RestElement") return namesBound(element, []);
+        const rest = pathAfter(path, at);
+        return rest ? namesBound(element, rest) : [];
+      });
+    case "ObjectPattern":
+      return pattern.properties.flatMap((property) => {
+        if (property.type === "RestElement") return namesBound(property, []);
+        const rest = pathAfter(path, keyName(property));
+        return rest ? namesBound(property.value, rest) : [];
+      });
+    default:
+      return [];
+  }
+}
+
+/** `child`의 값이 `parent`에도 담겨 있으면 그 안에서의 자리, 아니면 undefined. */
+function pathThrough(parent, child, path, sourceCode) {
   switch (parent.type) {
     case "AwaitExpression":
-    case "UnaryExpression":
-    case "BinaryExpression":
-    case "LogicalExpression":
     case "TSNonNullExpression":
     case "TSAsExpression":
+    case "TSSatisfiesExpression":
     case "ChainExpression":
-      return true;
+    case "LogicalExpression":
+      return path;
+    case "ConditionalExpression":
+      return parent.test === child ? undefined : path;
+    case "UnaryExpression":
+    case "BinaryExpression":
+    case "TemplateLiteral":
+    case "SpreadElement":
+      return [];
+    case "ArrayExpression":
+      return parent.elements.some((each) => each?.type === "SpreadElement")
+        ? []
+        : [...path, parent.elements.indexOf(child)];
+    case "Property":
+      return parent.value === child ? path : undefined;
+    case "ObjectExpression": {
+      const key = child.type === "Property" ? keyName(child) : undefined;
+      return key === undefined ? [] : [...path, key];
+    }
     case "MemberExpression":
-      return parent.object === child;
+      return parent.object === child
+        ? pathAfter(
+            path,
+            parent.computed && parent.property.type === "Literal"
+              ? parent.property.value
+              : propertyName(parent)
+          )
+        : undefined;
     case "CallExpression":
-      return (
-        parent.callee === child ||
-        (parent.arguments.includes(child) &&
-          comesFrom(sourceCode, parent.callee, ...conversions))
-      );
+      if (parent.callee === child) return path;
+      if (!parent.arguments.includes(child)) return undefined;
+      if (comesFrom(sourceCode, parent.callee, ...gathers)) return path;
+      return comesFrom(sourceCode, parent.callee, ...regathers, ...conversions)
+        ? []
+        : undefined;
     default:
-      return false;
+      return undefined;
   }
+}
+
+/** 처리기 자리에 적은 함수. 이름으로 넘겼으면 그 이름이 가리키는 이 파일의 함수다. */
+function functionAt(node, sourceCode) {
+  if (isFunction(node)) return node;
+  if (node?.type !== "Identifier") return undefined;
+  const declared = bindingOf(sourceCode, node)?.defs[0]?.node;
+  const fn = declared?.type === "VariableDeclarator" ? declared.init : declared;
+  return isFunction(fn) || fn?.type === "FunctionDeclaration" ? fn : undefined;
 }
 
 function returningFunction(node) {
@@ -652,8 +755,8 @@ function assertionSubject(call, child, sourceCode) {
 }
 
 /**
- * 객체·배열에 담았다 꺼낸 값, 다른 파일의 함수가 돌려준 값, `evaluate`로 읽은 값은 따라가지 않고, 읽은 값으로 흐름을 가르는 것(`if`)은
- * 짚지 않는다.
+ * 다른 파일의 함수가 돌려준 값, 이미 있는 객체의 칸에 넣은 값(`seen.n = …`), 함수의 인수로 넘긴 값은 따라가지 않고, 읽은 값으로 흐름을
+ * 가르는 것(`if`)은 짚지 않는다.
  */
 const noOneShotUiRead = {
   meta: {
@@ -681,80 +784,101 @@ const noOneShotUiRead = {
      * `origin`은 값을 얻는 자리(읽기 또는 도움 함수 호출)다.
      * 그 자리와 단언이 함께 다시 시도하는 함수(`expect.poll`·`toPass`) 안에 있으면 다시 읽으므로 한 번 읽기가 아니다.
      */
-    function reachesSubject(node, seen, origin = node) {
+    function reachesSubject(node, seen, origin = node, path = []) {
       let child = node;
       for (let parent = child.parent; parent; parent = child.parent) {
         if (assertionSubject(parent, child, sourceCode)) {
           const retry = retryingFunction(parent, sourceCode);
           return !retry || !contains(retry, origin);
         }
-        if (
-          parent.type === "VariableDeclarator" &&
-          parent.init === child &&
-          parent.id.type === "Identifier"
-        )
-          return sourceCode
-            .getDeclaredVariables(parent)
-            .some((variable) => readsReach(variable, seen, origin));
-        if (
-          parent.type === "AssignmentExpression" &&
-          parent.right === child &&
-          parent.left.type === "Identifier"
-        ) {
-          const variable = bindingOf(sourceCode, parent.left);
-          return variable ? readsReach(variable, seen, origin) : false;
-        }
+        const bound =
+          parent.type === "VariableDeclarator" && parent.init === child
+            ? namesBound(parent.id, path)
+            : parent.type === "AssignmentExpression" && parent.right === child
+              ? namesBound(parent.left, path)
+              : parent.type === "ForOfStatement" && parent.right === child
+                ? namesBound(loopTarget(parent.left), [])
+                : undefined;
+        if (bound) return namesReach(bound, seen, origin);
         if (
           parent.type === "ReturnStatement" ||
           (parent.type === "ArrowFunctionExpression" && parent.body === child)
-        )
-          return callsReach(returningFunction(parent), seen);
-        if (
-          propertyName(parent) === "then" &&
-          parent.object === child &&
-          parent.parent.type === "CallExpression" &&
-          parent.parent.callee === parent
         ) {
-          const handler = parent.parent.arguments[0];
-          const param = isFunction(handler) ? handler.params[0] : undefined;
+          const fn = returningFunction(parent);
+          const call = fn?.parent;
           if (
-            param &&
-            sourceCode
-              .getDeclaredVariables(handler)
-              .some(
-                (variable) =>
-                  variable.defs.some((def) => contains(param, def.name)) &&
-                  readsReach(variable, seen, origin)
-              )
+            call?.type !== "CallExpression" ||
+            !call.arguments.includes(fn) ||
+            !returnsHandled.has(methodOf(call))
+          )
+            return callsReach(fn, seen, path);
+          path = handledPath(call, path);
+          child = call;
+          continue;
+        }
+        const call = parent.parent;
+        if (
+          parent.type === "MemberExpression" &&
+          parent.object === child &&
+          call.type === "CallExpression" &&
+          call.callee === parent &&
+          feedsHandler.has(propertyName(parent))
+        ) {
+          const handler = functionAt(call.arguments[0], sourceCode);
+          const given = propertyName(parent) === "then" ? path : [];
+          if (
+            handler &&
+            namesReach(namesBound(handler.params[0], given), seen, origin)
           )
             return true;
         }
-        if (!carriesRead(parent, child, sourceCode)) return false;
+        const through = pathThrough(parent, child, path, sourceCode);
+        if (!through) return false;
+        path = through;
         child = parent;
       }
       return false;
     }
 
-    function readsReach(variable, seen, origin) {
-      if (seen.has(variable)) return false;
-      seen.add(variable);
-      return variable.references.some(
-        (reference) =>
-          reference.isRead() &&
-          reachesSubject(reference.identifier, seen, origin)
-      );
+    const namesReach = (bound, seen, origin) =>
+      bound.some(({ name, path }) => {
+        const variable = bindingOf(sourceCode, name);
+        return variable ? readsReach(variable, seen, origin, path) : false;
+      });
+
+    /** 같은 이름이나 함수를 같은 자리로 다시 만나면 돌고 있는 것이다. 돌 때마다 깊어지는 자리(`x = [x]`)는 한 자리로 본다. */
+    function firstTime(seen, node, path) {
+      const key = JSON.stringify(path.slice(-4));
+      const paths = seen.get(node) ?? new Set();
+      if (paths.has(key)) return false;
+      seen.set(node, paths.add(key));
+      return true;
     }
 
-    function callsReach(fn, seen) {
+    const readsReach = (variable, seen, origin, path) =>
+      firstTime(seen, variable, path) &&
+      variable.references.some(
+        (reference) =>
+          reference.isRead() &&
+          reachesSubject(reference.identifier, seen, origin, path)
+      );
+
+    function callsReach(fn, seen, path) {
       const variable = functionVariable(sourceCode, fn);
-      if (!variable || seen.has(fn)) return false;
-      seen.add(fn);
+      if (!variable || !firstTime(seen, fn, path)) return false;
       return variable.references.some(({ identifier }) => {
         const call = identifier.parent;
         return (
           call.type === "CallExpression" &&
-          call.callee === identifier &&
-          reachesSubject(call, seen, call)
+          (call.callee === identifier ||
+            (call.arguments[0] === identifier &&
+              returnsHandled.has(methodOf(call)))) &&
+          reachesSubject(
+            call,
+            seen,
+            call,
+            call.callee === identifier ? path : handledPath(call, path)
+          )
         );
       });
     }
@@ -768,7 +892,7 @@ const noOneShotUiRead = {
             : pageReads.has(method) && typeName(node.callee.object) === "Page"
               ? pageReads
               : undefined;
-        if (!reads || !reachesSubject(node, new Set())) return;
+        if (!reads || !reachesSubject(node, new Map())) return;
         context.report({
           node,
           messageId: "once",
@@ -778,6 +902,9 @@ const noOneShotUiRead = {
     };
   },
 };
+
+const loopTarget = (left) =>
+  left.type === "VariableDeclaration" ? left.declarations[0].id : left;
 
 export const contains = (outer, inner) =>
   outer.range[0] <= inner.range[0] && inner.range[1] <= outer.range[1];
@@ -5462,6 +5589,257 @@ const noPlaywrightTimeoutOverride = {
   },
 };
 
+/** 답의 본문을 형 없이 주거나 상태를 뭉뚱그리는 속성. 선언한 interface로 가린다. */
+const looseReplyReads = new Map([
+  ["json", "json"],
+  ["ok", "ok"],
+  ["toBeOK", "ok"],
+]);
+const replyInterfaces = new Set([
+  "APIResponse",
+  "APIResponseAssertions",
+  "Body",
+  "BodyMixin",
+  "Response",
+]);
+const replyFile =
+  /[\\/]node_modules[\\/](?:@playwright[\\/]test|playwright|playwright-core|undici-types|@types[\\/]node|typescript[\\/]lib)[\\/]/;
+const fetchFile =
+  /[\\/]node_modules[\\/](?:undici-types|@types[\\/]node|typescript[\\/]lib)[\\/]/;
+const contractsTestingFile =
+  /[\\/]packages[\\/]contracts[\\/](?:src|dist)[\\/]testing\./;
+
+/**
+ * 답은 상태와 계약을 함께 보는 입구(`answered`·`refused`)로 읽고, 화면에 대신 주는 JSON 답은 계약으로 확인하는 입구(`fulfillJson`·
+ * `fulfillFailure`)로 낸다. 다른 함수에 넘겨 그 안에서 버린 답은 보지 못한다(그 함수의 형이
+ * 답을 받지 않으면 넘기는 자리에서 사라진다).
+ */
+const noUnreadReply = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "read and stand in a reply only through the entries that check its exact status and contract",
+      requiresTypeChecking: true,
+    },
+    schema: [
+      {
+        type: "object",
+        properties: { fulfillsJson: { type: "boolean" } },
+        additionalProperties: false,
+      },
+    ],
+    messages: {
+      handwritten:
+        "화면에 JSON 답을 손으로 써서 대신 줍니다. 서버가 내지 않는 모양이어도 시험이 그대로 지나갑니다. 정상 답은 `fulfillJson(route, schema, value)`로, 실패는 `fulfillFailure(route, status, code)`로 주세요.",
+      json: "답의 본문을 `json()`으로 바로 읽습니다. 형이 없는 값이라 상태가 다르거나 본문이 계약과 달라도 시험이 그대로 지나갑니다. 상태와 스키마를 주어 `answered(response, status, schema)`로 읽으세요.",
+      ok: "답이 2xx인지만 봅니다. 다른 상태와 계약에 어긋난 본문이 지나갑니다. `answered(response, status, schema)`로 정확한 상태와 본문을 확인하고, 거절이면 `refused(response, status, code)`로 확인하세요.",
+      asserted:
+        "답의 본문에 형을 단정합니다. 본문이 계약과 달라도 시험이 그대로 지나갑니다. `answered(reply, status, schema)`로 읽으세요.",
+      ignored:
+        "요청의 답을 보지 않고 버립니다. 서버가 거절해도 시험이 지나가고, 뒤의 기다림이 원인 없이 시한으로 끝납니다. `answered(response, status, schema)`나 `refused(response, status, code)`로 확인하세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const services = sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("tests/no-unread-reply");
+    const types = playwrightTypes(sourceCode, "tests/no-unread-reply");
+    const checker = services.program.getTypeChecker();
+    const typeOf = (node) =>
+      checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node));
+    const declaresReply = (declaration) =>
+      declaredIn(declaration, replyFile) &&
+      ts.isInterfaceDeclaration(declaration.parent) &&
+      replyInterfaces.has(declaration.parent.name.text);
+    const judge = (node, holder, name) => {
+      const messageId = looseReplyReads.get(name);
+      if (messageId === undefined) return;
+      const type = checker.getApparentType(
+        checker.getNonNullableType(typeOf(holder))
+      );
+      const declarations = type.getProperty(name)?.declarations ?? [];
+      if (declarations.some(declaresReply)) context.report({ node, messageId });
+    };
+    const isReply = (type) =>
+      (type.aliasSymbol?.name === "Reply" &&
+        (type.aliasSymbol.declarations ?? []).some((declaration) =>
+          declaredIn(declaration, contractsTestingFile)
+        )) ||
+      (type.symbol?.name === "APIResponse" &&
+        (type.symbol.declarations ?? []).some((declaration) =>
+          declaredIn(declaration, playwrightFile)
+        ));
+    /** 전역 `fetch`의 답. 화면을 여는 `goto`와 기다리는 `waitForResponse`의 답은 Playwright의 다른 형이다. */
+    const isFetched = ({ symbol }) =>
+      symbol?.name === "Response" &&
+      (symbol.declarations ?? []).some((declaration) =>
+        declaredIn(declaration, fetchFile)
+      );
+    /** 약속·배열·union 안의 답까지 본다. */
+    const holdsReply = (type) => {
+      if (type.isUnion()) return type.types.some(holdsReply);
+      if (isReply(type) || isFetched(type)) return true;
+      if (type.symbol?.name === "PromiseFulfilledResult")
+        return checker.getTypeArguments(type).some(holdsReply);
+      const held =
+        checker.getPromisedTypeOfPromise(type) ??
+        (checker.isTupleType(type) || checker.isArrayType(type)
+          ? undefined
+          : null);
+      if (held === null) return false;
+      return held === undefined
+        ? checker.getTypeArguments(type).some(holdsReply)
+        : holdsReply(held);
+    };
+    const isBody = (node) => {
+      if (node.type === "MemberExpression")
+        return propertyName(node) === "body" && isReply(typeOf(node.object));
+      if (node.type !== "Identifier") return false;
+      const def = bindingOf(sourceCode, node)?.defs[0];
+      const taken = def?.name.parent;
+      return (
+        taken?.type === "Property" &&
+        keyName(taken) === "body" &&
+        isReply(
+          typeOf(
+            def.type === "Variable" && def.node.id === taken.parent
+              ? def.node.init
+              : taken.parent
+          )
+        )
+      );
+    };
+    const variants = (type) => (type.isUnion() ? type.types : [type]);
+    /** 그 속성이 가질 수 있는 문자열. 정해지지 않은 문자열이면 `undefined`가 섞인다. */
+    const textsOf = (property, at) => {
+      const { valueDeclaration: written } = property;
+      const type =
+        written && ts.isPropertyAssignment(written)
+          ? checker.getTypeAtLocation(written.initializer)
+          : checker.getTypeOfSymbolAtLocation(property, at);
+      return variants(type).map((each) =>
+        each.isStringLiteral() ? each.value : undefined
+      );
+    };
+    const isContentType = ({ name }) => /^content-?type$/i.test(name);
+    const saysJson = (property, at) =>
+      textsOf(property, at).some(
+        (text) => text === undefined || /json/i.test(text)
+      );
+    /** 이름을 적지 않은 형(`Record<string, string>`)의 헤더에는 JSON이라는 말이 있을 수 있다. */
+    const headersSayJson = (type, at) =>
+      variants(type).some((each) => {
+        const named = checker.getPropertiesOfType(each).filter(isContentType);
+        return named.length > 0
+          ? named.some((property) => saysJson(property, at))
+          : each.getStringIndexType() !== undefined;
+      });
+    const givesJson = (type, at) =>
+      variants(type).some((each) =>
+        checker.getPropertiesOfType(each).some((property) => {
+          if (property.name === "json") return true;
+          if (property.name === "headers")
+            return headersSayJson(
+              checker.getTypeOfSymbolAtLocation(property, at),
+              at
+            );
+          return isContentType(property) && saysJson(property, at);
+        })
+      );
+    const judgeIgnored = (node) => {
+      if (node.type !== "AssignmentExpression" && holdsReply(typeOf(node)))
+        context.report({ node, messageId: "ignored" });
+    };
+    return {
+      MemberExpression(node) {
+        judge(node, node.object, propertyName(node));
+      },
+      ObjectPattern(node) {
+        for (const property of node.properties)
+          if (property.type === "Property")
+            judge(property, node, keyName(property));
+      },
+      ExpressionStatement({ expression }) {
+        judgeIgnored(expression);
+      },
+      'UnaryExpression[operator="void"]'({ argument }) {
+        judgeIgnored(argument);
+      },
+      "TSAsExpression, TSTypeAssertion"(node) {
+        if (
+          node.typeAnnotation.type !== "TSUnknownKeyword" &&
+          isBody(node.expression)
+        )
+          context.report({ node, messageId: "asserted" });
+      },
+      CallExpression(node) {
+        const [given] = node.arguments;
+        if (
+          context.options[0]?.fulfillsJson ||
+          given === undefined ||
+          calleeName(node) !== "fulfill" ||
+          !declaredIn(types.declarationOf(node), playwrightFile)
+        )
+          return;
+        if (givesJson(typeOf(given), services.esTreeNodeToTSNodeMap.get(given)))
+          context.report({ node, messageId: "handwritten" });
+      },
+    };
+  },
+};
+
+/** 요소가 놓인 자리를 주는 속성. 이름으로 가리므로 이름을 문자열로 넘기는 것은 보지 못한다. */
+const layoutReads = new Set([
+  "boundingBox",
+  "getBoundingClientRect",
+  "getClientRects",
+]);
+
+/**
+ * 자리는 이번 동작의 결과가 화면에 나타난 뒤에 읽는 입구(`settledBoxes`·`settledGroups`)로만 잰다. 그 신호가 정말 이번 동작의 것인지는
+ * 보지 못한다.
+ */
+const noLayoutReadOutsideSettled = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "measure an element's place only through the entry that first waits for what the action's result shows",
+    },
+    schema: [
+      {
+        type: "object",
+        properties: { readsLayout: { type: "boolean" } },
+        additionalProperties: false,
+      },
+    ],
+    messages: {
+      layout:
+        "요소의 자리를 `{{name}}`으로 바로 잽니다. 응답이 아직 그려지지 않았거나 효과가 도는 중이면 옛 자리를 읽고 시험이 그대로 지나갑니다. 이번 동작의 결과로만 나타나는 사실을 `shown`에 적어 `settledBoxes`나 `settledGroups`(e2e/support/layout.ts)로 재세요.",
+    },
+  },
+  create(context) {
+    if (context.options[0]?.readsLayout) return {};
+    const judge = (node, name) => {
+      if (layoutReads.has(name))
+        context.report({ node, messageId: "layout", data: { name } });
+    };
+    return {
+      MemberExpression(node) {
+        judge(node, propertyName(node));
+      },
+      ObjectPattern(node) {
+        for (const property of node.properties)
+          if (property.type === "Property") judge(property, keyName(property));
+      },
+    };
+  },
+};
+
 /** `expect.poll`은 답하지 않는 요청을 끊지 못하고 실패한 답을 아직 아닌 상태로 읽기 쉽다. */
 const noRequestInUiPoll = {
   meta: {
@@ -5591,6 +5969,8 @@ export default {
     "no-poll-wait": noPollWait,
     "no-playwright-timeout-override": noPlaywrightTimeoutOverride,
     "no-request-in-ui-poll": noRequestInUiPoll,
+    "no-layout-read-outside-settled": noLayoutReadOutsideSettled,
+    "no-unread-reply": noUnreadReply,
     "no-exists-sync": noExistsSync,
     "no-file-watch": noFileWatch,
     "no-unsignalled-fetch": noUnsignalledFetch,

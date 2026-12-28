@@ -1,8 +1,10 @@
 import { expect } from "@playwright/test";
+import { providerSettingsSchema } from "@babojubot/contracts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import { test } from "./support/shared-settings.ts";
 import { expectNoHorizontalOverflow } from "./support/layout.ts";
 import { readState } from "./support/organization.ts";
+import { answered } from "./support/replies.ts";
 
 test("compaction inputs keep intermediate text, clamp on blur and save with defaults at 390px", async ({
   page,
@@ -12,12 +14,15 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
 }) => {
   const { leadDefault, workerDefault } = sharedSettings.initial;
   const before = { thresholdTokens: 400000, ratio: 0.9 };
-  const start = await request.put("/api/providers/defaults", {
-    data: { leadDefault, workerDefault, compaction: before },
-  });
-  expect(start.status()).toBe(200);
+  await answered(
+    request.put("/api/providers/defaults", {
+      data: { leadDefault, workerDefault, compaction: before },
+    }),
+    200,
+    providerSettingsSchema
+  );
   const storedCompaction = async () =>
-    (await readState<{ compaction: unknown }>(request, "/api/providers"))
+    (await readState(request, "/api/providers", providerSettingsSchema))
       .compaction;
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -58,9 +63,8 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   await expect(save).toBeDisabled();
   expect(await storedCompaction()).toEqual(before);
 
-  const saved = await held.release();
-  expect(saved.status()).toBe(200);
-  expect((await saved.json()).compaction).toEqual({
+  const saved = await answered(held.release(), 200, providerSettingsSchema);
+  expect(saved.compaction).toEqual({
     thresholdTokens: 50000,
     ratio: 0.95,
   });
@@ -70,5 +74,8 @@ test("compaction inputs keep intermediate text, clamp on blur and save with defa
   await page.reload();
   await expect(threshold).toHaveValue("50000");
   await expect(ratio).toHaveValue("95");
-  await expectNoHorizontalOverflow(page);
+  await expectNoHorizontalOverflow(page, [
+    { at: threshold, count: 1 },
+    { at: ratio, count: 1 },
+  ]);
 });

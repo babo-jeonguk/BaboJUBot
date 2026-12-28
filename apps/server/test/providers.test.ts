@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   agentDetailSchema,
   organizationDetailSchema,
@@ -6,6 +7,7 @@ import {
   type ProviderConnection,
   type RunRequest,
   type RuntimeAdapter,
+  organizationListSchema,
 } from "@babojubot/contracts";
 import { lockWaiting } from "@babojubot/db/testing";
 import { createFakeProviders } from "@babojubot/runtime";
@@ -43,27 +45,27 @@ const owner = testFolders({ tier: "process" });
 
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
-  const settings = async () =>
-    providerSettingsSchema.parse(await served.get("/api/providers"));
-  const agentOf = async (orgId: string, agentId: string) =>
-    agentDetailSchema.parse(
-      await served.get(`/api/organizations/${orgId}/agents/${agentId}`)
+  const settings = () => served.get("/api/providers", providerSettingsSchema);
+  const agentOf = (orgId: string, agentId: string) =>
+    served.get(
+      `/api/organizations/${orgId}/agents/${agentId}`,
+      agentDetailSchema
     );
-  const runsOf = async (orgId: string) =>
-    runSummaryListSchema.parse(
-      await served.get(`/api/organizations/${orgId}/runs`)
-    );
+  const runsOf = (orgId: string) =>
+    served.get(`/api/organizations/${orgId}/runs`, runSummaryListSchema);
   const createOrganization = async (
     name: string,
     lead?: { provider: string; model: string | null }
   ) => {
-    const res = await t.request("POST", "/api/organizations", {
-      name,
-      ...goal,
-      ...(lead && { lead }),
-    });
-    expect(res.status).toBe(201);
-    return organizationDetailSchema.parse(res.body);
+    return answered(
+      await t.request("POST", "/api/organizations", {
+        name,
+        ...goal,
+        ...(lead && { lead }),
+      }),
+      201,
+      organizationDetailSchema
+    );
   };
   return { ...served, settings, agentOf, runsOf, createOrganization };
 }
@@ -165,7 +167,8 @@ describe("concurrent global settings writes", () => {
         owner.within(changing, "SERVER_REQUEST"),
         owner.within(restoring, "SERVER_REQUEST"),
       ]);
-      expect(answers).toMatchObject([{ status: 200 }, { status: 200 }]);
+      for (const answer of answers)
+        answered(answer, 200, providerSettingsSchema);
       expect(await settings()).toMatchObject(final);
       // 신호는 응답 전에 나가므로 두 PUT이 끝난 뒤 받은 것이 전부다.
       expect(await watcher.received()).toEqual({
@@ -180,16 +183,22 @@ describe("concurrent global settings writes", () => {
     const { settings } = helpers(t);
     const watcher = await t.subscribe({ kind: "all" });
     const initial = await settings();
-    const defaults = await t.request("PUT", "/api/providers/defaults", {
-      leadDefault: initial.leadDefault,
-      workerDefault: initial.workerDefault,
-    });
-    expect(defaults.status).toBe(200);
+    answered(
+      await t.request("PUT", "/api/providers/defaults", {
+        leadDefault: initial.leadDefault,
+        workerDefault: initial.workerDefault,
+      }),
+      200,
+      providerSettingsSchema
+    );
     for (const maxConcurrentRuns of [2, 2, 1]) {
-      const saved = await t.request("PUT", "/api/providers/fake/limit", {
-        maxConcurrentRuns,
-      });
-      expect(saved.status).toBe(200);
+      answered(
+        await t.request("PUT", "/api/providers/fake/limit", {
+          maxConcurrentRuns,
+        }),
+        200,
+        providerSettingsSchema
+      );
     }
     expect((await watcher.received()).settingsSignals).toBe(1);
   });
@@ -222,7 +231,11 @@ describe("concurrent global settings writes", () => {
     await waitForSettingsWriters(t, 1);
     inserted.open();
     await owner.within(inserting, "PROVIDERS_TRANSACTION");
-    expect((await owner.within(saving, "SERVER_REQUEST")).status).toBe(200);
+    answered(
+      await owner.within(saving, "SERVER_REQUEST"),
+      200,
+      providerSettingsSchema
+    );
     expect((await settings()).providers[0]!.maxConcurrentRuns).toBe(2);
     expect((await watcher.received()).settingsSignals).toBe(1);
   });
@@ -261,12 +274,15 @@ describe("provider connections and agent choices", () => {
         },
       ],
     });
-    const saved = await t.request("PUT", "/api/providers/defaults", {
-      leadDefault: { provider: "fake-2", model: "fake-2-max" },
-      workerDefault: { provider: "fake", model: null },
-    });
-    expect(saved.status).toBe(200);
-    expect(saved.body.leadDefault).toEqual({
+    const saved = answered(
+      await t.request("PUT", "/api/providers/defaults", {
+        leadDefault: { provider: "fake-2", model: "fake-2-max" },
+        workerDefault: { provider: "fake", model: null },
+      }),
+      200,
+      providerSettingsSchema
+    );
+    expect(saved.leadDefault).toEqual({
       provider: "fake-2",
       model: "fake-2-max",
     });
@@ -309,10 +325,14 @@ describe("provider connections and agent choices", () => {
         .map((r) => [r.provider, r.model])
     ).toEqual([["fake", null]]);
 
-    await t.request("PUT", "/api/providers/defaults", {
-      leadDefault: { provider: "fake", model: null },
-      workerDefault: { provider: "fake-2", model: "fake-2-mini" },
-    });
+    answered(
+      await t.request("PUT", "/api/providers/defaults", {
+        leadDefault: { provider: "fake", model: null },
+        workerDefault: { provider: "fake-2", model: "fake-2-mini" },
+      }),
+      200,
+      providerSettingsSchema
+    );
     expect(await agentOf(org.id, w1!.id)).toMatchObject({
       provider: "fake",
       model: null,
@@ -355,7 +375,7 @@ describe("provider connections and agent choices", () => {
       { status: 422, body: { error: { code: "unknown_model" } } },
       { status: 422, body: { error: { code: "unknown_provider" } } },
     ]);
-    expect(await get("/api/organizations")).toEqual([]);
+    expect(await get("/api/organizations", organizationListSchema)).toEqual([]);
     expect((await settings()).workerDefault).toEqual({
       provider: "fake",
       model: null,
@@ -439,13 +459,17 @@ describe("provider connections and agent choices", () => {
     await say(org.id, "첫 질문");
     await owner.wait(held.arrived, "PROVIDERS_RUN_HELD");
 
-    const changed = await t.request(
-      "PUT",
-      `/api/organizations/${org.id}/agents/${lead.id}/provider`,
-      { provider: "fake-2", model: "fake-2-max" }
-    );
-    expect(changed.status).toBe(200);
-    expect(changed.body).toMatchObject({
+    expect(
+      answered(
+        await t.request(
+          "PUT",
+          `/api/organizations/${org.id}/agents/${lead.id}/provider`,
+          { provider: "fake-2", model: "fake-2-max" }
+        ),
+        200,
+        agentDetailSchema
+      )
+    ).toMatchObject({
       provider: "fake-2",
       model: "fake-2-max",
       status: "running",
@@ -495,10 +519,14 @@ describe("concurrent run cap per connection", () => {
     const connections = twoConnections(agents.runtime);
     const t = await serveTest(owner, { providers: connections.providers });
     const { createOrganization, runsOf } = helpers(t);
-    const capped = await t.request("PUT", "/api/providers/fake/limit", {
-      maxConcurrentRuns: 1,
-    });
-    expect(capped.body.providers[0].maxConcurrentRuns).toBe(1);
+    const capped = answered(
+      await t.request("PUT", "/api/providers/fake/limit", {
+        maxConcurrentRuns: 1,
+      }),
+      200,
+      providerSettingsSchema
+    );
+    expect(capped.providers[0]?.maxConcurrentRuns).toBe(1);
 
     const held = connections.hold("fake");
     const heldElsewhere = connections.hold("fake-2");
@@ -544,9 +572,13 @@ describe("concurrent run cap per connection", () => {
       owner.wait(b.arrived, "PROVIDERS_RUN_HELD"),
     ]);
 
-    await t.request("PUT", "/api/providers/fake/limit", {
-      maxConcurrentRuns: 1,
-    });
+    answered(
+      await t.request("PUT", "/api/providers/fake/limit", {
+        maxConcurrentRuns: 1,
+      }),
+      200,
+      providerSettingsSchema
+    );
     const orgC = await createOrganization("C 조직");
     const running = async () =>
       [
@@ -558,9 +590,13 @@ describe("concurrent run cap per connection", () => {
     expect(await runsOf(orgC.id)).toEqual([]);
 
     // 0은 무제한이다.
-    await t.request("PUT", "/api/providers/fake/limit", {
-      maxConcurrentRuns: 0,
-    });
+    answered(
+      await t.request("PUT", "/api/providers/fake/limit", {
+        maxConcurrentRuns: 0,
+      }),
+      200,
+      providerSettingsSchema
+    );
     await owner.wait(c.arrived, "PROVIDERS_RUN_HELD");
     expect(await running()).toBe(3);
     a.open();

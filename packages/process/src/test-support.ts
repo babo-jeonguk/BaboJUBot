@@ -28,6 +28,17 @@ import {
 
 export { entryState } from "./entry-state-support.ts";
 export { insideFolder, realPlace } from "./inside-folder-support.ts";
+export {
+  isEither,
+  isJsonObject,
+  isListOf,
+  isMaybe,
+  isNumber,
+  isObjectOf,
+  isOneOf,
+  isText,
+  readJson,
+} from "./json-read-support.ts";
 export { processStartTicks } from "./proc-stat-support.ts";
 export {
   diagnosticsIn,

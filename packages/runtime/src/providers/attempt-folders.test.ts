@@ -10,6 +10,7 @@ import {
 } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { attemptFolder } from "./attempt-folder.ts";
@@ -222,27 +223,29 @@ async function recordsLeft(root: string, connection: string) {
   const names = await folders.step("ATTEMPT_FOLDERS_IO", () =>
     readdir(directory)
   );
-  const read = (extension: string) =>
+  const read = <T>(extension: string, schema: z.ZodType<T>) =>
     Promise.all(
       names
         .filter((name) => name.endsWith(extension))
         .map(async (name) => ({
           name: path.basename(name, extension),
-          written: JSON.parse(
-            await folders.step("ATTEMPT_FOLDERS_IO", () =>
-              readFile(path.join(directory, name), "utf8")
+          written: schema.parse(
+            JSON.parse(
+              await folders.step("ATTEMPT_FOLDERS_IO", () =>
+                readFile(path.join(directory, name), "utf8")
+              )
             )
-          ) as Record<string, unknown>,
+          ),
         }))
     );
-  const recorded = await read(".folder");
-  const runs = await read(".json");
+  const recorded = await read(".folder", z.looseObject({ path: z.string() }));
+  const runs = await read(".json", z.object({ folders: z.array(z.string()) }));
   return {
     folders: recorded.map(({ written }) => written),
     /** 실행 기록마다 그 이름과, 그 기록이 적은 폴더의 경로. 폴더 기록이 없는 이름은 그대로 둔다. */
     runs: runs.map(({ name, written }) => ({
       run: name,
-      folders: (written.folders as string[]).map(
+      folders: written.folders.map(
         (name) =>
           recorded.find((folder) => folder.name === name)?.written.path ?? name
       ),

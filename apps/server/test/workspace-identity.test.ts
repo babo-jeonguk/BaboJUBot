@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   chmod,
   cp,
@@ -11,6 +12,7 @@ import path from "node:path";
 import { hasErrorCode, runSummaryListSchema } from "@babojubot/contracts";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { expect, it } from "vitest";
+import { z } from "zod";
 import { idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import { serveTest } from "./support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
@@ -45,10 +47,15 @@ async function server() {
   const markerText = (id: string) =>
     owner.step("IDENTITY_READ_CHECK", () => readFile(marker(id), "utf8"));
   const claimed = async (id: string) =>
-    JSON.parse(await markerText(id)).organizationId;
+    z
+      .object({ organizationId: z.string() })
+      .parse(JSON.parse(await markerText(id))).organizationId;
   const latestRun = async (id: string) => {
-    const res = await t.request("GET", `/api/organizations/${id}/runs`);
-    return runSummaryListSchema.parse(res.body)[0]!;
+    return answered(
+      await t.request("GET", `/api/organizations/${id}/runs`),
+      200,
+      runSummaryListSchema
+    )[0]!;
   };
   return {
     agents,

@@ -1,5 +1,9 @@
+import { answered } from "@babojubot/contracts/testing";
 import http from "node:http";
-import { eventStreamPath } from "@babojubot/contracts";
+import {
+  eventStreamPath,
+  organizationDetailSchema,
+} from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { watchDiagnostics, stageTierMs } from "@babojubot/process/test-support";
@@ -235,11 +239,14 @@ describe("stopping the server", () => {
   it("waits for a tool request the stopped run left behind before closing", async () => {
     const t = await serveTest(owner, { runtime: quietCreation() });
     const read = arm("tool_read", t);
-    const created = await t.request("POST", "/api/organizations", {
-      name: "종료 대기 조직",
-      ...goal,
-    });
-    expect(created.status).toBe(201);
+    answered(
+      await t.request("POST", "/api/organizations", {
+        name: "종료 대기 조직",
+        ...goal,
+      }),
+      201,
+      organizationDetailSchema
+    );
     // 생성으로 깨어난 Lead가 맥락을 읽는 도구 요청. 끄기가 실행 시도를 멈추면 요청을 보낸 쪽이 먼저 떠난다.
     await owner.wait(read.gate.arrived, "STOP_HANDLER_ENTERED");
     await stopWhileHeld(t, read, "GET /api/tools/run-context");

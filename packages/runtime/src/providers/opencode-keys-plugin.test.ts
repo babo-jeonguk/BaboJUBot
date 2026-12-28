@@ -1,7 +1,8 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { testFolders } from "@babojubot/process/testing";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import { answering } from "../testing.ts";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
@@ -22,24 +23,52 @@ const folders = testFolders({ tier: "quick" });
 // 제품이 OpenCode 설정 폴더에 써 넣는 plugin을 OpenCode 없이 그 공개 API 모양(ctx.tool.transform·editor.update)의 가짜로 돌린다.
 // 실제 OpenCode 2.2.6에서의 동작은 apps/server/test/opencode-real-cli.test.ts가 본다.
 
-type Captured = { headers: http.IncomingHttpHeaders; body: any };
-async function mcpServer(reply: (body: any) => unknown) {
+type CallContext = {
+  sessionID: string;
+  messageID: string;
+  id: string | undefined;
+  agent: string;
+  signal: AbortSignal;
+};
+type Execute = (
+  input: Record<string, unknown>,
+  context: CallContext
+) => Promise<unknown>;
+type Tool = {
+  id: string;
+  name: string;
+  options: { namespace?: string };
+  /** OpenCode가 스스로 실행하는 도구는 `native`다. */
+  execute?: Execute | "native";
+};
+type Editor = {
+  list: () => Tool[];
+  update: (id: string, change: (draft: Tool) => void) => void;
+};
+/** 제품이 써 넣는 plugin이 내보내는 것. */
+type Plugin = {
+  default: { setup: (ctx: unknown) => Promise<(() => void) | undefined> };
+  callKey: (context: CallContext) => string;
+};
+
+const toolCallSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.union([z.string(), z.number()]),
+  method: z.literal("tools/call"),
+  params: z.object({
+    name: z.string(),
+    arguments: z.record(z.string(), z.unknown()),
+    _meta: z.record(z.string(), z.unknown()),
+  }),
+});
+type ToolCall = z.infer<typeof toolCallSchema>;
+type Captured = { headers: http.IncomingHttpHeaders; body: ToolCall };
+async function mcpServer(reply: (body: ToolCall) => unknown) {
   const captured: Captured[] = [];
   const handler = answering(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
-    const body = JSON.parse(raw);
-    if (
-      body?.jsonrpc !== "2.0" ||
-      body.method !== "tools/call" ||
-      (typeof body.id !== "string" && typeof body.id !== "number") ||
-      typeof body.params !== "object" ||
-      body.params === null ||
-      typeof body.params.name !== "string" ||
-      typeof body.params.arguments !== "object" ||
-      body.params.arguments === null
-    )
-      throw new Error("the fake MCP server got an unexpected request");
+    const body = toolCallSchema.parse(JSON.parse(raw));
     captured.push({ headers: req.headers, body });
     res.writeHead(200, { "content-type": "application/json" });
     res.end(
@@ -82,10 +111,10 @@ async function loadPlugin(
       },
     })
   );
-  const module = await import(
+  const plugin: Plugin = await import(
     `data:text/javascript;charset=utf-8,${encodeURIComponent(organizationKeysPluginSource)}`
   );
-  const tools = new Map<string, any>([
+  const tools = new Map<string, Tool>([
     [
       "organization_send_message",
       {
@@ -105,13 +134,13 @@ async function loadPlugin(
     ["bash", { id: "bash", name: "bash", options: {}, execute: "native" }],
   ]);
   const permissions: unknown[] = [];
-  const transforms: ((editor: unknown) => void)[] = [];
-  const editor = {
+  const transforms: ((editor: Editor) => void)[] = [];
+  const editor: Editor = {
     list: () => [...tools.values()],
-    update: (id: string, fn: (draft: any) => void) => {
+    update: (id, change) => {
       const tool = tools.get(id);
       if (!tool) throw new Error(`the plugin updated an unknown tool: ${id}`);
-      fn(tool);
+      change(tool);
     },
   };
   const ctx = {
@@ -122,7 +151,7 @@ async function loadPlugin(
       },
     },
     tool: {
-      transform: async (fn: (editor: unknown) => void) => {
+      transform: async (fn: (editor: Editor) => void) => {
         transforms.push(fn);
         fn(editor);
         return { dispose: async () => {} };
@@ -133,16 +162,18 @@ async function loadPlugin(
   };
   await folders.within(
     folders.acquire(
-      () => module.default.setup(ctx),
-      (cleanup: (() => void) | undefined) => Promise.resolve(cleanup?.()),
+      () => plugin.default.setup(ctx),
+      async (cleanup) => cleanup?.(),
       "the organization keys plugin"
     ),
     "OPENCODE_KEYS_PLUGIN_SETUP"
   );
-  return { tools, permissions, callKey: module.callKey };
+  const { execute: send } = tools.get("organization_send_message")!;
+  assert(typeof send === "function");
+  return { tools, permissions, send, callKey: plugin.callKey };
 }
 
-const context = (id: string, messageID = "msg-1") => ({
+const context = (id: string, messageID = "msg-1"): CallContext => ({
   sessionID: "ses-1",
   messageID,
   id,
@@ -164,11 +195,13 @@ describe("OpenCode organization call key plugin", () => {
     const held = folders.gate();
     const allChecking = folders.signal();
     let checks = 0;
-    const { tools, permissions, callKey } = await loadPlugin(server.url, () => {
-      if (++checks === 3) allChecking.fire();
-      return held.wait(new AbortController().signal);
-    });
-    const send = tools.get("organization_send_message")!.execute;
+    const { tools, permissions, send, callKey } = await loadPlugin(
+      server.url,
+      () => {
+        if (++checks === 3) allChecking.fire();
+        return held.wait(new AbortController().signal);
+      }
+    );
     const calls = [
       context("call_a"),
       context("call_b"),
@@ -224,11 +257,10 @@ describe("OpenCode organization call key plugin", () => {
       content: [{ type: "text", text: "{}" }],
     }));
     const refusal = new Error("permission refused");
-    const { tools, callKey } = await loadPlugin(server.url, async (request) => {
+    const { send, callKey } = await loadPlugin(server.url, async (request) => {
       if ((request as { source: { id: string } }).source.id === "refused")
         throw refusal;
     });
-    const send = tools.get("organization_send_message")!.execute;
     const refused = await folders.rejection(
       folders.acquire(
         () => send({ body: "x" }, context("refused")),
@@ -254,8 +286,7 @@ describe("OpenCode organization call key plugin", () => {
       content: [{ type: "text", text: '{"error":{"code":"stage_closed"}}' }],
       structuredContent: { error: { code: "stage_closed" } },
     }));
-    const { tools } = await loadPlugin(server.url);
-    const send = tools.get("organization_send_message")!.execute;
+    const { send } = await loadPlugin(server.url);
     const missingIdentity = await folders.rejection(
       folders.acquire(
         () => send({ body: "x" }, { ...context("call_a"), id: undefined }),

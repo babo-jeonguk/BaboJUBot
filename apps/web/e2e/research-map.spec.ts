@@ -1,15 +1,27 @@
-import { isDeepStrictEqual } from "node:util";
 import { expect, type Page } from "@playwright/test";
 import {
+  conversationPageSchema,
+  eventListSchema,
+  researchLinkSchema,
+  researchMapSchema,
+  researchNodeSchema,
+} from "@babojubot/contracts";
+import {
+  approved,
+  createdOrganization,
   firstApprovalId,
-  goalInput,
   readState,
   organizationState,
 } from "./support/organization.ts";
+import { answered, fulfillFailure } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
-import { settledBoxes } from "./support/layout.ts";
-import { drawnPath, drawnTogether, readCurves } from "./support/map-curves.ts";
-import { heldRoutes } from "./support/route-work.ts";
+import { settledBoxes, settledGroups, type Box } from "./support/layout.ts";
+import {
+  drawnTogether,
+  expectDrawnTogether,
+  readCurves,
+} from "./support/map-curves.ts";
+import { routeWork } from "./support/route-work.ts";
 import {
   awaitedLater,
   type TieredOwner,
@@ -99,19 +111,17 @@ async function researchingOrganization(
   page: Page,
   name: string
 ) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const org = (await created.json()) as { id: string };
+  const org = await createdOrganization(page.request, { name });
   const approvalId = await firstApprovalId(owner, page.request, org.id);
   return { id: org.id, approvalId };
 }
 
 const mapEditCount = async (page: Page, orgId: string) =>
   (
-    await readState<{ type: string }[]>(
+    await readState(
       page.request,
-      `/api/organizations/${orgId}/events`
+      `/api/organizations/${orgId}/events`,
+      eventListSchema
     )
   ).filter((e) => e.type === "research_map.edited").length;
 
@@ -126,10 +136,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
     "아직 연구 지도가 없습니다"
   );
 
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, org.approvalId);
   const cards = page.getByTestId("map-node");
   await expect(cards).toHaveCount(2);
   const first = cards.filter({ hasText: "연구 문제 정리 1" });
@@ -224,7 +231,7 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   // 주 연결은 노드 아래 정적 레이어에 있고, 고른 노드의 경로는 그 위에 같은 경로로 진하게 겹쳐 그린다.
   const primaryCurves = async () =>
     (await readCurves(page, "rm-layer", [`primary:${childId}`]))[0]!;
-  await drawnPath(primaryCurves);
+  await expectDrawnTogether(primaryCurves);
 
   await panel
     .getByLabel("제목", { exact: true })
@@ -242,7 +249,11 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(history).toContainText("상태 제안됨 → 진행 중");
 
   // 주 부모가 바뀌면 지도 질의를 다시 받아 노드를 새로 배치한다. 그 전의 연결 경로를 기억해 두고 바뀐 뒤에 잰다.
-  const pathBefore = await drawnPath(primaryCurves);
+  await expectDrawnTogether(primaryCurves);
+  const childPath = page.locator(
+    `svg.rm-layer path[data-id="primary:${childId}"]`
+  );
+  const pathBefore = (await childPath.getAttribute("d"))!;
   await panel.getByRole("button", { name: "주 부모 변경" }).click();
   await panel.getByLabel("새 주 부모 검색").fill("정리 2");
   await panel.getByRole("option", { name: /연구 문제 정리 2/ }).click();
@@ -254,18 +265,22 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(history).toContainText(
     "주 부모: “연구 문제 정리 1” → “연구 문제 정리 2”"
   );
-  // 편집 기록은 노드 질의로, 배치는 지도 질의로 따로 온다. 새 배치가 그려진 뒤에 위치를 잰다.
-  await expect
-    .poll(async () => {
-      const { faint } = await primaryCurves();
-      return faint.points.length > 0 &&
-        !isDeepStrictEqual(faint.points, pathBefore)
-        ? "moved"
-        : faint;
-    })
-    .toBe("moved");
-
-  const [before] = await settledBoxes([first]);
+  // 편집 기록은 노드 질의로, 배치는 지도 질의로 따로 온다. 새 부모로 이어진 경로가 좌표를 가지고 그려지고, 노드가 새 부모 옆에 놓인
+  // 뒤에 위치를 잰다. 곧은 경로는 상자의 폭이 0이라 보이는 신호로 쓰지 못한다.
+  await expect(childPath).toHaveAttribute(
+    "d",
+    new RegExp(`^(?!${pathBefore.replaceAll(".", "\\.")}$).*\\d`)
+  );
+  const [before] = await settledBoxes({
+    shown: [{ at: history, text: /→ “연구 문제 정리 2”/ }],
+    of: [
+      first,
+      cards.filter({ hasText: "연구 문제 정리 2" }),
+      page.locator(`[data-testid="map-node"][data-node-id="${childId}"]`),
+    ],
+    holds: ([, parent, child]) =>
+      child.x > parent.x + parent.width && Math.abs(child.y - parent.y) < 1,
+  });
   await panel.getByRole("button", { name: "보조 연결" }).click();
   await panel.getByLabel("연결할 노드 검색").fill("정리 1");
   await panel.getByRole("option", { name: /연구 문제 정리 1/ }).click();
@@ -274,25 +289,21 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(panel.getByLabel("연결할 노드 검색")).toHaveCount(0);
   await expect(panel.locator("[data-link-id]")).toHaveCount(1);
   await expect(panel.locator("[data-link-id]")).toContainText("─뒷받침→");
-  // 보조 연결은 지도 질의를 다시 받아 그린다. 새 연결이 지도에 그려진 뒤 자리 잡은 위치를 잰다.
+  // 보조 연결은 지도 질의를 다시 받아 그린다. 새 연결이 지도에 그려진 뒤의 위치를 잰다.
   const linkId = await panel
     .locator("[data-link-id]")
     .getAttribute("data-link-id");
-  await expect(
-    page.locator(`svg.rm-links path[data-id="${linkId}"]`)
-  ).toHaveCount(1);
-  expect(await settledBoxes([first])).toEqual([before]);
+  const drawnLink = page.locator(`svg.rm-links path[data-id="${linkId}"]`);
+  expect(
+    await settledBoxes({ shown: [{ at: drawnLink, count: 1 }], of: [first] })
+  ).toEqual([before]);
 
   await page.route(
     (url) =>
       url.pathname === `/api/organizations/${org.id}/research-nodes/${childId}`,
     (route) =>
       route.request().method() === "PATCH"
-        ? route.fulfill({
-            status: 409,
-            contentType: "application/json",
-            body: JSON.stringify({ error: { code: "node_discarded" } }),
-          })
+        ? fulfillFailure(route, 409, "node_discarded")
         : route.fallback()
   );
   await panel.getByLabel("제목", { exact: true }).fill("저장되지 않을 제목");
@@ -334,13 +345,16 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
     owner,
     "WEB_MESSAGE_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ messages: { body: string }[] }>("/messages"),
+    (get) => get("/messages", conversationPageSchema),
     ({ messages }) =>
       messages.some((m) => m.body.includes("사용자의 연구 지도 편집"))
   );
 
   const edits = await mapEditCount(page, org.id);
-  const [box] = await settledBoxes([first]);
+  const [box] = await settledBoxes({
+    shown: [{ at: first, attribute: ["data-status", "proposed"] }],
+    of: [first],
+  });
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height + 80, {
@@ -362,12 +376,12 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(panel).toContainText("연구 문제 정리 1");
 
   await page.setViewportSize({ width: 390, height: 844 });
-  // 좁은 화면 배치는 media query가 바뀐 다음 그리기에서 바뀐다. 자리 잡은 위치를 잰다.
-  const [canvas, aside] = await settledBoxes([
-    page.getByTestId("map-canvas"),
-    panel,
-  ]);
-  expect(aside.y).toBeGreaterThanOrEqual(canvas.y + canvas.height - 1);
+  // 좁은 화면에서는 패널이 지도 아래에 놓인다.
+  await settledBoxes({
+    shown: [{ at: panel, count: 1 }],
+    of: [page.getByTestId("map-canvas"), panel],
+    holds: ([canvas, aside]) => aside.y >= canvas.y + canvas.height - 1,
+  });
   await panel
     .getByRole("button", { name: "＋ 하위 노드" })
     .scrollIntoViewIfNeeded();
@@ -382,10 +396,7 @@ test("discarding two nodes in a row keeps both undo toasts, each undoing its own
 }) => {
   const org = await researchingOrganization(owner, page, "토스트 더미 조직");
   await openMap(owner, page, `/orgs/${org.id}/map`);
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, org.approvalId);
   const cards = page.getByTestId("map-node");
   await expect(cards).toHaveCount(2);
   // 화면 시계를 멈춰 토스트가 제 10초에 닫히지 않게 한다(타이머는 그대로 돈다). 부하가 큰 기기에서 두 번째 폐기까지
@@ -411,12 +422,11 @@ test("discarding two nodes in a row keeps both undo toasts, each undoing its own
   const toastOf = (title: string) => toasts.filter({ hasText: title });
   await expect(toasts).toHaveCount(2);
   await expect(toasts).toContainText(["연구 문제 정리 1", "연구 문제 정리 2"]);
-  // 토스트는 들어오는 움직임이 끝난 자리에서 잰다.
-  const [top, bottom] = await settledBoxes([
-    toastOf("연구 문제 정리 1"),
-    toastOf("연구 문제 정리 2"),
-  ]);
-  expect(bottom.y).toBeGreaterThan(top.y);
+  await settledBoxes({
+    shown: [{ at: toasts, count: 2 }],
+    of: [toastOf("연구 문제 정리 1"), toastOf("연구 문제 정리 2")],
+    holds: ([top, bottom]) => bottom.y > top.y,
+  });
   await expect(
     toasts.getByRole("button", { name: "폐기 취소", exact: true })
   ).toHaveCount(2);
@@ -436,10 +446,7 @@ test("a discard answered after the detail panel closes still offers its undo toa
 }) => {
   const org = await researchingOrganization(owner, page, "닫은 패널 폐기 조직");
   await openMap(owner, page, `/orgs/${org.id}/map`);
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, org.approvalId);
   const cards = page.getByTestId("map-node");
   await expect(cards).toHaveCount(2);
   // 화면 시계를 멈춰 토스트가 제 10초에 닫히지 않게 한다(타이머는 그대로 돈다).
@@ -454,18 +461,19 @@ test("a discard answered after the detail panel closes still offers its undo toa
     "연구 문제 정리 1"
   );
   const discardPath = `/api/organizations/${org.id}/research-nodes/${await card.getAttribute("data-node-id")}/discard`;
-  const held = heldRoutes(owner, page, "the held discard");
+  const routes = routeWork(owner, page, "the held discard");
+  const held = routes.hold();
   const sent = owner.signal();
   await page.route(
     (url) => url.pathname === discardPath,
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       sent.fire();
       await held.released();
       await route.fallback();
-    }
+    })
   );
-  const answered = awaitedLater(
+  const reply = awaitedLater(
     page.waitForResponse(
       (r) =>
         r.request().method() === "POST" &&
@@ -477,8 +485,7 @@ test("a discard answered after the detail panel closes still offers its undo toa
   await panel.getByRole("button", { name: "상세 닫기" }).click();
   await expect(panel).toHaveCount(0);
   held.release();
-  expect((await answered).status()).toBe(200);
-  await held.end();
+  await answered(reply, 200, researchNodeSchema);
   await expect(card).toHaveAttribute("data-status", "discarded");
   const toast = page.getByTestId("toast");
   await expect(toast).toContainText("'연구 문제 정리 1' 노드를 폐기했습니다");
@@ -490,30 +497,30 @@ test("parallel secondary links between the same two nodes are drawn apart and li
   owner,
 }) => {
   const org = await researchingOrganization(owner, page, "병렬 보조 연결 조직");
-  await page.request.post(
-    `/api/organizations/${org.id}/approvals/${org.approvalId}/decision`,
-    { data: { decision: "approve" } }
-  );
+  await approved(page.request, org.id, org.approvalId);
   const map = () =>
-    readState<{ nodes: { id: string }[]; links: { id: string }[] }>(
+    readState(
       page.request,
-      `/api/organizations/${org.id}/research-map`
+      `/api/organizations/${org.id}/research-map`,
+      researchMapSchema
     );
   const { nodes } = await organizationState(
     owner,
     "WEB_MAP_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ nodes: { id: string }[] }>("/research-map"),
+    (get) => get("/research-map", researchMapSchema),
     (now) => now.nodes.length === 2
   );
   const [from, to] = nodes;
 
   for (const kind of ["supports", "refutes", "relates", "relates"]) {
-    const res = await page.request.post(
-      `/api/organizations/${org.id}/research-links`,
-      { data: { sourceNodeId: from!.id, targetNodeId: to!.id, kind } }
+    await answered(
+      page.request.post(`/api/organizations/${org.id}/research-links`, {
+        data: { sourceNodeId: from!.id, targetNodeId: to!.id, kind },
+      }),
+      201,
+      researchLinkSchema
     );
-    expect(res.status()).toBe(201);
   }
   const { links } = await map();
   expect(links).toHaveLength(4);
@@ -542,30 +549,19 @@ test("parallel secondary links between the same two nodes are drawn apart and li
     })
     .toEqual({ apart: 4, torn: [] });
 
-  // 이름표는 그린 뒤 크기를 재서 자리를 잡으므로 자리를 잡을 때까지 기다린다.
+  // 이름표는 그린 뒤 크기를 재서 자리를 잡으므로 서로 떨어질 때까지 다시 읽는다.
   const labels = page.locator(".react-flow__edge-textwrapper");
-  await expect(labels).toHaveCount(4);
-  const apart = (a: DOMRect, b: DOMRect) =>
-    a.bottom <= b.top ||
-    b.bottom <= a.top ||
-    a.right <= b.left ||
-    b.right <= a.left;
-  await expect
-    .poll(async () => {
-      const boxes = await labels.evaluateAll((els) =>
-        els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect)
-      );
-      return {
-        labels: boxes.length,
-        overlapping: boxes.flatMap((a, i) =>
-          boxes
-            .slice(i + 1)
-            .filter((b) => !apart(a, b))
-            .map((b) => [a, b])
-        ),
-      };
-    })
-    .toEqual({ labels: 4, overlapping: [] });
+  const apart = (a: Box, b: Box) =>
+    a.y + a.height <= b.y ||
+    b.y + b.height <= a.y ||
+    a.x + a.width <= b.x ||
+    b.x + b.width <= a.x;
+  await settledGroups({
+    shown: [{ at: labels, count: 4 }],
+    of: [labels],
+    holds: ([labels]) =>
+      labels.every((a, i) => labels.slice(i + 1).every((b) => apart(a, b))),
+  });
 
   const panel = page.getByRole("complementary", { name: "노드 상세" });
   const rows = panel.locator("[data-link-id]");

@@ -1,6 +1,19 @@
 import { readFile } from "node:fs/promises";
 import { attemptAll } from "@babojubot/contracts/failure";
-import type { FileOperation } from "./swap-race-run/operations.ts";
+import {
+  isEither,
+  isMaybe,
+  isNumber,
+  isObjectOf,
+  isOneOf,
+  isText,
+  readJson,
+  type Is,
+} from "./json-read-support.ts";
+import type {
+  FileOperation,
+  plannedActions,
+} from "./swap-race-run/operations.ts";
 
 export type SwapRacePlan = {
   /** 바꿔치는 단계와 되돌리는 단계(1부터). 프로그램이 그 전에 끝나면 닿지 않은 것으로 남는다. */
@@ -20,7 +33,7 @@ export type SwapRaceStep =
       state: "failed";
       /** 실패 전에 끝난 파일 작업 수. 0이면 아무것도 바뀌지 않았다. */
       completed: number;
-      code: string | undefined;
+      code?: string;
       message: string;
     };
 export type SwapRaceRecord = {
@@ -29,25 +42,29 @@ export type SwapRaceRecord = {
   restore: SwapRaceStep;
 };
 
+const isRaceStep: Is<SwapRaceStep> = isEither(
+  isObjectOf({ state: isOneOf("not_reached", "done") }),
+  isObjectOf({
+    state: isOneOf("failed"),
+    completed: isNumber,
+    code: isMaybe(isText),
+    message: isText,
+  })
+);
+const isRaceRecord: Is<SwapRaceRecord> = isObjectOf({
+  steps: isNumber,
+  swap: isRaceStep,
+  restore: isRaceStep,
+});
+
 /** `--import`에 줄 module의 주소. 계획은 그 프로그램의 환경 `PLAN`에 JSON으로 넘긴다. */
 export const swapRacePreload = new URL(
   "./swap-race-run/preload.ts",
   import.meta.url
 ).href;
 
-/** 파일 작업 사이에 하는 일 하나: `node:fs`의 동기 함수나, 프로그램 띄우기(`exec`)와 그 인수. */
-export type PlannedAction = [
-  (
-    | "exec"
-    | "linkSync"
-    | "mkdirSync"
-    | "renameSync"
-    | "symlinkSync"
-    | "unlinkSync"
-    | "writeFileSync"
-  ),
-  ...string[],
-];
+/** 파일 작업 사이에 하는 일 하나와 그 인수. */
+export type PlannedAction = [(typeof plannedActions)[number], ...string[]];
 /** 정한 파일 작업 하나의 앞이나 뒤에서 하는 단계. */
 export type PlannedStep = {
   on: readonly FileOperation[];
@@ -127,9 +144,7 @@ export async function swapRaceRounds(
   await attemptAll(
     records.map((file, round) => async () => {
       try {
-        rounds[round] = JSON.parse(
-          await readFile(file, "utf8")
-        ) as SwapRaceRecord;
+        rounds[round] = readJson(await readFile(file, "utf8"), isRaceRecord);
       } catch (cause) {
         throw new SwapRaceFailure({ code: "NO_RECORD", round }, { cause });
       }

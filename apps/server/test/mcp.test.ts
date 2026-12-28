@@ -1,3 +1,18 @@
+import {
+  artifactSchema,
+  conversationPageSchema,
+  organizationDetailSchema,
+  organizationListSchema,
+  organizationSchema,
+  orgTools,
+} from "@babojubot/contracts";
+import assert from "node:assert/strict";
+import {
+  initializeReplySchema,
+  toolListReplySchema,
+  toolReplySchema,
+} from "./mcp-replies.ts";
+import { answered } from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { scriptedAgents, serverHelpers, calls } from "./scenarios.ts";
@@ -27,10 +42,14 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
     },
   });
   const t = await serveTest(owner, { runtime: agents.runtime });
-  await t.request("POST", "/api/organizations", {
-    name: "MCP 조직",
-    goal: "검증",
-  });
+  answered(
+    await t.request("POST", "/api/organizations", {
+      name: "MCP 조직",
+      goal: "검증",
+    }),
+    201,
+    organizationDetailSchema
+  );
   // 조직 생성 깨우기 하나가 시작한 Lead 실행 시도가 붙잡기에 닿기까지.
   await owner.wait(gate.arrived, "MCP_LEAD_HELD");
   const rpc = (method: string, params = {}, auth = token) =>
@@ -45,24 +64,21 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
     status: 401,
     body: { error: { code: "invalid_token" } },
   });
-  const list = await rpc("tools/list");
-  expect(list.status).toBe(200);
+  const list = answered(await rpc("tools/list"), 200, toolListReplySchema);
   expect(
-    list.body.result.tools.some(
-      (tool: { name: string }) => tool.name === "get_run_context"
-    )
+    list.result.tools.some((tool) => tool.name === "get_run_context")
   ).toBe(true);
   expect(
-    list.body.result.tools.some(
-      (tool: { name: string }) => tool.name === "record_artifact"
-    )
+    list.result.tools.some((tool) => tool.name === "record_artifact")
   ).toBe(false);
   const init = await rpc("initialize", {
     protocolVersion: "2025-11-25",
     capabilities: {},
     clientInfo: { name: "test", version: "1" },
   });
-  expect(init.body.result.protocolVersion).toBe("2025-11-25");
+  expect(
+    answered(init, 200, initializeReplySchema).result.protocolVersion
+  ).toBe("2025-11-25");
   const foreignOrigin = await t.request(
     "POST",
     "/api/tools/mcp",
@@ -73,11 +89,11 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
     status: 403,
     body: { error: { code: "forbidden" } },
   });
-  const result = await rpc("tools/call", {
-    name: "get_run_context",
-    arguments: {},
-  });
-  expect(result.body.result.isError).toBe(false);
+  answered(
+    await rpc("tools/call", { name: "get_run_context", arguments: {} }),
+    200,
+    toolReplySchema(orgTools.get_run_context.output)
+  );
   const denied = await rpc("tools/call", {
     name: "record_artifact",
     arguments: {},
@@ -130,18 +146,30 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
       structuredContent: unkeyedValue,
     },
   });
-  expect(
-    (await keyed({ name: "get_run_context", arguments: {} })).body.result
-      .isError
-  ).toBe(false);
-  const orgId = (await t.request("GET", "/api/organizations")).body[0].id;
+  answered(
+    await keyed({ name: "get_run_context", arguments: {} }),
+    200,
+    toolReplySchema(orgTools.get_run_context.output)
+  );
+  const organizations = answered(
+    await t.request("GET", "/api/organizations"),
+    200,
+    organizationListSchema
+  );
+  expect(organizations).toHaveLength(1);
+  const orgId = organizations[0]!.id;
   const replies = async () =>
-    (
-      await t.request("GET", `/api/organizations/${orgId}/messages`)
-    ).body.messages.filter((m: { body: string }) => m.body === "키 확인");
+    answered(
+      await t.request("GET", `/api/organizations/${orgId}/messages`),
+      200,
+      conversationPageSchema
+    ).messages.filter((m) => m.body === "키 확인");
   expect(await replies()).toHaveLength(0);
-  const withKey = await keyed(goalCall, { "idempotency-key": "oc1:goal" });
-  expect(withKey.body.result.isError).toBe(false);
+  answered(
+    await keyed(goalCall, { "idempotency-key": "oc1:goal" }),
+    200,
+    toolReplySchema(orgTools.send_message.output)
+  );
   expect(await replies()).toHaveLength(1);
   gate.open();
   await t.drain();
@@ -224,8 +252,11 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
     { taskId: task.id, title: "근거", format: "text", content: "보존" },
     { authorization: `Bearer ${workerToken}`, "idempotency-key": "mcp-first" }
   );
-  expect(replay.status).toBe(201);
-  expect(replay.body).toEqual(recorded.body.result.structuredContent);
+  const replayed = answered(replay, 201, artifactSchema);
+  expect(
+    answered(recorded, 200, toolReplySchema(orgTools.record_artifact.output))
+      .result.structuredContent
+  ).toEqual(replayed);
   workerGate.open();
   await t.drain();
   const leadGate = owner.gate();
@@ -238,7 +269,7 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
   // 메시지 하나가 깨운 Lead 실행 시도가 붙잡기에 닿기까지.
   await owner.wait(leadGate.arrived, "MCP_LEAD_HELD");
   const foreign = await rpc(leadToken, "get_artifact", {
-    artifactId: replay.body.id,
+    artifactId: replayed.id,
   });
   const notFoundValue = { error: { code: "not_found" } };
   expect(foreign.status).toBe(200);
@@ -254,7 +285,7 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
   const foreignHttp = await t.tool(
     leadToken,
     "GET",
-    `/artifacts/${replay.body.id}`
+    `/artifacts/${replayed.id}`
   );
   expect({ status: foreignHttp.status, body: foreignHttp.body }).toEqual({
     status: 404,
@@ -265,29 +296,39 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
     `/api/organizations/${other.id}/approval-policy`,
     { addWorker: true }
   );
-  expect(policy.status).toBe(200);
+  answered(policy, 200, organizationSchema);
   const pending = await rpc(
     leadToken,
     "add_worker",
     { role: "researcher" },
     "policy-one"
   );
-  expect(pending.body.result.structuredContent.status).toBe("pending_approval");
+  const requested = answered(
+    pending,
+    200,
+    toolReplySchema(orgTools.add_worker.output)
+  ).result.structuredContent;
+  expect(requested.status).toBe("pending_approval");
   const same = await t.request(
     "POST",
     "/api/tools/workers",
     { role: "researcher" },
     { authorization: `Bearer ${leadToken}`, "idempotency-key": "policy-one" }
   );
-  expect(same.status).toBe(202);
-  expect(same.body).toEqual(pending.body.result.structuredContent);
-  await t.request("PUT", `/api/organizations/${other.id}/approval-policy`, {
-    addWorker: false,
-  });
-  expect(
-    (await rpc(leadToken, "add_worker", { role: "researcher" })).body.result
-      .structuredContent.status
-  ).toBe("added");
+  expect(answered(same, 202, orgTools.add_worker.output)).toEqual(requested);
+  answered(
+    await t.request("PUT", `/api/organizations/${other.id}/approval-policy`, {
+      addWorker: false,
+    }),
+    200,
+    organizationSchema
+  );
+  const added = answered(
+    await rpc(leadToken, "add_worker", { role: "researcher" }),
+    200,
+    toolReplySchema(orgTools.add_worker.output)
+  ).result.structuredContent;
+  expect(added.status).toBe("added");
   leadGate.open();
 });
 
@@ -311,10 +352,10 @@ it("lists record_artifact once research starts, with the NUL rule in the accepte
     { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
     { authorization: `Bearer ${token}` }
   );
-  expect(list.status).toBe(200);
-  const tool = list.body.result.tools.find(
-    (tool: { name: string }) => tool.name === "record_artifact"
+  const tool = answered(list, 200, toolListReplySchema).result.tools.find(
+    (tool) => tool.name === "record_artifact"
   );
+  assert(tool);
   expect(tool.inputSchema.properties.path).toMatchObject({
     type: "string",
     minLength: 1,

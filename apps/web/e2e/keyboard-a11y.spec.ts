@@ -1,3 +1,14 @@
+import assert from "node:assert/strict";
+import {
+  approvalSchema,
+  conversationSummaryListSchema,
+  organizationDetailSchema,
+  organizationSchema,
+  providerSettingsSchema,
+  researchMapSchema,
+  researchNodeSchema,
+  startConversationResultSchema,
+} from "@babojubot/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 import {
   awaitedLater,
@@ -6,18 +17,25 @@ import {
 import { test } from "./support/owner.ts";
 import { launchZoomed } from "./support/browser-zoom.ts";
 import { lowContrastTexts } from "./support/contrast.ts";
+import { effectsRan } from "./support/focus.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
+  approved,
+  createdOrganization,
   createSettledOrganization,
   firstApprovalId,
-  goalInput,
   railOrganizationLink,
   readState,
   organizationState,
 } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
-import { expectNoHorizontalOverflow } from "./support/layout.ts";
-import { heldRoutes, routeWork } from "./support/route-work.ts";
+import {
+  expectNoHorizontalOverflow,
+  type AllShown,
+  type Shown,
+} from "./support/layout.ts";
+import { answered, fulfillJson, fulfillFailure } from "./support/replies.ts";
+import { routeWork } from "./support/route-work.ts";
 
 // 실제 화면 읽기 프로그램은 실행하지 않고 Chromium 접근성 트리로 확인한다.
 
@@ -48,14 +66,12 @@ async function researchingOrganization(
   name: string
 ) {
   const org = await createOrganization(owner, page, name);
-  await page.request.post(org.api(`/approvals/${org.approvalId}/decision`), {
-    data: { decision: "approve" },
-  });
+  await approved(page.request, org.id, org.approvalId);
   await organizationState(
     owner,
     "WEB_MAP_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ nodes: unknown[] }>("/research-map"),
+    (get) => get("/research-map", researchMapSchema),
     ({ nodes }) => nodes.length === 2
   );
   return org;
@@ -68,16 +84,9 @@ async function openMap(owner: TieredOwner, page: Page, path: string) {
   ).toBeVisible();
 }
 
-async function tabTo(page: Page, target: Locator, limit = 20) {
-  for (let i = 0; i < limit; i++) {
-    await page.keyboard.press("Tab");
-    if (await target.evaluate((el) => el === document.activeElement)) return;
-  }
-  throw new Error(`Tab ${limit}번 안에 닿지 못했습니다`);
-}
-
-const expectReadable = async (page: Page) =>
-  expect(await lowContrastTexts(page)).toEqual([]);
+/** `shown`은 재려는 화면이 다 그려졌다는 사실이다. */
+const expectReadable = async (page: Page, ...shown: AllShown) =>
+  expect(await lowContrastTexts(page, shown)).toEqual([]);
 
 test("the Lead chat transcript is a named region reached by Tab and scrolled by PageUp/PageDown, and the narrow list button tells about unread conversations until read", async ({
   page,
@@ -89,12 +98,12 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
     (_, i) => `긴 대화 ${i + 1}번째 줄`
   ).join("\n\n");
   const start = async (body: string) => {
-    const res = await page.request.post(org.api("/conversations"), {
-      data: { body },
-    });
-    expect(res.status()).toBe(201);
-    return ((await res.json()) as { conversation: { id: string } }).conversation
-      .id;
+    const { conversation } = await answered(
+      page.request.post(org.api("/conversations"), { data: { body } }),
+      201,
+      startConversationResultSchema
+    );
+    return conversation.id;
   };
   const longId = await start(long);
   const otherId = await start("읽지 않을 다른 대화");
@@ -102,7 +111,7 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
     owner,
     "WEB_CONVERSATION_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get<{ id: string; unread: boolean }[]>("/conversations"),
+    (get) => get("/conversations", conversationSummaryListSchema),
     (list) => {
       const unread = list
         .filter((c) => c.unread && [longId, otherId].includes(c.id))
@@ -129,17 +138,20 @@ test("the Lead chat transcript is a named region reached by Tab and scrolled by 
   await expect(transcript.getByRole("list", { name: "대화" })).toBeVisible();
 
   await page.getByRole("link", { name: "새 대화" }).focus();
-  await tabTo(page, transcript);
+  await page.keyboard.press("Tab");
+  await expect(transcript).toBeFocused();
   const top = () => transcript.evaluate((el) => el.scrollTop);
   await expect.poll(top).toBeGreaterThan(0);
   const bottom = await top();
   await page.keyboard.press("PageUp");
   await expect.poll(top).toBeLessThan(bottom);
-  await expect(page.getByRole("button", { name: "맨 아래로" })).toBeVisible();
+  await expectReadable(page, {
+    at: page.getByRole("button", { name: "맨 아래로" }),
+    count: 1,
+  });
   const up = await top();
   await page.keyboard.press("PageDown");
   await expect.poll(top).toBeGreaterThan(up);
-  await expectReadable(page);
 
   await listButton.click();
   const sheet = page.getByRole("dialog", { name: "대화 목록" });
@@ -214,8 +226,10 @@ test("the dashboard bars leave the Tab order and the number table gives every da
     ).toBeVisible();
   const rate = page.getByRole("figure", { name: "실행 성공률" });
   await rate.getByText("숫자로 보기").click();
-  await expect(rate.getByRole("table")).toContainText("단위: %");
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: rate.getByRole("table"),
+    text: /단위: %/,
+  });
 });
 
 test("research map nodes move focus to the detail heading and back, the pickers work by keyboard, and the map and org chart have text alternatives", async ({
@@ -353,8 +367,10 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(restore).toHaveAccessibleDescription(
     /언제든 되돌릴 수 있습니다/
   );
-  await expect(panel.getByTestId("node-status")).toHaveText("폐기");
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: panel.getByTestId("node-status"),
+    text: "폐기",
+  });
 
   const text = page.getByTestId("map-text-view");
   await text.getByText(/노드·연결을 글로 보기/).focus();
@@ -367,10 +383,10 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(rows.filter({ hasText: "연구 문제 정리 1" })).toContainText(
     "없음 (최상위)"
   );
-  await expect(text.getByRole("listitem")).toHaveText(
-    `“연구 문제 정리 2” → “연구 문제 정리 1”: ${kindLabel}`
-  );
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: text.getByRole("listitem"),
+    text: `“연구 문제 정리 2” → “연구 문제 정리 1”: ${kindLabel}`,
+  });
   await text.getByRole("button", { name: "연구 문제 정리 1" }).click();
   await expect(heading).toBeFocused();
   await expect(heading).toContainText("연구 문제 정리 1");
@@ -386,20 +402,21 @@ test("research map nodes move focus to the detail heading and back, the pickers 
     `**${org.api("/research-map")}`,
     mapRoutes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        nodes: { id: string }[];
-        links: { sourceNodeId: string; targetNodeId: string }[];
-      };
+      const body = await answered(response, 200, researchMapSchema);
       body.nodes = body.nodes.filter((n) => n.id !== gone);
       body.links = body.links.filter(
         (l) => l.sourceNodeId !== gone && l.targetNodeId !== gone
       );
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, researchMapSchema, body, { response });
     })
   );
-  await page.request.post(org.api("/research-nodes"), {
-    data: { kind: "problem", title: "새로 생긴 최상위 노드" },
-  });
+  await answered(
+    page.request.post(org.api("/research-nodes"), {
+      data: { kind: "problem", title: "새로 생긴 최상위 노드" },
+    }),
+    201,
+    researchNodeSchema
+  );
   await expect(panel).toBeHidden();
   await expect(page.getByRole("button", { name: "한눈에 보기" })).toBeFocused();
 
@@ -415,9 +432,11 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await members.getByText(/구성원 목록으로 보기/).click();
   await expect(members).toContainText("Research Lead 1명 · 작업자 2명");
   const workers = members.getByRole("list", { name: /아래 작업자/ });
-  await expect(workers.getByRole("link")).toHaveCount(2);
-  await expect(chart.locator("[data-agent-node]")).toHaveCount(3);
-  await expectReadable(page);
+  await expectReadable(
+    page,
+    { at: workers.getByRole("link"), count: 2 },
+    { at: chart.locator("[data-agent-node]"), count: 3 }
+  );
   const firstWorker = workers.getByRole("link").first();
   const workerName = (await firstWorker.textContent())!;
   await firstWorker.click();
@@ -436,14 +455,13 @@ test("field errors are linked to their field and focused on submit, while server
     `**${org.api(`/approvals/${org.approvalId}`)}`,
     routes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        proposal: { team: { choice?: unknown }[] };
-      };
+      const body = await answered(response, 200, approvalSchema);
+      assert(body.kind === "initial_research");
       body.proposal.team[0]!.choice = {
         provider: "gone-provider",
         model: null,
       };
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, approvalSchema, body, { response });
     })
   );
   await openWithLiveEvents(
@@ -462,23 +480,24 @@ test("field errors are linked to their field and focused on submit, while server
     "**/api/providers",
     routes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        providers: { id: string; models: { id: string }[] }[];
-      };
+      const body = await answered(response, 200, providerSettingsSchema);
       const second = body.providers.find((p) => p.id === "fake-2")!;
       second.models = second.models.filter((m) => m.id !== "fake-2-mini");
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, providerSettingsSchema, body, { response });
     })
   );
   let decisions = 0;
-  const replies = [
-    { status: 422, json: { error: { code: "unknown_model" } } },
-    { status: 500, json: { error: { code: "internal" } } },
-    { status: 409, json: { error: { code: "already_decided" } } },
-  ];
+  const refusals = [
+    [422, "unknown_model"],
+    [500, "internal"],
+    [409, "already_decided"],
+  ] as const;
   await page.route(
     `**${org.api(`/approvals/${org.approvalId}/decision`)}`,
-    (route) => route.fulfill(replies[decisions++]!)
+    (route) => {
+      const [status, code] = refusals[decisions++]!;
+      return fulfillFailure(route, status, code);
+    }
   );
   await approve.click();
   await expect(field(1, "model")).toBeFocused();
@@ -486,11 +505,11 @@ test("field errors are linked to their field and focused on submit, while server
   await expect(field(1, "model")).toHaveAccessibleDescription(
     /이 연결의 목록에 없는 모델입니다/
   );
-  await expect(decision.getByRole("alert")).toContainText(
-    "서버가 고른 프로바이더나 모델을 받지 않았습니다"
-  );
   await expect(field(0, "provider")).not.toHaveAttribute("aria-invalid", /.*/);
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: decision.getByRole("alert"),
+    text: /서버가 고른 프로바이더나 모델을 받지 않았습니다/,
+  });
   await field(0, "provider").focus();
   await approve.click();
   await expect(field(1, "model")).toBeFocused();
@@ -510,14 +529,12 @@ test("field errors are linked to their field and focused on submit, while server
   await expect(decision.locator('[aria-invalid="true"]')).toHaveCount(0);
   expect(decisions).toBe(3);
 
-  const approved = await page.request.post(
-    org.api(`/approvals/${org.approvalId}/decision`),
-    { data: { decision: "approve" } }
+  await approved(page.request, org.id, org.approvalId);
+  const { agents } = await readState(
+    page.request,
+    org.api(""),
+    organizationDetailSchema
   );
-  expect(approved.ok()).toBe(true);
-  const { agents } = await readState<{
-    agents: { id: string; role: string; name: string }[];
-  }>(page.request, org.api(""));
   expect(agents).toHaveLength(3);
   const worker = agents.find((a) => a.role === "worker")!;
   const lead = agents.find((a) => a.role === "lead")!;
@@ -531,14 +548,14 @@ test("field errors are linked to their field and focused on submit, while server
     /같은 이름의 에이전트가 이미 있습니다/
   );
   await expect(name).toBeFocused();
-  await expectReadable(page);
+  await expectReadable(page, { at: name, attribute: ["aria-invalid", "true"] });
   await name.press("End");
   await name.press("2");
   await expect(name).not.toHaveAttribute("aria-invalid", /.*/);
   await expect(name).toHaveAccessibleDescription("");
   await page.route(`**${org.api(`/agents/${worker.id}`)}`, (route) =>
     route.request().method() === "PATCH"
-      ? route.fulfill({ status: 500, json: { error: { code: "internal" } } })
+      ? fulfillFailure(route, 500, "internal")
       : route.fallback()
   );
   await name.press("Enter");
@@ -556,17 +573,14 @@ test("field errors are linked to their field and focused on submit, while server
     "**/api/providers",
     defaultsRoutes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as { leadDefault: unknown };
+      const body = await answered(response, 200, providerSettingsSchema);
       body.leadDefault = { provider: "gone-provider", model: null };
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, providerSettingsSchema, body, { response });
     })
   );
   await page.route("**/api/providers/defaults", (route) => {
     saves++;
-    return route.fulfill({
-      status: 500,
-      json: { error: { code: "internal" } },
-    });
+    return fulfillFailure(route, 500, "internal");
   });
   await openWithLiveEvents(owner, page, "/settings");
   const defaults = page.getByRole("form", { name: "기본 프로바이더" });
@@ -579,7 +593,10 @@ test("field errors are linked to their field and focused on submit, while server
     /이 서버에 없는 연결입니다/
   );
   expect(saves).toBe(0);
-  await expectReadable(page);
+  await expectReadable(page, {
+    at: leadProvider,
+    attribute: ["aria-invalid", "true"],
+  });
   await leadProvider.selectOption("fake");
   await expect(leadProvider).not.toHaveAttribute("aria-invalid", /.*/);
   await defaults.getByRole("button", { name: "저장" }).click();
@@ -610,10 +627,7 @@ settingsTest(
     const isPolicy = (url: URL) => url.pathname === org.api("/approval-policy");
     await page.route(isPolicy, (route) =>
       route.request().method() === "PUT"
-        ? route.fulfill({
-            status: 500,
-            json: { error: { code: "internal" } },
-          })
+        ? fulfillFailure(route, 500, "internal")
         : route.fallback()
     );
     await policy.click();
@@ -626,7 +640,13 @@ settingsTest(
     await policy.click();
     await expect(policy).toHaveAccessibleDescription(`${label} 저장됨`);
     await expect(policy).toBeChecked({ checked: before });
-    await expectReadable(page);
+    await expectReadable(page, {
+      at: page
+        .getByRole("listitem")
+        .filter({ has: policy })
+        .getByRole("status"),
+      text: /저장됨$/,
+    });
 
     await openWithLiveEvents(owner, page, "/settings");
     const isolation = page.getByRole("switch", { name: "격리 실행" });
@@ -634,14 +654,15 @@ settingsTest(
     const was = await isolation.isChecked();
     await isolation.click();
     await expect(isolation).toHaveAccessibleDescription("격리 실행 저장됨");
-    const held = heldRoutes(owner, page, "the held isolation check");
+    const routes = routeWork(owner, page, "the held isolation check");
+    const held = routes.hold();
     await page.route(
       (url) => url.pathname === "/api/providers/isolation",
-      async (route) => {
+      routes.handler(async (route) => {
         if (route.request().method() !== "PUT") return route.fallback();
         await held.released();
         await route.fallback();
-      }
+      })
     );
     await isolation.click();
     await expect(isolation).toHaveAccessibleDescription(
@@ -658,10 +679,7 @@ test("a policy switch's saving or saved state stays with its organization when h
   owner,
 }) => {
   // 같은 표시 이름의 다른 조직이 있어도(앞선 실행 등) 레일에서 A를 조직 ID로 고른다. 그런 조직을 먼저 만들어 늘 확인한다.
-  const sameName = await page.request.post("/api/organizations", {
-    data: { name: "A11y switch owner", ...goalInput },
-  });
-  expect(sameName.status()).toBe(201);
+  await createdOrganization(page.request, { name: "A11y switch owner" });
   const a = await createOrganization(owner, page, "A11y switch owner");
   const b = await createOrganization(owner, page, "A11y switch other");
   const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
@@ -688,14 +706,15 @@ test("a policy switch's saving or saved state stays with its organization when h
     await expect(page).toHaveURL(new RegExp(`/orgs/${a.id}/settings$`));
   };
 
-  const held = heldRoutes(owner, page, "the held approval policy save");
+  const routes = routeWork(owner, page, "the held approval policy save");
+  const held = routes.hold();
   await page.route(
     (url) => url.pathname === a.api("/approval-policy"),
-    async (route) => {
+    routes.handler(async (route) => {
       if (route.request().method() !== "PUT") return route.fallback();
       await held.released();
       await route.fallback();
-    }
+    })
   );
   const saved = awaitedLater(
     page.waitForResponse(
@@ -711,8 +730,9 @@ test("a policy switch's saving or saved state stays with its organization when h
   await expect(policy).not.toHaveAttribute("aria-disabled");
   await expect(policy).toHaveAccessibleDescription("");
   held.release();
-  expect((await saved).status()).toBe(200);
-  await held.end();
+  await answered(await saved, 200, organizationSchema);
+  // 답이 온 것까지만 확실하다. 화면이 처리한 뒤임은 이 화면에 드러나는 것이 없어 증명하지 못한다.
+  await effectsRan(page);
   await expect(policy).not.toBeChecked();
   await expect(policy).toHaveAccessibleDescription("");
 
@@ -740,12 +760,11 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
     `**${org.api(`/approvals/${org.approvalId}`)}`,
     routes.handler(async (route) => {
       const response = await route.fetch();
-      const body = (await response.json()) as {
-        proposal: { plan: string; environment: string };
-      };
+      const body = await answered(response, 200, approvalSchema);
+      assert(body.kind === "initial_research");
       body.proposal.plan = plan;
       body.proposal.environment = "짧은 명세";
-      await route.fulfill({ response, json: body });
+      await fulfillJson(route, approvalSchema, body, { response });
     })
   );
   await openWithLiveEvents(
@@ -762,7 +781,11 @@ test("a clipped Inbox excerpt says so and links to the original screen, where th
     page.getByRole("region", { name: "연구 환경 명세" })
   ).not.toContainText("앞부분만 보입니다");
   await expect(excerpt.getByRole("button")).toHaveCount(0);
-  await expectReadable(page);
+  await expectReadable(
+    page,
+    { at: more, count: 1 },
+    { at: page.getByRole("region", { name: "연구 환경 명세" }), count: 1 }
+  );
   await more.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(
@@ -780,24 +803,25 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   owner,
 }) => {
   const org = await createOrganization(owner, page, "A11y motion");
-  const probe = async () => {
+  const expectLoops = async (iterations: string) => {
     await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
     await expect(page.getByRole("figure", { name: "실행 시도" })).toBeVisible();
-    return page.evaluate(() =>
-      ["animate-spin", "animate-pulse"].map((name) => {
+    for (const loop of ["spin", "pulse"]) {
+      await page.evaluate((loop) => {
         const el = document.createElement("span");
-        el.className = name;
+        el.className = `animate-${loop}`;
+        el.id = `probe-${loop}`;
         document.body.append(el);
-        const { animationName, animationIterationCount } = getComputedStyle(el);
-        el.remove();
-        return `${animationName} ${animationIterationCount}`;
-      })
-    );
+      }, loop);
+      const probe = page.locator(`#probe-${loop}`);
+      await expect(probe).toHaveCSS("animation-name", loop);
+      await expect(probe).toHaveCSS("animation-iteration-count", iterations);
+    }
   };
   await page.emulateMedia({ reducedMotion: "reduce" });
-  expect(await probe()).toEqual(["spin 1", "pulse 1"]);
+  await expectLoops("1");
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  expect(await probe()).toEqual(["spin infinite", "pulse infinite"]);
+  await expectLoops("infinite");
   const routes = routeWork(owner, page, "the held dashboard requests");
   const held = routes.hold();
   await page.route(
@@ -815,33 +839,101 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
   ).not.toHaveCount(0);
 });
 
+/**
+ * 주요 화면마다, 그 화면이 따로 불러오는 구역이 모두 그려졌다는 사실(`shown`)과 닿을 수 있어야 하는 조작(`control`).
+ * 화면에 따로 불러오는 구역을 더하면 그 내용을 `shown`에 더한다. `wide`는 탐색 띠와 대화 목록이 늘 보이는 폭이다.
+ */
+function mainScreens(page: Page, org: Org, wide: boolean) {
+  const main = page.getByRole("main");
+  const attention: Shown = wide
+    ? {
+        at: page
+          .getByRole("navigation", { name: "연구 조직" })
+          .locator(`a[href="/orgs/${org.id}"]`),
+        attribute: ["aria-label", /주의 필요/],
+      }
+    : {
+        at: main.getByRole("button", { name: /^Inbox · 주의 필요/ }),
+        count: 1,
+      };
+  const map = page.getByRole("application", { name: "연구 지도 그래프" });
+  const chat = page.getByRole("region", { name: "대화 내용" });
+  const runs = page.getByRole("figure", { name: "실행 시도" });
+  const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
+  const screens: { tail: string; control: Locator; shown: AllShown }[] = [
+    {
+      tail: "/map",
+      control: map,
+      shown: [
+        attention,
+        // 작업 수는 노드와 따로 온다.
+        { at: map.getByTestId("map-node").getByText("작업 1"), count: 2 },
+      ],
+    },
+    {
+      tail: "/chat",
+      control: chat,
+      shown: [
+        attention,
+        { at: main.getByText(/^(대기|실행 중)$/), count: 1 },
+        { at: chat.locator("[data-message-id]").first(), count: 1 },
+        ...(wide
+          ? [
+              {
+                at: main
+                  .getByRole("navigation", { name: "대화 목록" })
+                  .getByRole("listitem"),
+                count: 1,
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      tail: "/dashboard",
+      control: runs,
+      shown: [
+        attention,
+        { at: runs, count: 1 },
+        {
+          at: main
+            .getByRole("region", { name: "승인 요청 이력" })
+            .getByRole("link"),
+          count: 1,
+        },
+      ],
+    },
+    {
+      tail: "/settings",
+      control: policy,
+      shown: [
+        attention,
+        { at: policy, count: 1 },
+        {
+          at: main
+            .getByRole("region", { name: "외부 연결 허용 목록" })
+            .getByText("허용한 곳이 없습니다."),
+          count: 1,
+        },
+      ],
+    },
+  ];
+  return screens;
+}
+
 async function expectMainScreensFit(
   owner: TieredOwner,
   page: Page,
   org: Org,
-  at: string
+  { at, wide }: { at: string; wide: boolean }
 ) {
-  for (const [path, ready] of [
-    [
-      `/orgs/${org.id}/map`,
-      page.getByRole("application", { name: "연구 지도 그래프" }),
-    ],
-    [`/orgs/${org.id}/chat`, page.getByRole("region", { name: "대화 내용" })],
-    [
-      `/orgs/${org.id}/dashboard`,
-      page.getByRole("figure", { name: "실행 시도" }),
-    ],
-    [
-      `/orgs/${org.id}/settings`,
-      page.getByRole("checkbox", { name: /작업자 추가/ }),
-    ],
-  ] as const) {
-    await openWithLiveEvents(owner, page, path);
-    await expect(ready, `${path} @${at}`).toBeVisible();
-    await expectNoHorizontalOverflow(page, `${path} @${at}`);
-    await ready.scrollIntoViewIfNeeded();
-    await expect(ready).toBeInViewport();
-  }
+  for (const { tail, control, shown } of mainScreens(page, org, wide))
+    await test.step(`${tail} @${at}`, async () => {
+      await openWithLiveEvents(owner, page, `/orgs/${org.id}${tail}`);
+      await expectNoHorizontalOverflow(page, shown);
+      await control.scrollIntoViewIfNeeded();
+      await expect(control).toBeInViewport();
+    });
 }
 
 test("at 390, 768 and 1280 px the main screens do not scroll sideways and keep their controls reachable", async ({
@@ -855,7 +947,10 @@ test("at 390, 768 and 1280 px the main screens do not scroll sideways and keep t
     [1280, 800],
   ] as const) {
     await page.setViewportSize({ width, height });
-    await expectMainScreensFit(owner, page, org, `${width}px`);
+    await expectMainScreensFit(owner, page, org, {
+      at: `${width}px`,
+      wide: width >= 768,
+    });
   }
 });
 
@@ -875,30 +970,21 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
   await view.goto("/");
   // 창 폭 1280px의 200% 확대: 화소 비율은 2, CSS 폭은 창 안쪽 폭의 절반이다. Windows는 창 크기에 테두리(양쪽 8px)가
   // 들어가 안쪽 폭이 그만큼 좁다. 확대가 실제로 걸렸는지만 보고 시스템마다 다른 창 테두리 폭은 정하지 않는다.
-  const [cssWidth, ratio] = await view.evaluate(() => [
-    window.innerWidth,
-    window.devicePixelRatio,
-  ]);
-  expect(ratio).toBe(2);
-  expect(cssWidth).toBeLessThanOrEqual(640);
-  expect(cssWidth).toBeGreaterThan(600);
-  await expectMainScreensFit(owner, view, org, "200%");
+  await expect.poll(() => view.evaluate(() => devicePixelRatio)).toBe(2);
+  const cssWidth = () => view.evaluate(() => innerWidth);
+  await expect.poll(cssWidth).toBeLessThanOrEqual(640);
+  await expect.poll(cssWidth).toBeGreaterThan(600);
+  await expectMainScreensFit(owner, view, org, { at: "200%", wide: false });
 });
 
 test("the Lead chat composer shows a visible focus style", async ({ page }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "A11y composer", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "A11y composer",
   });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as { id: string };
   await page.goto(`/orgs/${org.id}/chat`);
 
   const input = page.getByLabel("Lead에게 보낼 메시지");
   await input.focus();
-  const outline = await input.evaluate((el) => {
-    const style = getComputedStyle(el);
-    return { style: style.outlineStyle, width: style.outlineWidth };
-  });
-  expect(outline.style).not.toBe("none");
-  expect(Number.parseFloat(outline.width)).toBeGreaterThan(0);
+  await expect(input).toHaveCSS("outline-style", "solid");
+  await expect(input).not.toHaveCSS("outline-width", "0px");
 });

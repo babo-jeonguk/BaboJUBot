@@ -5,7 +5,14 @@ import {
   organizationDetailSchema,
   outboxEntrySchema,
   startConversationResultSchema,
+  approvalSchema,
+  approvalSummaryListSchema,
+  conversationMessageSchema,
+  fakeChannelMessageSchema,
+  organizationSchema,
+  runSummaryListSchema,
 } from "@babojubot/contracts";
+import { answered, refused } from "@babojubot/contracts/testing";
 import { createScriptedRuntime, leadReplyScript } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -31,9 +38,8 @@ function helpers(t: ServedTest) {
       name,
       ...goal,
     });
-    expect(res.status).toBe(201);
+    const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    const org = organizationDetailSchema.parse(res.body);
     return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
   }
   const conversationsOf = async (orgId: string) => {
@@ -41,8 +47,7 @@ function helpers(t: ServedTest) {
       "GET",
       `/api/organizations/${orgId}/conversations`
     );
-    expect(res.status).toBe(200);
-    return conversationSummaryListSchema.parse(res.body);
+    return answered(res, 200, conversationSummaryListSchema);
   };
   const messagesOf = (orgId: string, conversationId?: string) =>
     chatMessages(t, orgId, conversationId);
@@ -57,8 +62,7 @@ function helpers(t: ServedTest) {
     });
   const startOk = async (orgId: string, body: string) => {
     const res = await start(orgId, body);
-    expect(res.status).toBe(201);
-    return startConversationResultSchema.parse(res.body);
+    return answered(res, 201, startConversationResultSchema);
   };
   const sendTo = (orgId: string, conversationId: string, body: string) =>
     t.request(
@@ -109,9 +113,13 @@ describe("Lead conversations", () => {
       unread: false,
     });
 
-    await t.request("POST", `/api/organizations/${org.id}/messages`, {
-      body: "기본 대화의 첫 메시지",
-    });
+    answered(
+      await t.request("POST", `/api/organizations/${org.id}/messages`, {
+        body: "기본 대화의 첫 메시지",
+      }),
+      201,
+      conversationMessageSchema
+    );
     await t.drain();
     const defaultBefore = await messagesOf(org.id);
     expect(defaultBefore.map((m) => m.author)).toEqual(["owner", "agent"]);
@@ -171,8 +179,7 @@ describe("Lead conversations", () => {
       `/api/organizations/${org.id}/conversations/${started.conversation.id}/read`,
       { upToMessageId: thread[1]!.id }
     );
-    expect(read.status).toBe(200);
-    expect(conversationSummaryListSchema.parse(read.body)).toEqual(
+    expect(answered(read, 200, conversationSummaryListSchema)).toEqual(
       await conversationsOf(org.id)
     );
     expect((await conversationsOf(org.id)).map((c) => c.unread)).toEqual([
@@ -180,10 +187,11 @@ describe("Lead conversations", () => {
       false,
     ]);
 
-    const outbox = outboxEntrySchema
-      .array()
-      .parse((await t.request("GET", "/api/notifications")).body)
-      .filter((n) => n.organizationId === org.id);
+    const outbox = answered(
+      await t.request("GET", "/api/notifications"),
+      200,
+      outboxEntrySchema.array()
+    ).filter((n) => n.organizationId === org.id);
     expect(
       outbox
         .filter((n) => n.kind === "lead_message")
@@ -191,11 +199,11 @@ describe("Lead conversations", () => {
         .sort()
     ).toEqual([defaultBefore[1]!.id, thread[1]!.id].sort());
     await t.deliverNotifications();
-    const channel = (
-      await t.request("GET", "/api/channels/fake/messages")
-    ).body.filter(
-      (m: { organizationId: string }) => m.organizationId === org.id
-    ) as { sourceId: string; link: string }[];
+    const channel = answered(
+      await t.request("GET", "/api/channels/fake/messages"),
+      200,
+      fakeChannelMessageSchema.array()
+    ).filter((m) => m.organizationId === org.id);
     expect(channel.find((m) => m.sourceId === thread[1]!.id)?.link).toBe(
       `/orgs/${org.id}/chat/${started.conversation.id}`
     );
@@ -212,24 +220,29 @@ describe("Lead conversations", () => {
     const { createOrganization, messagesOf, startOk, sendTo } = helpers(t);
     const org = await createOrganization("여러 대화 깨우기");
 
-    await t.request("POST", `/api/organizations/${org.id}/messages`, {
-      body: "첫 메시지",
-    });
+    answered(
+      await t.request("POST", `/api/organizations/${org.id}/messages`, {
+        body: "첫 메시지",
+      }),
+      201,
+      conversationMessageSchema
+    );
     await owner.wait(gate.arrived, "CONVERSATIONS_RUN_HELD");
     const a = await startOk(org.id, "A 대화 질문");
     const b = await startOk(org.id, "B 대화 질문");
-    expect((await sendTo(org.id, a.conversation.id, "A 추가")).status).toBe(
-      201
+    answered(
+      await sendTo(org.id, a.conversation.id, "A 추가"),
+      201,
+      conversationMessageSchema
     );
     gate.open();
     await t.drain();
 
     // 가장 오래된 실행 시도는 생성 깨우기를 받은 것이다.
-    const runs = (
-      (await t.request("GET", `/api/organizations/${org.id}/runs`)).body as {
-        id: string;
-        wakeCount: number;
-      }[]
+    const runs = answered(
+      await t.request("GET", `/api/organizations/${org.id}/runs`),
+      200,
+      runSummaryListSchema
     ).slice(0, -1);
     expect(runs.map((r) => r.wakeCount)).toEqual([3, 1]);
     const bodies = async (conversationId: string) =>
@@ -263,14 +276,22 @@ describe("Lead conversations", () => {
     });
     const { createOrganization, messagesOf } = helpers(t);
     const org = await createOrganization("받은 시각 조직");
-    await t.request("POST", `/api/organizations/${org.id}/messages`, {
-      body: "첫 메시지",
-    });
+    answered(
+      await t.request("POST", `/api/organizations/${org.id}/messages`, {
+        body: "첫 메시지",
+      }),
+      201,
+      conversationMessageSchema
+    );
     await owner.wait(gate.arrived, "CONVERSATIONS_RUN_HELD");
     now = new Date("2026-10-27T09:05:00.000Z");
-    await t.request("POST", `/api/organizations/${org.id}/messages`, {
-      body: "줄 세운 메시지",
-    });
+    answered(
+      await t.request("POST", `/api/organizations/${org.id}/messages`, {
+        body: "줄 세운 메시지",
+      }),
+      201,
+      conversationMessageSchema
+    );
     now = new Date("2026-10-27T09:30:00.000Z");
     gate.open();
     await t.drain();
@@ -300,7 +321,7 @@ describe("Lead conversations", () => {
       name: "생성 뒤 알리는 조직",
       ...goal,
     });
-    const org = organizationDetailSchema.parse(res.body);
+    const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
     const inDefault = await messagesOf(org.id);
     expect(inDefault.map((m) => m.author)).toEqual(["agent"]);
@@ -324,18 +345,20 @@ describe("Lead conversations", () => {
     expect(inThread[1]!.body).toContain("초기 연구 승인을 요청했습니다");
     expect(await messagesOf(org.id)).toEqual([]);
 
-    const [approval] = (
-      await t.request("GET", `/api/organizations/${org.id}/approvals`)
-    ).body as { id: string }[];
-    expect(
-      (
-        await t.request(
-          "POST",
-          `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
-          { decision: "approve" }
-        )
-      ).status
-    ).toBe(200);
+    const [approval] = answered(
+      await t.request("GET", `/api/organizations/${org.id}/approvals`),
+      200,
+      approvalSummaryListSchema
+    );
+    answered(
+      await t.request(
+        "POST",
+        `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
+        { decision: "approve" }
+      ),
+      200,
+      approvalSchema
+    );
     await t.drain();
 
     // 승인 결정으로 깨어난 Lead의 분담 알림과 작업 완료 보고는 사용자 메시지가 없으니 기본 대화로 간다.
@@ -426,12 +449,13 @@ describe("Lead conversations", () => {
     const base = `/api/organizations/${org.id}`;
     const page = async (query = "") => {
       const res = await t.request("GET", `${base}/messages${query}`);
-      expect(res.status).toBe(200);
-      return conversationPageSchema.parse(res.body);
+      return answered(res, 200, conversationPageSchema);
     };
-    expect(
-      (await t.request("POST", `${base}/messages`, { body: "첫 말" })).status
-    ).toBe(201);
+    answered(
+      await t.request("POST", `${base}/messages`, { body: "첫 말" }),
+      201,
+      conversationMessageSchema
+    );
     await t.drain();
 
     const first = await page();
@@ -439,9 +463,11 @@ describe("Lead conversations", () => {
     expect(first).toMatchObject({ hasMore: false, before: null });
     expect(first.after).not.toBeNull();
 
-    expect(
-      (await t.request("POST", `${base}/messages`, { body: "둘째 말" })).status
-    ).toBe(201);
+    answered(
+      await t.request("POST", `${base}/messages`, { body: "둘째 말" }),
+      201,
+      conversationMessageSchema
+    );
     await t.drain();
     const newer = await page(`?after=${encodeURIComponent(first.after!)}`);
     expect(newer.messages.map((m) => m.body)[0]).toBe("둘째 말");
@@ -453,15 +479,17 @@ describe("Lead conversations", () => {
       `?before=${first.after}&after=${first.after}`,
       "?cursor=1",
     ]) {
-      const res = await t.request("GET", `${base}/messages${query}`);
-      expect(res).toMatchObject({
-        status: 422,
-        body: { error: { code: "invalid_input" } },
-      });
+      refused(
+        await t.request("GET", `${base}/messages${query}`),
+        422,
+        "invalid_input"
+      );
     }
     expect(
-      conversationMessageListSchema.parse(
-        (await t.request("GET", `${base}/queued-messages`)).body
+      answered(
+        await t.request("GET", `${base}/queued-messages`),
+        200,
+        conversationMessageListSchema
       )
     ).toEqual([]);
     expect(
@@ -485,9 +513,11 @@ describe("Lead conversations", () => {
     const org = await createOrganization("끝난 조직");
     const thread = await startOk(org.id, "중단 전 대화");
     await t.drain();
-    expect(
-      (await t.request("POST", `/api/organizations/${org.id}/stop`, {})).status
-    ).toBe(200);
+    answered(
+      await t.request("POST", `/api/organizations/${org.id}/stop`, {}),
+      200,
+      organizationSchema
+    );
 
     expect(await messagesOf(org.id, thread.conversation.id)).toHaveLength(2);
     for (const delivery of ["next_run", "interrupt"] as const) {

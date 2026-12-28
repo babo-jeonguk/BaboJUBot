@@ -53,6 +53,7 @@ import {
   type ChannelReplyResult,
   type ChannelResponse,
   type ChannelRoute,
+  type Health,
   type NotificationChannel,
   type ProviderConnection,
   type RuntimeAdapter,
@@ -462,7 +463,8 @@ export async function startServer({
   });
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true });
+    const health: Health = { ok: true };
+    res.json(health);
   });
 
   app.get("/api/organizations", async (_req, res) => {

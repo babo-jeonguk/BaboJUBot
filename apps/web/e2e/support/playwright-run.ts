@@ -2,11 +2,6 @@ import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
-import type {
-  JSONReport,
-  JSONReportSuite,
-  JSONReportTestResult,
-} from "@playwright/test/reporter";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   lineMatching,
@@ -14,7 +9,57 @@ import {
   stageTierMs,
 } from "@babojubot/process/test-support";
 import { bodyTierMs } from "@babojubot/process/test-tiers";
+import { z } from "zod";
 import { runEndedLine, testBeganLine } from "./playwright-stage-lines.ts";
+
+const annotationsSchema = z.array(
+  z.object({ type: z.string(), description: z.string().optional() })
+);
+const outcomeSchema = z.enum([
+  "passed",
+  "failed",
+  "timedOut",
+  "skipped",
+  "interrupted",
+]);
+const resultSchema = z.object({
+  // 시험이 끝나지 못한 결과에는 없다.
+  status: outcomeSchema.optional(),
+  errors: z.array(z.object({ message: z.string() })),
+  annotations: annotationsSchema,
+});
+const suiteSchema = z.object({
+  specs: z.array(
+    z.object({
+      title: z.string(),
+      tests: z.array(
+        z.object({
+          status: z.enum(["skipped", "expected", "unexpected", "flaky"]),
+          expectedStatus: outcomeSchema,
+          annotations: annotationsSchema,
+          results: z.array(resultSchema),
+        })
+      ),
+    })
+  ),
+  get suites() {
+    return z.array(suiteSchema).optional();
+  },
+});
+/** Playwright의 JSON 보고서에서 바깥 시험이 보는 것. */
+const reportSchema = z.object({
+  suites: z.array(suiteSchema),
+  errors: z.array(z.object({ message: z.string().optional() })),
+  stats: z.object({
+    expected: z.number(),
+    unexpected: z.number(),
+    flaky: z.number(),
+    skipped: z.number(),
+  }),
+});
+export type RunReport = z.infer<typeof reportSchema>;
+type ReportedSuite = z.infer<typeof suiteSchema>;
+export type ReportedResult = z.infer<typeof resultSchema>;
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -116,11 +161,13 @@ export async function runPlaywright(
       unless: closes[1],
     });
     const [code] = await owner.wait(closes[2], "PLAYWRIGHT_CHILD_EXIT");
-    const report = JSON.parse(
-      await owner.step("PLAYWRIGHT_CHILD_REPORT", () =>
-        readFile(reportFile, "utf8")
+    const report = reportSchema.parse(
+      JSON.parse(
+        await owner.step("PLAYWRIGHT_CHILD_REPORT", () =>
+          readFile(reportFile, "utf8")
+        )
       )
-    ) as JSONReport;
+    );
     return { code, output, folder, report };
   } catch (failure) {
     throw new Error(
@@ -131,9 +178,9 @@ export async function runPlaywright(
 }
 
 /** 보고서의 시험마다 제목과 실행 결과. */
-export function resultsOf(suites: JSONReportSuite[] | undefined): {
+export function resultsOf(suites: ReportedSuite[] | undefined): {
   title: string;
-  results: JSONReportTestResult[];
+  results: ReportedResult[];
 }[] {
   return (suites ?? []).flatMap((suite) => [
     ...suite.specs.flatMap((spec) =>

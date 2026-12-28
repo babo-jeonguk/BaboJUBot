@@ -19,6 +19,7 @@ import {
   testedRoundsOn,
   unreadableByMode,
 } from "@babojubot/process/test-support";
+import { z } from "zod";
 import { expect, SystemError } from "./failure-of.ts";
 import { requires } from "./needs.ts";
 import { test } from "./owner.ts";
@@ -42,7 +43,10 @@ const entry = fileURLToPath(
   new URL("./misbehaving-server.mjs", import.meta.url)
 );
 /** `outputHeld`면 출력을 쥔 자손도 띄웠다. */
-type FakeState = { temp: string; outputHeld: boolean };
+const fakeStateSchema = z.strictObject({
+  temp: z.string(),
+  outputHeld: z.boolean(),
+});
 type UnconfirmedEnd = Extract<ClusterEnd, { end: "unconfirmed" }>;
 const held: UnconfirmedEnd = { end: "unconfirmed", why: "held" };
 const label = "고장 난 시험 서버";
@@ -83,7 +87,8 @@ async function misbehaving(
     "FAKE_SERVER_FOLDER"
   );
   const file = path.join(dir, "state.json");
-  const state = () => JSON.parse(readFileSync(file, "utf8")) as FakeState;
+  const state = () =>
+    fakeStateSchema.parse(JSON.parse(readFileSync(file, "utf8")));
   const lifelines = await acquireLifelines(owner);
   const postgres = lifelineHolder(
     lifelines,

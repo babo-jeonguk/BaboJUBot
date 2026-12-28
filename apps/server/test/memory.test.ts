@@ -1,8 +1,10 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   eventListSchema,
   memoryEntryListSchema,
   organizationDetailSchema,
   type MemoryEntry,
+  orgTools,
 } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -26,8 +28,8 @@ function helpers(t: ServedTest) {
       name,
       ...goal,
     });
+    const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    const org = organizationDetailSchema.parse(res.body);
     return { id: org.id, lead: org.agents.find((a) => a.role === "lead")! };
   }
   return { ...served, createOrganization };
@@ -53,7 +55,7 @@ describe("organization and agent memory", () => {
   it("keeps agent memory to its writer and shares organization memory within the organization", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { say, researching } = helpers(t);
+    const { say, researching, eventsOf } = helpers(t);
     const org = await researching(agents, "기억 조직");
     const [worker] = org.workers;
 
@@ -99,10 +101,9 @@ describe("organization and agent memory", () => {
     ]);
 
     // 기억 쓰기는 Event로 남고 내용은 담지 않는다.
-    const events = eventListSchema.parse(
-      (await t.request("GET", `/api/organizations/${org.id}/events`)).body
+    const written = (await eventsOf(org.id)).filter(
+      (e) => e.type === "memory.written"
     );
-    const written = events.filter((e) => e.type === "memory.written");
     expect(written.map((e) => e.payload)).toEqual([
       expect.objectContaining({ agentId: org.lead.id, scope: "agent" }),
       expect.objectContaining({
@@ -111,7 +112,12 @@ describe("organization and agent memory", () => {
       }),
       expect.objectContaining({ agentId: worker!.id, scope: "agent" }),
     ]);
-    expect(JSON.stringify(written)).not.toContain("Lead만 아는 메모");
+    const logged = answered(
+      await t.request("GET", `/api/organizations/${org.id}/events`),
+      200,
+      eventListSchema
+    );
+    expect(JSON.stringify(logged)).not.toContain("Lead만 아는 메모");
   });
 
   it("cannot recall another organization's memory with this organization's token", async () => {
@@ -239,7 +245,7 @@ describe("organization and agent memory", () => {
       );
     const first = await post("한 번만 남길 메모");
     const again = await post("한 번만 남길 메모");
-    expect(first.status).toBe(201);
+    answered(first, 201, orgTools.write_memory.output);
     expect(again).toEqual(first);
     expect(await post("다른 내용")).toEqual({
       status: 409,
@@ -253,8 +259,10 @@ describe("organization and agent memory", () => {
     gate.open();
     await t.drain();
 
-    const events = eventListSchema.parse(
-      (await t.request("GET", `/api/organizations/${org.id}/events`)).body
+    const events = answered(
+      await t.request("GET", `/api/organizations/${org.id}/events`),
+      200,
+      eventListSchema
     );
     expect(events.filter((e) => e.type === "memory.written")).toHaveLength(1);
   });

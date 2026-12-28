@@ -1,3 +1,8 @@
+import {
+  healthSchema,
+  organizationDashboardSchema,
+  runSummaryListSchema,
+} from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { entryState, testedRoundsOn } from "@babojubot/process/test-support";
@@ -7,8 +12,9 @@ import {
   startIsolatedServer,
   test as isolatedTest,
 } from "./isolated-server.ts";
-import { goalInput, organizationState } from "./organization.ts";
+import { createdOrganization, organizationState } from "./organization.ts";
 import { tieredTest } from "./owner.ts";
+import { answered } from "./replies.ts";
 import { ServerProcessFailure } from "./server-process.ts";
 import { openClusterEnd } from "@babojubot/db/cluster-end";
 
@@ -88,7 +94,7 @@ isolatedTest(
     // 상대 주소가 실패하는 까닭이다. Playwright의 실패에는 이것을 가릴 code가 없다.
     expect(baseURL).toBeUndefined();
     const health = "/api/health";
-    expect((await server.request.get(health)).status()).toBe(200);
+    await answered(server.request.get(health), 200, healthSchema);
     // 공용 서버도 이 주소에 답하므로, 상대 주소가 새면 이 요청들이 성공한다.
     for (const leaking of [
       () => page.goto("/"),
@@ -106,11 +112,10 @@ test("a clock server records and cuts days by the time the test sets, not the wa
   const server = await startIsolatedServer(owner, {
     clock: "2026-03-10T14:59:00.000Z",
   });
-  const created = await request.post(`${server.url}/api/organizations`, {
-    data: { name: "시계 조직", ...goalInput },
-  });
-  expect(created.status()).toBe(201);
-  const org = (await created.json()) as { id: string };
+  const org = await createdOrganization(
+    { post: (path, options) => request.post(server.url + path, options) },
+    { name: "시계 조직" }
+  );
   const runs = await organizationState(
     owner,
     "ISOLATED_SERVER_RUNS",
@@ -120,19 +125,21 @@ test("a clock server records and cuts days by the time the test sets, not the wa
       },
       organizationId: org.id,
     },
-    (get) => get<{ startedAt: string; finishedAt: string | null }[]>("/runs"),
+    (get) => get("/runs", runSummaryListSchema),
     (listed) =>
       listed.length > 0 && listed.every((run) => run.finishedAt !== null)
   );
   expect(runs.map((run) => [run.startedAt, run.finishedAt])).toEqual([
     ["2026-03-10T14:59:00.000Z", "2026-03-10T14:59:00.000Z"],
   ]);
-  const dashboard = async () =>
-    (await (
-      await request.get(
+  const dashboard = () =>
+    answered(
+      request.get(
         `${server.url}/api/organizations/${org.id}/dashboard?timeZone=Asia/Seoul`
-      )
-    ).json()) as { asOf: string; days: { date: string }[] };
+      ),
+      200,
+      organizationDashboardSchema
+    );
   expect((await dashboard()).days.at(-1)!.date).toBe("2026-03-10");
   await server.setNow("2026-03-10T15:00:01.000Z");
   const after = await dashboard();

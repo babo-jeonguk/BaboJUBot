@@ -2,6 +2,7 @@ import { runCommand } from "@babojubot/process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { z } from "zod";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { brokenRun, faultOf, runtimeFakes } from "./fake-programs-support.ts";
@@ -35,18 +36,20 @@ const baseId = `sha256:${"a".repeat(64)}`;
 const movedId = `sha256:${"b".repeat(64)}`;
 const engineInfo = ["engine-1", "runner-host", "linux", "x86_64"];
 
-type EngineState = {
-  engine: string[];
-  tags: Record<string, string>;
-  images: Record<string, { labels: Record<string, string> }>;
-  pull: Record<string, string>;
-  dockerfile: string;
-  fail?: Record<string, number>;
-  failureOutput?: string;
-  moveBaseOnBuild?: string;
-  keepOnRemove?: boolean;
-  calls: string[][];
-};
+const texts = z.record(z.string(), z.string());
+const engineStateSchema = z.strictObject({
+  engine: z.array(z.string()),
+  tags: texts,
+  images: z.record(z.string(), z.strictObject({ labels: texts })),
+  pull: texts,
+  dockerfile: z.string(),
+  fail: z.record(z.string(), z.number()).optional(),
+  failureOutput: z.string().optional(),
+  moveBaseOnBuild: z.string().optional(),
+  keepOnRemove: z.boolean().optional(),
+  calls: z.array(z.array(z.string())),
+});
+type EngineState = z.infer<typeof engineStateSchema>;
 
 /** 대역 엔진 하나와 그 엔진을 부르는 docker 명령, 준비가 쓸 폴더. */
 async function fakeEngine(start: Partial<EngineState> = {}) {
@@ -75,6 +78,14 @@ async function fakeEngine(start: Partial<EngineState> = {}) {
   await folders.step("DOCKER_FIXTURE_FILE", () =>
     writeFile(stateFile, JSON.stringify(state))
   );
+  const read = async () =>
+    engineStateSchema.parse(
+      JSON.parse(
+        await folders.step("DOCKER_FIXTURE_FILE", () =>
+          readFile(stateFile, "utf8")
+        )
+      )
+    );
   const workDir = await folders.within(
     folders.make("babojubot-docker-recipe-"),
     "DOCKER_FIXTURE_FILE"
@@ -85,18 +96,9 @@ async function fakeEngine(start: Partial<EngineState> = {}) {
     out: path.join(folder, "fixture.json"),
     folder,
     workDir,
-    read: async (): Promise<EngineState> =>
-      JSON.parse(
-        await folders.step("DOCKER_FIXTURE_FILE", () =>
-          readFile(stateFile, "utf8")
-        )
-      ),
+    read,
     change: async (change: (state: EngineState) => void) => {
-      const now: EngineState = JSON.parse(
-        await folders.step("DOCKER_FIXTURE_FILE", () =>
-          readFile(stateFile, "utf8")
-        )
-      );
+      const now = await read();
       change(now);
       await folders.step("DOCKER_FIXTURE_FILE", () =>
         writeFile(stateFile, JSON.stringify(now))

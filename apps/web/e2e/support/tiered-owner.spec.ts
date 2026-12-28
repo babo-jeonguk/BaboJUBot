@@ -39,10 +39,10 @@ async function childRun(
         errors: errors.length,
         round: annotations
           .filter(({ type }) => type === "test-round")
-          .map(({ description }) => JSON.parse(description ?? "null")),
+          .map(({ description }): unknown => JSON.parse(description ?? "null")),
         received: annotations
           .filter(({ type }) => type === "received")
-          .map(({ description }) => JSON.parse(description ?? "null")),
+          .map(({ description }): unknown => JSON.parse(description ?? "null")),
       }))
     ),
   };

@@ -258,10 +258,10 @@ const isRecord = (value: unknown): value is SkipRecord => {
 };
 
 type Case = { id?: unknown; outcome?: unknown; detail?: unknown };
-const casesIn = (cases: unknown): Case[] =>
-  Array.isArray(cases)
-    ? cases.filter((each) => typeof each === "object" && each !== null)
-    : [];
+const casesIn = (cases: unknown): Case[] => {
+  const listed: unknown[] = Array.isArray(cases) ? cases : [];
+  return listed.filter((each) => typeof each === "object" && each !== null);
+};
 
 function skipProblem(
   { skipped, record }: ReportedSkip,

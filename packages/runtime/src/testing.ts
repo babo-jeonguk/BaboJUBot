@@ -1,11 +1,36 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { OrgToolName, RuntimeAdapter } from "@babojubot/contracts";
+import { z } from "zod";
 import {
   createScriptedRuntime,
   type FakeProviderSettings,
   type Script,
   type ScriptStep,
 } from "./scripted.ts";
+
+/** 시험 프로그램이 한 줄에 하나씩 적은 JSON 기록을 모양을 확인하며 읽는다. 아직 적은 것이 없으면 빈 목록이다. */
+export const jsonLines = <T>(text: string, each: z.ZodType<T>): T[] =>
+  text
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => each.parse(JSON.parse(line)));
+
+/** 시험 프로그램이 받은 환경 변수. */
+export const environmentSchema = z.record(z.string(), z.string());
+
+/** 가짜 docker가 받은 호출들의 인수(받은 차례대로). */
+export const dockerArgsIn = (text: string): string[][] =>
+  jsonLines(text, z.object({ args: z.array(z.string()) })).map(
+    ({ args }) => args
+  );
+
+/** 가짜 docker가 받은 `run` 호출마다 붙인 자리(`--mount`). */
+export const runMountsIn = (text: string): string[][] =>
+  dockerArgsIn(text)
+    .filter((args) => args.includes("run"))
+    .map((args) =>
+      args.flatMap((arg, i) => (arg === "--mount" ? [args[i + 1]!] : []))
+    );
 
 /** 검사가 `execute`를 직접 쓰는 adapter에 붙인다. 가짜 프로바이더의 실행을 쓰지 않으므로 끼워 넣기는 늘 거절된다. */
 export function fakeDeclarations(

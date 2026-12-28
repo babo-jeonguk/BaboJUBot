@@ -1,3 +1,7 @@
+import {
+  conversationMessageListSchema,
+  runSummaryListSchema,
+} from "@babojubot/contracts";
 import { realClock } from "@babojubot/process";
 import {
   awaitedLater,
@@ -83,7 +87,10 @@ test("a wait stopped during its first read starts no second request", async ({
       rounds.owner,
       "WEB_RUN_STATE",
       { request, organizationId: id },
-      async (get) => [await get("/queued-messages"), await get("/runs")],
+      async (get) => [
+        await get("/queued-messages", conversationMessageListSchema),
+        await get("/runs", runSummaryListSchema),
+      ],
       () => true
     ).then(
       () => "returned" as const,

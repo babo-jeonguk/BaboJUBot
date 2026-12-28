@@ -1,10 +1,15 @@
+import assert from "node:assert/strict";
 import {
   orgToolNames,
   orgTools,
   type OrgToolMethod,
   type OrgToolName,
   type RuntimeAdapter,
+  approvalSchema,
+  approvalSummaryListSchema,
+  organizationDetailSchema,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
@@ -151,58 +156,73 @@ it("serves each organization tool at its method and path, and nothing else there
       successStatus[tool],
     ]);
     called.push(tool);
-    return orgTools[tool].output.parse(res.body) as { id?: string };
+    return answered(res, successStatus[tool], orgTools[tool].output);
+  };
+  /** 답이 새 기록이나 읽은 기록이면 그 ID. */
+  const idOf = async (answer: ReturnType<typeof call>) => {
+    const value = await answer;
+    assert("id" in value);
+    return value.id;
   };
   const read = async (tool: OrgToolName) => {
-    const value = await call(tool);
-    expect([tool, value.id]).toEqual([tool, ids[orgTools[tool].params[0]!]]);
+    expect([tool, await idOf(call(tool))]).toEqual([
+      tool,
+      ids[orgTools[tool].params[0]!],
+    ]);
   };
 
   await call("record_goal", goal);
   await call("request_initial_approval", initialRequest);
-  const [approval] = await get(`/api/organizations/${org.id}/approvals`);
-  const decided = await t.request(
-    "POST",
-    `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
-    { decision: "approve" }
+  const [approval] = await get(
+    `/api/organizations/${org.id}/approvals`,
+    approvalSummaryListSchema
   );
-  expect(decided.status).toBe(200);
-  const detail = await get(`/api/organizations/${org.id}`);
+  answered(
+    await t.request(
+      "POST",
+      `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
+      { decision: "approve" }
+    ),
+    200,
+    approvalSchema
+  );
+  const detail = await get(
+    `/api/organizations/${org.id}`,
+    organizationDetailSchema
+  );
   expect(detail.stage).toBe("researching");
-  const worker = (detail.agents as { id: string; role: string }[]).find(
-    (a) => a.role === "worker"
-  )!;
+  const worker = detail.agents.find((a) => a.role === "worker")!;
 
-  ids.messageId = (await call("send_message", { body: "시작합니다" })).id!;
+  ids.messageId = await idOf(call("send_message", { body: "시작합니다" }));
   await call("write_memory", { scope: "organization", content: "기준선" });
   await call("add_worker", { role: "researcher" });
   await call("message_agent", { recipientAgentId: worker.id, body: "준비" });
-  ids.taskId = (
-    await call("create_task", { title: "조사", assigneeAgentId: org.lead.id })
-  ).id!;
+  ids.taskId = await idOf(
+    call("create_task", { title: "조사", assigneeAgentId: org.lead.id })
+  );
   await call("start_task");
   await call("comment_task", { body: "진행 중" });
-  ids.artifactId = (
-    await call("record_artifact", {
+  ids.artifactId = await idOf(
+    call("record_artifact", {
       taskId: ids.taskId,
       title: "메모",
       format: "text",
       content: "내용",
     })
-  ).id!;
-  const problem = (
-    await call("create_research_node", { kind: "problem", title: "문제" })
-  ).id!;
-  const hypothesis = (
-    await call("create_research_node", { kind: "hypothesis", title: "가설" })
-  ).id!;
-  const experiment = (
-    await call("create_research_node", {
+  );
+  const problem = await idOf(
+    call("create_research_node", { kind: "problem", title: "문제" })
+  );
+  const hypothesis = await idOf(
+    call("create_research_node", { kind: "hypothesis", title: "가설" })
+  );
+  const experiment = await idOf(
+    call("create_research_node", {
       kind: "experiment",
       title: "실험",
       parentNodeId: problem,
     })
-  ).id!;
+  );
   ids.nodeId = hypothesis;
   await call("assign_research_node_parent", { parentNodeId: problem });
   ids.nodeId = experiment;

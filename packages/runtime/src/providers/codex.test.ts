@@ -1,6 +1,8 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
+import { jsonLines } from "../testing.ts";
+import { z } from "zod";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import {
   createCodexProvider as unownedCodexProvider,
@@ -262,6 +264,32 @@ it("reads the app-server model catalog without starting a model turn", async () 
 });
 
 type Saved = Record<string, number | string | null>;
+/** A synthetic exchange: what the program sends, and how it exits. */
+const exchangeSchema = z.looseObject({
+  steps: z.array(
+    z.looseObject({
+      frame: z
+        .looseObject({
+          id: z.union([z.string(), z.number()]).optional(),
+          method: z.string().optional(),
+          type: z.string().optional(),
+          params: z
+            .looseObject({ tokenUsage: z.looseObject({}).optional() })
+            .optional(),
+        })
+        .optional(),
+      exit: z.number().optional(),
+    })
+  ),
+});
+type Frame = NonNullable<
+  z.infer<typeof exchangeSchema>["steps"][number]["frame"]
+>;
+const reportedUsage = (frame: Frame | undefined) => {
+  const usage = frame?.params?.tokenUsage;
+  assert(usage !== undefined);
+  return usage;
+};
 describe("usage numbers outside the contract", () => {
   /** The synthetic exchange with Codex's cumulative totals replaced, run on the saved session `thread-one`. */
   async function run(
@@ -278,13 +306,15 @@ describe("usage numbers outside the contract", () => {
         ? "test-fixtures/codex-exec.synthetic.json"
         : "test-fixtures/codex-resume.synthetic.json"
     );
-    const fixture = JSON.parse(
-      await folders.step("CODEX_FIXTURE_READ", () => readFile(source, "utf8"))
+    const fixture = exchangeSchema.parse(
+      JSON.parse(
+        await folders.step("CODEX_FIXTURE_READ", () => readFile(source, "utf8"))
+      )
     );
-    for (const step of fixture.steps) {
-      if (step.frame?.method === "thread/tokenUsage/updated")
-        step.frame.params.tokenUsage.total = totals;
-      if (step.frame?.type === "turn.completed") step.frame.usage = totals;
+    for (const { frame } of fixture.steps) {
+      if (frame?.method === "thread/tokenUsage/updated")
+        reportedUsage(frame).total = totals;
+      if (frame?.type === "turn.completed") frame.usage = totals;
     }
     const file = path.join(root, "fixture.json");
     await folders.step("CODEX_FIXTURE_WRITE", () =>
@@ -445,19 +475,21 @@ describe("usage numbers outside the contract", () => {
       folders.make("codex-usage-"),
       "CODEX_FOLDER"
     );
-    const fixture = JSON.parse(
-      await folders.step("CODEX_FIXTURE_READ", () =>
-        readFile(
-          path.resolve("test-fixtures/codex-resume.synthetic.json"),
-          "utf8"
+    const fixture = exchangeSchema.parse(
+      JSON.parse(
+        await folders.step("CODEX_FIXTURE_READ", () =>
+          readFile(
+            path.resolve("test-fixtures/codex-resume.synthetic.json"),
+            "utf8"
+          )
         )
       )
     );
-    const steps: Record<string, any>[] = fixture.steps;
+    const { steps } = fixture;
     const usage = steps.find(
       (step) => step.frame?.method === "thread/tokenUsage/updated"
     )!;
-    usage.frame.params.tokenUsage.total = totals;
+    reportedUsage(usage.frame).total = totals;
     const started = steps.findIndex((step) => step.frame?.id === 3);
     const rest = steps.filter(
       (step) => step !== usage && step.frame?.method !== "turn/completed"
@@ -573,14 +605,15 @@ describe("one app-server connection per call", () => {
     );
     // 프로그램이 뜨기 전에는 기록이 없다.
     const lines = async () =>
-      (
+      jsonLines(
         await folders.step("CODEX_PEER_LOG_READ", () =>
           orIfMissing(() => readFile(log, "utf8"), hasErrorCode("ENOENT"), "")
-        )
-      )
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as Record<string, any>);
+        ),
+        z.looseObject({
+          pid: z.number().optional(),
+          method: z.string().optional(),
+        })
+      );
     const sent = async () =>
       (await lines()).filter((line) => line.pid === undefined);
     const methods = async () => (await sent()).map((line) => line.method);
@@ -652,7 +685,7 @@ describe("one app-server connection per call", () => {
         "model/list",
         "model/list",
       ]);
-      expect(sent[3]!.params.cursor).toBe("next");
+      expect(sent[3]!.params).toMatchObject({ cursor: "next" });
       await t.allEnded();
     });
 

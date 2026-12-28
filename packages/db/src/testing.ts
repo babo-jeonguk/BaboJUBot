@@ -87,7 +87,14 @@ import {
   runs,
   toolOperations,
 } from "./schema.ts";
-import { entryState, stageTierMs } from "@babojubot/process/test-support";
+import {
+  entryState,
+  isListOf,
+  isObjectOf,
+  isText,
+  readJson,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 import { openClusterEnd } from "./cluster-end-support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -803,9 +810,10 @@ async function migrationsBefore(
 ) {
   await fsp.cp(migrations, before, { recursive: true });
   const journalPath = path.join(before, "meta/_journal.json");
-  const journal = JSON.parse(await fsp.readFile(journalPath, "utf8")) as {
-    entries: { tag: string }[];
-  };
+  const journal = readJson(
+    await fsp.readFile(journalPath, "utf8"),
+    isObjectOf({ entries: isListOf(isObjectOf({ tag: isText })) })
+  );
   const index = journal.entries.findIndex((e) => e.tag === tag);
   journal.entries = journal.entries.slice(0, index);
   await fsp.writeFile(journalPath, JSON.stringify(journal));
@@ -1229,7 +1237,7 @@ export async function settledSteps<const S extends readonly Promise<unknown>[]>(
 ) {
   const settled = await Promise.allSettled(steps);
   const failures = settled.flatMap((result) =>
-    result.status === "rejected" ? [result.reason] : []
+    result.status === "rejected" ? [result.reason as unknown] : []
   );
   if (failures.length > 0)
     throw combinedFailure(failures, "racing steps failed");

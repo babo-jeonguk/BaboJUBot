@@ -1,6 +1,7 @@
-import type { ProviderSettings } from "@babojubot/contracts";
+import { providerSettingsSchema } from "@babojubot/contracts";
 import { neverAborted } from "@babojubot/process/test-cleanup";
 import { openWithLiveEvents } from "../live-events.ts";
+import { answered } from "../replies.ts";
 import { record, test } from "./fixture.ts";
 
 // 서버로 보낸 저장의 응답을 기다리지 않고 끝난 테스트. 느린 서버는 route가 화면과 상관없는 요청으로 같은 PUT을 보내 흉내 낸다.
@@ -31,13 +32,11 @@ test("ends while a released settings save is still on its way", async ({
     const response = await page.request.put(route.request().url(), {
       data: route.request().postDataJSON(),
     });
-    const saved = response.ok()
-      ? ((await response.json()) as ProviderSettings)
-      : undefined;
+    const saved = await answered(response, 200, providerSettingsSchema);
     record({
       step: "late write answered",
       status: response.status(),
-      thresholdTokens: saved?.compaction?.thresholdTokens,
+      thresholdTokens: saved.compaction?.thresholdTokens,
     });
     await route.fulfill({ response });
   });

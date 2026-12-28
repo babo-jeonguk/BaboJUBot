@@ -1,3 +1,4 @@
+import { answered } from "@babojubot/contracts/testing";
 import {
   spawn,
   type ChildProcess,
@@ -22,6 +23,7 @@ import {
   eventStreamPath,
   hasErrorCode,
   orIfMissing,
+  organizationDetailSchema,
 } from "@babojubot/contracts";
 import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
@@ -118,12 +120,14 @@ it("starts against an external Postgres URL and leaves that Postgres running on 
   expect(child.stdoutText()).toContain("external Postgres");
   const url = serverUrl(child);
 
-  const res = await serverCalls(owner, () => url).request(
-    "POST",
-    "/api/organizations",
-    { name: "외부 DB 조직", goal: "외부 DB 목표" }
+  answered(
+    await serverCalls(owner, () => url).request("POST", "/api/organizations", {
+      name: "외부 DB 조직",
+      goal: "외부 DB 목표",
+    }),
+    201,
+    organizationDetailSchema
   );
-  expect(res.status).toBe(201);
   await owner.end(child);
 
   const organizations = await owner.step("MAIN_DB_READ", () =>
@@ -479,12 +483,14 @@ it("keeps serving after messages that are not a stop request", async () => {
           child.send(message, (error) => (error ? reject(error) : resolve()))
         )
     );
-  const res = await serverCalls(owner, () => url).request(
-    "POST",
-    "/api/organizations",
-    { name: "메시지 뒤 조직", goal: "계속 응답" }
+  answered(
+    await serverCalls(owner, () => url).request("POST", "/api/organizations", {
+      name: "메시지 뒤 조직",
+      goal: "계속 응답",
+    }),
+    201,
+    organizationDetailSchema
   );
-  expect(res.status).toBe(201);
   expect(child.exitCode).toBeNull();
   child.send(stopRequest);
   const { code } = await waitExit(child);

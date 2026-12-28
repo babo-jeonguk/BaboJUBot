@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
+  approvalSchema,
+  approvalSummaryListSchema,
   conversationMessageListSchema,
+  conversationMessageSchema,
   conversationPageSchema,
   eventListSchema,
   organizationDetailSchema,
@@ -9,6 +12,7 @@ import {
   type RunRequest,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import { planOrganizationCreation } from "@babojubot/core";
 import {
   createScriptedRuntime,
@@ -21,6 +25,7 @@ import {
   type ToolCallRecord,
 } from "@babojubot/runtime";
 import { expect } from "vitest";
+import type { z } from "zod";
 import type { TestServerClient } from "./support.ts";
 
 /** `chatMessages`가 차례로 기다리는 서버 작업 수: 메시지 쪽 조회와 대기 메시지 조회. */
@@ -37,14 +42,17 @@ export async function chatMessages(
   const base = conversationId
     ? `/api/organizations/${orgId}/conversations/${conversationId}`
     : `/api/organizations/${orgId}`;
-  const page = await server.request("GET", `${base}/messages`);
-  expect(page.status).toBe(200);
-  const queued = await server.request("GET", `${base}/queued-messages`);
-  expect(queued.status).toBe(200);
-  return [
-    ...conversationPageSchema.parse(page.body).messages,
-    ...conversationMessageListSchema.parse(queued.body),
-  ];
+  const page = answered(
+    await server.request("GET", `${base}/messages`),
+    200,
+    conversationPageSchema
+  );
+  const queued = answered(
+    await server.request("GET", `${base}/queued-messages`),
+    200,
+    conversationMessageListSchema
+  );
+  return [...page.messages, ...queued];
 }
 
 const onlyCreationWake = (request: RunRequest) =>
@@ -180,11 +188,8 @@ export const createSteps = 2;
 export const researchingSteps = createSteps + 4;
 
 export function serverHelpers(t: () => TestServerClient) {
-  const get = async (path: string) => {
-    const res = await t().request("GET", path);
-    expect(res.status, path).toBe(200);
-    return res.body;
-  };
+  const get = async <S extends z.ZodType>(path: string, schema: S) =>
+    answered(await t().request("GET", path), 200, schema);
   /**
    * 사용자가 목표·완료 기준을 적어 만든 조직. 완료 기준을 `null`로 주면 비워 둔다.
    * 생성으로 깨어난 Lead의 실행 시도가 끝날 때까지 기다리므로, 이어지는 깨우기는 그 다음 실행 시도가 받는다.
@@ -195,31 +200,32 @@ export function serverHelpers(t: () => TestServerClient) {
       completionCriteria = goal.completionCriteria,
     }: { completionCriteria?: string | null } = {}
   ) => {
-    const res = await t().request("POST", "/api/organizations", {
-      name,
-      goal: goal.goal,
-      ...(completionCriteria === null ? {} : { completionCriteria }),
-    });
-    expect(res.status).toBe(201);
+    const created = answered(
+      await t().request("POST", "/api/organizations", {
+        name,
+        goal: goal.goal,
+        ...(completionCriteria === null ? {} : { completionCriteria }),
+      }),
+      201,
+      organizationDetailSchema
+    );
     await t().drain();
-    return organizationDetailSchema.parse(res.body);
+    return created;
   };
-  const say = async (orgId: string, body: string) => {
-    const res = await t().request(
-      "POST",
-      `/api/organizations/${orgId}/messages`,
-      { body }
+  const say = async (orgId: string, body: string) =>
+    answered(
+      await t().request("POST", `/api/organizations/${orgId}/messages`, {
+        body,
+      }),
+      201,
+      conversationMessageSchema
     );
-    expect(res.status).toBe(201);
-  };
-  const tasksOf = async (orgId: string) =>
-    taskListSchema.parse(await get(`/api/organizations/${orgId}/tasks`));
-  const taskDetail = async (orgId: string, taskId: string) =>
-    taskDetailSchema.parse(
-      await get(`/api/organizations/${orgId}/tasks/${taskId}`)
-    );
-  const eventsOf = async (orgId: string) =>
-    eventListSchema.parse(await get(`/api/organizations/${orgId}/events`));
+  const tasksOf = (orgId: string) =>
+    get(`/api/organizations/${orgId}/tasks`, taskListSchema);
+  const taskDetail = (orgId: string, taskId: string) =>
+    get(`/api/organizations/${orgId}/tasks/${taskId}`, taskDetailSchema);
+  const eventsOf = (orgId: string) =>
+    get(`/api/organizations/${orgId}/events`, eventListSchema);
   /**
    * 초기 연구 승인을 받아 `연구 진행`에 들어선 조직. 생성으로 깨어난 Lead가 초기 연구 승인을 요청하고,
    * 승인 결정에는 Lead가 답장만 하며 작업은 아직 없다.
@@ -231,16 +237,23 @@ export function serverHelpers(t: () => TestServerClient) {
     const created = await create(name);
     const lead = created.agents.find((a) => a.role === "lead")!;
     agents.queue(lead.id, leadReplyScript);
-    const [approval] = await get(`/api/organizations/${created.id}/approvals`);
-    const decided = await t().request(
-      "POST",
-      `/api/organizations/${created.id}/approvals/${approval.id}/decision`,
-      { decision: "approve" }
+    const [approval] = await get(
+      `/api/organizations/${created.id}/approvals`,
+      approvalSummaryListSchema
     );
-    expect(decided.status).toBe(200);
+    answered(
+      await t().request(
+        "POST",
+        `/api/organizations/${created.id}/approvals/${approval!.id}/decision`,
+        { decision: "approve" }
+      ),
+      200,
+      approvalSchema
+    );
     await t().drain();
-    const org = organizationDetailSchema.parse(
-      await get(`/api/organizations/${created.id}`)
+    const org = await get(
+      `/api/organizations/${created.id}`,
+      organizationDetailSchema
     );
     expect(org.stage).toBe("researching");
     const workers = org.agents.filter((a) => a.role === "worker");

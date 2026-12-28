@@ -4,6 +4,19 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { Socket } from "node:net";
 import {
+  isBoolean,
+  isEither,
+  isFilledListOf,
+  isListOf,
+  isMaybe,
+  isNumber,
+  isObjectOf,
+  isOneOf,
+  isText,
+  readJson,
+  type Is,
+} from "./json-read-support.ts";
+import {
   ControlMessageMalformed,
   MessageReader,
   encodeMessage,
@@ -43,6 +56,30 @@ export type FakeSupervisor = {
   /** SIGTERM을 받으면 남길 파일. */
   termLog?: string;
 };
+
+const isTexts = isListOf(isText);
+const isFakeSupervisor: Is<FakeSupervisor> = isObjectOf({
+  hello: isMaybe(isText),
+  leader: isMaybe(
+    isObjectOf({
+      command: isTexts,
+      stdout: isOneOf("ignore", "inherit"),
+      detached: isBoolean,
+      reportsExit: isBoolean,
+    })
+  ),
+  answers: isTexts,
+  ending: isEither(
+    isObjectOf({ kind: isOneOf("after-answering", "stop-unanswered") }),
+    isObjectOf({
+      kind: isOneOf("when-stopped"),
+      replies: isFilledListOf(isText),
+      exitCode: isNumber,
+      lingerMs: isNumber,
+    })
+  ),
+  termLog: isMaybe(isText),
+});
 
 /** 같은 약속 판이지만 첫 메시지에 시작 시각과 부팅의 칸이 없는 실행기. */
 export const unnamedStart: FakeSupervisor = {
@@ -180,6 +217,5 @@ if (import.meta.main) {
   const [config] = process.argv.slice(2);
   if (config === undefined)
     throw new Error("the fake supervisor needs its config");
-  // 설정은 이 파일의 형으로 시험이 만든 JSON이다.
-  run(JSON.parse(config) as FakeSupervisor);
+  run(readJson(config, isFakeSupervisor));
 }

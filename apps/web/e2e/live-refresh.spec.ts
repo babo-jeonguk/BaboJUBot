@@ -4,7 +4,19 @@ import {
   type Route,
   type WebSocketRoute,
 } from "@playwright/test";
-import { firstApprovalId, goalInput } from "./support/organization.ts";
+import {
+  agentInstructionsSchema,
+  instructionCopySchema,
+  organizationSchema,
+  streamFrameSchema,
+} from "@babojubot/contracts";
+import {
+  approved,
+  createdOrganization,
+  firstApprovalId,
+  readState,
+} from "./support/organization.ts";
+import { answered } from "./support/replies.ts";
 import { isReadyFrame } from "./support/live-events.ts";
 import {
   neverAborted,
@@ -68,60 +80,75 @@ async function watchGets(owner: TieredOwner, page: Page, under: string) {
   };
 }
 
-/** `routeWebSocket`으로 가로챈 page라 구독 준비는 `openWithLiveEvents` 대신 `ready` frame으로 본다. */
-async function pausableEvents(owner: TieredOwner, page: Page) {
-  let paused = false;
-  const held: (string | Buffer)[] = [];
+/**
+ * 화면에 가는 Event stream을 붙잡아 frame을 하나씩 넘긴다. `routeWebSocket`으로 가로챈 page라 `openWithLiveEvents`를 쓰지 않는다.
+ * 화면은 한 Event에서 조직, Inbox 차례로 함께 다시 부른다. Inbox 조회 하나를 늘 붙잡아 두면 그것이 끝나자마자 시작된 다음 조회는
+ * 그사이 넘긴 frame의 것뿐이라, 화면이 그 frame을 받아 앞선 조직 조회까지 표시했다는 증거다.
+ */
+async function steppedEvents(owner: TieredOwner, page: Page) {
+  const inboxPath = "/api/inbox";
+  const inbox = await watchGets(owner, page, inboxPath);
+  let inFlight = inbox.hold(inboxPath);
+  const waiting: (string | Buffer)[] = [];
+  let passing = false;
+  let arrived: (() => void) | undefined;
   let toPage: WebSocketRoute | undefined;
-  const ready = owner.signal();
   await page.routeWebSocket(/\/api\/events/, (ws) => {
-    const server = ws.connectToServer();
-    server.onMessage((message) => {
-      if (isReadyFrame(message)) ready.fire();
-      if (paused) held.push(message);
-      else ws.send(message);
-    });
     toPage = ws;
+    ws.connectToServer().onMessage((message) => {
+      if (passing) return ws.send(message);
+      waiting.push(message);
+      arrived?.();
+    });
   });
+  const next = async (
+    wanted: (message: string | Buffer) => boolean,
+    code: "WEB_LIVE_READY" | "WEB_LIVE_EVENT"
+  ) => {
+    for (;;) {
+      const at = waiting.findIndex(wanted);
+      if (at >= 0) return waiting.splice(at, 1)[0]!;
+      const more = owner.signal();
+      arrived = more.fire;
+      await owner.wait(more.arrived, code);
+    }
+  };
+  const deliver = async (message: string | Buffer) => {
+    await inFlight.held();
+    const following = inbox.hold(inboxPath);
+    toPage!.send(message);
+    inFlight.release();
+    await following.held();
+    inFlight = following;
+  };
   return {
-    ready: () => owner.wait(ready.arrived, "WEB_LIVE_READY"),
-    pause: () => {
-      paused = true;
-    },
-    resume: () => {
-      paused = false;
-      for (const message of held.splice(0)) toPage?.send(message);
+    /** 구독 성립을 넘긴다. 화면은 모든 조회를 다시 부른다. */
+    ready: async () => deliver(await next(isReadyFrame, "WEB_LIVE_READY")),
+    /** 그 조직의 다음 Event 하나를 넘기고 화면이 처리하기를 기다린다. */
+    deliver: async (organizationId: string) =>
+      deliver(
+        await next((message) => {
+          const frame = streamFrameSchema.parse(JSON.parse(String(message)));
+          return (
+            frame.type === "event" &&
+            frame.event.organizationId === organizationId
+          );
+        }, "WEB_LIVE_EVENT")
+      ),
+    /** 남은 frame과 뒤에 올 frame을 모두 그대로 넘긴다. */
+    pass: () => {
+      passing = true;
+      for (const message of waiting.splice(0)) toPage!.send(message);
+      inFlight.release();
     },
   };
 }
 
-/** 화면 코드의 관찰점(`apps/web/src/live-events.ts`)을 본다. 후속 Event는 Lead의 실행이 낸다. */
-const queuedAfterEvent = (page: Page, queryKey: readonly string[]) =>
-  expect
-    .poll(
-      async () =>
-        JSON.parse(
-          await page.evaluate(
-            () => document.documentElement.dataset.liveRefreshQueued ?? "[]"
-          )
-        ) as string[]
-    )
-    .toContain(JSON.stringify(queryKey));
-
 async function awaitingApproval(owner: TieredOwner, page: Page, name: string) {
-  const created = await page.request.post("/api/organizations", {
-    data: { name, ...goalInput },
-  });
-  const org = (await created.json()) as { id: string };
+  const org = await createdOrganization(page.request, { name });
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const approvalId = await firstApprovalId(owner, page.request, org.id);
-  const approve = async () => {
-    const decided = await page.request.post(
-      api(`/approvals/${approvalId}/decision`),
-      { data: { decision: "approve" } }
-    );
-    expect(decided.status()).toBe(200);
-  };
+  const approve = () => approved(page.request, org.id, approvalId);
   return { org, api, approve };
 }
 
@@ -137,23 +164,24 @@ test("another tab follows the burst of Events from an initial approval while the
   );
   const watcher = await context.newPage();
   const gets = await watchGets(owner, watcher, api(""));
-  const events = await pausableEvents(owner, watcher);
+  const events = await steppedEvents(owner, watcher);
   await watcher.goto(`/orgs/${org.id}/agents`);
-  await events.ready();
   const team = watcher.getByRole("region", { name: "조직도" });
   await expect(team.locator("[data-agent-node]")).toHaveCount(1);
 
+  await events.ready();
   const organizationPath = api("");
   const held = gets.hold(organizationPath);
   await approve();
+  await events.deliver(org.id);
   await held.held();
-  await queuedAfterEvent(watcher, ["organizations", org.id]);
-  // 새 Event를 멈춘 채 풀어 준다. 그래도 다시 불러오면 그것은 붙잡힌 동안 받은 Event의 표시 때문이다.
-  events.pause();
+  await events.deliver(org.id);
+  await events.deliver(org.id);
+  // 새 Event를 넘기지 않고 풀어 준다. 그래도 다시 불러오면 그것은 붙잡힌 동안 받은 Event의 표시 때문이다.
   const again = gets.nextStart(organizationPath);
   held.release();
   await again();
-  events.resume();
+  events.pass();
   await expect(team).toContainText("작업자 2명");
   expect(gets.maxInFlight()).toBe(1);
 });
@@ -163,25 +191,22 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   context,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "느린 사본 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "느린 사본 E2E 조직",
   });
-  const org = (await created.json()) as {
-    id: string;
-    agents: { id: string; role: string }[];
-  };
   const leadId = org.agents.find((a) => a.role === "lead")!.id;
   const api = `/api/organizations/${org.id}/agents/${leadId}/instructions`;
-  const { copies } = (await (await page.request.get(api)).json()) as {
-    copies: { id: string; path: string }[];
-  };
+  const { copies } = await readState(
+    page.request,
+    api,
+    agentInstructionsSchema
+  );
   const role = copies.find((c) => c.path === "AGENTS.md")!;
 
   const watcher = await context.newPage();
   const gets = await watchGets(owner, watcher, api);
-  const events = await pausableEvents(owner, watcher);
+  const events = await steppedEvents(owner, watcher);
   await watcher.goto(`/orgs/${org.id}/agents/${leadId}/instructions`);
-  await events.ready();
   const section = watcher.getByRole("region", {
     name: "Role·Soul·Skill 사본",
   });
@@ -191,23 +216,20 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   await editor.fill(draft);
 
   const held = gets.hold(api);
-  const saved = await page.request.put(`${api}/${role.id}`, {
-    data: { content: "# 다른 곳에서 저장\n", expectedRevision: 1 },
-  });
-  expect(saved.status()).toBe(200);
+  await events.ready();
   await held.held();
-  await queuedAfterEvent(watcher, [
-    "organizations",
-    org.id,
-    "agents",
-    leadId,
-    "instructions",
-  ]);
-  events.pause();
+  await answered(
+    page.request.put(`${api}/${role.id}`, {
+      data: { content: "# 다른 곳에서 저장\n", expectedRevision: 1 },
+    }),
+    200,
+    instructionCopySchema
+  );
+  await events.deliver(org.id);
   const again = gets.nextStart(api);
   held.release();
   await again();
-  events.resume();
+  events.pass();
   await expect(section.getByRole("alert")).toContainText(
     "다른 곳에서 먼저 저장했습니다 (revision 2)"
   );
@@ -225,10 +247,9 @@ test("after the Event stream drops and reconnects, another tab shows what change
   context,
   owner,
 }) => {
-  const created = await page.request.post("/api/organizations", {
-    data: { name: "재연결 E2E 조직", ...goalInput },
+  const org = await createdOrganization(page.request, {
+    name: "재연결 E2E 조직",
   });
-  const org = (await created.json()) as { id: string };
 
   const watcher = await context.newPage();
   const reconnect: { gate?: Pick<ReturnType<TieredOwner["gate"]>, "wait"> } =
@@ -264,11 +285,13 @@ test("after the Event stream drops and reconnects, another tab shows what change
   const reconnecting = owner.gate();
   reconnect.gate = reconnecting;
   await connection!.close();
-  const changed = await page.request.put(
-    `/api/organizations/${org.id}/approval-policy`,
-    { data: { addWorker: true } }
+  await answered(
+    page.request.put(`/api/organizations/${org.id}/approval-policy`, {
+      data: { addWorker: true },
+    }),
+    200,
+    organizationSchema
   );
-  expect(changed.status()).toBe(200);
   await expect(policy).not.toBeChecked();
 
   const second = owner.signal();

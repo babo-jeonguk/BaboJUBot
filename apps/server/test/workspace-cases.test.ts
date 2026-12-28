@@ -36,6 +36,7 @@ import {
   type CaseNote,
 } from "@babojubot/process/testing";
 import { expect, it, vi, type TestContext } from "vitest";
+import { z } from "zod";
 import { readerExit, Workspaces } from "../src/workspace.ts";
 import { unused } from "./stand-ins.ts";
 import {
@@ -532,7 +533,7 @@ it("ENV identifies the file system under test", async (context) => {
   console.log(JSON.stringify(environment));
   const expected = process.env.BABOJUBOT_FILES_EXPECT;
   if (expected) {
-    const want = JSON.parse(expected) as Record<string, unknown>;
+    const want = z.record(z.string(), z.unknown()).parse(JSON.parse(expected));
     for (const [key, value] of Object.entries(want))
       expect(
         (environment as Record<string, unknown>)[key],

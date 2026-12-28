@@ -1,5 +1,10 @@
+import assert from "node:assert/strict";
 import { expect } from "@playwright/test";
-import { drawnPath, drawnTogether, readCurves } from "./map-curves.ts";
+import {
+  drawnTogether,
+  expectDrawnTogether,
+  readCurves,
+} from "./map-curves.ts";
 import { test } from "./owner.ts";
 
 const faint = '<path data-id="a" d="M 0,0 L 10,20"></path>';
@@ -25,15 +30,18 @@ test("a link is drawn only when each layer has exactly one path for it", async (
   ]);
 });
 
-test("the path to compare with is read after the link is drawn", async ({
+test("the wait for a link to be drawn reads again until each layer has its path", async ({
   page,
 }) => {
   await page.setContent(mapOf());
+  const reads: boolean[] = [];
   // 첫 읽기는 그리기 전의 화면을 받고, 그 읽기가 끝난 뒤에 그려진다.
-  const read = async () => {
+  await expectDrawnTogether(async () => {
     const [curves] = await readCurves(page, "rm-layer", ["a"]);
+    assert(curves !== undefined);
+    reads.push(drawnTogether(curves));
     await page.setContent(mapOf(faint));
-    return curves!;
-  };
-  expect(await drawnPath(read)).toEqual([0, 0, 10, 20]);
+    return curves;
+  });
+  expect(reads).toEqual([false, true]);
 });

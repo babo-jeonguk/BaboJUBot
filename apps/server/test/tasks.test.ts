@@ -4,6 +4,7 @@ import {
   taskCommentSchema,
   type WakeReason,
 } from "@babojubot/contracts";
+import { answered } from "@babojubot/contracts/testing";
 import type { Script } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -99,10 +100,9 @@ describe("tasks and worker runs", () => {
         createdByRunId: workerRunId,
       }),
     ]);
-    const artifact = artifactSchema.parse(
-      await get(
-        `/api/organizations/${org.id}/artifacts/${detail.artifacts[0]!.id}`
-      )
+    const artifact = await get(
+      `/api/organizations/${org.id}/artifacts/${detail.artifacts[0]!.id}`,
+      artifactSchema
     );
     expect(artifact.content).toContain("# 오류 유형 분류 메모");
 
@@ -396,7 +396,7 @@ describe("tasks and worker runs", () => {
       `/api/organizations/${org.id}/tasks/${task!.id}/comments`,
       { body: "왜 끝났나요?" }
     );
-    expect(comment.status).toBe(201);
+    answered(comment, 201, taskCommentSchema);
     leadDone.open();
     workerBusy.open();
     await t.drain();
@@ -503,8 +503,9 @@ describe("tasks and worker runs", () => {
     const { artifacts } = await taskDetail(org.id, task!.id);
     expect(artifacts).toHaveLength(3);
     for (const [i, summary] of artifacts.entries()) {
-      const artifact = artifactSchema.parse(
-        await get(`/api/organizations/${org.id}/artifacts/${summary.id}`)
+      const artifact = await get(
+        `/api/organizations/${org.id}/artifacts/${summary.id}`,
+        artifactSchema
       );
       expect(artifact.content).toBe(contents[i]);
     }
@@ -552,8 +553,7 @@ describe("tasks and worker runs", () => {
         body
       );
     const res = await comment({ body: "근거를 보강해 주세요" });
-    expect(res.status).toBe(201);
-    const posted = taskCommentSchema.parse(res.body);
+    const posted = answered(res, 201, taskCommentSchema);
     expect(posted).toMatchObject({
       author: "owner",
       agentId: null,
@@ -643,8 +643,7 @@ describe("tasks and worker runs", () => {
         `/api/organizations/${org.id}/tasks/${task!.id}/comments`,
         { body }
       );
-      expect(res.status).toBe(201);
-      return taskCommentSchema.parse(res.body).id;
+      return answered(res, 201, taskCommentSchema).id;
     };
     const first = await post("첫 댓글");
     const second = await post("둘째 댓글");

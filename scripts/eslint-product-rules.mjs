@@ -45,6 +45,7 @@ const wrappers = new Set([
   "TSAsExpression",
   "TSNonNullExpression",
   "TSSatisfiesExpression",
+  "TSTypeAssertion",
 ]);
 
 function unwrap(node) {
@@ -69,6 +70,7 @@ function readsOutsideData(node, sourceCode) {
   // 응답 본문과 그 Promise를 잇는 메서드는 호출 결과(출처를 모르는 값)의 메서드라 이름으로 본다.
   switch (callee.property.name) {
     case "json":
+    case "postDataJSON":
       return true;
     case "catch":
       return readsOutsideData(callee.object, sourceCode);
@@ -85,9 +87,19 @@ function readsOutsideData(node, sourceCode) {
   }
 }
 
+/** 읽은 값의 형을 아직 정하지 않은 표기(`unknown`, `Promise<unknown>`). */
+const leavesUnknown = (type) =>
+  type.type === "TSUnknownKeyword" ||
+  (type.type === "TSTypeReference" &&
+    type.typeName.type === "Identifier" &&
+    type.typeName.name === "Promise" &&
+    type.typeArguments?.params.every(leavesUnknown) === true);
+const isTypeAssertion = (node) =>
+  node.type === "TSAsExpression" || node.type === "TSTypeAssertion";
+
 /**
- * 알려진 한계: 읽는 호출에 바로 붙은 단정만 본다. 타입 없는 중간 변수, 조건식, 블록 본문이나 함수 이름으로 넘긴 콜백,
- * `globalThis.JSON`을 거친 값의 단정은 잡지 못하며 그 경우는 리뷰가 본다.
+ * 알려진 한계: 읽는 호출에 바로 붙은 단정과, 형을 적은 변수·필드에 바로 담는 것만 본다. 타입 없는 중간 변수, 조건식, 블록
+ * 본문이나 함수 이름으로 넘긴 콜백, `globalThis.JSON`을 거친 값의 단정은 잡지 못하며 그 경우는 리뷰가 본다.
  */
 const noAssertionOnParsedData = {
   meta: {
@@ -95,7 +107,7 @@ const noAssertionOnParsedData = {
     type: "problem",
     docs: {
       description:
-        "Disallow asserting a type directly on parsed JSON or a response body",
+        "Disallow asserting or declaring a type directly on parsed JSON or a response body",
     },
     schema: [],
     messages: {
@@ -104,11 +116,29 @@ const noAssertionOnParsedData = {
     },
   },
   create(context) {
+    const judge = (node, type, value) => {
+      if (
+        type &&
+        value &&
+        !leavesUnknown(type) &&
+        readsOutsideData(value, context.sourceCode)
+      )
+        context.report({ node, messageId: "asserted" });
+    };
+    /** 담는 값에 단정이 붙었으면 그 단정에서 알린다. */
+    const judgeDeclared = (node, annotation, value) => {
+      if (value && !isTypeAssertion(value))
+        judge(node, annotation?.typeAnnotation, value);
+    };
     return {
-      TSAsExpression(node) {
-        if (node.typeAnnotation.type === "TSUnknownKeyword") return;
-        if (readsOutsideData(node.expression, context.sourceCode))
-          context.report({ node, messageId: "asserted" });
+      "TSAsExpression, TSTypeAssertion"(node) {
+        judge(node, node.typeAnnotation, node.expression);
+      },
+      VariableDeclarator(node) {
+        judgeDeclared(node, node.id.typeAnnotation, node.init);
+      },
+      PropertyDefinition(node) {
+        judgeDeclared(node, node.typeAnnotation, node.value);
       },
     };
   },
@@ -759,6 +789,15 @@ export const processNonLaunchers = [
   "callAttribution",
   "folderHolds",
   "insideFolder",
+  "isEither",
+  "isJsonObject",
+  "isListOf",
+  "isMaybe",
+  "isNumber",
+  "isObjectOf",
+  "isOneOf",
+  "isText",
+  "readJson",
   "realPlace",
   "watchDiagnostics",
   "diagnosticsIn",

@@ -1,21 +1,16 @@
-import { expect, type Page } from "@playwright/test";
+import { organizationSchema } from "@babojubot/contracts";
+import { expect } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
-  goalInput,
+  createdOrganization,
   inboxOrganizationLinks,
+  openInbox,
   leadComposer,
   railOrganizationLink,
 } from "./support/organization.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { test } from "./support/owner.ts";
-
-async function openInbox(page: Page) {
-  const button = page
-    .getByRole("navigation", { name: "연구 조직" })
-    .getByRole("button", { name: /^Inbox/ });
-  if ((await button.getAttribute("aria-expanded")) !== "true")
-    await button.click();
-}
+import { answered } from "./support/replies.ts";
 
 // CONTRIBUTING.md 데모 시나리오의 손 조작 순서와 같다. 주요 사용자 행동은 모두 화면으로 하고, 조회 API는 쓰지 않는다.
 test("the demo scenario walks one organization from creation with a goal through the initial approval, worker results, pause and resume, a worker approval and the result review to final completion", async ({
@@ -48,10 +43,7 @@ test("the demo scenario walks one organization from creation with a goal through
   await test.step("연구 목표와 완료 기준을 적어 조직을 만들면 Lead가 초기 연구 승인을 요청한다", async () => {
     // 같은 표시 이름의 다른 조직이 이미 있어도(앞선 실행·다른 spec) 이 시나리오는 자기가 만든 조직만 본다.
     // 그런 조직을 먼저 하나 만들어 두어, 이름으로 고르는 검사가 실행 순서와 무관하게 여기서 드러나게 한다.
-    const sameName = await page.request.post("/api/organizations", {
-      data: { name, ...goalInput },
-    });
-    expect(sameName.status()).toBe(201);
+    await createdOrganization(page.request, { name });
     await openWithLiveEvents(owner, page, "/");
     await rail.getByRole("button", { name: "새 연구 조직" }).click();
     const dialog = page.getByRole("dialog", { name: "새 연구 조직" });
@@ -181,7 +173,7 @@ test("the demo scenario walks one organization from creation with a goal through
       )
     );
     await policy.check();
-    expect((await saved).ok()).toBe(true);
+    await answered(await saved, 200, organizationSchema);
     await page.reload();
     await expect(policy).toBeChecked();
   });
@@ -278,7 +270,7 @@ test("the demo scenario walks one organization from creation with a goal through
     await expect(decision.getByRole("button")).toHaveCount(0);
     await expect(stageLink("최종 완료")).toBeVisible();
 
-    await openInbox(page);
+    // 결과 검토 때 연 패널이 그대로 있다.
     const panel = page.getByRole("complementary", { name: "Inbox" });
     await panel.getByRole("button", { name: "현재 조직" }).click();
     await expect(panel).toContainText("주의가 필요한 항목이 없습니다.");

@@ -1,3 +1,4 @@
+import { isJsonObject, readJson } from "./json-read-support.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 
 /** 진단 줄 하나에서 시험이 보는 것. 글은 사람이 읽는 안내라 돌려주지 않는다. 줄에 없는 칸은 여기에도 없다. */
@@ -31,7 +32,7 @@ function readDiagnostic(given: readonly unknown[]): LoggedDiagnostic {
     return {
       event,
       ...(fields !== undefined && {
-        fields: JSON.parse(fields) as Record<string, unknown>,
+        fields: readJson(fields, isJsonObject),
       }),
       ...(cause !== undefined && { cause }),
     };

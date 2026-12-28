@@ -1,6 +1,12 @@
-import type { CleanupNotice } from "@babojubot/contracts";
+import {
+  cleanupRecheckSchema,
+  providerSettingsSchema,
+  type CleanupNotice,
+} from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
+import { readState } from "./support/organization.ts";
+import { answered, fulfillJson, fulfillFailure } from "./support/replies.ts";
 import { test } from "./support/shared-settings.ts";
 
 // 안내는 서버가 만들어, 이 화면 시험은 설정 응답에 네 종류를 싣는다. 서버가 싣고 내리는 일은 서버 시험이 본다(apps/server/test/cleanup.test.ts).
@@ -32,26 +38,24 @@ async function withNotices(page: Page, notices: CleanupNotice[]) {
   const shown = { notices, unconfirmed: [] as string[], fails: false };
   await page.route("**/api/providers", async (route) => {
     const response = await route.fetch();
-    const settings = (await response.json()) as Record<string, unknown>;
-    await route.fulfill({
-      response,
-      json: { ...settings, cleanup: shown.notices },
-    });
+    const settings = await answered(response, 200, providerSettingsSchema);
+    await fulfillJson(
+      route,
+      providerSettingsSchema,
+      { ...settings, cleanup: shown.notices },
+      { response }
+    );
   });
   await page.route("**/api/providers/cleanup/recheck", async (route) => {
-    if (shown.fails)
-      return route.fulfill({
-        status: 500,
-        json: { error: { code: "internal" } },
-      });
-    const settings = (await (
-      await page.request.get("/api/providers")
-    ).json()) as Record<string, unknown>;
-    await route.fulfill({
-      json: {
-        settings: { ...settings, cleanup: shown.notices },
-        unconfirmed: shown.unconfirmed,
-      },
+    if (shown.fails) return fulfillFailure(route, 500, "internal");
+    const settings = await readState(
+      page.request,
+      "/api/providers",
+      providerSettingsSchema
+    );
+    await fulfillJson(route, cleanupRecheckSchema, {
+      settings: { ...settings, cleanup: shown.notices },
+      unconfirmed: shown.unconfirmed,
     });
   });
   return shown;

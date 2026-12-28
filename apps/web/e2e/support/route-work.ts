@@ -11,8 +11,6 @@ declare module "@babojubot/process/test-support" {
     WEB_ROUTE_ARRIVED: Record<string, never>;
     /** 처리기가 정한 차례의 요청을 받기까지. */
     WEB_REQUEST_STARTED: Record<string, never>;
-    /** 처리기가 요청의 끊김을 보기까지. */
-    WEB_ROUTE_LOST: Record<string, never>;
     /** 진행 중인 처리기가 끝나고 route를 떼기까지. */
     WEB_ROUTE_DETACH: Record<string, never>;
   }
@@ -28,32 +26,6 @@ async function detachRoutes(page: Page, deadline: StageDeadline) {
     page.unrouteAll({ behavior: "wait" }),
     "WEB_ROUTE_DETACH"
   );
-}
-
-/**
- * 처리기가 기다릴 gate(소유자 gate)와 그 page의 route 떼기를 놓기로 둔 획득을 함께 만든다. route를 걸기 전에 부른다.
- * 시험 중간의 한 지점에서 붙잡기를 끝내려면 `end()`를 부른다: 놓기를 그때 한 번 돌려 gate를 열고 route를 떼고, 정리는 같은 결과를 받는다.
- * 처리기는 기다리는 자리에서 `released()`를 부르고, 시험은 `release()`로 gate만 연다.
- */
-export function heldRoutes(
-  owner: Pick<TieredOwner, "acquire" | "end" | "gate">,
-  page: Page,
-  what: string
-) {
-  const gate = owner.gate();
-  const routes = owner.acquire(
-    () => ({ page }),
-    async (_held, deadline) => {
-      gate.open();
-      await detachRoutes(page, deadline);
-    },
-    what
-  );
-  return {
-    released: () => gate.wait(neverAborted),
-    release: () => gate.open(),
-    end: () => owner.end(routes),
-  };
 }
 
 /**
