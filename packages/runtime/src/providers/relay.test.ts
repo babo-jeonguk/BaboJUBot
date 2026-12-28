@@ -206,6 +206,14 @@ function hub(
   };
 }
 
+/** 읽으면 던지는 목적지. 중계가 예상하지 않은 실패를 판정 한가운데서 낸다. */
+const unreadableDestination = (code: string): Destination => ({
+  ...destination({ host: "localhost", port: 1 }),
+  get port(): number {
+    throw Object.assign(new Error("the destination cannot be read"), { code });
+  },
+});
+
 const identity = {
   organizationId: "00000000-0000-4000-8000-00000000000a",
   agentId: "00000000-0000-4000-8000-00000000000b",
@@ -1140,6 +1148,50 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     );
     expect(target.accepted.length).toBe(0);
   });
+
+  it.each(["a tunnel", "a plain HTTP request"])(
+    "closes only the connection it failed on when serving %s fails unexpectedly",
+    async (kind) => {
+      const target = await fixture("echo");
+      const errors = watchDiagnostics(folders, "error");
+      const allowed = destination({
+        host: "localhost",
+        port: target.port,
+        addresses: ["127.0.0.1", "::1"],
+      });
+      let broken = true;
+      const { relays } = hub({
+        research: async () =>
+          broken ? [unreadableDestination("DESTINATION_BROKE")] : [allowed],
+      });
+      const relay = relays.open({ identity, required: [] });
+      await ready(relay);
+      const client = acquireClosable(
+        folders,
+        () => net.connect(path.join(relay.directory, "egress.sock")),
+        "a relay client"
+      );
+      const closed = folders.observe(client, "close");
+      client.resume();
+      client.write(
+        kind === "a tunnel"
+          ? `CONNECT localhost:${target.port} HTTP/1.1\r\nHost: localhost\r\n\r\n`
+          : `GET http://localhost:${target.port}/ HTTP/1.1\r\nHost: localhost\r\n\r\n`
+      );
+      await folders.wait(closed, "RELAY_TUNNEL_CLOSED");
+      expect(errors.seen()).toEqual([
+        { event: "relay.connection-unserved", cause: "DESTINATION_BROKE" },
+      ]);
+      expect(target.accepted).toHaveLength(0);
+      broken = false;
+      const next = await openTunnel(
+        relay.directory,
+        `localhost:${target.port}`
+      );
+      expectEstablished(next);
+      expect(await roundTrip(next.socket, "ping")).toBe("ping");
+    }
+  );
 
   // 바깥 답 기다림의 상한은 hook 안 기다림을 끝내지 못하므로, 사건이 오지 않은 기다림은 소유자의 reset이 푼다.
   // 끝(`end`)이 멈춘 기다림의 이름을 알려, 본문이 먼저 실패해도 어느 기다림인지 남는다.
