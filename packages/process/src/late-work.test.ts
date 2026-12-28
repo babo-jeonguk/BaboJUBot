@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { createLateWork, lateWorkLimitMs } from "./late-work.ts";
 import { awaitedLater } from "./test-cleanup.ts";
@@ -8,10 +9,12 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 남은 일의 장부가 끝을 알리기까지. */
     LATE_WORK_ENDED: Record<string, never>;
+    /** 남은 일의 장부를 닫은 프로그램이 끝나기까지. */
+    LATE_WORK_PROGRAM_EXIT: Record<string, never>;
   }
 }
 
-const owner = testFolders({ tier: "quick" });
+const owner = testFolders({ tier: "process" });
 
 const scene = () => {
   const clock = manualClock();
@@ -96,6 +99,33 @@ describe("work whose end nobody waits for", () => {
     await cleanup;
     expect(await closed()).toEqual([]);
     expect(order).toEqual(["work ends", "closed"]);
+  });
+
+  // 손으로 움직이는 시계는 타이머가 프로세스를 붙드는지 보지 못한다.
+  it("tells what is left before the program ends, even when nothing else holds the program", async () => {
+    const module = new URL("./late-work.ts", import.meta.url).href;
+    const child = owner.ownChild(() =>
+      spawn(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `import { createLateWork } from ${JSON.stringify(module)};
+const late = createLateWork({ limitMs: 100 });
+void late.run("check", () => new Promise(() => {}));
+void late.ended().then((left) => console.log(JSON.stringify(left)));`,
+        ],
+        { stdio: ["ignore", "pipe", "inherit"] }
+      )
+    );
+    let answer = "";
+    child.stdout.on("data", (chunk: Buffer) => (answer += String(chunk)));
+    const closed = owner.observe(child, "close");
+    expect(await owner.wait(closed, "LATE_WORK_PROGRAM_EXIT")).toEqual([
+      0,
+      null,
+    ]);
+    expect(answer).toBe('[{"kind":"check","count":1}]\n');
   });
 
   it("hands a failure to the caller only", async () => {

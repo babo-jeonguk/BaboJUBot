@@ -29,14 +29,11 @@ export function createLateWork({
   let limit: unknown;
   const beginClose = () => {
     if (closing.signal.aborted) return;
-    limit = clock.setTimeout(
-      () => {
-        over = true;
-        changed.resolve();
-      },
-      limitMs,
-      { holdsProcess: false }
-    );
+    // 프로세스를 붙든다: 남은 일이 손잡이 없이 멈춰도 `ended`가 답하기 전에 프로세스가 끝나지 않는다.
+    limit = clock.setTimeout(() => {
+      over = true;
+      changed.resolve();
+    }, limitMs);
     closing.abort();
   };
   return {
