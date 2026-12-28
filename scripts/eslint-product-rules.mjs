@@ -177,6 +177,15 @@ const noComputedIn = {
 };
 
 const urlMakers = new Set(["global:URL", "module:url:URL"]);
+/** 적힌 글이 스킴으로 시작하면 그 스킴. 상대 주소와 글이 아닌 것은 undefined다. */
+function writtenScheme(sourceCode, value) {
+  const node = unwrap(keptValue(sourceCode, unwrap(value)));
+  const text =
+    node.type === "TemplateLiteral"
+      ? node.quasis[0].value.cooked
+      : stringOf(node);
+  return /^([a-z][a-z\d+.-]*):/i.exec(text ?? "")?.[1]?.toLowerCase();
+}
 /** 파일 주소임이 적힌 식: `import.meta.url`, `pathToFileURL(…)`, `file:` 글, 그것으로 만든 `new URL(…)`. */
 function isFileUrl(sourceCode, value, depth = 0) {
   // 자기 이름을 다시 쓰는 초기값은 제자리로 돌아온다.
@@ -184,19 +193,25 @@ function isFileUrl(sourceCode, value, depth = 0) {
   const node = unwrap(keptValue(sourceCode, unwrap(value)));
   switch (node.type) {
     case "Literal":
-      return typeof node.value === "string" && /^file:/i.test(node.value);
+    case "TemplateLiteral":
+      return writtenScheme(sourceCode, node) === "file";
     case "MemberExpression":
       return node.object.type === "MetaProperty"
-        ? propertyName(node) === "url"
+        ? node.object.meta.name === "import" && propertyName(node) === "url"
         : propertyName(node) === "href" &&
             isFileUrl(sourceCode, node.object, depth + 1);
     case "CallExpression":
       return originName(sourceCode, node.callee) === "module:url:pathToFileURL";
-    case "NewExpression":
-      return (
-        urlMakers.has(originName(sourceCode, node.callee) ?? "") &&
-        node.arguments.some((each) => isFileUrl(sourceCode, each, depth + 1))
-      );
+    case "NewExpression": {
+      const [first] = node.arguments;
+      if (!first || !urlMakers.has(originName(sourceCode, node.callee) ?? ""))
+        return false;
+      // 스킴이 적힌 첫 인수는 기준 주소를 쓰지 않는다.
+      const scheme = writtenScheme(sourceCode, first);
+      return scheme === undefined
+        ? node.arguments.some((each) => isFileUrl(sourceCode, each, depth + 1))
+        : scheme === "file";
+    }
     default:
       return false;
   }
@@ -1005,6 +1020,29 @@ function signalsInText(sourceCode, node, seen = new Set()) {
   }
 }
 
+/** 구조 분해(선언, 대입, 기본값)로 꺼내는 자리마다 그 값의 출처를 넘긴다. `found`가 참을 돌려준 자리의 안쪽은 보지 않는다. */
+const takenByPattern = (sourceCode, found) => {
+  const walk = (pattern, origin) => {
+    if (pattern.type === "AssignmentPattern") walk(pattern.left, origin);
+    if (pattern.type !== "ObjectPattern" || !origin) return;
+    for (const property of pattern.properties) {
+      if (property.type !== "Property") continue;
+      const name = keyName(property);
+      if (name === undefined) continue;
+      const from = extend(origin, name);
+      if (!found(property, from)) walk(property.value, from);
+    }
+  };
+  const take = (pattern, value) => {
+    if (value) walk(pattern, originOf(sourceCode.getScope(value), value));
+  };
+  return {
+    VariableDeclarator: ({ id, init }) => take(id, init),
+    AssignmentExpression: ({ left, right }) => take(left, right),
+    AssignmentPattern: ({ left, right }) => take(left, right),
+  };
+};
+
 /** `process`의 함수를 얻는 자리마다 그 이름의 판정을 부른다: 꺼내 쓰기, 가져오기, 다시 내보내기, 구조 분해. 다른 이름을 거친 것도 얻은 자리에서 한 번 걸린다. */
 const processReferences = (sourceCode, judges) => {
   const judgeOf = (node) =>
@@ -1023,11 +1061,14 @@ const processReferences = (sourceCode, judges) => {
       if (source && /^(?:node:)?process$/.test(source.value))
         judges.get(node.local.name ?? node.local.value)?.(node);
     },
-    VariableDeclarator(node) {
-      if (node.id.type !== "ObjectPattern") return;
-      for (const variable of sourceCode.getDeclaredVariables(node))
-        judgeOf(variable.identifiers[0])?.(node);
-    },
+    ...takenByPattern(sourceCode, (property, { global, path }) => {
+      const judge =
+        global === "process" && path.length === 1
+          ? judges.get(path[0])
+          : undefined;
+      judge?.(property);
+      return judge !== undefined;
+    }),
   };
 };
 
@@ -2225,7 +2266,10 @@ const lineRunsGit = (line) =>
     return commandName(file.replace(/^(["'])(.*)\1$/, "$2")) === "git";
   });
 
-/** 알려진 한계: 밖에서 받은 명령(매개변수, 실행 중에 만든 글)은 따라가지 않으며 리뷰가 본다. */
+/**
+ * 알려진 한계: 셸 글은 인용을 모르고 구분자로 나누므로 따옴표 안의 글도 명령으로 읽고, 빈칸이 든 경로의 git은 놓친다. 다른 프로그램을 거친
+ * 실행(`command git`), 변수에 담은 인수 목록, 밖에서 받은 명령(매개변수, 실행 중에 만든 글)은 따라가지 않으며 리뷰가 본다.
+ */
 const gitThroughOneModule = {
   meta: {
     /** @type {"problem"} */
@@ -3467,19 +3511,11 @@ const noGlobalTimer = {
     const { sourceCode } = context;
     const report = (node) => context.report({ node, messageId: "timer" });
     // 다른 이름에 담거나 넘겨도 전역에서 꺼낸 자리에서 한 번 본다.
-    const taken = (pattern, origin) => {
-      if (pattern.type === "AssignmentPattern") taken(pattern.left, origin);
-      if (pattern.type !== "ObjectPattern" || !origin) return;
-      for (const property of pattern.properties) {
-        if (property.type !== "Property") continue;
-        const name = keyName(property);
-        if (name === undefined) continue;
-        const from = extend(origin, name);
-        if (isGlobalTimer(from)) report(property);
-        else taken(property.value, from);
-      }
-    };
-    const originAt = (node) => originOf(sourceCode.getScope(node), node);
+    const taken = takenByPattern(sourceCode, (property, origin) => {
+      const timer = isGlobalTimer(origin);
+      if (timer) report(property);
+      return timer;
+    });
     const imports = importSites(context, (site) => {
       if (!site.typeOnly && timerModules.has(moduleName(site.source)))
         report(site.sourceNode);
@@ -3500,17 +3536,10 @@ const noGlobalTimer = {
             report(identifier);
       },
       MemberExpression(node) {
-        if (isGlobalTimer(originAt(node))) report(node);
+        if (isGlobalTimer(originOf(sourceCode.getScope(node), node)))
+          report(node);
       },
-      VariableDeclarator(node) {
-        if (node.init) taken(node.id, originAt(node.init));
-      },
-      AssignmentExpression(node) {
-        taken(node.left, originAt(node.right));
-      },
-      AssignmentPattern(node) {
-        taken(node.left, originAt(node.right));
-      },
+      ...taken,
     });
   },
 };

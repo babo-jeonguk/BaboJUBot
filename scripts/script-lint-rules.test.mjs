@@ -520,6 +520,7 @@ const numberSignals = {
   "process.kill through an optional access": `export const stop = (pid) => process?.kill?.(pid);\n`,
   "process.kill through the global object": `export const stop = (pid) => globalThis.process.kill(pid);\n`,
   "kill taken out of process": `const { kill } = process;\nexport const stop = (pid) => kill(pid);\n`,
+  "kill assigned out of process": `let end;\n({ kill: end } = process);\nexport const stop = (pid) => end(pid);\n`,
   "kill imported": `import { kill } from "node:process";\nexport const stop = (pid) => kill(pid);\n`,
   "kill imported under another name": `import { kill as end } from "process";\nexport const stop = (pid) => end(pid);\n`,
   "kill passed on": `export { kill } from "node:process";\n`,
@@ -554,6 +555,8 @@ const keptNumberCalls = [
   // 띄우지 않는 글과 이름이 같은 다른 것.
   `export const title = "process.kill and pgrep are not used";\n`,
   `export function stop(process) {\n  process.kill();\n}\n`,
+  `export let end;\nexport function take(process) {\n  ({ kill: end } = process);\n}\n`,
+  `export let own;\n({ pid: own } = process);\n`,
   `import { pid } from "node:process";\nexport const own = () => pid;\n`,
   `import { launchTree } from "@babojubot/process";\nconst tree = launchTree({ command: [process.execPath, "-e", "1"], args: [], cwd: ".", env: {}, stdio: "pipe" });\nawait tree.stop();\n`,
   `export function run(spawn) {\n  spawn("kill", ["-9", "42"]);\n}\n`,
@@ -1618,6 +1621,13 @@ test("a process ends only by handing process.exit the awaited code of afterOutpu
     `import { exit } from "node:process";\nexit(await afterOutput(0));`,
     `export { exit } from "node:process";`,
     `export { reallyExit } from "process";`,
+    `let end;\n({ exit: end } = process);\nend(await afterOutput(0));`,
+    `let end;\n({ "exit": end = stop } = process);`,
+    `const kept = {};\n({ exit: kept.end } = process);`,
+    `let end;\n({ process: { exit: end } } = globalThis);`,
+    `let end;\n({ reallyExit: end } = process);`,
+    `const { process: { exit } } = globalThis;`,
+    `export const stop = ({ exit } = process) => exit(1);`,
   ])
     assert.deepEqual(
       await idsOf(
