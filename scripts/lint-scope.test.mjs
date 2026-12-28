@@ -139,7 +139,7 @@ test("every E2E file format gets the screen rules", async () => {
   );
 });
 
-test("every test file reads a reply through its entry, and every TypeScript one gives unknown data a shape before reading it", async () => {
+test("every test file reads a reply through its entry and waits for no bare turn, and every TypeScript one gives unknown data a shape before reading it", async () => {
   const tests = execFileSync("git", ["ls-files", "-z"], {
     timeout: stageTierMs.step,
     killSignal: "SIGKILL",
@@ -159,6 +159,7 @@ test("every test file reads a reply through its entry, and every TypeScript one 
     const set = await rulesOf(file);
     for (const rule of [
       "tests/no-unread-reply",
+      "tests/no-tick-wait",
       ...(/\.[cm]?tsx?$/.test(file)
         ? [
             "product/no-assertion-on-parsed-data",

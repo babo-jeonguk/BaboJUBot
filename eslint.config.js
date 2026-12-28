@@ -501,12 +501,14 @@ export default defineConfig([
     },
   },
   {
+    files: testFiles,
+    plugins: { tests: testRules },
+    rules: { "tests/no-tick-wait": "error" },
+  },
+  {
     files: [...testPrograms, ...webSupport],
     plugins: { tests: testRules },
-    rules: {
-      "tests/no-tick-wait": "error",
-      "tests/no-poll-wait": "error",
-    },
+    rules: { "tests/no-poll-wait": "error" },
   },
   {
     // server 시험의 지원 모듈은 이름 있는 관찰을 구현한다.
@@ -516,7 +518,6 @@ export default defineConfig([
     ],
     plugins: { tests: testRules },
     rules: {
-      "tests/no-tick-wait": "error",
       "tests/no-poll-wait": ["error", { implementsObservations: true }],
     },
   },
