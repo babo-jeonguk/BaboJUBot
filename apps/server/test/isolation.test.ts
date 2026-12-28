@@ -1016,10 +1016,10 @@ describe("isolated runs", () => {
     });
   });
 
-  it("answers MCP through the relay at the container's address, not at a foreign name", async () => {
+  it("answers tools through the relay at the container's address, not at a foreign name", async () => {
     const parts = doubleParts();
     const fake = fakeDocker(parts);
-    const answers: [string, number][] = [];
+    const answers: [string, string, number][] = [];
     const { connection } = realConnection(parts.works, {
       onRequest: async (request, signal) => {
         const { token, toolsBaseUrl } = request.access;
@@ -1029,31 +1029,32 @@ describe("isolated runs", () => {
           signal,
           async ([session]) => {
             for (const host of [new URL(toolsBaseUrl).host, "outside.example"])
-              answers.push([
-                host,
-                (
-                  await overSocket(
-                    path.join(session!.directory, "tools.sock"),
-                    "/api/tools/mcp",
-                    signal,
-                    {
-                      method: "POST",
-                      headers: {
-                        host,
-                        authorization: `Bearer ${token}`,
-                        "content-type": "application/json",
-                      },
-                      body: JSON.stringify({
-                        jsonrpc: "2.0",
-                        id: 1,
-                        method: "ping",
-                      }),
-                    }
-                  )
-                ).status,
-              ]);
+              for (const [tool, body] of [
+                ["mcp", { jsonrpc: "2.0", id: 1, method: "ping" }],
+                ["messages", { body: "답" }],
+              ] as const)
+                answers.push([
+                  tool,
+                  host,
+                  (
+                    await overSocket(
+                      path.join(session!.directory, "tools.sock"),
+                      `/api/tools/${tool}`,
+                      signal,
+                      {
+                        method: "POST",
+                        headers: {
+                          host,
+                          authorization: `Bearer ${token}`,
+                          "content-type": "application/json",
+                        },
+                        body: JSON.stringify(body),
+                      }
+                    )
+                  ).status,
+                ]);
           },
-          "the MCP requests over the relay failed"
+          "the tool requests over the relay failed"
         );
       },
     });
@@ -1070,8 +1071,10 @@ describe("isolated runs", () => {
     await helpers(t).createOrganization("real");
     await t.drain();
     expect(answers).toEqual([
-      [new URL(containerToolsOrigin).host, 200],
-      ["outside.example", 403],
+      ["mcp", new URL(containerToolsOrigin).host, 200],
+      ["messages", new URL(containerToolsOrigin).host, 201],
+      ["mcp", "outside.example", 403],
+      ["messages", "outside.example", 403],
     ]);
   });
 

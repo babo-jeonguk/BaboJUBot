@@ -398,6 +398,8 @@ export async function startServer({
       relay.onFailure(() => void readiness.check(connection.id))
     );
   }
+  // 인증 중계는 이 확인 앞에 있다: 프로바이더 CLI가 거기로 어떤 `Host`를 보내는지 확인하지 못했다.
+  toolsApp.use(refuseUntrustedSource([]));
   toolsApp.use(express.json({ limit: jsonBodyLimitBytes }));
   toolsApp.use(orgToolsBasePath, compactionTools);
   toolsApp.use(orgToolsBasePath, organizationTools);

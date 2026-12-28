@@ -15,6 +15,7 @@ import {
 import { answered } from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
+import { readPublicOrigins } from "../src/request-source.ts";
 import { requestFrom } from "./request-from.ts";
 import { scriptedAgents, serverHelpers, calls } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
@@ -53,7 +54,10 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
       return { steps: [{ do: "hold", until: gate.wait }] };
     },
   });
-  const t = await serveTest(owner, { runtime: agents.runtime });
+  const t = await serveTest(owner, {
+    runtime: agents.runtime,
+    publicOrigins: readPublicOrigins("https://research.example"),
+  });
   answered(
     await t.request("POST", "/api/organizations", {
       name: "MCP 조직",
@@ -110,6 +114,7 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
   });
   const { host } = new URL(t.baseUrl);
   expect(await pingAs(t, token, host)).toBe(200);
+  expect(await pingAs(t, token, "research.example")).toBe(200);
   expect(await pingAs(t, token, "outside.example")).toBe(403);
   answered(
     await rpc("tools/call", { name: "get_run_context", arguments: {} }),

@@ -1,5 +1,4 @@
 import type { ActiveRun } from "@babojubot/db";
-import { fromTrustedSource } from "./request-source.ts";
 import type { ToolDispatch } from "./tools.ts";
 import type express from "express";
 import { z } from "zod";
@@ -19,11 +18,6 @@ export function mcpRoutes(
   available: (run: ActiveRun) => Promise<OrgToolName[]>
 ) {
   router.all("/mcp", async (req, res) => {
-    // 격리 실행의 도구 중계는 앱 맨 앞의 확인을 지나지 않는다. 실행 시도는 서버가 들은 주소로만 부르므로 적은 출처를 받지 않는다.
-    if (!fromTrustedSource(req, [])) {
-      res.status(403).json({ error: { code: "forbidden" } });
-      return;
-    }
     if (req.method !== "POST") {
       res.setHeader("Allow", "POST");
       res.sendStatus(405);
