@@ -720,6 +720,21 @@ export default defineConfig([
     rules: { "product/after-commit-only": "error" },
   },
   {
+    files: [`apps/server/src/**/*.${codeFormats}`],
+    ignores: [
+      "apps/server/src/owner-routes.ts",
+      // 조직 도구의 경로는 `orgTools`가 목록이고, `/mcp` 하나가 그 도구들을 함께 부른다.
+      "apps/server/src/tools.ts",
+      "apps/server/src/mcp.ts",
+      // 채널 adapter가 정하는 경로와 화면 파일. 사용자 API가 아니다.
+      "apps/server/src/channel-routes.ts",
+      "apps/server/src/web-files.ts",
+      ...testFiles,
+    ],
+    plugins: { product: productRules },
+    rules: { "product/no-own-express-route": "error" },
+  },
+  {
     files: productFiles,
     ignores: testFiles,
     plugins: { product: productRules },

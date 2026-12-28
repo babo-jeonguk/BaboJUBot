@@ -861,6 +861,50 @@ test("server code reaches the hub and the dispatcher after a commit only through
     );
 });
 
+const routeRule = ["product/no-own-express-route"];
+
+test("server code registers HTTP routes only in the modules that own a list of them", async () => {
+  const head = `import express from "express";\n`;
+  const own = {
+    "an app": `const app = express();\napp.get("/api/new", (_req, res) => res.end());\n`,
+    "a router": `const router = express.Router();\nrouter.post("/new", (_req, res) => res.end());\n`,
+    "a received app": `export const add = (server: express.Express) => server.patch("/api/new", (_req, res) => res.end());\n`,
+    "a narrowed app": `export const add = (app: Pick<express.Express, "put">) => app.put("/api/new", (_req, res) => res.end());\n`,
+    "every method": `express().all("/api/new", (_req, res) => res.end());\n`,
+    "a route": `express().route("/api/new");\n`,
+    "a written key": `express()["delete"]("/api/new", (_req, res) => res.end());\n`,
+    "a computed key": `export const add = (app: express.Express, method: "get" | "post") => app[method]("/api/new", (_req, res) => res.end());\n`,
+    "a method taken by destructuring": `const { get } = express.Router();\nvoid get;\n`,
+    "a method handed over": `const router = express.Router();\nexport const add = router.get;\n`,
+  };
+  for (const [shape, code] of Object.entries(own))
+    await reportedAs(
+      head + code,
+      "apps/server/src/app.ts",
+      routeRule,
+      [diagnostic(routeRule[0], "own")],
+      shape
+    );
+  const allowed = {
+    "a mount": `const app = express();\napp.use("/api/tools", express.Router());\n`,
+    "a request header": `export const host = (req: express.Request) => req.get("host");\n`,
+    "a response header": `export const type = (res: express.Response) => res.get("content-type");\n`,
+    "another get": `export const read = (values: Map<string, string>) => values.get("a");\n`,
+  };
+  for (const [shape, code] of Object.entries(allowed))
+    assert.deepEqual(
+      await lint(head + code, "apps/server/src/app.ts", routeRule),
+      [],
+      shape
+    );
+  for (const place of ["owner-routes.ts", "tools.ts", "channel-routes.ts"])
+    assert.deepEqual(
+      await lint(head + own["an app"], `apps/server/src/${place}`, routeRule),
+      [],
+      place
+    );
+});
+
 test("the read-assertion rule does not replace the bans already on runtime code", async () => {
   // 같은 규칙 이름을 뒤 블록이 덮어쓰면 기존 금지가 조용히 사라진다.
   await reportedAs(
