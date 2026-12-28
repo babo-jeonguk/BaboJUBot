@@ -5940,6 +5940,118 @@ const noBareFileCall = {
   },
 };
 
+const playwrightTestModules = new Set(["@playwright/test", "playwright/test"]);
+/** Playwright의 `test`를 주는 이름. 모듈을 통째로 가져온 이름(`*`)도 준다. */
+const playwrightTestNames = new Set(["test", "_baseTest", "default", "*"]);
+
+const noBarePlaywrightTest = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "disallow taking `test` from Playwright in a web test; the `test` of support/owner.ts owns the round and leaves the shared server idle",
+    },
+    schema: [],
+    messages: {
+      bareTest:
+        "Playwright의 `test`를 바로 가져옵니다. 이 시험은 소유자가 없고, 남긴 조직과 실행이 공용 서버의 실행 칸을 쥐어 뒤의 시험이 대신 실패합니다. `test`는 support/owner.ts에서, 자기 서버를 띄우는 시험이면 support/isolated-server.ts에서 가져오세요.",
+    },
+  },
+  create(context) {
+    return importSites(context, ({ source, typeOnly, names }) => {
+      if (typeOnly || !playwrightTestModules.has(source)) return;
+      for (const name of names)
+        if (!name.typeOnly && playwrightTestNames.has(name.imported))
+          context.report({ node: name.node, messageId: "bareTest" });
+    });
+  },
+};
+
+/** 주소의 끝에서 읽히는 글자. 앞의 읽을 수 없는 조각(서버 주소)은 뺀다. 끝을 읽을 수 없으면 `undefined`. */
+function addressEnd(sourceCode, given) {
+  const node = unwrapped(given);
+  switch (node.type) {
+    case "Literal":
+      return typeof node.value === "string" ? node.value : undefined;
+    case "TemplateLiteral":
+      return node.quasis.at(-1).value.cooked;
+    case "BinaryExpression":
+      return node.operator === "+"
+        ? addressEnd(sourceCode, node.right)
+        : undefined;
+    case "NewExpression":
+      return originName(sourceCode, node.callee) === "global:URL" &&
+        node.arguments.length > 0
+        ? addressEnd(sourceCode, node.arguments[0])
+        : undefined;
+    case "MemberExpression":
+      return propertyName(node) === "href"
+        ? addressEnd(sourceCode, node.object)
+        : undefined;
+    case "Identifier": {
+      const def = bindingOf(sourceCode, node)?.defs[0];
+      return def?.type === "Variable" &&
+        def.parent.kind === "const" &&
+        def.node.id.type === "Identifier" &&
+        def.node.init
+        ? addressEnd(sourceCode, def.node.init)
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** `fetch`에 넘긴 설정이 POST이거나 POST일 수 있는가. 방법을 그 자리에서 읽을 수 없으면 그렇다고 본다. */
+function mayPost(options) {
+  if (options === undefined) return false;
+  const given = unwrapped(options);
+  if (given.type !== "ObjectExpression") return true;
+  const method = given.properties.findLast(
+    (each) => each.type === "SpreadElement" || keyName(each) === "method"
+  );
+  if (method === undefined) return false;
+  if (method.type === "SpreadElement") return true;
+  const { type, value } = unwrapped(method.value);
+  return type !== "Literal" || /^post$/i.test(String(value));
+}
+
+/** 함수가 받은 주소와 다른 이름으로 바꾼 메서드(`({ post: send }) => send(…)`)는 보지 못한다. */
+const noBareOrganizationCreation = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "create an organization only through the entries that hand the request to the test's owner",
+    },
+    schema: [],
+    messages: {
+      bareCreation:
+        "조직을 만드는 요청을 바로 보냅니다. 본문이 답을 기다리지 않고 끝나면 회차가 서버를 비운 뒤에 조직이 생겨 다음 시험이 시작하지 못합니다. `createdOrganization(owner, request, input)`이나 화면의 양식이면 `createdOnScreen(owner, page, submit)`으로 만드세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    return {
+      CallExpression(node) {
+        const [address, options] = node.arguments;
+        if (address === undefined) return;
+        const name = calleeName(node);
+        const posts = name === "post" || (name === "fetch" && mayPost(options));
+        if (!posts) return;
+        const end = addressEnd(sourceCode, address);
+        if (
+          end !== undefined &&
+          /\/api\/organizations\/?(?:[?#].*)?$/.test(end)
+        )
+          context.report({ node, messageId: "bareCreation" });
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "babojubot-tests" },
   rules: {
@@ -5976,5 +6088,7 @@ export default {
     "no-unsignalled-fetch": noUnsignalledFetch,
     "no-bare-schedule-wait": noBareScheduleWait,
     "no-bare-file-call": noBareFileCall,
+    "no-bare-playwright-test": noBarePlaywrightTest,
+    "no-bare-organization-creation": noBareOrganizationCreation,
   },
 };

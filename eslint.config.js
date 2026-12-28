@@ -632,6 +632,19 @@ export default defineConfig([
     },
   },
   {
+    // 공용 서버를 쓰는 시험은 앞뒤로 서버를 비우는 `test`로만 돈다.
+    files: webTests,
+    plugins: { tests: testRules },
+    rules: { "tests/no-bare-playwright-test": "error" },
+  },
+  {
+    // organization.ts는 만드는 요청을 소유자에 맡기는 유일한 입구다.
+    files: [`apps/web/{e2e,bench}/**/*.${codeFormats}`],
+    ignores: ["apps/web/e2e/support/organization.ts"],
+    plugins: { tests: testRules },
+    rules: { "tests/no-bare-organization-creation": "error" },
+  },
+  {
     // 신호를 확인한 뒤에 자리를 재는 입구다.
     files: ["apps/web/e2e/support/{layout,contrast}.ts"],
     plugins: { tests: testRules },
