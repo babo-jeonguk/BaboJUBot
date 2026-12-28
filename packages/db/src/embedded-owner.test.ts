@@ -8,6 +8,7 @@ import path from "node:path";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
 import { callArming } from "@babojubot/process/call-arming";
 import {
+  acquireListener,
   awaitedLater,
   type StageDeadline,
 } from "@babojubot/process/test-cleanup";
@@ -762,6 +763,19 @@ describe(
       ).toBe(true);
     });
 
+    /** 듣는 이 없이 `at`에 남은 실제 소켓. 닫기는 처음 들은 자리의 파일만 지우므로 옮긴 파일이 남는다. */
+    const leaveSocket = async (at: string) => {
+      const heard = path.join(path.dirname(at), "heard.sock");
+      const server = await acquireListener(
+        owner,
+        () => net.createServer(),
+        { path: heard },
+        "the socket left behind"
+      );
+      await owner.step("OWNER_RECORD_IO", async () => fs.renameSync(heard, at));
+      await owner.end(server);
+    };
+
     /** 남은 소켓 하나의 주인 확인이 답을 받지 못하고 멈춰 있는 폴더. */
     const heldSweep = async () => {
       const { base } = await ownTemporaryFolder();
@@ -771,8 +785,8 @@ describe(
       );
       await owner.step("OWNER_RECORD_IO", async () => {
         fs.mkdirSync(privateFolder(base), { mode: 0o700 });
-        fs.writeFileSync(stale, "");
       });
+      await leaveSocket(stale);
       const checking = owner.signal();
       const held: net.Socket[] = [];
       injectUntilCleanup("connectHeld", {
@@ -787,7 +801,11 @@ describe(
         /** 확인은 끊겼고, 모르는 것이라 파일은 남으며, 끊은 것은 실패로 남지 않는다. */
         async expectCut() {
           expect(held.map((socket) => socket.closed)).toEqual([true]);
-          expect(entryState(stale)).toBe("present");
+          expect(
+            await owner.step("OWNER_RECORD_IO", async () =>
+              fs.lstatSync(stale, { throwIfNoEntry: false })?.isSocket()
+            )
+          ).toBe(true);
           return errors.seen();
         },
       };
