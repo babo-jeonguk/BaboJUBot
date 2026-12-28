@@ -5,7 +5,10 @@ import { isDisconnect } from "@babojubot/contracts/failure";
 /** 출력마다 쓴 것이 모두 건너갔는지. */
 export type Sent = { stdout: boolean; stderr: boolean };
 
-/** 비상 종료가 두 출력에 함께 주는 시간. 아무도 읽지 않는 파이프면 출력이 영영 닿지 않는다. */
+/**
+ * 비상 종료가 두 출력에 함께 주는 시간. 아무도 읽지 않는 파이프면 출력이 영영 닿지 않는다.
+ * Windows의 파이프 쓰기는 읽는 쪽을 기다리며 멈추므로, 이 시간은 앞서 멈춘 쓰기를 풀지 못한다.
+ */
 const urgentMs = 100;
 
 /**

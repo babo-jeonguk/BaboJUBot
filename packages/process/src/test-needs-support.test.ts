@@ -393,6 +393,30 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
         `const fs = require("node:fs"); fs.closeSync(0); try { fs.fstatSync(0); console.log("open"); } catch (error) { console.log(error.code); }`
       ),
   },
+  // 쓰기가 기다리지 않으면 바로 끝낸 프로그램의 출력은 뒤가 잘리고, 기다리면 모두 온다. Windows의 Node는 이 파이프를 기다리는 쓰기로 둔다.
+  "unblocked-pipe-writes": {
+    has: "cut",
+    lacks: ["whole"],
+    seen: async () => {
+      const size = 8 << 20;
+      const { code, stdout } = await owner.step(
+        "NEED_BEHAVIOUR",
+        (signal) =>
+          readCommand(
+            process.execPath,
+            [
+              "-e",
+              `process.stdout.write("x".repeat(${size})); process.exit(0);`,
+            ],
+            { limitMs: stageTierMs.step, maxOutputBytes: size + 1, signal }
+          ),
+        { cancel: { endMs: stageTierMs.step } }
+      );
+      const received = `exit ${code} after ${stdout.length} bytes`;
+      if (code !== 0 || stdout.length === 0) return received;
+      return { seen: stdout.length < size ? "cut" : "whole", received };
+    },
+  },
   "quotes-in-file-names": {
     has: "listed",
     lacks: ["ENOENT"],

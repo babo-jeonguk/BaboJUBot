@@ -58,6 +58,10 @@ const osBehaviours = {
     what: "프로그램이 자기 표준 입력을 닫는 것",
     missingOn: ["windows"],
   },
+  "unblocked-pipe-writes": {
+    what: "읽는 쪽이 늦어도 표준 출력·오류 파이프의 쓰기에서 멈추지 않는 것",
+    missingOn: ["windows"],
+  },
   "quotes-in-file-names": {
     what: "따옴표와 탭·줄바꿈이 든 파일 이름",
     missingOn: ["windows"],

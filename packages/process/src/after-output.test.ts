@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { expect, it } from "vitest";
 import { testFolders } from "./test-folders.ts";
+import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -99,28 +100,39 @@ const unread = (body: string) =>
   process.stdout.write("x".repeat(${size}));
   ${body}`);
 
-it("ends in a hurry although nobody reads the output", async () => {
-  const { child, exited } = unread(
-    `process.exit(await afterOutput(130, "urgent"));`
-  );
-  child.stdin.write("go\n");
-  expect(await owner.wait(exited, "AFTER_OUTPUT_EXIT")).toEqual([130, null]);
-});
+it(
+  "ends in a hurry although nobody reads the output",
+  needs("unblocked-pipe-writes"),
+  async () => {
+    const { child, exited } = unread(
+      `process.exit(await afterOutput(130, "urgent"));`
+    );
+    child.stdin.write("go\n");
+    expect(await owner.wait(exited, "AFTER_OUTPUT_EXIT")).toEqual([130, null]);
+  }
+);
 
-it("keeps the code of a hurried end when an ordinary end finishes after it", async () => {
-  const { child, closed } = unread(`
+it(
+  "keeps the code of a hurried end when an ordinary end finishes after it",
+  needs("unblocked-pipe-writes"),
+  async () => {
+    const { child, closed } = unread(`
   const ordinary = afterOutput(0);
   const hurried = await afterOutput(1, "urgent");
   process.stderr.write("hurried");
   process.exit((await ordinary) === hurried && (await afterOutput(0)) === hurried ? hurried : 9);`);
-  // 급한 끝이 정해진 뒤에야 읽기 시작해, 정상 끝이 기다리던 출력이 그때 흘러간다.
-  child.stderr.once("data", () => child.stdout.resume());
-  child.stdin.write("go\n");
-  expect(await owner.wait(closed, "AFTER_OUTPUT_EXIT")).toEqual([1, null]);
-});
+    // 급한 끝이 정해진 뒤에야 읽기 시작해, 정상 끝이 기다리던 출력이 그때 흘러간다.
+    child.stderr.once("data", () => child.stdout.resume());
+    child.stdin.write("go\n");
+    expect(await owner.wait(closed, "AFTER_OUTPUT_EXIT")).toEqual([1, null]);
+  }
+);
 
-it("does not start the time of a hurried end over when it is asked again", async () => {
-  const { child, exited } = unread(`
+it(
+  "does not start the time of a hurried end over when it is asked again",
+  needs("unblocked-pipe-writes"),
+  async () => {
+    const { child, exited } = unread(`
   const first = afterOutput(1, "urgent");
   let asked = 0;
   const again = setInterval(() => {
@@ -130,6 +142,7 @@ it("does not start the time of a hurried end over when it is asked again", async
   const code = await first;
   clearInterval(again);
   process.exit(asked > 0 && (await afterOutput(2, "urgent")) === code ? code : 9);`);
-  child.stdin.write("go\n");
-  expect(await owner.wait(exited, "AFTER_OUTPUT_EXIT")).toEqual([1, null]);
-});
+    child.stdin.write("go\n");
+    expect(await owner.wait(exited, "AFTER_OUTPUT_EXIT")).toEqual([1, null]);
+  }
+);
