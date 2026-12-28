@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { failureCode, hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { afterOutput } from "@babojubot/process/after-output";
 import { removeFolderWithin } from "@babojubot/process/test-cleanup";
 
@@ -99,7 +99,7 @@ for (const [index, { name, workspace, args, expected }] of cases.entries()) {
   }
   failed = true;
   console.error(
-    `실패: ${name}. 실패 코드와 ${JSON.stringify(expected)}가 함께 나와야 합니다. 종료 코드 ${status}, 신호 ${signal}, 오류 ${error?.message}, 기록 ${JSON.stringify(seen)}\n${stdout}\n${stderr}`
+    `실패: ${name}. 실패 코드와 ${JSON.stringify(expected)}가 함께 나와야 합니다. 종료 코드 ${status}, 신호 ${signal}, 오류 ${error && failureCode(error)}, 기록 ${JSON.stringify(seen)}\n${stdout}\n${stderr}`
   );
 }
 await removeFolderWithin(records, { retries: 5 });

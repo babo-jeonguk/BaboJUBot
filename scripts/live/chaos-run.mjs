@@ -9,7 +9,6 @@ import {
   continueAfterFailure,
   distinctParts,
   failureCode,
-  failureMessage,
   settled,
 } from "@babojubot/contracts";
 import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
@@ -466,7 +465,7 @@ export function sceneFailure(
     outcome: "failed",
     code: "SCENE_ERROR",
     what: null,
-    reason: `오류: ${failureMessage(error)}`.slice(0, 300),
+    reason: `오류: ${failureCode(error)}`,
     failures,
   };
 }
@@ -577,7 +576,7 @@ export async function cleanupScene({ server, harnessDir, commands }) {
   );
   for (const failure of ends?.failures ?? []) {
     console.error(
-      `[chaos] ${failureMessage(failure)} (${failureCode(failure instanceof Error && failure.cause !== undefined ? failure.cause : failure)})`
+      `[chaos] a test command did not end cleanly (${failureCode(failure instanceof Error && failure.cause !== undefined ? failure.cause : failure)})`
     );
     unconfirmed("command end", failure);
   }

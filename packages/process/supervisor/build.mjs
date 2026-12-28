@@ -17,8 +17,10 @@ function run(command, args) {
     killSignal: "SIGKILL",
   });
   if (result.status === 0) return true;
+  /** @type {NodeJS.ErrnoException | undefined} */
+  const failure = result.error;
   console.error(
-    `[supervisor] ${command} ended with ${result.error ? result.error.message : (result.signal ?? `code ${result.status}`)}`
+    `[supervisor] ${command} ended with ${failure ? (failure.code ?? failure.name) : (result.signal ?? `code ${result.status}`)}`
   );
   return false;
 }

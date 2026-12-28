@@ -781,15 +781,13 @@ ownedTest(
         failures: [{ code: "Error" }],
       }
     );
-    // 사람이 읽는 이유는 300자에서 자른다.
-    const long = new Error("x".repeat(400));
+    // 이유는 원인의 code만 적는다. 오류의 글에는 경로나 출력이 섞일 수 있다.
     assert.equal(
-      sceneFailure(long, {
-        userStopped: false,
-        sceneTimedOut: false,
-        wholeRunCap: false,
-      }).reason.length,
-      300
+      sceneFailure(
+        Object.assign(new Error("a private path"), { code: "EACCES" }),
+        { userStopped: false, sceneTimedOut: false, wholeRunCap: false }
+      ).reason,
+      "오류: EACCES"
     );
   }
 );
