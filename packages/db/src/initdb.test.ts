@@ -346,7 +346,10 @@ describe("creating a cluster beside its folder", () => {
       times,
     });
     /** 실제 initdb 대신 빈 cluster 폴더를 만들고 성공으로 끝난다. */
-    const created = (parent: string, times: number): TreeArming => ({
+    const created = (
+      parent: string,
+      stageLocked: ReturnType<typeof locked>
+    ): TreeArming => ({
       ran: [],
       result: async () => exited(0),
       afterRun: () => {
@@ -354,15 +357,16 @@ describe("creating a cluster beside its folder", () => {
           if (name.startsWith(stagePrefix))
             fs.mkdirSync(path.join(parent, name, "data"));
       },
-      stageLocked: locked(times),
+      stageLocked,
     });
 
     it("removes it after a failed initdb once the lock is gone", async () => {
       const { parent, dataDir } = await place();
+      const stageLocked = locked(1);
       const arming: TreeArming = {
         ran: [],
         result: async () => exited(1),
-        stageLocked: locked(1),
+        stageLocked,
       };
       expect(await refusal(arming, dataDir)).toEqual(
         failureOf(EmbeddedPostgresFailure, {
@@ -373,6 +377,7 @@ describe("creating a cluster beside its folder", () => {
           },
         })
       );
+      expect(stageLocked.times).toBe(0);
       expect(await listing(parent)).toEqual([]);
     });
 
@@ -399,7 +404,9 @@ describe("creating a cluster beside its folder", () => {
     it("removes it after the move once the lock is gone", async () => {
       const { parent, dataDir } = await place();
       const logs = watchDiagnostics(owner, "error", "warn");
-      await create(created(parent, 1), dataDir);
+      const stageLocked = locked(1);
+      await create(created(parent, stageLocked), dataDir);
+      expect(stageLocked.times).toBe(0);
       expect(await listing(parent)).toEqual(["data"]);
       expect(logs.seen()).toEqual([]);
     });
@@ -407,7 +414,7 @@ describe("creating a cluster beside its folder", () => {
     it("leaves it with a diagnostic after the move when the lock stays", async () => {
       const { parent, dataDir } = await place();
       const logs = watchDiagnostics(owner, "error", "warn");
-      await create(created(parent, Infinity), dataDir);
+      await create(created(parent, locked(Infinity)), dataDir);
       expect(await exists(dataDir)).toBe("present");
       expect(logs.seen()).toEqual([
         {
