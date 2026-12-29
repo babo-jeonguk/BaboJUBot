@@ -1,4 +1,3 @@
-import spawn from "cross-spawn";
 import { spawn as spawnChild, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -280,54 +279,6 @@ export type SupervisorCommand = {
   args: string[];
   options: { argv0?: string; windowsVerbatimArguments?: boolean };
 };
-
-/** Windows 명령줄 한 인수를 MSVCRT 규칙으로 감싼다. Node.js(libuv)가 인수를 넘길 때와 같은 결과로 풀린다. */
-function quoteWindowsArgument(arg: string) {
-  if (arg === "") return '""';
-  if (!/[ \t"]/.test(arg)) return arg;
-  if (!/["\\]/.test(arg)) return `"${arg}"`;
-  let quoted = '"',
-    slashes = 0;
-  for (const char of arg) {
-    if (char === "\\") {
-      slashes++;
-      continue;
-    }
-    quoted += "\\".repeat(char === '"' ? slashes * 2 + 1 : slashes) + char;
-    slashes = 0;
-  }
-  return quoted + "\\".repeat(slashes * 2) + '"';
-}
-
-/**
- * Windows: cross-spawn이 실제로 띄울 프로그램과 명령줄. `.cmd` 시작 파일은 cmd.exe 경유와 그 인수 처리까지 그대로다.
- * 프로그램을 찾지 못하면 `undefined`다.
- */
-export function resolvedCommand(
-  command: string,
-  args: readonly string[],
-  options: { env: NodeJS.ProcessEnv; cwd: string }
-) {
-  type Parsed = {
-    command: string;
-    args: string[];
-    file?: string;
-    options: { windowsVerbatimArguments?: boolean };
-  };
-  const parse = (spawn as unknown as { _parse: (...a: unknown[]) => Parsed })
-    ._parse;
-  const parsed = parse(command, args, options);
-  if (!parsed.file) return undefined;
-  const application = parse(parsed.command, [], options).file;
-  if (!application) return undefined;
-  const verbatim = parsed.options.windowsVerbatimArguments === true;
-  return {
-    application,
-    commandLine: [parsed.command, ...parsed.args]
-      .map((arg) => (verbatim ? arg : quoteWindowsArgument(arg)))
-      .join(" "),
-  };
-}
 
 export function windowsLaunch(
   file: string,

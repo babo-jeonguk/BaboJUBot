@@ -274,13 +274,13 @@ importers:
       '@babojubot/contracts':
         specifier: workspace:*
         version: link:../contracts
-      cross-spawn:
-        specifier: 7.0.6
-        version: 7.0.6
+      which:
+        specifier: 2.0.2
+        version: 2.0.2
     devDependencies:
-      '@types/cross-spawn':
-        specifier: 6.0.6
-        version: 6.0.6
+      '@types/which':
+        specifier: 2.0.2
+        version: 2.0.2
       vitest:
         specifier: 5.0.5
         version: 5.0.5(@types/node@24.19.2)(vite@8.3.4(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
@@ -1543,6 +1543,9 @@ packages:
 
   '@types/unist@3.0.3':
     resolution: {integrity: sha512-ko/gIFJRv177XgZsZcBwnqJN5x/Gien8qNOn0D5bQU/zAzVf9Zt3BlcUiLqhV9y4ARk0GbT3tnUiPNgnTXzc/Q==}
+
+  '@types/which@2.0.2':
+    resolution: {integrity: sha512-113D3mDkZDjo+EeUEHCFy0qniNc1ZpecGiAU7WSo7YDoSzolZIQKpYFHrPpjkB2nuyahcKfrmLXeQlh7gqJYdw==}
 
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
@@ -4200,6 +4203,8 @@ snapshots:
   '@types/unist@2.0.11': {}
 
   '@types/unist@3.0.3': {}
+
+  '@types/which@2.0.2': {}
 
   '@types/ws@8.18.2':
     dependencies:

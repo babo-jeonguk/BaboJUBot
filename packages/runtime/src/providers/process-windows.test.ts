@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { writeFile } from "node:fs/promises";
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import crossSpawn from "cross-spawn";
 import { describe, expect, it } from "vitest";
-import { combinedFailure } from "@babojubot/contracts";
+import { combinedFailure, hasErrorCode } from "@babojubot/contracts";
 import { prepareSupervisor, TreeLaunchRefused } from "@babojubot/process";
 import {
   acquireLifelines,
@@ -39,6 +39,8 @@ declare module "@babojubot/process/test-support" {
     PROCESS_WINDOWS_FOLDER: Record<string, never>;
     /** 시험 스크립트·실행 파일을 쓰기까지. */
     PROCESS_WINDOWS_IO: Record<string, never>;
+    /** npm이 시험 꾸러미를 설치하기까지. */
+    PROCESS_WINDOWS_NPM: Record<string, never>;
     /** 표식 파일이 남았는지 확인하기까지. */
     PROCESS_WINDOWS_MARKER: Record<string, never>;
     /** 프로그램이 남긴 자식을 알리기까지. */
@@ -52,6 +54,7 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
+const isMissingProgram = hasErrorCode("ENOENT");
 // Windows에는 프로세스 그룹이 없어, 실행 시도의 프로그램이 남긴 프로그램을 감독 실행기의 묶음(Job Object)이 끄는지를 본다.
 const owner = testFolders({ tier: "process" });
 const providers = providerOwnership(owner);
@@ -123,6 +126,7 @@ function run(
     command?: [string, ...string[]];
     args?: string[];
     cwd?: string;
+    env?: NodeJS.ProcessEnv;
     descendants?: string[];
   } = {}
 ) {
@@ -137,7 +141,7 @@ function run(
         command: options.command ?? [process.execPath, "-e", script],
         args: options.args ?? [],
         cwd: options.cwd ?? process.cwd(),
-        env: { PATH: process.env.PATH },
+        env: options.env ?? { PATH: process.env.PATH },
         onFrame: async (frame) => {
           frames.push(record(frame));
           if (typeof record(frame).child === "string") {
@@ -165,6 +169,123 @@ async function printer(name: string) {
     )
   );
   return root;
+}
+
+type Launch = {
+  command: string;
+  args?: string[];
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+};
+type Seen = { code: number | null; printed: unknown[]; missing: boolean };
+
+/** cross-spawn의 공개된 `spawn`이 띄운 결과. 프로그램을 찾는 규칙의 기준이다. */
+async function throughCrossSpawn(launch: Launch): Promise<Seen> {
+  const child = owner.ownChild(() =>
+    crossSpawn(launch.command, launch.args ?? [], {
+      cwd: launch.cwd,
+      env: launch.env ?? { PATH: process.env.PATH },
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+  );
+  let missing = false;
+  child.on("error", (error) => {
+    if (!isMissingProgram(error)) throw error;
+    missing = true;
+  });
+  let stdout = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString();
+  });
+  await owner.wait(
+    owner.observe(child, "close"),
+    "PROCESS_WINDOWS_DIRECT_CLOSE"
+  );
+  return {
+    code: missing ? null : child.exitCode,
+    printed: stdout
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line): unknown => JSON.parse(line)),
+    missing,
+  };
+}
+
+async function throughSupervisor(launch: Launch): Promise<Seen> {
+  await prepareSupervisorForTest();
+  const { attempt, frames } = run("", {
+    command: [launch.command],
+    args: launch.args,
+    cwd: launch.cwd,
+    env: launch.env,
+  });
+  const exit = await ended(attempt);
+  return {
+    code: exit.code,
+    printed: frames,
+    missing:
+      exit.startProblem?.code === "NOT_STARTED" &&
+      exit.startProblem.errno === "ENOENT",
+  };
+}
+
+/** 두 길의 결과가 같은지 보고, 그 결과를 돌려준다. */
+async function sameLaunch(launch: Launch): Promise<Seen> {
+  const seen = await throughSupervisor(launch);
+  expect(seen).toEqual(await throughCrossSpawn(launch));
+  return seen;
+}
+
+const trickyArguments = [
+  "plain",
+  "two words",
+  'say "hi"',
+  "back\\slash\\",
+  'a\\\\"b',
+  "& | < > ^ % ! ( ) ;",
+  "%PATH%",
+  "",
+  "한글 인수",
+];
+
+/** 어느 파일이 불렸는지(`label`)와 받은 인수·작업 폴더를 적는 프로그램들. */
+async function programs() {
+  const root = await temp("babojubot-lookup 한글-");
+  const sub = path.join(root, "sub");
+  const other = path.join(root, "other.dir");
+  const print = `console.log(JSON.stringify({ label: LABEL, argv: process.argv.slice(SKIP), cwd: process.cwd() }));\n`;
+  const labelled = print
+    .replace("LABEL", "process.argv[2]")
+    .replace("SKIP", "3");
+  const script = (label: string) =>
+    print.replace("LABEL", JSON.stringify(label)).replace("SKIP", "2");
+  const batch = (label: string) =>
+    `@"${process.execPath}" "${path.join(root, "labelled.js")}" ${label} %*\r\n`;
+  await owner.step("PROCESS_WINDOWS_IO", async () => {
+    await mkdir(sub);
+    await mkdir(other);
+    const files: [string, string][] = [
+      [path.join(root, "labelled.js"), labelled],
+      [path.join(root, "shim.cmd"), batch("shim.cmd")],
+      [path.join(root, "old.bat"), batch("old.bat")],
+      [path.join(root, "script"), `#!/usr/bin/env node\n${script("script")}`],
+      [
+        path.join(root, "script.mjs"),
+        `#!/usr/bin/env node\n${script("script.mjs")}`,
+      ],
+      [path.join(root, "lost"), `#!/usr/bin/env no-such-interpreter\nx\n`],
+      [path.join(sub, "nested.cmd"), batch("sub/nested.cmd")],
+      // 같은 이름의 확장자 경쟁과, PATH의 앞뒤 폴더가 다투는 이름.
+      [path.join(root, "rival"), `#!/usr/bin/env node\n${script("rival")}`],
+      [path.join(root, "rival.cmd"), batch("rival.cmd")],
+      [path.join(root, "rival.bat"), batch("rival.bat")],
+      [path.join(sub, "placed.cmd"), batch("sub/placed.cmd")],
+      [path.join(other, "placed.bat"), batch("other/placed.bat")],
+      [path.join(other, "placed"), `#!/usr/bin/env node\n${script("placed")}`],
+    ];
+    await Promise.all(files.map(([file, text]) => writeFile(file, text)));
+  });
+  return { root, sub, other };
 }
 
 /** 묶음 없이 띄우는 길은 없으므로, 정리 장치를 쓸 수 없으면 프로그램을 띄우지 않고 `TreeLaunchRefused`로 거절한다. */
@@ -363,6 +484,151 @@ describe("startProcess on Windows", needs("windows-job"), () => {
       root
     );
     expect(frames).toEqual([expected]);
+  });
+
+  // 프로그램을 찾고 명령줄을 만드는 규칙(process의 `windows-command.ts`)은 cross-spawn의 결과를 기준으로 삼는다.
+  describe("finds and starts the same program as cross-spawn", () => {
+    it.each<{ command: string; label: string }>([
+      { command: "ROOT\\shim.cmd", label: "shim.cmd" },
+      { command: "ROOT\\shim", label: "shim.cmd" },
+      { command: "ROOT\\old.bat", label: "old.bat" },
+      { command: "ROOT\\script", label: "script" },
+      { command: "ROOT\\script.mjs", label: "script.mjs" },
+      { command: "shim.cmd", label: "shim.cmd" },
+      { command: "shim", label: "shim.cmd" },
+      { command: ".\\shim.cmd", label: "shim.cmd" },
+      { command: "./shim", label: "shim.cmd" },
+      { command: "sub/nested.cmd", label: "sub/nested.cmd" },
+      { command: "sub\\..\\old", label: "old.bat" },
+    ])("$command", async ({ command, label }) => {
+      const { root } = await programs();
+      const seen = await sameLaunch({
+        command: command.replace("ROOT", root),
+        args: trickyArguments,
+        cwd: root,
+      });
+      expect(seen).toMatchObject({ code: 0, printed: [{ label, cwd: root }] });
+    });
+
+    it("a copy of a program under .exe and .com, with its arguments as they are", async () => {
+      const { root } = await programs();
+      for (const name of ["own.exe", "own.com"]) {
+        await owner.step("PROCESS_WINDOWS_IO", () =>
+          copyFile(process.execPath, path.join(root, name))
+        );
+        for (const command of [name, path.join(root, name)])
+          expect(
+            await sameLaunch({
+              command,
+              args: ["labelled.js", name, ...trickyArguments],
+              cwd: root,
+            })
+          ).toEqual({
+            code: 0,
+            missing: false,
+            printed: [{ label: name, argv: trickyArguments, cwd: root }],
+          });
+      }
+    });
+
+    it.each(["PATH", "Path"])("on the child's own %s only", async (name) => {
+      const { root, sub, other } = await programs();
+      const env = (...folders: string[]) => ({
+        [name]: [...folders, process.env.PATH].join(path.delimiter),
+      });
+      for (const folders of [
+        [sub, other],
+        [other, sub],
+        ["", `"${sub}"`],
+        ["sub"],
+      ])
+        expect(
+          await sameLaunch({
+            command: "placed",
+            args: ["two words"],
+            cwd: root,
+            env: env(...folders),
+          })
+        ).toMatchObject({ code: 0, missing: false });
+    });
+
+    it("among files that differ only in their extension", async () => {
+      const { root, other } = await programs();
+      for (const launch of [
+        { command: "rival", cwd: root },
+        { command: "rival.cmd", cwd: root },
+        { command: path.join(root, "rival"), cwd: root },
+        { command: "placed", cwd: other },
+        { command: path.join(other, "placed"), cwd: root },
+      ])
+        expect(await sameLaunch(launch)).toMatchObject({ code: 0 });
+    });
+
+    it("the start file npm writes for an installed package", async () => {
+      const root = await temp("babojubot-npm-");
+      const tool = path.join(root, "tool");
+      await owner.step("PROCESS_WINDOWS_IO", async () => {
+        await mkdir(tool);
+        await Promise.all([
+          writeFile(path.join(root, "package.json"), "{}"),
+          writeFile(
+            path.join(tool, "package.json"),
+            JSON.stringify({
+              name: "printing-tool",
+              version: "1.0.0",
+              bin: "./print.js",
+            })
+          ),
+          writeFile(
+            path.join(tool, "print.js"),
+            `#!/usr/bin/env node\nconsole.log(JSON.stringify({ argv: process.argv.slice(2) }));\n`
+          ),
+        ]);
+      });
+      const install = owner.ownChild(() =>
+        crossSpawn("npm", ["install", "--offline", "--no-audit", "./tool"], {
+          cwd: root,
+          stdio: "ignore",
+        })
+      );
+      const [code] = await owner.wait(
+        owner.observe(install, "close"),
+        "PROCESS_WINDOWS_NPM",
+        { cap: stageTierMs.boot }
+      );
+      expect(code).toBe(0);
+      const bin = path.join(root, "node_modules", ".bin");
+      for (const launch of [
+        { command: path.join(bin, "printing-tool") },
+        { command: path.join(bin, "printing-tool.cmd") },
+        {
+          command: "printing-tool",
+          env: { PATH: [bin, process.env.PATH].join(path.delimiter) },
+        },
+      ])
+        expect(
+          await sameLaunch({ ...launch, args: trickyArguments, cwd: root })
+        ).toMatchObject({ code: 0, missing: false });
+    });
+
+    it("nothing for a program that is not there, and cmd.exe's answer for a script without its interpreter", async () => {
+      const { root } = await programs();
+      for (const command of [
+        "no-such-program",
+        ".\\no-such-program.cmd",
+        path.join(root, "no-such-program.exe"),
+      ])
+        expect(await sameLaunch({ command, cwd: root })).toEqual({
+          code: null,
+          missing: true,
+          printed: [],
+        });
+      expect(await sameLaunch({ command: "lost", cwd: root })).toEqual({
+        code: 1,
+        missing: false,
+        printed: [],
+      });
+    });
   });
 
   // 서버가 강제로 끝나면 Node.js가 자식(감독 실행기)을 끄고, 그 묶음이 닫혀 실행 시도의 프로그램이 모두 꺼진다.
