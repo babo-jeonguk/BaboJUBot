@@ -95,7 +95,7 @@ type ClaudeAttempt = z.infer<typeof launchSchema> & {
   previousSession: RunRequest["previousSession"];
   prompt: string;
   runId?: string;
-  execution?: RunRequest["execution"];
+  execution: RunRequest["execution"];
   workspace?: RunRequest["workspace"];
   identity?: RunRequest["identity"];
   organizationId: string;

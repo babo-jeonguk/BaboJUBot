@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import type net from "node:net";
 import path from "node:path";
-import type { RunRequest } from "@babojubot/contracts";
+import type { Execution, RunRequest } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { environmentSchema, jsonLines, runMountsIn } from "../testing.ts";
 import { z } from "zod";
@@ -130,7 +130,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
   };
   const requestFor = async (
     organizationId: string,
-    execution?: "container"
+    execution: Execution
   ): Promise<RunRequest> => {
     const input = request();
     input.identity.organizationId = organizationId;
@@ -141,7 +141,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     );
     return {
       ...input,
-      ...(execution ? { execution } : {}),
+      execution,
       workspace: { cwd: shared, organization: shared },
     };
   };

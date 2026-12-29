@@ -1026,8 +1026,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
         fixtureFile("claude-finish.synthetic.json"),
       ],
     });
-    const input = env.isolated();
-    delete input.execution;
+    const input: RunRequest = { ...env.isolated(), execution: "host" };
     expect(
       (
         await folders.within(
@@ -2028,8 +2027,7 @@ describe(
           )
         ).stopReason
       ).toBe("completed");
-      const host = t.input();
-      delete host.execution;
+      const host: RunRequest = { ...t.input(), execution: "host" };
       expect(
         (
           await folders.within(
@@ -2964,8 +2962,7 @@ describe(
         t.provider().adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
-      const host = t.input();
-      delete host.execution;
+      const host: RunRequest = { ...t.input(), execution: "host" };
       await folders.within(
         t.provider().adapter.execute(host, control()),
         "PROVIDER_EXECUTE"
@@ -3321,11 +3318,7 @@ describe(
         request.access = { ...request.access, toolsBaseUrl: network.tools };
         return request;
       };
-      const onHost = () => {
-        const request = isolated();
-        delete request.execution;
-        return request;
-      };
+      const onHost = (): RunRequest => ({ ...isolated(), execution: "host" });
       /** 연결 폴더 자리에 다시 로그인한다(로그인 명령은 연결 폴더에서 돈다: 링크면 따라가 원본에, 아니면 그 자리에 쓴다). */
       const logIn = (contents: string) =>
         putFixtureFile(connectionPlace, contents, 0o600);

@@ -4,6 +4,7 @@ import {
   normalizeHost,
   orIfProbeFailed,
   type Destination,
+  type Execution,
   type ProviderConnection,
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
@@ -51,7 +52,10 @@ export class IsolationError extends Error {
   }
 }
 
-export type Placement = { execution?: "container"; toolsBaseUrl: string };
+export type Placement = Readonly<{
+  execution: Execution;
+  toolsBaseUrl: string;
+}>;
 
 export type IsolationTarget = Pick<
   ProviderConnection,
@@ -134,7 +138,7 @@ export class IsolationGate {
     waiting?: () => void
   ): Promise<Placement> {
     if (target?.isolatable !== true || !(await this.#readIsolated()))
-      return { toolsBaseUrl: this.#hostUrl() };
+      return { execution: "host", toolsBaseUrl: this.#hostUrl() };
     const refusal = relayRefusal(target);
     if (refusal) throw new IsolationError(refusal);
     const checking = this.check();

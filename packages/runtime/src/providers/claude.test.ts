@@ -807,6 +807,7 @@ it("compacts the saved launch with the same session and requires a compact bound
       {
         session,
         access: request().access,
+        execution: "host",
         organizationId: crypto.randomUUID(),
       },
       new AbortController().signal
@@ -840,6 +841,7 @@ it("compacts the saved launch with the same session and requires a compact bound
           {
             session,
             access: request().access,
+            execution: "host",
             organizationId: crypto.randomUUID(),
           },
           new AbortController().signal
@@ -894,6 +896,7 @@ it("compacts through the real compact protocol output", async () => {
       {
         session,
         access: request().access,
+        execution: "host",
         organizationId: crypto.randomUUID(),
       },
       new AbortController().signal

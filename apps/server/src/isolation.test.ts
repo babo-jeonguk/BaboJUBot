@@ -226,6 +226,7 @@ describe("IsolationGate", () => {
     await expect(
       owner.step("ISOLATION_PLACE", () => off.place({ isolatable: true }))
     ).resolves.toEqual({
+      execution: "host",
       toolsBaseUrl: "http://127.0.0.1:1",
     });
     await owner.end(off);
@@ -327,6 +328,7 @@ describe("IsolationGate", () => {
     await expect(
       owner.step("ISOLATION_PLACE", () => off.place(verified))
     ).resolves.toEqual({
+      execution: "host",
       toolsBaseUrl: "http://127.0.0.1:1",
     });
     await owner.end(off);

@@ -37,7 +37,7 @@ export function createRunRequestAssembler({
       workspace: await workspaces.forRun(run.organizationId, run.agentId),
       model: run.model,
       previousSession: run.sessionBefore,
-      ...(placement.execution ? { execution: placement.execution } : {}),
+      execution: placement.execution,
     };
   };
 }

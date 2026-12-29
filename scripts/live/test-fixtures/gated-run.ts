@@ -26,6 +26,7 @@ export const gatedRun = (n: number): RunRequest => ({
   },
   workspace: null,
   previousSession: null,
+  execution: "host",
   wakeReasons: [],
   model: null,
 });

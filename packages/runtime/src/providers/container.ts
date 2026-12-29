@@ -170,7 +170,7 @@ export function placeAttempt(
   settings: ContainerSettings | undefined,
   home: string,
   request: {
-    execution?: RunRequest["execution"];
+    execution: RunRequest["execution"];
     workspace?: RunRequest["workspace"];
     identity?: { runId: string; organizationId: string; agentId: string };
     organizationId?: string;

@@ -910,7 +910,7 @@ describe("isolated runs", () => {
     const before = await createOrganization("real");
     await t.drain();
     expect(received).toHaveLength(1);
-    expect(received[0]!.execution ?? "host").toBe("host");
+    expect(received[0]!.execution).toBe("host");
     expect(new URL(received[0]!.access.toolsBaseUrl).origin).toBe(t.baseUrl);
     expect((await runsOf(before.id))[0]!.status).toBe("completed");
 
@@ -1274,7 +1274,7 @@ describe("isolated runs", () => {
     const org = await createOrganization("real");
     await t.drain();
     expect(received).toHaveLength(1);
-    expect(received[0]!.execution ?? "host").toBe("host");
+    expect(received[0]!.execution).toBe("host");
     expect((await runsOf(org.id))[0]!.status).toBe("completed");
   });
 });

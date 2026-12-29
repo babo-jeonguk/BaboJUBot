@@ -287,7 +287,10 @@ describe("closing the compactions", () => {
           dispatcher: unused<AfterCommitDeps["dispatcher"]>("dispatcher"),
           now,
           work: createServerWork(),
-          place: async () => ({ toolsBaseUrl: "http://127.0.0.1:1" }),
+          place: async () => ({
+            execution: "host",
+            toolsBaseUrl: "http://127.0.0.1:1",
+          }),
           providers: new Map<string, RuntimeAdapter>([
             [
               "compacting",

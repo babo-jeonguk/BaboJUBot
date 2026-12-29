@@ -193,10 +193,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
       },
       { cancel: { endMs: stageTierMs.step } }
     );
-  const requestFor = async (
-    organizationId: string,
-    execution?: "container"
-  ): Promise<RunRequest> => {
+  const requestFor = async (organizationId: string): Promise<RunRequest> => {
     const input = request();
     input.identity.organizationId = organizationId;
     input.context.organization.id = organizationId;
@@ -206,7 +203,6 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     );
     return {
       ...input,
-      ...(execution ? { execution } : {}),
       workspace: { cwd: shared, organization: shared },
     };
   };

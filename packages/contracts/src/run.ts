@@ -196,6 +196,11 @@ export type RunContext = z.infer<typeof runContextSchema>;
 export const sessionStateSchema = z.record(z.string(), z.json());
 export type SessionState = z.infer<typeof sessionStateSchema>;
 
+/** 실행 시도나 세션 정비가 도는 곳. 이 컴퓨터(`host`)이거나 격리 컨테이너(`container`)다. */
+export const executions = ["host", "container"] as const;
+export const executionSchema = z.enum(executions);
+export type Execution = z.infer<typeof executionSchema>;
+
 /** `access.token`은 이 실행 시도 동안만 유효하며 저장하거나 공개하지 않는다. */
 export const runRequestSchema = z.object({
   identity: runIdentitySchema,
@@ -222,7 +227,7 @@ export const runRequestSchema = z.object({
     .nullable(),
   model: modelIdSchema.nullable(),
   previousSession: sessionStateSchema.nullable(),
-  execution: z.enum(["host", "container"]).optional(),
+  execution: executionSchema,
 });
 export type RunRequest = z.infer<typeof runRequestSchema>;
 
@@ -320,7 +325,7 @@ export type RuntimeAdapter = {
     request: {
       session: SessionState;
       access: RunRequest["access"];
-      execution?: RunRequest["execution"];
+      execution: Execution;
       organizationId: string;
     },
     signal: AbortSignal

@@ -13,6 +13,7 @@ import path from "node:path";
 import {
   hasErrorCode,
   type ProviderConnection,
+  type Execution,
   type RunRequest,
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -209,7 +210,7 @@ async function setup() {
   };
   const requestFor = async (
     organizationId: string,
-    execution?: "container"
+    execution: Execution = "host"
   ): Promise<RunRequest> => {
     const input = request();
     input.identity.organizationId = organizationId;
@@ -220,7 +221,7 @@ async function setup() {
     );
     return {
       ...input,
-      ...(execution ? { execution } : {}),
+      execution,
       workspace: { cwd: shared, organization: shared },
     };
   };
@@ -419,6 +420,7 @@ describe("Claude", () => {
             launch: { instructions: "saved", cwd: env.root, model: null },
           },
           access: request().access,
+          execution: "host",
           organizationId,
         },
         new AbortController().signal
