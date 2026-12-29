@@ -875,6 +875,7 @@ export const processNonLaunchers = [
   "testSystem",
   "NotATestSystem",
   "skipText",
+  "SkipRecordInvalid",
   "readSkipText",
   "skipProblems",
   "skipProblemText",
