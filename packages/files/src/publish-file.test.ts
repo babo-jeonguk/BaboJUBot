@@ -30,7 +30,7 @@ const failing = vi.hoisted(() => ({
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  const writeFile: typeof real.writeFile = async (file, data, options) => {
+  const patchedWrite: typeof real.writeFile = async (file, data, options) => {
     const failure = failing.writeAfterCreate;
     if (failure && path.dirname(String(file)) === failure.in) {
       await real.writeFile(file, "", options);
@@ -51,7 +51,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }
     return real.rm(...args);
   };
-  const patched = { writeFile, rename, rm };
+  const patched = { writeFile: patchedWrite, rename, rm };
   return { ...real, ...patched, default: { ...real, ...patched } };
 });
 

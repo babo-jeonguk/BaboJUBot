@@ -2,7 +2,12 @@ import { readlinkSync, realpathSync } from "node:fs";
 import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { callArming } from "@babojubot/process/call-arming";
-import { failureOf, testFolders, needs } from "@babojubot/process/testing";
+import {
+  failureOf,
+  sameAs,
+  testFolders,
+  needs,
+} from "@babojubot/process/testing";
 import { assert, describe, expect, it, vi } from "vitest";
 import { FolderAccessFailure, FolderStepRefused, inFolder } from "./index.ts";
 import { folderOpening } from "./fifo-test-support.ts";
@@ -33,20 +38,22 @@ declare module "@babojubot/process/test-support" {
 }
 
 /** 무장한 호출에서 `root`를 연 handle의 길만 없애고, 막은 handle이 가리킨 폴더를 `refused`에 남긴다. */
-const withoutProc = callArming<{ root: string; refused: string[] }>();
+const withoutProc = callArming<{
+  root: string;
+  refused: string[];
+  error: Error;
+}>();
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  const stat = ((...args: Parameters<typeof real.stat>) => {
+  const stat = (...args: Parameters<typeof real.stat>) => {
     const armed = withoutProc.current();
     const at = String(args[0]);
     const held =
       armed && at.startsWith("/proc/self/fd/") ? readlinkSync(at) : undefined;
     if (!armed || held !== armed.root) return real.stat(...args);
     armed.refused.push(held);
-    return Promise.reject(
-      Object.assign(new Error("no /proc"), { code: "ENOENT" })
-    );
-  }) as typeof real.stat;
+    return Promise.reject(armed.error);
+  };
   return { ...real, stat, default: { ...real, stat } };
 });
 
@@ -235,7 +242,11 @@ it(
     const root = realpathSync(
       await owner.within(owner.make("babojubot-folder-"), "FOLDER_FOLDER")
     );
-    const armed = { root, refused: [] as string[] };
+    const armed = {
+      root,
+      refused: [] as string[],
+      error: Object.assign(new Error("no /proc"), { code: "ENOENT" }),
+    };
     const reaching = owner.acquire(
       () =>
         withoutProc.run(
@@ -249,7 +260,7 @@ it(
     expect(await owner.rejection(reaching, "FOLDER_REACH")).toEqual(
       failureOf(FolderAccessFailure, {
         code: "FOLDER_HANDLE_UNREACHABLE",
-        cause: expect.objectContaining({ code: "ENOENT" }),
+        cause: sameAs(armed.error),
       })
     );
     expect(armed.refused).toEqual([root]);

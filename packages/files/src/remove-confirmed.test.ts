@@ -26,7 +26,12 @@ declare module "@babojubot/process/test-support" {
 }
 
 // 링크를 만들 수 없는 디스크를 흉내 낸다.
-type LinkFault = { at: string; code: string; failedAt: string[] };
+type LinkFault = { at: string; error: Error; failedAt: string[] };
+const linkFault = (at: string, code: string): LinkFault => ({
+  at,
+  error: Object.assign(new Error("cannot link"), { code }),
+  failedAt: [],
+});
 const disk = vi.hoisted(() => ({
   linkFails: undefined as LinkFault | undefined,
 }));
@@ -36,7 +41,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     const fault = disk.linkFails;
     if (fault?.at === String(target)) {
       fault.failedAt.push(String(target));
-      throw Object.assign(new Error("cannot link"), { code: fault.code });
+      throw fault.error;
     }
     return real.link(existing, target);
   };
@@ -144,9 +149,7 @@ describe("removing a file in a place others can change, only the one confirmed",
       );
       const file = path.join(root, "config.json");
       await owner.step("REMOVE_WRITE", () => writeFile(file, "first save"));
-      const fault: LinkFault | undefined = linkFails
-        ? { at: file, code: linkFails, failedAt: [] }
-        : undefined;
+      const fault = linkFails && linkFault(file, linkFails);
       disk.linkFails = fault;
       let movedName = "";
       const result = await owner.step("REMOVE_CONFIRMED", () =>
@@ -156,8 +159,6 @@ describe("removing a file in a place others can change, only the one confirmed",
           return false;
         })
       );
-      if (typeof result !== "object")
-        throw new Error(`expected the moved file to be kept, got ${result}`);
       expect(keptForm.test(movedName)).toBe(true);
       expect(result).toEqual({ keptAs: movedName });
       expect(
@@ -184,9 +185,7 @@ describe("removing a file in a place others can change, only the one confirmed",
       );
       const file = path.join(root, "config.json");
       await owner.step("REMOVE_WRITE", () => writeFile(file, "first save"));
-      const fault: LinkFault | undefined = linkFails
-        ? { at: file, code: linkFails, failedAt: [] }
-        : undefined;
+      const fault = linkFails && linkFault(file, linkFails);
       disk.linkFails = fault;
       let movedName = "";
       const failed = await confirmFailure(() =>

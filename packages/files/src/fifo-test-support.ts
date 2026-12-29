@@ -37,10 +37,10 @@ function fileOpening<C extends FolderStage | RegularFileStage>(
   const openForTest = (file: string) =>
     owner.acquire(
       () => openRegularFile(file),
-      (opened, deadline) =>
-        typeof opened === "string"
+      (result, deadline) =>
+        typeof result === "string"
           ? Promise.resolve()
-          : deadline.within(opened.handle.close(), codes.close),
+          : deadline.within(result.handle.close(), codes.close),
       "an opened regular file"
     );
   const opened = async (file: string) => {
