@@ -4615,9 +4615,32 @@ function doubleFindings(source, program, factoriesFrom, exported) {
         ? usedOnlyAsValue(functionVariable(source, fn))
         : handedOver(fn)
     );
+  /** `value`를 `apply`로 받은 `new Proxy(…)`. 그 대역이 불린 순간 돌므로 대역의 몸이다. 다른 trap은 속성을 읽을 때처럼 다른 때에 돈다. */
+  const proxyCalling = (property, value) => {
+    if (
+      property.type !== "Property" ||
+      property.value !== value ||
+      property.computed ||
+      property.key.type !== "Identifier" ||
+      property.key.name !== "apply"
+    )
+      return undefined;
+    const made = property.parent.parent;
+    return made.type === "NewExpression" &&
+      made.arguments[1] === property.parent &&
+      originName(source, made.callee) === "global:Proxy"
+      ? made
+      : undefined;
+  };
   const handedOver = (node) => {
     let child = node;
     for (let at = node.parent; at; at = at.parent) {
+      const proxy = proxyCalling(at, child);
+      if (proxy) {
+        at = proxy;
+        child = proxy;
+        continue;
+      }
       if (
         (at.type === "Property" && at.value === child) ||
         at.type === "ObjectExpression" ||

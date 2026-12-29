@@ -36,28 +36,20 @@ export function watchOperations(given: OperationWatch) {
   watch = given;
 }
 
-/** 부르면 `double`이 답하는, `real`과 같은 형의 함수. */
-const inPlaceOf = <F extends (...args: never[]) => unknown>(
-  real: F,
-  double: (...args: unknown[]) => unknown
-): F =>
-  new Proxy(real, {
-    apply: (_real, _receiver, args: unknown[]) => double(...args),
-  });
-
 /** 진짜 함수를 받은 인수 그대로 부르고, 그 앞과 뒤를 알린다. */
 export function reported<F extends (...args: never[]) => Promise<unknown>>(
   on: FileOperation,
   real: F
 ): F {
-  const reporting = async (...args: unknown[]) => {
-    const { before, after } = watch;
-    before?.(on, args[0]);
-    const result: unknown = await Reflect.apply(real, undefined, args);
-    after?.(on, args[0]);
-    return result;
-  };
-  return inPlaceOf(real, reporting);
+  return new Proxy(real, {
+    async apply(call, _receiver, args: unknown[]) {
+      const { before, after } = watch;
+      before?.(on, args[0]);
+      const result: unknown = await Reflect.apply(call, undefined, args);
+      after?.(on, args[0]);
+      return result;
+    },
+  });
 }
 
 /** 곧바로 끝나는 함수의 `reported`. */

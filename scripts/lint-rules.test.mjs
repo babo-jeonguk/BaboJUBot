@@ -1191,6 +1191,67 @@ test("the look that beforeCall makes is judged as the body of the double it make
       );
 });
 
+test("what a Proxy does when it is called is judged as the body of the double, and its other traps are not", async () => {
+  const taking = `async (target, receiver, args) => {\n    const { seen } = state;\n    const handle = await Reflect.apply(target, receiver, args);\n    seen.push(handle);\n    return handle;\n  }`;
+  const late = `async (target, receiver, args) => {\n    const handle = await Reflect.apply(target, receiver, args);\n    state.seen.push(handle);\n    return handle;\n  }`;
+  /** @satisfies {Record<string, [string, number]>} */
+  const proxies = {
+    "state taken before the first await": [
+      `const double = new Proxy(real.open, { apply: ${taking} });`,
+      0,
+    ],
+    "state read by a method": [
+      `const double = new Proxy(real.open, { apply(target, receiver, args) {\n    state.seen.push(args[0]);\n    return Reflect.apply(target, receiver, args);\n  } });`,
+      0,
+    ],
+    "a function given by name": [
+      `const opening = ${taking};\n  const double = new Proxy(real.open, { apply: opening });`,
+      0,
+    ],
+    "a maker's Proxy": [
+      `const wrap = (call) => new Proxy(call, { apply: ${taking} });\n  const double = wrap(real.open);`,
+      0,
+    ],
+    "state read after an await": [
+      `const double = new Proxy(real.open, { apply: ${late} });`,
+      1,
+    ],
+    "state read after an await by a function given by name": [
+      `const opening = ${late};\n  const double = new Proxy(real.open, { apply: opening });`,
+      1,
+    ],
+    "state read by work the call leaves behind": [
+      `const double = new Proxy(real.open, { apply(target, receiver, args) {\n    queueMicrotask(() => {\n      state.seen.push(args[0]);\n    });\n    return Reflect.apply(target, receiver, args);\n  } });`,
+      1,
+    ],
+    "state read by another trap beside it": [
+      `const double = new Proxy(real.open, { apply: ${taking}, get() {\n    return state.fails;\n  } });`,
+      1,
+    ],
+    "a function under another trap's name": [
+      `const double = new Proxy(real.open, { apply: ${taking}, construct: { apply: ${taking} } });`,
+      1,
+    ],
+    "a target that has an apply": [
+      `const double = new Proxy({ apply: ${taking} }, {});`,
+      1,
+    ],
+    "another Proxy than the global one": [
+      `const { Proxy } = await import("./own-proxy.ts");\n  const double = new Proxy(real.open, { apply: ${taking} });`,
+      1,
+    ],
+  };
+  for (const [shape, [double, count]] of Object.entries(proxies))
+    for (const place of testPlaces)
+      await reportedAs(
+        mocked(double),
+        place,
+        hoistedRules,
+        times(count, diagnostic("tests/hoisted-state-at-call", "late")),
+        `${place}: ${shape}`
+      );
+});
+
 test("a module double may take the state the tests swap before its first await and use only what it took", async () => {
   const allowed = {
     "taking before the first await": `const double = async (file) => {\n  const { seen, fails } = state;\n  const handle = await real.open(file);\n  seen.push(file);\n  if (fails) throw fails;\n  return handle;\n};`,

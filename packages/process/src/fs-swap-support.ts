@@ -75,40 +75,31 @@ async function release(name: Swappable, result: unknown) {
 type Real<N extends Swappable> = Pick<typeof fsPromises, "rename"> &
   Record<N, (...args: never[]) => Promise<unknown>>;
 
-/** 부르면 `double`이 답하는, `real`과 같은 형의 함수. */
-const inPlaceOf = <F extends (...args: never[]) => unknown>(
-  real: F,
-  double: (...args: unknown[]) => unknown
-): F =>
-  new Proxy(real, {
-    apply: (_real, _receiver, args: unknown[]) => double(...args),
-  });
-
 /** 바꾸기가 실패하면 진짜 호출이 연 handle을 닫고, 바꾸기의 실패를 첫 원인으로 닫기의 실패를 그 뒤에 묶어 던진다. */
 export function swapAfter<N extends Swappable, R extends Real<N>>(
   real: R,
   name: N
 ): R[N] {
-  const call = real[name];
-  const swapping = async (...args: unknown[]) => {
-    const path = String(args[0]);
-    // 무장은 불린 순간 찾는다: 끝난 무장은 보지 않고, 찾은 무장은 그 뒤에 끝나도 이 호출이 쓴다.
-    const found = armings.get(path);
-    const arming = found && !found.ended ? found : undefined;
-    const result: unknown = await Reflect.apply(call, real, args);
-    if (arming && !arming.used) {
-      arming.used = true;
-      try {
-        await real.rename(arming.replacement, path);
-      } catch (failure) {
-        const left = await attemptEach([() => release(name, result)]);
-        throw combinedFailure(
-          [failure, ...left],
-          "the swap failed and what the call opened could not be released"
-        );
+  return new Proxy(real[name], {
+    async apply(call, _receiver, args: unknown[]) {
+      const path = String(args[0]);
+      // 무장은 불린 순간 찾는다: 끝난 무장은 보지 않고, 찾은 무장은 그 뒤에 끝나도 이 호출이 쓴다.
+      const found = armings.get(path);
+      const arming = found && !found.ended ? found : undefined;
+      const result: unknown = await Reflect.apply(call, real, args);
+      if (arming && !arming.used) {
+        arming.used = true;
+        try {
+          await real.rename(arming.replacement, path);
+        } catch (failure) {
+          const left = await attemptEach([() => release(name, result)]);
+          throw combinedFailure(
+            [failure, ...left],
+            "the swap failed and what the call opened could not be released"
+          );
+        }
       }
-    }
-    return result;
-  };
-  return inPlaceOf(call, swapping);
+      return result;
+    },
+  });
 }
