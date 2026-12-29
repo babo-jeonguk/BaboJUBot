@@ -171,8 +171,11 @@ type LaunchEnd =
       stopped?: string;
     };
 
-const launchEnvironment = (launch: Launch) =>
-  launch.env ?? { PATH: process.env.PATH };
+/** 제품처럼 PATHEXT를 함께 넘긴다. 없으면 cmd.exe가 자기 기본 차례로 확장자를 고른다. */
+const launchEnvironment = (launch: Launch) => ({
+  PATHEXT: process.env.PATHEXT,
+  ...(launch.env ?? { PATH: process.env.PATH }),
+});
 
 async function throughSupervisor(launch: Launch): Promise<LaunchEnd> {
   await prepareSupervisorForTest();
@@ -566,7 +569,7 @@ describe("startProcess on Windows", needs("windows-job"), () => {
 
   // 프로그램을 찾고 명령줄을 만드는 규칙(process의 `windows-command.ts`)은 cross-spawn의 결과를 기준으로 삼는다.
   describe("finds and starts the same program as cross-spawn", () => {
-    // 두 길 모두 이 프로세스의 PATHEXT로 확장자를 고른다. 컴퓨터마다 다른 차례에 기대값이 걸리지 않게 정해 둔다.
+    // 파일은 이 프로세스의 PATHEXT로 찾고, cmd.exe는 적은 이름을 받아 자식의 PATHEXT로 다시 고른다. 둘 다 여기서 정한 차례를 쓴다.
     beforeEach(() => {
       owner.restore(() => {
         vi.unstubAllEnvs();
