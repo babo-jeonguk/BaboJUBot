@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { combinedFailure, isDisconnect } from "@babojubot/contracts";
+import { only, present } from "@babojubot/contracts/testing";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import type pg from "pg";
@@ -29,6 +30,7 @@ type Exit = { code: number | null; signal: NodeJS.Signals | null };
 
 /** 줄이 오기 전에 stdout이 끝났다. 정상 EOF만 구조화하고 실제 자식의 exit를 싣는다. */
 export class ChildEndedBeforeLine extends Error {
+  override readonly name = "ChildEndedBeforeLine";
   readonly code: number | null;
   readonly signal: NodeJS.Signals | null;
   constructor(exit: Exit) {
@@ -45,6 +47,7 @@ export class ChildEndedBeforeLine extends Error {
  * 실제 자식 exit를 따로 기다려 그 사실을 구조화해 알린다.
  */
 export function lineReader(ownerForLines: TieredOwner, child: ChildProcess) {
+  const stdout = present(child.stdout, "the child's output");
   const lines: string[] = [];
   const waiting: ((line: string | undefined) => void)[] = [];
   let ended = false;
@@ -53,18 +56,19 @@ export function lineReader(ownerForLines: TieredOwner, child: ChildProcess) {
     exitOf(child),
     "the child's exit"
   );
-  const input = createInterface({ input: child.stdout! });
+  const input = createInterface({ input: stdout });
   const settle = () => {
     if (ended) return;
     ended = true;
     for (const resolve of waiting.splice(0)) resolve(undefined);
   };
   input.on("line", (line) => {
-    if (waiting.length > 0) waiting.shift()!(line);
+    const next = waiting.shift();
+    if (next) next(line);
     else lines.push(line);
   });
   input.on("close", settle);
-  child.stdout!.on("error", (failure) => {
+  stdout.on("error", (failure) => {
     streamFailure = { failure };
     settle();
   });
@@ -166,7 +170,7 @@ export function databaseChildren(owner: TieredOwner) {
         "select pg_postmaster_start_time()::text as at"
       )
     );
-    return rows[0]!.at;
+    return only(rows, "the start time of the cluster").at;
   }
 
   /** DB를 열고 살아 있는 자식 프로세스. `db`가 client.ts 모듈이고, 자식은 `process.send`로도 알릴 수 있다. */

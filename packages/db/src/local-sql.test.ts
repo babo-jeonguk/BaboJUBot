@@ -1,5 +1,7 @@
 import net from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
+import { listeningAddress } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
@@ -116,8 +118,10 @@ function answer({ column, rows, tag }: Answer) {
 function startupParameters(body: Buffer) {
   const parts = body.toString().split("\0");
   const parameters: Record<string, string> = {};
-  for (let index = 0; index + 1 < parts.length; index += 2)
-    if (parts[index]) parameters[parts[index]!] = parts[index + 1]!;
+  for (let index = 0; index + 1 < parts.length; index += 2) {
+    const [name, value] = parts.slice(index);
+    if (name && value !== undefined) parameters[name] = value;
+  }
   return parameters;
 }
 
@@ -130,8 +134,9 @@ async function fakePostgres(script: Script) {
   // 대역이 받은 차례(`startup`, `query 1`, …, `terminate`)를 시험이 사건으로 기다린다.
   const arrived = new Map<string, PromiseWithResolvers<void>>();
   const arrival = (event: string) => {
-    if (!arrived.has(event)) arrived.set(event, Promise.withResolvers());
-    return arrived.get(event)!;
+    const known = arrived.get(event) ?? Promise.withResolvers<void>();
+    arrived.set(event, known);
+    return known;
   };
   let refused = false;
   let accepted: net.Socket | undefined;
@@ -168,31 +173,32 @@ async function fakePostgres(script: Script) {
         if (!started) {
           if (buffer.length < 4) return;
           // 시작 메시지 길이는 이 정도 상한 안이라 첫 바이트가 0이 아니면 다른 메시지의 형식 바이트다.
-          if (buffer[0] !== 0)
+          const first = buffer.readUInt8(0);
+          if (first !== 0)
             return refuseFrame(socket, {
               code: "FAKE_PG_UNEXPECTED_FRAME",
-              type: String.fromCharCode(buffer[0]!),
+              type: String.fromCharCode(first),
             });
-          const length = buffer.readInt32BE(0);
-          if (length < 8)
+          const startupLength = buffer.readInt32BE(0);
+          if (startupLength < 8)
             return refuseFrame(socket, {
               code: "FAKE_PG_UNEXPECTED_STARTUP",
               protocol: null,
             });
-          if (buffer.length < length) return;
+          if (buffer.length < startupLength) return;
           const protocol = buffer.readInt32BE(4);
-          const body = buffer.subarray(8, length);
+          const parameters = buffer.subarray(8, startupLength);
           if (
             protocol !== 196608 ||
-            body.length === 0 ||
-            body[body.length - 1] !== 0
+            parameters.length === 0 ||
+            parameters.at(-1) !== 0
           )
             return refuseFrame(socket, {
               code: "FAKE_PG_UNEXPECTED_STARTUP",
               protocol,
             });
-          seen.startup = startupParameters(body);
-          buffer = buffer.subarray(length);
+          seen.startup = startupParameters(parameters);
+          buffer = buffer.subarray(startupLength);
           started = true;
           arrival("startup").resolve();
           if (script.startup === "answer")
@@ -200,7 +206,7 @@ async function fakePostgres(script: Script) {
           continue;
         }
         if (buffer.length === 0) return;
-        const type = String.fromCharCode(buffer[0]!);
+        const type = String.fromCharCode(buffer.readUInt8(0));
         if (type !== "Q" && type !== "X")
           return refuseFrame(socket, {
             code: "FAKE_PG_UNEXPECTED_FRAME",
@@ -244,7 +250,7 @@ async function fakePostgres(script: Script) {
     { port: 0, host: "127.0.0.1" },
     "the fake Postgres"
   );
-  const { port } = server.address() as net.AddressInfo;
+  const { port } = listeningAddress(server);
   const failed = Promise.withResolvers<never>();
   const recordedFailure = owner.observe(
     failed.promise,
@@ -258,8 +264,9 @@ async function fakePostgres(script: Script) {
     received: (event: string) => arrival(event).promise,
     failed: recordedFailure,
     failSocket: (error: Error) => {
-      if (!accepted) throw new Error("the fake Postgres has no client socket");
-      accepted.destroy(error);
+      present(accepted, "the client socket of the fake Postgres").destroy(
+        error
+      );
     },
   };
 }

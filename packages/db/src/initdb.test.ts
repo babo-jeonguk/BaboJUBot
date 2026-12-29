@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { only } from "@babojubot/contracts/testing";
 import {
   BoundChildFailure,
   CommandOutputOpen,
@@ -112,9 +113,7 @@ const onlyStage = (parent: string) =>
     const stages = fs
       .readdirSync(parent)
       .filter((name) => name.startsWith(stagePrefix));
-    if (stages.length !== 1)
-      throw new Error(`expected one creation folder, found ${stages.length}`);
-    return path.join(parent, stages[0]!);
+    return path.join(parent, only(stages, "the creation folder"));
   });
 const exists = (file: string) =>
   owner.step("INITDB_FS", async () => entryState(file));
@@ -465,7 +464,10 @@ describe("creating a cluster beside its folder", () => {
         fs.renameSync(from, to);
         return { refused: false };
       } catch (error) {
-        return { refused: true, code: (error as NodeJS.ErrnoException).code };
+        return {
+          refused: true,
+          code: error instanceof Error && "code" in error ? error.code : error,
+        };
       }
     });
     // Windows는 대상이 있으면 내용과 상관없이 거절한다(그 code는 CI에서 본다).

@@ -1,3 +1,5 @@
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
+import { listeningAddress } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import {
   acquireListener,
@@ -45,9 +47,10 @@ vi.mock("./embedded.ts", async (importOriginal) => {
   }) => {
     const fault = faultCalls.current();
     if (fault?.start === undefined)
-      throw new Error(
-        "startEmbeddedCluster was called outside a test's fault arming"
-      );
+      throw new TestEvidenceFailure({
+        code: "UNEXPECTED_CALL",
+        what: "startEmbeddedCluster outside a fault arming",
+      });
     if (!(fault.start instanceof Error)) return fault.start;
     fault.failedAt.push(`start ${dataDir}`);
     throw fault.start;
@@ -134,10 +137,7 @@ async function droppingListener() {
     { port: 0, host: "127.0.0.1" },
     "the connection-dropping listener"
   );
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the connection-dropping listener has no port");
-  return { port: address.port, dropped };
+  return { port: listeningAddress(server).port, dropped };
 }
 
 type Opened = Awaited<ReturnType<typeof openDatabase>>;
@@ -337,7 +337,12 @@ describe("a one-off connection that fails", () => {
           owner
         )
         .then(
-          () => new Error("the one-off connection's work did not fail"),
+          () => {
+            throw new TestEvidenceFailure({
+              code: "EXPECTED_FAILURE",
+              what: "the one-off connection's work",
+            });
+          },
           (failure: unknown) => failure
         )
     );

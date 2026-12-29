@@ -15,6 +15,11 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
+import {
+  TestEvidenceFailure,
+  only,
+  present,
+} from "@babojubot/contracts/testing";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
@@ -169,14 +174,10 @@ function ownedOpening(open: () => Promise<DatabaseHandle>) {
       opened = await open();
       return { db: opened.db, url: opened.url, progress: opened.progress };
     },
-    release: (_value: OwnedTestDatabase, deadline: StageDeadline) =>
-      opened
-        ? deadline.within(opened.close(), "DATABASE_CLOSE", {
-            progress: opened.progress,
-          })
-        : Promise.reject(
-            new TypeError("the database to close was never opened")
-          ),
+    release: async (_value: OwnedTestDatabase, deadline: StageDeadline) => {
+      const { close, progress } = present(opened, "the database to close");
+      return deadline.within(close(), "DATABASE_CLOSE", { progress });
+    },
   };
 }
 
@@ -323,14 +324,10 @@ export function acquireEmbeddedCluster(
   };
   return acquireEmbedded(owner, options, scene, what, {
     start: begin,
-    release: (_cluster, deadline) =>
-      started
-        ? deadline.within(started.stop(), "EMBEDDED_STOP", {
-            progress: started.stopping,
-          })
-        : Promise.reject(
-            new TypeError("the cluster to stop was never started")
-          ),
+    release: async (_cluster, deadline) => {
+      const { stop, stopping } = present(started, "the cluster to stop");
+      return deadline.within(stop(), "EMBEDDED_STOP", { progress: stopping });
+    },
   });
 }
 
@@ -687,16 +684,18 @@ export async function holdFastStop(
     const { client } = held;
     await client.connect();
     const { rows } = await client.query<{ xlogpos: string }>("IDENTIFY_SYSTEM");
+    const { xlogpos } = only(rows, "the answer to IDENTIFY_SYSTEM");
     const streaming = new Promise<void>((resolve) => {
       client.connection.once("replicationStart", () => resolve());
     });
     await Promise.race([
       streaming,
-      client
-        .query(`START_REPLICATION PHYSICAL ${rows[0]!.xlogpos}`)
-        .then(() => {
-          throw new Error("the replication ended before it started");
-        }),
+      client.query(`START_REPLICATION PHYSICAL ${xlogpos}`).then(() => {
+        throw new TestEvidenceFailure({
+          code: "SETUP_FAILED",
+          what: "the replication that holds the fast stop",
+        });
+      }),
     ]);
   });
   return held;
@@ -757,14 +756,11 @@ export function startTestCluster(
   });
 }
 
-export function testClusterPort() {
-  const port = inject("testClusterPort");
-  if (!port)
-    throw new Error(
-      "테스트 cluster가 없습니다. vitest 설정의 globalSetup에 packages/db/src/test-cluster.ts를 넣으세요."
-    );
-  return port;
-}
+export const testClusterPort = () =>
+  present(
+    inject("testClusterPort"),
+    "the test cluster (packages/db/src/test-cluster.ts in the globalSetup of the vitest config)"
+  );
 
 /** 시험 cluster의 관리 연결 주소(DB 만들기·지우기). */
 const adminUrl = () => clusterUrl(testClusterPort(), "postgres");
@@ -926,7 +922,7 @@ export async function insertLegacyOrganization(
     goal: null,
     completionCriteria: null,
   };
-  const lead = creation.agents[0]!;
+  const lead = only(creation.agents, "the Lead of the creation plan");
   await db.transaction(async (tx) => {
     await tx.insert(organizations).values(organizationRow(organization));
     await tx.insert(agents).values(creation.agents.map(agentRow));
@@ -973,10 +969,10 @@ export async function failRunEnd(
   `);
   return {
     failed: async () => {
-      const result = await db.execute(
+      const { rows } = await db.execute<{ n: number }>(
         sql`select case when is_called then last_value else 0 end::int as n from fail_run_end_failed`
       );
-      return (result.rows[0] as { n: number }).n;
+      return only(rows, "the count of failed writes").n;
     },
     remove: async () => {
       await db.execute(
@@ -1009,10 +1005,10 @@ export async function failArtifactRecord(db: Database): Promise<{
   `);
   return {
     failed: async () => {
-      const result = await db.execute(
+      const { rows } = await db.execute<{ n: number }>(
         sql`select case when is_called then last_value else 0 end::int as n from fail_artifact_record_failed`
       );
-      return (result.rows[0] as { n: number }).n;
+      return only(rows, "the count of failed writes").n;
     },
     remove: async () => {
       await db.execute(
@@ -1202,7 +1198,7 @@ export async function lockWaiters(
     db,
     sql`select count(*)::int as n from pg_stat_activity where ${and(...conditions)}`
   );
-  return rows[0]!.n;
+  return only(rows, "the count of waiting connections").n;
 }
 
 /**
@@ -1475,7 +1471,10 @@ export async function databaseRefusal(
     if (failure instanceof pg.DatabaseError) return refusalOf(failure);
     throw failure;
   }
-  throw new Error("the statement was not refused");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the statement",
+  });
 }
 
 const refusalOf = ({
@@ -1495,5 +1494,8 @@ export async function embeddedFailure(
     if (failure instanceof EmbeddedPostgresFailure) return failure.detail;
     throw failure;
   }
-  throw new Error("the work did not fail");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the work on the embedded Postgres",
+  });
 }
