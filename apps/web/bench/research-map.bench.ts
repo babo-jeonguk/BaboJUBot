@@ -242,23 +242,23 @@ const sameShape = (a: Box[], b: Box[]) =>
     );
   });
 
-/** 클릭부터 그 노드의 패널이 그려진 다음 프레임까지. 화면 안에서 프레임마다 보고, 끝없이 돌지 않게 설정의 상한 안에서 기다린다. */
+/** 클릭부터 그 노드의 패널이 그려진 다음 프레임까지. 화면 안에서 프레임마다 보고, 끝없이 돌지 않게 설정의 상한 안에서 기다린다. 카드가 없으면 바로 끝낸다. */
 async function selectMs(page: Page, id: string) {
   const measuring = await page.evaluateHandle(
     (): { clickedAt?: number; shown?: true } => ({})
   );
-  const took = await page.waitForFunction(
-    ({ nodeId, seen }) => {
+  const ended = await page.waitForFunction(
+    ({ nodeId, seen }): { tookMs: number | null } | undefined => {
       if (seen.clickedAt === undefined) {
         const card = document.querySelector<HTMLElement>(
           `.react-flow__node[data-id="${nodeId}"]`
         );
-        if (card === null) return undefined;
+        if (card === null) return { tookMs: null };
         seen.clickedAt = performance.now();
         card.click();
         return undefined;
       }
-      if (seen.shown) return performance.now() - seen.clickedAt;
+      if (seen.shown) return { tookMs: performance.now() - seen.clickedAt };
       if (
         document.querySelector(
           `[data-testid="node-detail"][data-node-id="${nodeId}"]`
@@ -270,7 +270,12 @@ async function selectMs(page: Page, id: string) {
     { nodeId: id, seen: measuring },
     { polling: "raf" }
   );
-  return Math.round(present(await took.jsonValue(), "the time it took"));
+  return Math.round(
+    present(
+      (await ended.jsonValue())?.tookMs,
+      `the card of node ${id} on the map`
+    )
+  );
 }
 
 async function measure(
