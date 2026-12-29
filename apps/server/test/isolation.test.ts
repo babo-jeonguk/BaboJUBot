@@ -1693,7 +1693,6 @@ describe("organization network allow list", () => {
         (signal) =>
           inRelaySession(
             parts.hub,
-
             {
               identity: {
                 organizationId: planning.id,
@@ -1702,7 +1701,6 @@ describe("organization network allow list", () => {
               },
               required: [],
             },
-
             signal,
             (session) => answerOver(session.directory, destination, signal),
             "another organization's relay work failed"

@@ -259,19 +259,14 @@ describe("notification outbox and fake channel", () => {
     expect(channel.map((m) => m.notificationId).sort()).toEqual(
       outbox.map((e) => e.id).sort()
     );
-    const recordOf = (kind: string) =>
-      present(
-        channel.find((m) => m.kind === kind),
-        `the ${kind} message of the channel`
-      );
-    const failureRecord = recordOf("run_failure");
+    const failureRecord = messageIn(channel, "run_failure");
     expect(failureRecord.organizationName).toBe("알림 조직");
     expect(failureRecord.title).toBe("실행 시도 실패");
     expect(failureRecord.body).toBe("Research Lead: 가짜 프로바이더 사고");
     expect(failureRecord.link).toBe(
       `/inbox/${org.id}/run_failure/${failure.id}`
     );
-    expect(recordOf("result_submission")).toMatchObject({
+    expect(messageIn(channel, "result_submission")).toMatchObject({
       body: "오류 유형 세 가지",
       link: `/inbox/${org.id}/result_submission/${submission.id}`,
     });
@@ -292,7 +287,7 @@ describe("notification outbox and fake channel", () => {
       ),
       "the default conversation"
     );
-    expect(recordOf("lead_message").link).toBe(
+    expect(messageIn(channel, "lead_message").link).toBe(
       `/orgs/${org.id}/chat/${chat.id}`
     );
 

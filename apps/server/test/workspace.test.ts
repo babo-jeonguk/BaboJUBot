@@ -610,7 +610,6 @@ it(
     const mismatches: string[] = [];
     for (const [requested, result] of results) {
       const osOpened = present(opened.get(requested), "what the system opened");
-
       const ours = result.ok
         ? result.snapshot.content
         : { refused: result.refusal };

@@ -103,7 +103,6 @@ async function heldLead() {
       "initial_research",
       "the initial approval request"
     );
-
     const requested = {
       ...decided,
       status: "pending",

@@ -335,7 +335,6 @@ describe("Lead conversation", () => {
     expect(await conversation(org.id)).toHaveLength(2);
     const run = only(await runs(org.id), "the run of the message");
     expect(run.status).toBe("completed");
-
     expect((await runDetail(org.id, run.id)).wakeReasons.map(bodyOf)).toEqual([
       "한 번만 보낼 메시지",
     ]);
@@ -526,7 +525,6 @@ describe("Lead conversation", () => {
     await t.drain();
 
     const run = only(await runs(org.id), "the run of the message");
-
     expect(run).toMatchObject({
       agentId: org.lead.id,
       status: "completed",

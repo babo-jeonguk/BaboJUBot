@@ -69,7 +69,6 @@ async function twoOrganizations() {
       await h.get(`${base}/approvals`, approvalSummaryListSchema),
       "the Lead's approval request"
     );
-
     return { id, base, approval, lead: leadOf(created) };
   };
   return {
@@ -177,7 +176,6 @@ it("fails only the requests that show a broken Event, and keeps recording and sh
     events.find((e) => e.type === "run.started"),
     "the Event of the started run"
   );
-
   const { runId } = started.payload;
   const runs = await request(`${broken.base}/runs`);
   // `run.started`의 payload 자리에 다른 Event의 옳은 payload를 둔다.
@@ -315,7 +313,6 @@ it("reads and decides approval requests written before providers, heartbeats and
     "initial_research",
     "the approval request"
   );
-
   const {
     completionCriteriaProposed: _proposed,
     team,
