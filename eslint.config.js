@@ -115,7 +115,7 @@ const typedTestFiles = globSync(
 ).filter((file) => codeFile.test(file));
 /** 형과 실패를 확인한 만큼만 말하게 하는 규칙을 모두 받는 시험의 폴더. */
 const checkedTestFolders = [
-  "packages/{contracts,core,files}/**",
+  "packages/{contracts,core,db,files}/**",
   "scripts/**",
   ".agents/**",
   "apps/web/{src,test}/**",

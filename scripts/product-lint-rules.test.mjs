@@ -34,7 +34,7 @@ const toolPlaces = [
   ".agents/scripts/worker-run.ts",
 ];
 const testPlaces = [
-  "packages/db/src/client.test.ts",
+  "packages/runtime/src/providers/process.test.ts",
   "packages/runtime/src/providers/test-support.ts",
 ];
 

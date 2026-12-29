@@ -247,6 +247,7 @@ test("every test file of the checked folders gets the asserted type and failure 
     "apps/web/test/",
     "packages/contracts/",
     "packages/core/",
+    "packages/db/",
     "packages/files/",
     "scripts/",
   ];

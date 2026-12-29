@@ -147,13 +147,14 @@ const chainRule = ["product/no-cleanup-chain"];
 const chainPlaces = [
   "apps/server/src/app.ts",
   "packages/runtime/src/providers/claude.ts",
+  "packages/db/src/client.test.ts",
   ...scriptPlaces,
   ...scriptTestPlaces,
   ...fakePlaces,
 ];
 // 여기 시험은 시험 전용 정리 규칙만 받는다.
 const chainTestPlaces = [
-  "packages/db/src/client.test.ts",
+  "packages/runtime/src/providers/process.test.ts",
   "packages/process/src/test-cleanup.ts",
 ];
 
