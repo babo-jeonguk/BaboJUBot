@@ -228,20 +228,63 @@ async function missingOnDisk(rules) {
   return gaps;
 }
 
-test("every development script names its failures, and tests may make bare ones", async () => {
-  const rules = ["product/no-bare-error", "product/named-failure"];
-  assert.deepEqual(await missingOnDisk(rules), []);
+test("every development script names its failures, and tests may make bare ones as values", async () => {
+  assert.deepEqual(
+    await missingOnDisk(["product/no-bare-error", "product/named-failure"]),
+    []
+  );
   for (const file of [
     "scripts/lint-scope.test.mjs",
     "scripts/live/chaos-interrupt.test.ts",
-  ]) {
-    const set = await rulesOf(file);
-    assert.deepEqual(
-      rules.filter((rule) => isError(set[rule])),
-      [],
-      file
+  ])
+    assert.ok(!isError((await rulesOf(file))["product/no-bare-error"]), file);
+});
+
+test("every test file of the checked folders gets the asserted type and failure rules", async () => {
+  const folders = [
+    ".agents/",
+    "apps/web/src/",
+    "apps/web/test/",
+    "packages/contracts/",
+    "packages/core/",
+    "packages/files/",
+    "scripts/",
+  ];
+  const rules = [
+    "@typescript-eslint/no-unsafe-type-assertion",
+    "@typescript-eslint/no-unnecessary-type-assertion",
+    "@typescript-eslint/no-non-null-assertion",
+    "@typescript-eslint/no-shadow",
+    "@typescript-eslint/no-deprecated",
+    "product/no-definite-assignment",
+    "product/named-failure",
+    "product/no-absent-call-as-empty",
+    "product/no-chained-settled",
+    "product/no-io-in-unreadable",
+    "product/no-silent-exit-status",
+    "product/no-cleanup-chain",
+    "product/no-hand-poll",
+    "tests/no-bare-thrown-error",
+    "eqeqeq",
+  ];
+  const checked = codeInRepository().filter(
+    (file) =>
+      isTestFile(file) &&
+      !matches(file, fakePrograms) &&
+      folders.some((folder) => file.startsWith(folder))
+  );
+  for (const folder of folders)
+    assert.ok(
+      checked.some((file) => file.startsWith(folder)),
+      `${folder} has no test file`
     );
+  const gaps = [];
+  for (const file of checked) {
+    const set = await rulesOf(file);
+    for (const rule of rules)
+      if (!isError(set[rule])) gaps.push(`${file} ${rule}`);
   }
+  assert.deepEqual(gaps, []);
 });
 
 const matches = (file, patterns) =>

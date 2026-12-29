@@ -82,8 +82,8 @@ const scriptRules = {
   },
 };
 
-test("development scripts and fake programs get the product rules", async () => {
-  for (const place of [...scriptPlaces, ...fakePlaces])
+test("development scripts, their tests and fake programs get the product rules", async () => {
+  for (const place of [...scriptPlaces, ...scriptTestPlaces, ...fakePlaces])
     for (const [rule, { messageId, reported, kept }] of Object.entries(
       scriptRules
     )) {
@@ -96,24 +96,6 @@ test("development scripts and fake programs get the product rules", async () => 
         await lint(kept, place, [rule]),
         [],
         `${place}: ${kept}`
-      );
-    }
-  // Promise 규칙과 동기 실행의 상한, 오류를 버리지 않는 규칙은 시험 파일에도 건다.
-  const onTests = new Set([
-    "@typescript-eslint/no-floating-promises",
-    "@typescript-eslint/no-misused-promises",
-    "product/sync-command-timeout",
-  ]);
-  for (const place of scriptTestPlaces)
-    for (const [rule, { messageId, reported }] of Object.entries(scriptRules)) {
-      const expected =
-        rule === "product/no-ignored-error" || onTests.has(rule)
-          ? [diagnostic(rule, messageId)]
-          : [];
-      assert.deepEqual(
-        await idsOf(reported, place, [rule]),
-        expected,
-        `${place}: ${rule}`
       );
     }
 });
@@ -162,17 +144,17 @@ test("development scripts do not drop the error an error listener receives", asy
 });
 
 const chainRule = ["product/no-cleanup-chain"];
-// 시험 코드는 시험 전용 정리 규칙이 본다.
 const chainPlaces = [
   "apps/server/src/app.ts",
   "packages/runtime/src/providers/claude.ts",
   ...scriptPlaces,
+  ...scriptTestPlaces,
   ...fakePlaces,
 ];
+// 여기 시험은 시험 전용 정리 규칙만 받는다.
 const chainTestPlaces = [
   "packages/db/src/client.test.ts",
   "packages/process/src/test-cleanup.ts",
-  ...scriptTestPlaces,
 ];
 
 const chains = {
@@ -211,7 +193,7 @@ const chainReports = [
   [caughtChains, "caught"],
 ];
 
-test("cleanup chains in finally and catch blocks are reported in product code and scripts", async () => {
+test("cleanup chains in finally and catch blocks are reported in product code, scripts and their tests", async () => {
   for (const place of chainPlaces) {
     for (const [shapes, messageId] of chainReports)
       for (const [shape, code] of Object.entries(shapes))

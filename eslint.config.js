@@ -114,10 +114,14 @@ const typedTestFiles = globSync(
   }
 ).filter((file) => codeFile.test(file));
 /** 형과 실패를 확인한 만큼만 말하게 하는 규칙을 모두 받는 시험의 폴더. */
-const checkedTestFolders = ["packages/contracts/**"];
-/** 안쪽 배열의 두 glob에 모두 드는 파일이다. */
-const checkedTestFiles = testFiles.flatMap((files) =>
-  checkedTestFolders.map((folder) => [files, folder])
+const checkedTestFolders = [
+  "packages/{contracts,core,files}/**",
+  "scripts/**",
+  ".agents/**",
+  "apps/web/{src,test}/**",
+];
+const checkedTestFiles = typedTestFiles.filter((file) =>
+  checkedTestFolders.some((folder) => path.matchesGlob(file, folder))
 );
 /** 이름에 이 끝이 붙으면 지원 모듈·설정이 아니라 시험 그 자신이다. */
 const testSuffixes = ["test", "spec", "check", "bench"];
@@ -573,8 +577,27 @@ export default defineConfig([
   },
   {
     files: checkedTestFiles,
-    plugins: { tests: testRules },
-    rules: { "tests/no-bare-thrown-error": "error" },
+    ignores: fakePrograms,
+    plugins: { product: productRules, tests: testRules },
+    languageOptions: {
+      parserOptions: {
+        projectService,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      ...assertedTypeRules,
+      "tests/no-bare-thrown-error": "error",
+      "product/named-failure": "error",
+      "@typescript-eslint/no-deprecated": "error",
+      "product/no-absent-call-as-empty": "error",
+      "product/no-chained-settled": "error",
+      "product/no-io-in-unreadable": "error",
+      "product/no-silent-exit-status": "error",
+      "product/no-cleanup-chain": "error",
+      "product/no-hand-poll": "error",
+      eqeqeq: ["error", "always", { null: "ignore" }],
+    },
   },
   {
     // 시험과 그 도움은 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다. 가짜 프로그램은 아래 블록이 형 정보와 함께 건다.
