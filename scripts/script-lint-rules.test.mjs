@@ -147,6 +147,7 @@ const chainRule = ["product/no-cleanup-chain"];
 const chainPlaces = [
   "apps/server/src/app.ts",
   "packages/runtime/src/providers/claude.ts",
+  "packages/db/src/client.test.ts",
   "packages/runtime/src/providers/process.test.ts",
   "packages/process/src/test-cleanup.ts",
   ...scriptPlaces,

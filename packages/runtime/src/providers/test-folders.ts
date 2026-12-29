@@ -101,9 +101,9 @@ type OwnedAdapter = Omit<
   steer?: OwnedCall<NonNullable<RuntimeAdapter["steer"]>>;
 };
 
-/** 끝 상한을 준 호출은 그 연결에 있다. 없으면 맡길 때 던진다(`CALL_MISSING`). */
+/** 끝 상한을 준 호출은 그 연결에 있다. 없으면 맡길 때 던진다(`CALL_MISSING`). 상한이 여럿 중 하나면 모두에 있는 호출만 친다. */
 type Limited<L extends CallLimits> = {
-  [K in LimitedCall]: L extends { [P in K]: number } ? K : never;
+  [K in LimitedCall]: [L] extends [{ [P in K]: number }] ? K : never;
 }[LimitedCall];
 
 export type OwnedProvider<

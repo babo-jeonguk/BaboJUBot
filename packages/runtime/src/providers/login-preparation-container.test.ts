@@ -32,7 +32,8 @@ import {
   resetDoubles,
   resetGate,
   setRefusal,
-  spawned,
+  commandsOf,
+  launches,
 } from "./login-preparation-doubles-support.ts";
 import { connectionFolders } from "./folders.ts";
 
@@ -295,7 +296,7 @@ describe.each(connections)("$name", (connection) => {
       held.release();
       const result = await folders.within(running, "PROVIDER_EXECUTE");
       expect(result.stopReason).toBe("cancelled");
-      expect(spawned).toEqual([]);
+      expect(launches).toEqual([]);
       expect(await env.relayStatus(grant)).toBe(401);
       expect(
         await folders.step("LOGIN_PREP_CONTAINER_IO", () =>
@@ -328,9 +329,9 @@ describe.each(connections)("$name", (connection) => {
         "PROVIDER_EXECUTE"
       );
       // 정리의 docker 명령(rm·inspect)도 공용 실행으로 띄우므로, 실행 시도를 띄운 docker run만 센다.
-      expect(spawned.filter((command) => command.includes("run"))).toHaveLength(
-        1
-      );
+      expect(
+        commandsOf(launches).filter((command) => command.includes("run"))
+      ).toHaveLength(1);
     }
   );
 

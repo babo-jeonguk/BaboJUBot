@@ -147,9 +147,10 @@ import { cleanupList } from "./cleanup-list.ts";
 import { connectionFolders } from "./folders.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
+type RunTree = Parameters<typeof import("@babojubot/process").runTree>;
 type TreeStub = {
-  result: () => unknown;
-  ran: Parameters<typeof import("@babojubot/process").runTree>[];
+  result: (...command: RunTree) => unknown;
+  ran: RunTree[];
 };
 const treeCalls = callArming<TreeStub>();
 vi.mock("@babojubot/process", async (importOriginal) => {
@@ -160,7 +161,7 @@ vi.mock("@babojubot/process", async (importOriginal) => {
       const stub = treeCalls.current();
       if (!stub) return real.runTree(...args);
       stub.ran.push(args);
-      return Promise.resolve(stub.result());
+      return Promise.resolve(stub.result(...args));
     },
   };
 });
@@ -3905,8 +3906,7 @@ describe("a leftover container that cannot be removed", () => {
     let daemon: "refuses" | "unreachable" | "removed" = "refuses";
     const stub: TreeStub = {
       ran: [],
-      result: () => {
-        const [{ args }] = present(stub.ran.at(-1), "the docker command");
+      result: ({ args }) => {
         if (args[0] === "ps") return answer(0, `${kept}\n`);
         switch (daemon) {
           case "refuses":
@@ -3996,8 +3996,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       // docker처럼 `run`이 만든 이름만 알고, 그 이름을 지운 뒤에만 없다고 답한다.
       const container = { name: "", removed: false };
       const stub: TreeStub = {
-        result: () => {
-          const [{ args }] = present(stub.ran.at(-1), "the docker command");
+        result: ({ args }) => {
           const known = args.at(-1) === container.name && !container.removed;
           const answered = (code: number, stderr = "") => ({
             started: true as const,

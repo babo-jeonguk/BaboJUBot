@@ -1,5 +1,5 @@
 import { listeningAddress } from "./listening-address.ts";
-import { present } from "@babojubot/contracts/testing";
+import { only, present } from "@babojubot/contracts/testing";
 import { EventEmitter } from "node:events";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
@@ -265,22 +265,26 @@ export type TieredLifelineWatch = {
 export async function acquireLifelines(
   owner: Pick<TieredOwner, "acquire" | "within" | "signal" | "wait">
 ): Promise<TieredLifelineWatch> {
-  const created = net.createServer();
-  const watch = watchLifelines(created);
+  const watches: ReturnType<typeof watchLifelines>[] = [];
   const server = await acquireListener(
     owner,
-    () => created,
+    () => {
+      const created = net.createServer();
+      watches.push(watchLifelines(created));
+      return created;
+    },
     { port: 0, host: "127.0.0.1" },
     "the lifeline server",
     {
       // 모르는 이름·겹친 이름·깨진 말은 기다리는 쪽이 없어도 그 회차의 실패다.
       whenClosed: () => {
-        const faults = watch.faults();
+        const faults = watches.flatMap((each) => each.faults());
         if (faults.length > 0)
           throw combinedFailure(faults, "the lifelines were misused");
       },
     }
   );
+  const watch = only(watches, "the watch of the lifeline server");
   const { port } = listeningAddress(server);
   const awaited = (
     when: (fire: () => void) => void,

@@ -23,8 +23,18 @@ export type Race = {
 };
 export type Refusal = { in: string; code: string; refused: string[] };
 
-/** 실행 시도는 공용 실행(`launchTree`) 하나로만 띄우므로(감독 실행기로 띄워 cross-spawn을 거치지 않는다) 그 입구에서 명령을 본다. */
-export let spawned: string[][] = [];
+/**
+ * 실행 시도는 공용 실행(`launchTree`) 하나로만 띄우므로(감독 실행기로 띄워 cross-spawn을 거치지 않는다) 그 입구에서 받은 것을 모은다.
+ * 여기서 던지면 제품에는 띄우기 실패로 보이므로, 명령은 시험이 `commandsOf`로 읽는다.
+ */
+export const launches: unknown[] = [];
+const launchedCommands = z.array(
+  z.object({ command: z.array(z.string()), args: z.array(z.string()) })
+);
+export const commandsOf = (launched: unknown[]) =>
+  launchedCommands
+    .parse(launched)
+    .map(({ command, args }) => [...command, ...args]);
 let gate: Gate | undefined;
 let race: Race | undefined;
 let refusal: Refusal | undefined;
@@ -44,20 +54,14 @@ export function resetGate() {
 
 export function resetDoubles(): undefined {
   refusal = undefined;
-  spawned = [];
+  launches.length = 0;
   race = undefined;
   return undefined;
 }
 
-const launchedCommand = z.object({
-  command: z.array(z.string()),
-  args: z.array(z.string()),
-});
-
 export function processDouble(real: typeof processModule) {
   const launchTree = beforeCall(real.launchTree, ([options]) => {
-    const { command, args } = launchedCommand.parse(options);
-    spawned.push([...command, ...args]);
+    launches.push(options);
     return undefined;
   });
   return { ...real, launchTree };

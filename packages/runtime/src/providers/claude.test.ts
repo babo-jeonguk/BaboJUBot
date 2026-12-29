@@ -1,4 +1,3 @@
-import { runtimeActivitySchema } from "@babojubot/contracts";
 import { only, present } from "@babojubot/contracts/testing";
 import { readdir, readFile, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { runtimeFakes } from "./fake-programs-support.ts";
-import { request, claudeCallLimits } from "./test-support.ts";
+import { request, claudeCallLimits, heardActivities } from "./test-support.ts";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { entryState, watchDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -124,21 +123,26 @@ it("interrupts through the protocol and deletes attempt credentials after proces
   const input = request();
   const records = path.join(root, "providers/claude/processes");
   /** 도는 동안 이 연결의 폴더 기록이 적은 자리와, 그때 그 안의 자격 증명 사본. */
-  const during: { folder: string; credential: string }[] = [];
+  const attemptsNow = async () => {
+    const found: { folder: string; credential: string }[] = [];
+    for (const name of await readdir(records))
+      if (name.endsWith(".folder")) {
+        const { path: folder } = z
+          .object({ path: z.string() })
+          .parse(JSON.parse(await readFile(path.join(records, name), "utf8")));
+        const credential = entryState(path.join(folder, "mcp.json"));
+        found.push({ folder, credential });
+      }
+    return found;
+  };
+  const looks: ReturnType<typeof attemptsNow>[] = [];
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: controller.signal,
+      // 제품은 활동 기록의 실패를 삼키므로, 본 것과 못 본 까닭은 실행이 끝난 뒤 본문이 받는다.
       emit: async () => {
-        for (const name of await readdir(records))
-          if (name.endsWith(".folder")) {
-            const { path: folder } = z
-              .object({ path: z.string() })
-              .parse(
-                JSON.parse(await readFile(path.join(records, name), "utf8"))
-              );
-            const credential = entryState(path.join(folder, "mcp.json"));
-            during.push({ folder, credential });
-          }
+        looks.push(attemptsNow());
+        await Promise.allSettled(looks);
         controller.abort();
       },
     }),
@@ -146,6 +150,7 @@ it("interrupts through the protocol and deletes attempt credentials after proces
   );
   expect(result.stopReason).toBe("cancelled");
   expect(result.usage).toBeNull();
+  const during = (await Promise.all(looks)).flat();
   expect(during).toEqual([
     { folder: expect.any(String), credential: "present" },
   ]);
@@ -626,6 +631,13 @@ it(
       costState(0.5286, [100, 50, 1000, 200])
     );
     const controller = new AbortController();
+    const activities = heardActivities((activity) => {
+      if (
+        activity.type === "progress" &&
+        activity.text === "백그라운드 작업이 끝나기를 기다립니다."
+      )
+        controller.abort();
+    });
     const result = await folders.within(
       (
         await costPeer(root, {
@@ -646,18 +658,14 @@ it(
         input,
         {
           signal: controller.signal,
-          emit: async (value) => {
-            const activity = runtimeActivitySchema.parse(value);
-            if (
-              activity.type === "progress" &&
-              activity.text === "백그라운드 작업이 끝나기를 기다립니다."
-            )
-              controller.abort();
-          },
+          emit: activities.emit,
         },
         { attempts: 2 }
       ),
       "PROVIDER_EXECUTE"
+    );
+    expect(activities.progress()).toContain(
+      "백그라운드 작업이 끝나기를 기다립니다."
     );
     expect(result.stopReason).toBe("cancelled");
     expect(result.usage).toEqual({
@@ -926,26 +934,24 @@ it("keeps the run open for a background command and finishes with the turn that 
     ],
   });
   const input = request();
-  const progress: string[] = [];
   let steeredAfterFirstTurn: string | undefined;
+  const activities = heardActivities(async (activity) => {
+    if (activity.type !== "progress" || !activity.text.includes("백그라운드"))
+      return;
+    steeredAfterFirstTurn = await folders.within(
+      provider.adapter.steer({
+        runId: input.identity.runId,
+        messageId: crypto.randomUUID(),
+        conversationId: crypto.randomUUID(),
+        body: "늦은 말",
+      }),
+      "CLAUDE_STEER"
+    );
+  });
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
-      emit: async (value) => {
-        const activity = runtimeActivitySchema.parse(value);
-        if (activity.type !== "progress") return;
-        progress.push(activity.text);
-        if (activity.text.includes("백그라운드"))
-          steeredAfterFirstTurn = await folders.within(
-            provider.adapter.steer({
-              runId: input.identity.runId,
-              messageId: crypto.randomUUID(),
-              conversationId: crypto.randomUUID(),
-              body: "늦은 말",
-            }),
-            "CLAUDE_STEER"
-          );
-      },
+      emit: activities.emit,
     }),
     "PROVIDER_EXECUTE"
   );
@@ -960,7 +966,7 @@ it("keeps the run open for a background command and finishes with the turn that 
   });
   expect(result.nextSession?.id).toBe("<session>");
   // 두 번째 턴의 init은 실행 시도의 시작이 아니므로 시작 활동은 한 번이다.
-  expect(progress).toEqual([
+  expect(activities.progress()).toEqual([
     "프로바이더가 작업을 시작했습니다.",
     "백그라운드 작업이 끝나기를 기다립니다.",
   ]);
@@ -978,20 +984,19 @@ it("finishes with its result when a foreground task never reports back", async (
       path.resolve("test-fixtures/claude-foreground-task.synthetic.json"),
     ],
   });
-  const progress: string[] = [];
+  const activities = heardActivities();
   const result = await folders.within(
     provider.adapter.execute(request(), {
       signal: new AbortController().signal,
-      emit: async (value) => {
-        const activity = runtimeActivitySchema.parse(value);
-        if (activity.type === "progress") progress.push(activity.text);
-      },
+      emit: activities.emit,
     }),
     "PROVIDER_EXECUTE"
   );
   expect(result.stopReason).toBe("completed");
   expect(result.nextSession?.id).toBe("session-fg");
-  expect(progress).not.toContain("백그라운드 작업이 끝나기를 기다립니다.");
+  expect(activities.progress()).not.toContain(
+    "백그라운드 작업이 끝나기를 기다립니다."
+  );
 });
 
 it("cancels a run that is waiting for a background command", async () => {
@@ -1003,26 +1008,22 @@ it("cancels a run that is waiting for a background command", async () => {
     ],
   });
   const controller = new AbortController();
-  let cancelled = false;
+  const activities = heardActivities((activity) => {
+    if (activity.type === "progress" && activity.text.includes("백그라운드"))
+      controller.abort();
+  });
   const result = await folders.within(
     provider.adapter.execute(request(), {
       signal: controller.signal,
-      emit: async (value) => {
-        const activity = runtimeActivitySchema.parse(value);
-        if (
-          activity.type === "progress" &&
-          activity.text.includes("백그라운드")
-        ) {
-          cancelled = true;
-          controller.abort();
-        }
-      },
+      emit: activities.emit,
     }),
     "PROVIDER_EXECUTE"
   );
   // 백그라운드 명령을 기다리는 중에 취소했다. 그 명령은 끝나지 않으므로 취소가 기다림을 끊지 않았다면 실행이 끝나지 않고
   // 시험 시한에 걸린다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#time).
-  expect(cancelled).toBe(true);
+  expect(activities.progress()).toContain(
+    "백그라운드 작업이 끝나기를 기다립니다."
+  );
   expect(result.stopReason).toBe("cancelled");
 });
 

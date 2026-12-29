@@ -68,18 +68,12 @@ const isMissingProgram = hasErrorCode("ENOENT");
 // Windows에는 프로세스 그룹이 없어, 실행 시도의 프로그램이 남긴 프로그램을 감독 실행기의 묶음(Job Object)이 끄는지를 본다.
 const owner = testFolders({ tier: "process" });
 const providers = providerOwnership(owner);
-const {
-  temp,
-  record,
-  prepareSupervisorForTest,
-  restoreSupervisor,
-  ended,
-  marker,
-} = windowsSupervisorHelpers(owner, {
-  folderStage: "PROCESS_WINDOWS_FOLDER",
-  prepareSupervisor,
-  preparingProcessMs,
-});
+const { temp, prepareSupervisorForTest, restoreSupervisor, ended, marker } =
+  windowsSupervisorHelpers(owner, {
+    folderStage: "PROCESS_WINDOWS_FOLDER",
+    prepareSupervisor,
+    preparingProcessMs,
+  });
 
 /** 자손 관찰이 필요한 회차: listener를 먼저 얻고 마지막 자손 판정을 맡긴다. */
 async function observedScene() {
@@ -106,6 +100,8 @@ async function observedScene() {
   return { lifelines, descendants, unique };
 }
 
+const namedChild = z.object({ child: z.string() });
+
 function run(
   script: string,
   options: {
@@ -115,7 +111,7 @@ function run(
     descendants?: string[];
   } = {}
 ) {
-  const frames: Record<string, unknown>[] = [];
+  const frames: unknown[] = [];
   const reported = owner.signal();
   const descendants = options.descendants ?? [];
   let childName: string | undefined;
@@ -128,9 +124,9 @@ function run(
         cwd: options.cwd ?? process.cwd(),
         env: { PATH: process.env.PATH },
         onFrame: async (frame) => {
-          frames.push(record(frame));
-          const { child: named } = record(frame);
-          if (typeof named === "string") {
+          frames.push(frame);
+          const named = namedChild.safeParse(frame).data?.child;
+          if (named !== undefined) {
             descendants.push(named);
             childName ??= named;
             reported.fire();

@@ -1,3 +1,4 @@
+import { only } from "@babojubot/contracts/testing";
 import { z } from "zod";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -81,7 +82,7 @@ lines.on("line", (line) => {
 ${keep};
 `;
       const reported = folders.signal();
-      const pids: number[] = [];
+      const frames: unknown[] = [];
       // 정리는 늦게 맡긴 것부터 하므로 자식·손자를 실행 시도 뒤에 맡겨 먼저 끈다. 그래야 실행 시도의 정리가 그것에 매이지 않는다.
       let tree: LaunchedLeader;
       const run = providers.treeScene(
@@ -94,8 +95,7 @@ ${keep};
               cwd: process.cwd(),
               env: { PATH: process.env.PATH },
               onFrame: async (frame) => {
-                const pidsOf = leftPrograms.parse(frame);
-                pids.push(pidsOf.child, pidsOf.grandchild);
+                frames.push(frame);
                 reported.fire();
               },
             })
@@ -103,21 +103,22 @@ ${keep};
       );
       folders.own(child.end, names.child);
       folders.own(grandchild.end, names.grandchild);
-      const left = folders.wait(
-        reported.arrived,
-        "PROCESS_LEFTOVERS_REPORTED",
-        {
+      // 제품은 프레임 처리의 실패를 삼키므로, 알린 번호는 기다린 쪽이 읽는다.
+      const left = folders
+        .wait(reported.arrived, "PROCESS_LEFTOVERS_REPORTED", {
           unless: folders.observe(
             run.exited,
             "the program exited before reporting the processes it left"
           ),
-        }
-      );
+        })
+        .then(() => {
+          const told = leftPrograms.parse(only(frames, "the programs it left"));
+          return [told.child, told.grandchild];
+        });
       return {
         run,
         left,
         names,
-        pids,
         lifelines,
         killLeader: () => tree.killLeader(),
       };

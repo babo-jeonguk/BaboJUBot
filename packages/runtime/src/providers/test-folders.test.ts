@@ -1,5 +1,5 @@
 import { only } from "@babojubot/contracts/testing";
-import { expect, it, vi, assert } from "vitest";
+import { assert, expect, expectTypeOf, it, vi } from "vitest";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -12,6 +12,7 @@ import {
   owningLaunchTree,
   providerOwnership,
   type CallLimits,
+  type OwnedProvider,
 } from "./test-folders.ts";
 import type {
   RunResult,
@@ -388,6 +389,19 @@ it("refuses to own a provider that lacks a call it was given an end limit for", 
       detail: { code: "CALL_MISSING", call: "steer" },
     })
   );
+});
+
+// 상한이 있을 수도 없을 수도 있으면 그 호출도 없을 수 있다. 상한이 여럿 중 하나인 합집합도 같다.
+it("says a limited call is there only when every given limit names it", () => {
+  type Steer<L extends CallLimits> = OwnedProvider<
+    { adapter: RuntimeAdapter },
+    L
+  >["adapter"]["steer"];
+  type Without = { execute: number; checkReadiness: number };
+  type With = Without & { steer: number };
+  expectTypeOf<undefined>().not.toExtend<Steer<With>>();
+  expectTypeOf<undefined>().toExtend<Steer<With | Without>>();
+  expectTypeOf<undefined>().toExtend<Steer<CallLimits>>();
 });
 
 // 끼워 넣기는 멈춤 신호를 받지 않아 정리가 연결의 끼워 넣기 상한 안에서 그 끝을 확인한다.

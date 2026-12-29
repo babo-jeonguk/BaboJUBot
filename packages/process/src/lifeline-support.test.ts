@@ -23,7 +23,10 @@ import {
   awaitedLater,
   lifelineClosed,
 } from "./test-cleanup.ts";
-import { TestResourceMisuse } from "./resource-owner-failure-support.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
 import { GatedListen } from "./gated-listen-support.ts";
 import { testFolders } from "./test-folders.ts";
@@ -55,23 +58,19 @@ const gating = vi.hoisted(() => ({
 vi.mock("node:net", async (original) => {
   const actual = await original<typeof import("node:net")>();
   const { TestEvidenceFailure } = await import("@babojubot/contracts/testing");
-  type Taken = (socket: import("node:net").Socket) => void;
-  const createServer: typeof actual.createServer = (
-    first?: import("node:net").ServerOpts | Taken,
-    taken?: Taken
-  ) => {
-    const next = gating.next;
-    gating.next = undefined;
-    if (next && first !== undefined)
-      throw new TestEvidenceFailure({
-        code: "UNEXPECTED_CALL",
-        what: "an argument for the armed server",
-      });
-    if (next) return next;
-    return typeof first === "function"
-      ? actual.createServer(first)
-      : actual.createServer(first, taken);
-  };
+  const createServer = new Proxy(actual.createServer, {
+    apply(real, receiver, given: unknown[]) {
+      const next = gating.next;
+      gating.next = undefined;
+      if (next && given.length > 0)
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_CALL",
+          what: "an argument for the armed server",
+        });
+      const made: unknown = next ?? Reflect.apply(real, receiver, given);
+      return made;
+    },
+  });
   return { ...actual, createServer, default: { ...actual, createServer } };
 });
 beforeEach(() => {
@@ -479,6 +478,18 @@ test("closes a lifeline server that began listening only after the wait for it e
   await owner.wait(started, "LIFELINE_LATE_LISTEN");
   await rounds.finish("passed");
   expect(server.listening).toBe(false);
+});
+
+// 소유자가 거절하면 서버를 만들지 않는다. 만든 서버는 맡은 이가 없어 정리가 닫지 못한다.
+test("makes no lifeline server for a round that already ended", async () => {
+  const rounds = testedRoundsOn(owner, manualClock(), "process");
+  await rounds.finish("passed");
+  const server = new GatedListen();
+  gating.next = server;
+  await expect(acquireLifelines(rounds.owner)).rejects.toEqual(
+    failureOf(TestResourceFailure, { detail: { code: "CLOSED" } })
+  );
+  expect(gating.next).toBe(server);
 });
 
 /** 아무것도 듣지 않는 127.0.0.1의 포트. 운영체제가 고른 빈 포트를 잠깐 들은 뒤 닫는다. */

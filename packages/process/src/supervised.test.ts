@@ -1,6 +1,6 @@
 import { present } from "@babojubot/contracts/testing";
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import {
   ControlMessageMalformed,
@@ -123,10 +123,12 @@ describe("control channel framing", () => {
     const code = cell(1);
     const encoded = bytes(cell(2));
     it(`refuses ${JSON.stringify(encoded.toString("latin1"))} with ${code}`, () => {
-      const read = () => new MessageReader().push(encoded);
+      const read = vi.fn(() => new MessageReader().push(encoded));
       expect(read).toThrow(ControlMessageMalformed);
       // 벡터의 코드가 틀리면 이 비교가 실패한다.
-      expect(read).toThrow(expect.objectContaining({ code }));
+      expect(read.mock.results).toEqual([
+        { type: "throw", value: expect.objectContaining({ code }) },
+      ]);
     });
   }
 

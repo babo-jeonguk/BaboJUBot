@@ -13,14 +13,13 @@ import { ProtocolClosed, ProtocolTimeout } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
-import { request, codexCallLimits } from "./test-support.ts";
+import { heardActivities, request, codexCallLimits } from "./test-support.ts";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
   hasErrorCode,
   orIfMissing,
-  runtimeActivitySchema,
   type RuntimeActivity,
   type SessionState,
 } from "@babojubot/contracts";
@@ -862,18 +861,16 @@ describe("one app-server connection per call", () => {
       return input;
     };
     const watch = (extra?: (activity: RuntimeActivity) => void) => {
-      const progress: string[] = [];
+      const activities = heardActivities(extra);
       let returned = false,
         late = 0;
       return {
-        progress,
+        progress: activities.progress,
         control: (signal = new AbortController().signal) => ({
           signal,
           emit: async (activity: unknown) => {
             if (returned) late++;
-            const told = runtimeActivitySchema.parse(activity);
-            if (told.type === "progress") progress.push(told.text);
-            extra?.(told);
+            await activities.emit(activity);
           },
         }),
         returned: () => {
@@ -1224,7 +1221,7 @@ describe("one app-server connection per call", () => {
         cacheWriteTokens: null,
         costUsd: null,
       });
-      expect(w.progress).toEqual([
+      expect(w.progress()).toEqual([
         "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
         "프로바이더가 작업을 시작했습니다.",
       ]);
@@ -1261,6 +1258,7 @@ describe("one app-server connection per call", () => {
             stopReason: "failed",
             nextSession: null,
           });
+          expect(w.progress()).toEqual([]);
           expect(await t.methods()).toEqual([
             "initialize",
             "initialized",
@@ -1294,7 +1292,7 @@ describe("one app-server connection per call", () => {
           "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
-        expect(w.progress).toEqual([]);
+        expect(w.progress()).toEqual([]);
         expect(await t.methods()).toEqual([
           "initialize",
           "initialized",
@@ -1322,7 +1320,7 @@ describe("one app-server connection per call", () => {
         "thread/resume",
         "thread/start",
       ]);
-      expect(w.progress).toEqual([
+      expect(w.progress()).toEqual([
         "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
       ]);
     });
@@ -1359,7 +1357,7 @@ describe("one app-server connection per call", () => {
           "initialized",
           "thread/resume",
         ]);
-        expect(w.progress).toEqual([]);
+        expect(w.progress()).toEqual([]);
         await t.allEnded();
       }
     );
@@ -1386,7 +1384,7 @@ describe("one app-server connection per call", () => {
         expect(methods.at(-1)).toBe(method);
         expect(methods).not.toContain("thread/start");
         expect(methods).not.toContain("turn/start");
-        expect(w.progress).toEqual([]);
+        expect(w.progress()).toEqual([]);
         await t.allEnded();
         expect(w.late()).toBe(0);
       }
@@ -1419,6 +1417,7 @@ describe("one app-server connection per call", () => {
       const result = await folders.within(running, "PROVIDER_EXECUTE");
       w.returned();
       expect(result.stopReason).toBe("cancelled");
+      expect(w.progress()).toEqual(["프로바이더가 작업을 시작했습니다."]);
       await t.allEnded();
       expect((await t.sent()).at(-1)).toEqual({
         id: 4,

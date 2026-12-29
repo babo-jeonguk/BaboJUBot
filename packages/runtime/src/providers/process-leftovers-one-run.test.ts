@@ -92,9 +92,9 @@ describe(
         it.each(endings)(
           "when the program $how",
           async ({ then, killed, exit }) => {
-            const { run, left, names, pids, lifelines, killLeader } =
+            const { run, left, names, lifelines, killLeader } =
               await leftovers.startLeaving(then);
-            await left;
+            const pids = await left;
             if (killed) killLeader();
             expect(await leftovers.finished(run)).toEqual({ ...exit, ...told });
             expectTold(pids);
@@ -104,9 +104,9 @@ describe(
         );
 
         it("when the run is cancelled", async () => {
-          const { run, left, names, pids, lifelines } =
+          const { run, left, names, lifelines } =
             await leftovers.startLeaving("");
-          await left;
+          const pids = await left;
           run.end();
           expect(await leftovers.finished(run)).toMatchObject(told);
           expectTold(pids);

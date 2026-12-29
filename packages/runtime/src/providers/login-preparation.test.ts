@@ -44,7 +44,7 @@ import {
   resetGate,
   setRace,
   setRefusal,
-  spawned,
+  launches,
 } from "./login-preparation-doubles-support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -122,8 +122,10 @@ const connections = connectionsFor(
 );
 
 /** 연결은 중계의 받는 쪽만 알린다. 권한을 직접 내어 보는 시험은 내주는 쪽도 있는 중계여야 한다. */
-const grants = (relay: CredentialRelayEndpoint): relay is CredentialRelay =>
-  "grant" in relay;
+const grants = (
+  relay: CredentialRelayEndpoint
+): relay is CredentialRelayEndpoint & Pick<CredentialRelay, "grant"> =>
+  "grant" in relay && typeof relay.grant === "function";
 
 async function setup(connection: (typeof connections)[number]) {
   const made = await folders.within(
@@ -284,7 +286,7 @@ describe.each(connections)("$name", (connection) => {
     held.release();
     const result = await folders.within(running, "PROVIDER_EXECUTE");
     expect(result.stopReason).toBe("cancelled");
-    expect(spawned).toEqual([]);
+    expect(launches).toEqual([]);
     expect(
       await folders.step("LOGIN_PREP_IO", () => readlink(env.loginAt(a)))
     ).toBe(env.original);
@@ -304,7 +306,7 @@ describe.each(connections)("$name", (connection) => {
       env.provider.adapter.execute(await env.requestFor(b), control()),
       "PROVIDER_EXECUTE"
     );
-    expect(spawned).toHaveLength(1);
+    expect(launches).toHaveLength(1);
     expect((await env.dumps()).map((one) => one.HOME)).toEqual([
       env.organization(b),
     ]);
@@ -504,7 +506,7 @@ describe.each(connections)("$name", (connection) => {
       expect(
         (await folders.within(running, "PROVIDER_EXECUTE")).stopReason
       ).toBe("failed");
-    expect(spawned).toEqual([]);
+    expect(launches).toEqual([]);
     const [olderIsFile, olderText, originalText] = await folders.step(
       "LOGIN_PREP_IO",
       async () => [

@@ -48,7 +48,8 @@ const brokenPipe = () =>
   Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
 
 function fakeProgram() {
-  const received: Record<string, unknown>[] = [];
+  // 제품은 쓰다 난 실패를 삼키기도 하므로 받은 그대로 모으고, 시험이 볼 때 읽는다.
+  const received: Buffer[] = [];
   const exited = Promise.withResolvers<TreeExit>();
   const stopped = Promise.withResolvers<void>();
   const stdout = new PassThrough();
@@ -63,7 +64,7 @@ function fakeProgram() {
   const stdin = new Writable({
     write(chunk: Buffer, _encoding, written) {
       if (inputBroken) return written(brokenPipe());
-      received.push(fieldsOf(JSON.parse(chunk.toString())));
+      received.push(chunk);
       written();
     },
   });
@@ -83,7 +84,8 @@ function fakeProgram() {
   } satisfies LaunchedTree<AllPiped>;
   return {
     tree,
-    received,
+    received: () =>
+      received.map((chunk) => fieldsOf(JSON.parse(chunk.toString()))),
     exit,
     inputClosed: new Promise<void>((resolve) => stdin.once("close", resolve)),
     say: (frame: unknown) => void stdout.write(JSON.stringify(frame) + "\n"),
@@ -197,7 +199,7 @@ describe.each(headers)("frames from a program (header %s)", (header) => {
       { method: "peer/ask", params: {} },
       { method: "peer/ask", params: {} },
     ]);
-    expect(program.received).toEqual(
+    expect(program.received()).toEqual(
       [
         { id: 1, method: "first", params: {} },
         { id: 2, method: "second", params: {} },
@@ -267,7 +269,7 @@ describe.each(headers)("frames from a program (header %s)", (header) => {
     await says({ id: 1, result: { which: "real" } });
     expect(await waiting.outcome).toEqual({ result: { which: "real" } });
     expect({ notified, asked }).toEqual({ notified: [], asked: [] });
-    expect(program.received).toEqual([
+    expect(program.received()).toEqual([
       framed(header, { id: 1, method: "waiting", params: {} }),
     ]);
   });
@@ -319,9 +321,8 @@ describe("what a connection says about its program", () => {
     );
     const rejection = await refused.outcome;
     const outcomes = [rejection, await broken.outcome];
-    expect(rejection).toEqual({ error: expect.any(ProtocolRejection) });
     assert("error" in rejection);
-    assert(rejection.error instanceof ProtocolRejection);
+    if (!(rejection.error instanceof ProtocolRejection)) throw rejection.error;
     expect(rejection.error.peerMessageMatches((text) => text === secret)).toBe(
       true
     );
@@ -366,7 +367,7 @@ describe("what a connection says about its program", () => {
   it("tells the program which requests are not supported", async () => {
     const { program, says } = open("2.0", { onRequest: () => undefined });
     await says({ id: "ask", method: "fs/read" });
-    expect(program.received).toEqual([
+    expect(program.received()).toEqual([
       {
         jsonrpc: "2.0",
         id: "ask",
@@ -379,7 +380,7 @@ describe("what a connection says about its program", () => {
     const warned = watchDiagnostics(owner, "warn");
     const { program, says } = open("omitted");
     await says({ id: 1, method: "server/ask" });
-    expect(program.received).toEqual([]);
+    expect(program.received()).toEqual([]);
     expect(warned.seen()).toEqual([
       {
         event: "provider.message-not-used",
@@ -426,7 +427,7 @@ describe("closing a connection", () => {
     ]);
     expect(await asks("after").outcome).toEqual(closed);
     expect(connection.notify("after")).toBe(false);
-    expect(program.received.map((frame) => frame.method)).toEqual([
+    expect(program.received().map((frame) => frame.method)).toEqual([
       "answered",
       "refused",
       "broken",
