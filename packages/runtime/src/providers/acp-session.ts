@@ -9,15 +9,15 @@ import { openAcpConnection } from "./acp-connection.ts";
 import { connectionFolders } from "./folders.ts";
 import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
 import {
+  invalidParams,
   methodNotFound,
   ProtocolRejection,
+  refusedForLogin,
   remainingOf,
 } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { probeTimeoutMs, startupLimitMs } from "./process.ts";
 import { readModelList, refuseCancelled } from "./read-model-list.ts";
-
-const jsonRpcInvalidParams = -32602;
 
 const acpFailed = (
   error: string | null = "프로바이더 실행이 실패했습니다."
@@ -294,7 +294,7 @@ export async function runAcpSession(
     };
     control.signal.addEventListener("abort", cancel, { once: true });
     startup = clock.setTimeout(() => conn.close(), startupLimitMs);
-    let refusal: ProtocolRejection | undefined;
+    let loginRefused = false;
     let modelRefused = false;
     let outcome: Record<string, unknown> | undefined;
     let done: Awaited<typeof conn.done> | undefined;
@@ -309,7 +309,6 @@ export async function runAcpSession(
       } catch (error) {
         if (
           error instanceof ProtocolRejection &&
-          !error.peerMessageMatches(isAuthProblem) &&
           error.rpcCode !== undefined &&
           fallbackCodes.includes(error.rpcCode)
         ) {
@@ -354,13 +353,10 @@ export async function runAcpSession(
         await tryModelWithFallback(
           () => setByConfigOption("model"),
           setByLegacyMethod,
-          [methodNotFound, jsonRpcInvalidParams]
+          [methodNotFound, invalidParams]
         );
       } catch (error) {
-        if (
-          error instanceof ProtocolRejection &&
-          !error.peerMessageMatches(isAuthProblem)
-        )
+        if (error instanceof ProtocolRejection && !refusedForLogin(error))
           modelRefused = true;
         throw error;
       }
@@ -383,8 +379,8 @@ export async function runAcpSession(
             if (Array.isArray(loaded.configOptions))
               configOptions = loaded.configOptions;
           } catch (error) {
-            if (!(error instanceof ProtocolRejection)) throw error;
-            if (error.peerMessageMatches(isAuthProblem)) throw error;
+            if (!(error instanceof ProtocolRejection) || refusedForLogin(error))
+              throw error;
             // 실패한 session/load 도중 받은 configOptions가 새 세션으로 누출되지 않게 초기화한다.
             configOptions = undefined;
           }
@@ -418,7 +414,7 @@ export async function runAcpSession(
           });
       }
     } catch (error) {
-      if (error instanceof ProtocolRejection) refusal = error;
+      loginRefused = refusedForLogin(error);
       if (!control.signal.aborted && !modelRefused)
         diagnostic(
           "warn",
@@ -442,9 +438,7 @@ export async function runAcpSession(
         usage: null,
         nextSession: { id: activeSessionId },
       };
-    if (refusal?.peerMessageMatches(isAuthProblem))
-      return { ...acpFailed(), errorCode: "login_required" };
-    if (done !== undefined && isAuthProblem(done.stderr))
+    if (loginRefused || (done !== undefined && isAuthProblem(done.stderr)))
       return { ...acpFailed(), errorCode: "login_required" };
     if (modelRefused)
       return acpFailed("고른 모델을 쓸 수 없어 실행하지 않았습니다.");

@@ -1,6 +1,6 @@
 import { inspect, isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
-import { probeTimeoutMs, runProbe } from "./process.ts";
+import { probeTimeoutMs, runProbe, saysLoginProblem } from "./process.ts";
 import { probeExitCode, ProbeFailure } from "./probe-failure.ts";
 import { startProcess } from "./start-process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -253,6 +253,36 @@ it("keeps the end of the error output for the caller", async () => {
     `process.stderr.write("x".repeat(20000) + "the real reason");`
   );
   expect(exit.stderr).toBe(`${"x".repeat(20000)}the real reason`.slice(-8192));
+});
+
+describe("saysLoginProblem", () => {
+  it.each([
+    "401 Unauthorized",
+    "Authentication required",
+    "Not logged in",
+    "Login required",
+    "Sign in to continue",
+    "Please log in to continue",
+    "please login again",
+    "You must log in first",
+    "You need to log in",
+    "You'll have to log in again",
+  ])("takes %j as a login problem", (text) => {
+    expect(saysLoginProblem(text)).toBe(true);
+  });
+
+  it.each([
+    "You are logged in",
+    "Logged in as alice@example.com",
+    "Run grok login to switch accounts",
+    "You do not need to log in",
+    "You don't have to log in again",
+    "You no longer need to log in",
+    "Could not write the login record",
+    "Model unavailable",
+  ])("takes %j as no login problem", (text) => {
+    expect(saysLoginProblem(text)).toBe(false);
+  });
 });
 
 describe("runProbe", () => {

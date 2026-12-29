@@ -210,64 +210,79 @@ it("gives the organization tools only to the ACP session, writes nothing into th
   }).toEqual({ code: "ENOENT", path: path.join(root, ".agents") });
 });
 
-it("does not run on another model when the chosen one cannot be selected", async () => {
-  const { result } = await run(
-    [
-      ...opening,
-      {
-        input: {
-          method: "session/set_model",
-          params: { sessionId: "saved", modelId: "gone-model" },
-        },
-      },
-      rpc(3, { error: { code: -32602, message: "Unknown model ID" } }),
-      // 본 요청을 보내지 않고 입력을 닫는다.
-      { inputEnd: true },
-      { exit: 0 },
-    ],
-    { model: "gone-model" }
-  );
-  expect(result.stopReason).toBe("failed");
-  expect(result.error).toContain("모델");
-});
-
-describe("a request the program refuses for the login", () => {
-  const refused = (id: number) =>
-    rpc(id, { error: { code: -32000, message: "Authentication required" } });
-  const initialized = opening.slice(0, 2);
-
-  it.each([
-    ["initialize", [refused(1)], {}],
-    ["session/new", [...initialized, refused(2)], {}],
-    [
-      "session/load",
-      [...initialized, refused(2)],
-      { previousSession: { id: "saved" } },
-    ],
-    ["session/set_model", [...opening, refused(3)], { model: "chosen" }],
-    ["session/prompt", [...opening, refused(3)], {}],
-  ])("needs a login after %s", async (method, steps, options) => {
+it.each([
+  "Unknown model ID",
+  // 거절의 글에 되돌아온 모델 이름은 로그인 문제가 아니다.
+  "Unknown model: authentication-test",
+])(
+  "does not run on another model when the chosen one is refused as %j",
+  async (message) => {
     const { result } = await run(
       [
-        ...steps.slice(0, -1),
-        { input: { method } },
-        ...steps.slice(-1),
-        // 다른 요청을 더 보내지 않고 입력을 닫는다.
+        ...opening,
+        {
+          input: {
+            method: "session/set_model",
+            params: { sessionId: "saved", modelId: "gone-model" },
+          },
+        },
+        rpc(3, { error: { code: -32602, message } }),
+        // 본 요청을 보내지 않고 입력을 닫는다.
         { inputEnd: true },
         { exit: 0 },
       ],
-      options
+      { model: "gone-model" }
     );
     expect(result).toEqual({
       stopReason: "failed",
-      error: expect.any(String),
-      errorCode: "login_required",
+      error: "고른 모델을 쓸 수 없어 실행하지 않았습니다.",
       summary: null,
       usage: null,
       nextSession: null,
     });
-  });
-});
+  }
+);
+
+describe.each(["Authentication required", "Please log in to continue"])(
+  "a request the program refuses with %j",
+  (message) => {
+    const refused = (id: number) =>
+      rpc(id, { error: { code: -32000, message } });
+    const initialized = opening.slice(0, 2);
+
+    it.each([
+      ["initialize", [refused(1)], {}],
+      ["session/new", [...initialized, refused(2)], {}],
+      [
+        "session/load",
+        [...initialized, refused(2)],
+        { previousSession: { id: "saved" } },
+      ],
+      ["session/set_model", [...opening, refused(3)], { model: "chosen" }],
+      ["session/prompt", [...opening, refused(3)], {}],
+    ])("needs a login after %s", async (method, steps, options) => {
+      const { result } = await run(
+        [
+          ...steps.slice(0, -1),
+          { input: { method } },
+          ...steps.slice(-1),
+          // 다른 요청을 더 보내지 않고 입력을 닫는다.
+          { inputEnd: true },
+          { exit: 0 },
+        ],
+        options
+      );
+      expect(result).toEqual({
+        stopReason: "failed",
+        error: expect.any(String),
+        errorCode: "login_required",
+        summary: null,
+        usage: null,
+        nextSession: null,
+      });
+    });
+  }
+);
 
 describe("a turn the program ends with its error notice", () => {
   /** 1.5.8까지의 문구다. 이유는 `--log-file`의 기록에만 남는다. */

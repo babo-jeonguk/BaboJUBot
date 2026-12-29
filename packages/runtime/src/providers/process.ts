@@ -19,12 +19,16 @@ export const startupLimitMs = 5 * 60 * 1000;
 export const outputCloseLimitMs = 10_000;
 export const inputCloseGraceMs = 2000;
 
+/** "로그인할 필요가 없다"는 안내는 요구가 아니다. */
+const asksToLogIn =
+  /(?<!\b(?:not|no longer) |n['’]t )\b(?:please|must|need to|have to) log ?in\b/i;
 /** 공개 기록에 옮기지 않고 판단에만 쓴다. */
 export const saysLoginProblem = (text: unknown) =>
   typeof text === "string" &&
-  /\b401\b|unauthori[sz]ed|authenticat|not logged in|log ?in required|sign ?in/i.test(
+  (/\b401\b|unauthori[sz]ed|authenticat|not logged in|log ?in required|sign ?in/i.test(
     text
-  );
+  ) ||
+    asksToLogIn.test(text));
 
 export const sharedVariables = [
   "HTTP_PROXY",
