@@ -243,6 +243,7 @@ test("every development script names its failures, and tests may make bare ones 
 test("every test file of the checked folders gets the asserted type and failure rules", async () => {
   const folders = [
     ".agents/",
+    "apps/server/",
     "apps/web/src/",
     "apps/web/test/",
     "packages/contracts/",

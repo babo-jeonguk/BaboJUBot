@@ -118,6 +118,7 @@ const checkedTestFolders = [
   "packages/{contracts,core,db,files}/**",
   "scripts/**",
   ".agents/**",
+  "apps/server/**",
   "apps/web/{src,test}/**",
 ];
 const checkedTestFiles = typedTestFiles.filter((file) =>
