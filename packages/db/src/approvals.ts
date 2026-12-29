@@ -26,6 +26,7 @@ import {
 import { and, desc, eq } from "drizzle-orm";
 import type { Database } from "./client.ts";
 import { readProviderDefaults } from "./providers.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 import { readStored } from "./stored-contract.ts";
 import { insertInstructionCopies } from "./harness.ts";
@@ -60,13 +61,20 @@ export function recordGoal(
 ): Promise<ToolWrite<ToolValue<"record_goal">, never>> {
   return toolWrite(db, run, "record_goal", [], call, async (tx, locked) => {
     const plan = planGoalRecord(locked, input);
-    const [row] = await tx
-      .update(organizations)
-      .set({ ...input, stage: plan.stage })
-      .where(eq(organizations.id, locked.organizationId))
-      .returning();
+    const recorded = exactlyOne(
+      await tx
+        .update(organizations)
+        .set({ ...input, stage: plan.stage })
+        .where(eq(organizations.id, locked.organizationId))
+        .returning(),
+      {
+        operation: "record_goal",
+        entity: "organization",
+        id: locked.organizationId,
+      }
+    );
     const event = await insertEvent(tx, plan.event);
-    return { kind: "ok", value: toOrganization(row!), events: [event] };
+    return { kind: "ok", value: toOrganization(recorded), events: [event] };
   });
 }
 
@@ -116,20 +124,27 @@ export function insertInitialApprovalRequest(
         previous?.id ?? null,
         options.source
       );
-      const [row] = await tx
-        .insert(approvals)
-        .values({
-          ...plan.approval,
-          status: "pending",
-          createdAt: new Date(plan.approval.createdAt),
-        })
-        .returning();
+      const requested = exactlyOne(
+        await tx
+          .insert(approvals)
+          .values({
+            ...plan.approval,
+            status: "pending",
+            createdAt: new Date(plan.approval.createdAt),
+          })
+          .returning(),
+        {
+          operation: "request_initial_approval",
+          entity: "approval",
+          id: plan.approval.id,
+        }
+      );
       await tx
         .update(organizations)
         .set({ stage: plan.stage })
         .where(eq(organizations.id, locked.organizationId));
       const event = await insertEvent(tx, plan.event);
-      return { kind: "ok", value: toApproval(row!), events: [event] };
+      return { kind: "ok", value: toApproval(requested), events: [event] };
     }
   );
 }

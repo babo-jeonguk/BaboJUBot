@@ -9,7 +9,7 @@ import {
 } from "@babojubot/core";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Database } from "./client.ts";
-import { readMessage } from "./conversations.ts";
+import { readLockedMessage } from "./conversations.ts";
 import {
   insertEvent,
   isUuid,
@@ -39,8 +39,12 @@ export async function withdrawQueuedMessage(
   return db.transaction(async (tx) => {
     const locked = await lockMessageAgent(tx, organizationId, messageId);
     if (!locked) return refused("not_found");
-    const found = await readQueuedMessage(tx, organizationId, messageId);
-    const plan = planWithdrawal(found?.state);
+    const { message, state } = await readQueuedMessage(
+      tx,
+      organizationId,
+      messageId
+    );
+    const plan = planWithdrawal(state);
     if (typeof plan === "string") return refused(plan);
     await tx
       .update(messages)
@@ -49,7 +53,7 @@ export async function withdrawQueuedMessage(
     await tx
       .delete(wakes)
       .where(and(eq(wakes.messageId, messageId), isNull(wakes.runId)));
-    return stored(found!.message, {
+    return stored(message, {
       events: [await insertEvent(tx, plan.event)],
     });
   });
@@ -66,12 +70,16 @@ export async function editQueuedMessage(
   return db.transaction(async (tx) => {
     const locked = await lockMessageAgent(tx, organizationId, messageId);
     if (!locked) return refused("not_found");
-    const found = await readQueuedMessage(tx, organizationId, messageId);
-    const plan = planEdit(found?.state, locked.stage, body);
+    const { message, state } = await readQueuedMessage(
+      tx,
+      organizationId,
+      messageId
+    );
+    const plan = planEdit(state, locked.stage, body);
     if (typeof plan === "string") return refused(plan);
     await tx.update(messages).set({ body }).where(eq(messages.id, messageId));
     return stored(
-      { ...found!.message, body },
+      { ...message, body },
       { events: [await insertEvent(tx, plan.event)] }
     );
   });
@@ -88,8 +96,12 @@ export async function sendQueuedMessageNow(
     const locked = await lockMessageAgent(tx, organizationId, messageId);
     if (!locked) return refused("not_found");
     const running = await lockRunningRunOfAgent(tx, locked.agent.id);
-    const found = await readQueuedMessage(tx, organizationId, messageId);
-    const plan = planSendNow(found?.state, {
+    const { message, state } = await readQueuedMessage(
+      tx,
+      organizationId,
+      messageId
+    );
+    const plan = planSendNow(state, {
       stage: locked.stage,
       leadPaused: locked.agent.paused,
       runningRunId: running,
@@ -103,7 +115,7 @@ export async function sendQueuedMessageNow(
     const events: Event[] = [];
     for (const event of plan.events) events.push(await insertEvent(tx, event));
     return stored(
-      { ...found!.message, delivery: "interrupt" as const },
+      { ...message, delivery: "interrupt" as const },
       { events, cancellation: plan.cancellation, woken: [locked.agent.id] }
     );
   });
@@ -135,15 +147,14 @@ async function readQueuedMessage(
   tx: Executor,
   organizationId: string,
   messageId: string
-): Promise<
-  | {
-      state: QueuedMessageState & { body: string };
-      message: ConversationMessage;
-    }
-  | undefined
-> {
-  const found = await readMessage(tx, organizationId, messageId);
-  if (!found) return undefined;
-  const { message, withdrawn } = found;
+): Promise<{
+  state: QueuedMessageState & { body: string };
+  message: ConversationMessage;
+}> {
+  const { message, withdrawn } = await readLockedMessage(
+    tx,
+    organizationId,
+    messageId
+  );
   return { message, state: { ...message, withdrawn } };
 }

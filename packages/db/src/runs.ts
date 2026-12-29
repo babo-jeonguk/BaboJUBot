@@ -96,7 +96,8 @@ export async function claimNextRun(
       .from(organizations)
       .where(eq(organizations.id, owner.organizationId))
       .for("share");
-    if (!admitsRuns(org!.stage)) return undefined;
+    if (!org) invariantBroken(`agent ${agentId} has no organization`);
+    if (!admitsRuns(org.stage)) return undefined;
     const [agent] = await tx
       .select()
       .from(agents)

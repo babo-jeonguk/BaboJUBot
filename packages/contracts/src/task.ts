@@ -40,6 +40,25 @@ export type ArtifactFormat = z.infer<typeof artifactFormatSchema>;
 // 도구 정의의 pattern으로 그대로 나가므로 같은 뜻의 `\0` 표기를 쓰지 않는다: 일부 모델 서비스가 그 표기를 담은 요청 전체를 거부했다.
 const nulFreePattern = String.raw`^[^\x00]*$`;
 
+/** 산출물의 내용이 오는 곳: 조직 폴더의 파일이나 글. 둘을 섞었거나 어느 쪽도 다 적지 않았으면 `null`이다. */
+export function artifactOrigin(input: {
+  path?: string;
+  format?: ArtifactFormat;
+  content?: string;
+}):
+  | { from: "file"; path: string }
+  | { from: "text"; format: ArtifactFormat; content: string }
+  | null {
+  const { path, format, content } = input;
+  if (path !== undefined)
+    return format === undefined && content === undefined
+      ? { from: "file", path }
+      : null;
+  return format !== undefined && content !== undefined
+    ? { from: "text", format, content }
+    : null;
+}
+
 export const recordArtifactInputSchema = z
   .strictObject({
     taskId: z.uuid(),
@@ -63,10 +82,7 @@ export const recordArtifactInputSchema = z
       .optional(),
   })
   .refine(
-    (input) =>
-      input.path !== undefined
-        ? input.format === undefined && input.content === undefined
-        : input.format !== undefined && input.content !== undefined,
+    (input) => artifactOrigin(input) !== null,
     "Provide either path or format and content"
   );
 export const artifactFileMaxBytes = 10 * 1024 * 1024;

@@ -9,6 +9,7 @@ import {
 } from "@babojubot/core";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { insertEvent, type Executor } from "./rows.ts";
 import type { ActiveRun } from "./runs.ts";
 import { memories } from "./schema.ts";
@@ -21,10 +22,11 @@ export function dbMemory(
 ): MemoryPort {
   return {
     async write(scope, entry, source) {
-      const [row] = await db
+      const id = newId();
+      const written = await db
         .insert(memories)
         .values({
-          id: newId(),
+          id,
           organizationId: scope.organizationId,
           scope: scope.scope,
           agentId: scope.agentId,
@@ -34,7 +36,9 @@ export function dbMemory(
           createdAt: now(),
         })
         .returning();
-      return toMemoryEntry(row!);
+      return toMemoryEntry(
+        exactlyOne(written, { operation: "write_memory", entity: "memory", id })
+      );
     },
     async recall(scope, { text, limit }) {
       const rows = await db

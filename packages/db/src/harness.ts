@@ -40,6 +40,7 @@ import {
   instructionRevisions,
   wakes,
 } from "./schema.ts";
+import { storedAuthor } from "./stored-author.ts";
 import { readStored } from "./stored-contract.ts";
 
 export type InstructionCopyRef = {
@@ -279,25 +280,6 @@ const editorRow = (editor: InstructionEditor) => ({
   editorRunId: editor.author === "agent" ? editor.runId : null,
 });
 
-function editorOf(
-  editorAuthor: InstructionEditor["author"],
-  editorAgentId: string | null,
-  editorRunId: string | null
-): InstructionEditor {
-  switch (editorAuthor) {
-    case "agent":
-      return {
-        author: editorAuthor,
-        agentId: editorAgentId!,
-        runId: editorRunId!,
-      };
-    case "owner":
-      return { author: "owner" };
-    case "copy":
-      return { author: "copy" };
-  }
-}
-
 const toRevisionSummary = ({
   editorAuthor,
   editorAgentId,
@@ -309,6 +291,9 @@ const toRevisionSummary = ({
   "content"
 >): InstructionRevisionSummary => ({
   ...row,
-  editor: editorOf(editorAuthor, editorAgentId, editorRunId),
+  editor: storedAuthor(
+    { author: editorAuthor, agentId: editorAgentId, runId: editorRunId },
+    `instruction revision ${row.id}`
+  ),
   createdAt: createdAt.toISOString(),
 });

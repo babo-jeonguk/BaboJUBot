@@ -60,7 +60,7 @@ export function fromTrustedSource(
   if (host === undefined || otherHosts.length > 0) return false;
   const origins = publicOrigins
     .filter((known) => known.host === host)
-    .map(({ origin }) => origin);
+    .map((known) => known.origin);
   if (
     /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host) ||
     host === receivedAt(req.socket)
@@ -68,8 +68,12 @@ export function fromTrustedSource(
     origins.push(`http://${host}`);
   if (origins.length === 0) return false;
   const sent = req.headersDistinct.origin;
+  if (sent === undefined) return true;
+  const [origin, ...otherOrigins] = sent;
   return (
-    sent === undefined || (sent.length === 1 && origins.includes(sent[0]!))
+    origin !== undefined &&
+    otherOrigins.length === 0 &&
+    origins.includes(origin)
   );
 }
 

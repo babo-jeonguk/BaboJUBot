@@ -14,6 +14,7 @@ import {
 } from "@babojubot/db";
 import type { Placement } from "./isolation.ts";
 import { RerunLoop } from "./rerun-loop.ts";
+import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { issueRunToken, digestRunToken } from "./run-token.ts";
 import { track, type ServerWork, type WorkName } from "./server-work.ts";
 import { mcpRoutes, requestCallers } from "./mcp.ts";
@@ -188,8 +189,14 @@ export class CompactionScheduler {
     };
     try {
       // 중단 신호 뒤의 성공 보고도 버리지 않는다. 압축은 이미 끝났고, 저장할 세션의 누적 비용을 버리면 압축 비용이 다음 실행 시도에 잡힌다.
+      const adapter = providers.get(lease.provider);
+      if (!adapter?.precompact)
+        throw new ServerOperationFailure(
+          "PROVIDER_CONNECTION_MISSING",
+          "the provider connection of the claimed compaction is missing"
+        );
       const placement = await place(lease.provider);
-      result = await providers.get(lease.provider)!.precompact!(
+      result = await adapter.precompact(
         {
           session: lease.session,
           access: { toolsBaseUrl: placement.toolsBaseUrl, token },

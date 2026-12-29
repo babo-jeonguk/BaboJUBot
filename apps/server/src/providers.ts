@@ -131,7 +131,7 @@ export function createProviderRegistry(
     },
     async settings(db) {
       const defaults = await readProviderDefaults(db);
-      const limits = await readProviderLimits(db, [...byId.keys()]);
+      const limitOf = await readProviderLimits(db);
       const readinessOf = await readiness(db);
       return {
         ...defaults,
@@ -140,7 +140,7 @@ export function createProviderRegistry(
             id: c.id,
             label: c.label,
             models: await shownModels(c),
-            maxConcurrentRuns: limits.get(c.id)!,
+            maxConcurrentRuns: limitOf(c.id),
             capabilities: providerCapabilitiesSchema.parse(
               c.adapter.capabilities
             ),

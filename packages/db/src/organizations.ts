@@ -18,6 +18,7 @@ import {
 } from "@babojubot/core";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import {
   agentRow,
@@ -80,13 +81,20 @@ export async function updateApprovalPolicy(
     const organization = toOrganization(row);
     const change = planApprovalPolicyChange(organization, input);
     if (!change) return stored(organization);
-    const [updated] = await tx
-      .update(organizations)
-      .set(approvalPolicyColumns(change.policy))
-      .where(eq(organizations.id, organizationId))
-      .returning();
+    const updated = exactlyOne(
+      await tx
+        .update(organizations)
+        .set(approvalPolicyColumns(change.policy))
+        .where(eq(organizations.id, organizationId))
+        .returning(),
+      {
+        operation: "update approval policy",
+        entity: "organization",
+        id: organizationId,
+      }
+    );
     const event = await insertEvent(tx, change.event);
-    return stored(toOrganization(updated!), { events: [event] });
+    return stored(toOrganization(updated), { events: [event] });
   });
 }
 

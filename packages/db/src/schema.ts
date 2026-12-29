@@ -25,6 +25,7 @@ import {
   runStatuses,
   submissionStatusesAwaitingDecision,
   taskStatuses,
+  wakeKinds,
   type ResearchNodeWorkStatus,
   type WakeKind,
 } from "@babojubot/contracts";
@@ -954,11 +955,6 @@ const wakeSourceColumns = {
   result_changes_requested: "result_submission_id",
   intent_recovery: "interrupted_run_id",
 } as const satisfies Record<Exclude<WakeKind, SourcelessWakeKind>, string>;
-const wakeKinds = [
-  ...Object.keys(wakeSourceColumns),
-  ...sourcelessWakeKinds,
-] as WakeKind[];
-
 export const wakes = pgTable(
   "wakes",
   {
@@ -969,7 +965,7 @@ export const wakes = pgTable(
       .references(() => organizations.id),
     agentId: uuid("agent_id").notNull(),
     kind: text("kind", {
-      enum: wakeKinds as [WakeKind, ...WakeKind[]],
+      enum: wakeKinds,
     }).notNull(),
     messageId: uuid("message_id"),
     approvalId: uuid("approval_id"),

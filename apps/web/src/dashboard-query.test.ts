@@ -44,6 +44,13 @@ function utcDashboard(now: Date): OrganizationDashboard {
     now.getUTCDate()
   );
   const day = 86_400_000;
+  const dayBefore = (daysAgo: number) => ({
+    date: new Date(today - daysAgo * day).toISOString().slice(0, 10),
+    runsStarted: zeros(runStatuses),
+    runsFinished: zeros(runEndReasonSchema.options),
+    tasksCreated: zeros(taskStatuses),
+    artifactsRecorded: 0,
+  });
   return {
     organizationId: orgId,
     asOf: now.toISOString(),
@@ -53,15 +60,12 @@ function utcDashboard(now: Date): OrganizationDashboard {
     runs: zeros(runStatuses),
     cancelling: 0,
     artifacts: 0,
-    days: Array.from({ length: dashboardDays }, (_, i) => ({
-      date: new Date(today - (dashboardDays - 1 - i) * day)
-        .toISOString()
-        .slice(0, 10),
-      runsStarted: zeros(runStatuses),
-      runsFinished: zeros(runEndReasonSchema.options),
-      tasksCreated: zeros(taskStatuses),
-      artifactsRecorded: 0,
-    })),
+    days: [
+      dayBefore(dashboardDays - 1),
+      ...Array.from({ length: dashboardDays - 1 }, (_, i) =>
+        dayBefore(dashboardDays - 2 - i)
+      ),
+    ],
     runningRuns: [],
     recentEvents: [],
   };

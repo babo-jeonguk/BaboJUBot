@@ -1,8 +1,10 @@
 import type {
   AgentToAgentMessage,
   Artifact,
+  ArtifactFile,
   ArtifactFileRead,
   ArtifactFileRefusal,
+  ArtifactSnapshot,
   ArtifactSummary,
   CreateTaskInput,
   RecordArtifactInput,
@@ -11,7 +13,11 @@ import type {
   TaskComment,
   TaskDetail,
 } from "@babojubot/contracts";
-import { artifactFileRefusals, invariantBroken } from "@babojubot/contracts";
+import {
+  artifactFileRefusals,
+  artifactOrigin,
+  invariantBroken,
+} from "@babojubot/contracts";
 import {
   planAgentTaskComment,
   planAgentToAgentMessage,
@@ -215,6 +221,31 @@ export function commentTask(
   );
 }
 
+/** 정산한 의도는 원본 자료를 비우므로 효과를 낼 때만 부른다(최초 결과 조회는 여기 오지 않는다). */
+function artifactBody(
+  input: RecordArtifactInput,
+  file: ArtifactFileRead | null
+):
+  | (Pick<ArtifactSnapshot, "format" | "content"> & {
+      file: ArtifactFile | null;
+      bytes: string | null;
+    })
+  | ArtifactFileRefusal {
+  const origin = artifactOrigin(input);
+  if (origin?.from === "file" && file)
+    return file.ok ? file.snapshot : file.refusal;
+  if (origin?.from === "text" && !file)
+    return {
+      format: origin.format,
+      content: origin.content,
+      file: null,
+      bytes: null,
+    };
+  return invariantBroken(
+    "record_artifact needs a prepared file read exactly when the input has a path"
+  );
+}
+
 export function recordArtifact(
   db: Database,
   run: ActiveRunRef,
@@ -234,29 +265,24 @@ export function recordArtifact(
     ["not_found", ...artifactFileRefusals],
     call,
     async (tx, locked) => {
-      // 정산한 의도는 원본 자료를 비우므로 이 검사는 효과를 낼 때만 한다(최초 결과 조회는 여기 오지 않는다).
-      if ((input.path !== undefined) !== (file !== null))
-        invariantBroken(
-          "record_artifact needs a prepared file read exactly when the input has a path"
-        );
+      const body = artifactBody(input, file);
       if (!(await selectTask(tx, locked.organizationId, input.taskId)))
         return { kind: "invalid", problem: "not_found" };
-      if (file && !file.ok) return { kind: "invalid", problem: file.refusal };
-      const snapshot = file?.ok ? file.snapshot : undefined;
+      if (typeof body === "string") return { kind: "invalid", problem: body };
       const plan = planArtifactRecord(
         locked,
         {
           taskId: input.taskId,
           title: input.title,
-          format: snapshot?.format ?? input.format!,
-          content: snapshot?.content ?? input.content!,
-          file: snapshot?.file ?? null,
+          format: body.format,
+          content: body.content,
+          file: body.file,
         },
         source
       );
       await tx.insert(artifacts).values({
         ...plan.artifact,
-        fileBytes: snapshot?.bytes ?? null,
+        fileBytes: body.bytes,
         createdAt: new Date(plan.artifact.createdAt),
       });
       const event = await insertEvent(tx, plan.event);

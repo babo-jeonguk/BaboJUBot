@@ -7,6 +7,7 @@ import type {
 import { planAgentControl, planOrganizationControl } from "@babojubot/core";
 import { and, eq } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import {
   insertEvent,
   isUuid,
@@ -16,7 +17,7 @@ import {
   toOrganization,
 } from "./rows.ts";
 import { resetSettleAttempts } from "./intents.ts";
-import { findAgentDetail } from "./run-views.ts";
+import { lockedAgentDetail } from "./run-views.ts";
 import { agents, organizations, runs } from "./schema.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 
@@ -57,13 +58,16 @@ export async function controlOrganization(
     const plan = planOrganizationControl(org, command, running);
     if (plan === "organization_closed") return refused(plan);
     if (plan === "unchanged") return stored(toOrganization(org));
-    const [updated] = await tx
-      .update(organizations)
-      .set({ stage: plan.stage, pausedFrom: plan.pausedFrom })
-      .where(eq(organizations.id, organizationId))
-      .returning();
+    const updated = exactlyOne(
+      await tx
+        .update(organizations)
+        .set({ stage: plan.stage, pausedFrom: plan.pausedFrom })
+        .where(eq(organizations.id, organizationId))
+        .returning(),
+      { operation: command, entity: "organization", id: organizationId }
+    );
     await requestCancellation(tx, plan.cancellation);
-    return stored(toOrganization(updated!), {
+    return stored(toOrganization(updated), {
       events: [await insertEvent(tx, plan.event)],
       cancellation: plan.cancellation,
       ...(resumesOrganization(command)
@@ -124,8 +128,7 @@ export async function controlAgent(
       ? await lockCancellableRuns(tx, eq(runs.agentId, agentId))
       : [];
     const plan = planAgentControl(agent, org.stage, command, running ?? null);
-    const detail = async () =>
-      (await findAgentDetail(tx, organizationId, agentId))!;
+    const detail = () => lockedAgentDetail(tx, organizationId, agentId);
     if (plan === "organization_closed") return refused(plan);
     if (plan === "unchanged") return stored(await detail());
     if (plan.paused !== agent.paused)

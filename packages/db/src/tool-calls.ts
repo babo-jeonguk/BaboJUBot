@@ -1,4 +1,5 @@
 import {
+  invariantBroken,
   orgTools,
   toolRefusalReasons,
   type AgentRole,
@@ -21,6 +22,7 @@ import {
 } from "./rows.ts";
 import {
   findIntentByKey,
+  intentStateOf,
   lockIntent,
   settleIntent,
   type StoredIntent,
@@ -75,16 +77,17 @@ export async function gateToolCall(
       .select({ stage: organizations.stage })
       .from(organizations)
       .where(eq(organizations.id, locked.organizationId));
+    if (!org) invariantBroken(`run ${run.id} has no organization`);
     const check = checkToolCall(tool, {
       role: locked.role,
-      stage: org!.stage,
+      stage: org.stage,
     });
     // 같은 호출 키의 의도가 이미 있으면 이 호출은 그 결과 조회다. 단계가 그 쓰기를 닫았어도 거부하지 않는다.
     if (!check.ok && key !== null) {
       const intent = await findIntentByKey(tx, locked.agentId, key);
       if (intent) return { ok: true };
     }
-    return checkOrRefuse(tx, locked, org!.stage, tool);
+    return checkOrRefuse(tx, locked, org.stage, tool);
   });
 }
 
@@ -130,7 +133,8 @@ function recordedOutcome<K extends OrgToolName, P extends string>(
   problems: readonly P[]
 ): ToolWrite<ToolValue<K>, P> | undefined {
   const at = { table: "tool_operations", id: intent.id };
-  switch (intent.status) {
+  const state = intentStateOf(intent);
+  switch (state.status) {
     case "accepted":
       return undefined;
     case "completed":
@@ -139,14 +143,14 @@ function recordedOutcome<K extends OrgToolName, P extends string>(
         value: readStored(
           { ...at, reading: "result" },
           orgTools[tool].recorded,
-          intent.result
+          state.result
         ),
         after: { events: [] },
       };
     case "refused": {
-      const reason = toolRefusalReasons.find((r) => r === intent.refusal);
+      const reason = toolRefusalReasons.find((r) => r === state.refusal);
       if (reason) return { kind: "refused", reason, after: { events: [] } };
-      const problem = problems.find((p) => p === intent.refusal);
+      const problem = problems.find((p) => p === state.refusal);
       if (problem) return { kind: "invalid", problem };
       return brokenStored(
         { ...at, reading: "refusal" },
@@ -184,7 +188,8 @@ export async function toolWrite<K extends OrgToolName, P extends string>(
       .from(runs)
       .where(eq(runs.id, run.id));
     if (!owner) return { kind: "run_finished" };
-    const org = (await lockOrganization(tx, owner.organizationId))!;
+    const org = await lockOrganization(tx, owner.organizationId);
+    if (!org) invariantBroken(`run ${run.id} has no organization`);
     const locked = await lockRun(tx, run);
     if (!locked) return { kind: "run_finished" };
     if (operation) {

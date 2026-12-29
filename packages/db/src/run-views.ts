@@ -1,4 +1,5 @@
 import {
+  invariantBroken,
   recordedUsageSchema,
   unreportedUsage,
   type AgentDetail,
@@ -100,7 +101,17 @@ const toUsage = (runId: string, stored: unknown): Usage => ({
   ),
 });
 
-/** 사용자 명령이 바꾼 뒤의 상세는 그 transaction 안에서 읽는다. */
+/** 사용자 명령이 에이전트 행을 잠그고 바꾼 뒤, 그 transaction 안에서 읽는 상세. */
+export async function lockedAgentDetail(
+  tx: Executor,
+  organizationId: string,
+  agentId: string
+): Promise<AgentDetail> {
+  const detail = await findAgentDetail(tx, organizationId, agentId);
+  if (!detail) invariantBroken(`agent ${agentId} vanished under the lock`);
+  return detail;
+}
+
 export async function findAgentDetail(
   db: Executor,
   organizationId: string,

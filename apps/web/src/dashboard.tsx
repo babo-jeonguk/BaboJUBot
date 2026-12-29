@@ -205,7 +205,7 @@ function DayChart({
   title: string;
   /** 표의 값 단위(예: `회`). 비율(`display`)은 값에 %가 붙는다. */
   unit: string;
-  days: DashboardDay[];
+  days: OrganizationDashboard["days"];
   series: Series[];
   display?: (day: DashboardDay) => { height: number | null; label: string };
 }) {
@@ -320,7 +320,7 @@ function DayChart({
           })}
         </div>
         <div className="mt-1 flex justify-between text-[10px] text-slate-500 tabular-nums">
-          <span>{shortDate(days[0]!.date)}</span>
+          <span>{shortDate(days[0].date)}</span>
           <span>오늘</span>
         </div>
       </div>

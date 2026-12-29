@@ -50,3 +50,4 @@ export {
   type WorkLeft,
 } from "./late-work.ts";
 export { listenAttempt } from "./listen-attempt.ts";
+export { listeningAddress } from "./listening-address.ts";

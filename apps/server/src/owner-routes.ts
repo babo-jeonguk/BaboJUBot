@@ -1,4 +1,4 @@
-import type { PathParams } from "@babojubot/contracts";
+import { invariantBroken, type PathParams } from "@babojubot/contracts";
 import type express from "express";
 
 /** 사용자 API의 모든 경로. 여기에 없는 경로는 등록할 수 없고, 등록하지 않은 줄이 있으면 서버가 시작하지 않는다. */
@@ -74,11 +74,24 @@ export const ownerRoutes = [
   "POST /api/organizations/:id/results/:submissionId/decision",
 ] as const satisfies readonly `${Uppercase<OwnerMethod>} /api/${string}`[];
 
-type OwnerMethod = "get" | "post" | "put" | "patch";
+const ownerMethods = ["get", "post", "put", "patch"] as const;
+type OwnerMethod = (typeof ownerMethods)[number];
 export type OwnerRouteKey = (typeof ownerRoutes)[number];
 type OwnerHandler<K extends OwnerRouteKey> = express.RequestHandler<{
   [N in PathParams<K>]: string;
 }>;
+
+function splitRoute(route: OwnerRouteKey): {
+  method: OwnerMethod;
+  path: string;
+} {
+  for (const method of ownerMethods) {
+    const start = `${method.toUpperCase()} `;
+    if (route.startsWith(start))
+      return { method, path: route.slice(start.length) };
+  }
+  return invariantBroken(`the owner route ${route} has no known method`);
+}
 
 type OwnerRoutesDetail =
   | { code: "REGISTERED_TWICE"; route: OwnerRouteKey }
@@ -114,14 +127,8 @@ export function registerOwnerRoutes(app: express.Express) {
     on<K extends OwnerRouteKey>(route: K, handler: OwnerHandler<NoInfer<K>>) {
       if (!missing.delete(route))
         throw new OwnerRoutesFailure({ code: "REGISTERED_TWICE", route });
-      const [method, path] = route.split(" ") as [
-        Uppercase<OwnerMethod>,
-        string,
-      ];
-      app[method.toLowerCase() as OwnerMethod](
-        path,
-        handler as express.RequestHandler
-      );
+      const { method, path } = splitRoute(route);
+      app.route(path)[method](handler);
     },
     /** 모든 줄에 처리 함수가 있는지 확인한다. 서버가 듣기 전에 부른다. */
     finish() {

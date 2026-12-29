@@ -80,6 +80,16 @@ export function conversationTitle(body: string): string {
     : text;
 }
 
+function sentTo(
+  conversation: { id: string } | "new",
+  start: () => Conversation
+): { started: Conversation | null; conversationId: string } {
+  if (conversation !== "new")
+    return { started: null, conversationId: conversation.id };
+  const started = start();
+  return { started, conversationId: started.id };
+}
+
 export function planOwnerMessage(
   organization: {
     organizationId: string;
@@ -92,21 +102,19 @@ export function planOwnerMessage(
   const lead = findLead(organization.agents);
   if (!lead) invariantBroken("organization has no Research Lead");
   const createdAt = now().toISOString();
-  const started: Conversation | null =
-    conversation === "new"
-      ? {
-          id: newId(),
-          organizationId: organization.organizationId,
-          title: conversationTitle(input.body),
-          isDefault: false,
-          createdAt,
-        }
-      : null;
+  const start = (): Conversation => ({
+    id: newId(),
+    organizationId: organization.organizationId,
+    title: conversationTitle(input.body),
+    isDefault: false,
+    createdAt,
+  });
+  const { started, conversationId } = sentTo(conversation, start);
   const message: ConversationMessage = {
     id: newId(),
     organizationId: organization.organizationId,
     agentId: lead.id,
-    conversationId: started?.id ?? (conversation as { id: string }).id,
+    conversationId,
     author: "owner",
     body: input.body,
     delivery: input.delivery,

@@ -1,6 +1,7 @@
 import {
   conversationOrderKeySchema,
   conversationPageSize,
+  invariantBroken,
   newMessageRefusal,
   type AgentRole,
   type Conversation,
@@ -34,6 +35,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import {
   insertEvent,
   isUuid,
@@ -245,8 +247,12 @@ export async function insertOwnerMessage(
     const { organizationId, agentId } = plan.message;
     const org = await lockOrganization(tx, organizationId);
     const agent = await lockAgent(tx, organizationId, agentId);
+    if (!org || !agent)
+      invariantBroken(
+        `agent ${agentId} vanished before its message was stored`
+      );
     const refusal = newMessageRefusal({
-      stage: org!.stage,
+      stage: org.stage,
       queuedCount: await countQueuedMessages(tx, agentId),
     });
     if (refusal) return refused(refusal);
@@ -262,7 +268,7 @@ export async function insertOwnerMessage(
         .where(and(eq(runs.agentId, agentId), eq(runs.status, "running")))
         .for("share");
       steerRunId = steerTarget(
-        { stage: org!.stage, leadPaused: agent!.paused, running },
+        { stage: org.stage, leadPaused: agent.paused, running },
         steerable
       );
       if (!steerRunId)
@@ -272,8 +278,8 @@ export async function insertOwnerMessage(
     if (plan.message.delivery === "interrupt") {
       const running = await lockRunningRunOfAgent(tx, agentId);
       const planned = planInterrupt(plan.message, {
-        stage: org!.stage,
-        leadPaused: agent!.paused,
+        stage: org.stage,
+        leadPaused: agent.paused,
         runningRunId: running,
       });
       if (planned === "organization_closed") return refused(planned);
@@ -373,8 +379,8 @@ export async function settleSteer(
         outcome: accepted ? "accepted" : "queued",
       },
     });
-    const found = await readMessage(tx, organizationId, messageId);
-    return stored(found!.message, {
+    const found = await readLockedMessage(tx, organizationId, messageId);
+    return stored(found.message, {
       events: [event],
       woken: accepted ? [] : [target.agentId],
     });
@@ -419,10 +425,14 @@ export async function insertAgentMessage(
       )
         return { kind: "invalid", problem: "not_found" };
       const fallback = await findDefaultConversation(tx, locked.organizationId);
+      if (!fallback)
+        invariantBroken(
+          `organization ${locked.organizationId} has no default conversation`
+        );
       const conversationId = chooseReplyConversation(
         input.conversationId,
         await receivedConversationIds(tx, locked.id),
-        fallback!.id
+        fallback.id
       );
       if (conversationId === "conversation_required")
         return { kind: "invalid", problem: conversationId };
@@ -462,15 +472,17 @@ export async function markDelivered(
 ) {
   const messageIds = await messagesOfWakes(tx, wakeIds);
   if (!messageIds.length) return;
-  const {
-    rows: [next],
-  } = await tx.execute<{ position: string }>(
+  const drawn = await tx.execute<{ position: string }>(
     sql`select nextval(pg_get_serial_sequence('messages', 'seq')) as position`
   );
+  const { position } = exactlyOne(drawn.rows, {
+    operation: "draw a delivery position",
+    entity: "position",
+  });
   await tx
     .update(messages)
     .set({
-      deliveredSeq: Number(next!.position),
+      deliveredSeq: Number(position),
       deliveredAt: new Date(run.startedAt),
     })
     .where(inArray(messages.id, messageIds));
@@ -538,7 +550,7 @@ function decodeCursor(cursor: string): ConversationOrderKey | null {
 }
 
 export async function countQueuedMessages(db: Executor, agentId: string) {
-  const [row] = await db
+  const counted = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(messages)
     .innerJoin(wakes, eq(wakes.messageId, messages.id))
@@ -550,7 +562,10 @@ export async function countQueuedMessages(db: Executor, agentId: string) {
         isNull(wakes.runId)
       )
     );
-  return row!.count;
+  return exactlyOne(counted, {
+    operation: "count queued messages",
+    entity: "count",
+  }).count;
 }
 
 export async function listConversationPage(
@@ -578,13 +593,14 @@ export async function listConversationPage(
     : afterKey
       ? rows.slice(0, limit)
       : rows.slice(1);
+  const oldest = page.at(0);
   const newest = page.at(-1);
   // `after` 쪽 앞에는 늘 커서의 메시지가 있으므로 비지 않았으면 더 오래된 쪽이 있다.
-  const hasOlder = afterKey ? page.length > 0 : hasMore;
+  const hasOlder = afterKey !== undefined || hasMore;
   return {
     messages: page.map(withoutOrder),
     hasMore,
-    before: hasOlder ? encodeCursor(page[0]!.order) : null,
+    before: oldest && hasOlder ? encodeCursor(oldest.order) : null,
     after: newest ? encodeCursor(newest.order) : (after ?? null),
   };
 }
@@ -615,20 +631,20 @@ export async function findMessage(
   return row && withoutOrder(toMessage(row));
 }
 
-export async function readMessage(
+/** 메시지는 지워지지 않으므로, 잠그기 전에 그 조직에서 본 메시지는 늘 있다. */
+export async function readLockedMessage(
   tx: Executor,
   organizationId: string,
   messageId: string
-): Promise<{ message: ConversationMessage; withdrawn: boolean } | undefined> {
+): Promise<{ message: ConversationMessage; withdrawn: boolean }> {
   const [row] = await conversationQuery(tx).where(
     and(eq(messages.organizationId, organizationId), eq(messages.id, messageId))
   );
-  return (
-    row && {
-      message: withoutOrder(toMessage(row)),
-      withdrawn: row.message.withdrawnAt !== null,
-    }
-  );
+  if (!row) invariantBroken(`message ${messageId} vanished under the lock`);
+  return {
+    message: withoutOrder(toMessage(row)),
+    withdrawn: row.message.withdrawnAt !== null,
+  };
 }
 
 export async function runConversations(

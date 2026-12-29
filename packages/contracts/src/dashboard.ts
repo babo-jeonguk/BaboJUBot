@@ -43,7 +43,11 @@ export const organizationDashboardSchema = z.object({
   runs: z.record(runStatusSchema, count),
   cancelling: count,
   artifacts: count,
-  days: z.array(dashboardDaySchema).length(dashboardDays),
+  days: z
+    .tuple([dashboardDaySchema], dashboardDaySchema)
+    .refine((days) => days.length === dashboardDays, {
+      message: `the dashboard shows ${dashboardDays} days`,
+    }),
   /** 에이전트당 하나라 자르지 않는다. 최근 시작한 것이 먼저다. */
   runningRuns: z.array(runSummarySchema),
   /** 최근 것이 먼저다. */
@@ -67,9 +71,9 @@ export const wakeKinds = [
   "research_map_edit",
   "instruction_edit",
   "result_changes_requested",
+  "intent_recovery",
   "organization_created",
   "heartbeat",
-  "intent_recovery",
 ] as const satisfies readonly WakeKind[];
 // 깨우기 사유가 늘면 여기서 타입 오류가 나서 목록을 함께 고친다.
 const allWakeKinds: Exclude<WakeKind, (typeof wakeKinds)[number]> extends never

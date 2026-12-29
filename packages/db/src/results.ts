@@ -17,6 +17,7 @@ import {
 } from "@babojubot/core";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 import {
   artifactSummaryColumns,
@@ -74,14 +75,21 @@ export function submitResult(
         source
       );
       const { artifactIds, ...submission } = plan.submission;
-      const [row] = await tx
-        .insert(resultSubmissions)
-        .values({
-          ...submission,
-          status: "pending",
-          createdAt: new Date(submission.createdAt),
-        })
-        .returning();
+      const submitted = exactlyOne(
+        await tx
+          .insert(resultSubmissions)
+          .values({
+            ...submission,
+            status: "pending",
+            createdAt: new Date(submission.createdAt),
+          })
+          .returning(),
+        {
+          operation: "submit_result",
+          entity: "result submission",
+          id: submission.id,
+        }
+      );
       await tx.insert(resultSubmissionArtifacts).values(
         artifactIds.map((artifactId, position) => ({
           organizationId: locked.organizationId,
@@ -97,7 +105,7 @@ export function submitResult(
       const event = await insertEvent(tx, plan.event);
       return {
         kind: "ok",
-        value: toResultSubmission(row!, found),
+        value: toResultSubmission(submitted, found),
         events: [event],
       };
     }

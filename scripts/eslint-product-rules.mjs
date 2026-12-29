@@ -792,6 +792,7 @@ export const processNonLaunchers = [
   "BoundChildFailure",
   "boundChild",
   "listenAttempt",
+  "listeningAddress",
   "fakePrograms",
   "shellLauncher",
   "FakeProgramBroken",

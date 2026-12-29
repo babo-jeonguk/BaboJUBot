@@ -11,7 +11,6 @@ import { Workspaces } from "./workspace.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
@@ -127,7 +126,7 @@ import {
 import { findLead, planOrganizationCreation } from "@babojubot/core";
 import { createFakeChannel, createFakeProvider } from "@babojubot/runtime";
 import express, { type ErrorRequestHandler } from "express";
-import type { LateWork } from "@babojubot/process";
+import { listeningAddress, type LateWork } from "@babojubot/process";
 import type { z } from "zod";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -148,7 +147,11 @@ import { HeartbeatScheduler } from "./heartbeat.ts";
 import { IsolationGate, relayResearch } from "./isolation.ts";
 import { NotificationRelay } from "./notifications.ts";
 import { registerOwnerRoutes } from "./owner-routes.ts";
-import { ownerRefusalResponses, type OwnerRefusal } from "./problems.ts";
+import {
+  ownerRefusalResponses,
+  responseOfRefusal,
+  type OwnerRefusal,
+} from "./problems.ts";
 import { createProviderRegistry } from "./providers.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
 import {
@@ -267,12 +270,12 @@ export async function startServer({
   ],
   isolation,
 }: ServerOptions): Promise<RunningServer> {
-  if (notificationChannels.length !== 1)
+  const [channel, ...otherChannels] = notificationChannels;
+  if (!channel || otherChannels.length > 0)
     throw new ServerStartRefused({
       code: "NOTIFICATION_CHANNEL_COUNT",
       count: notificationChannels.length,
     });
-  const channel = notificationChannels[0]!;
   if (providers && runtime)
     throw new ServerStartRefused({ code: "PROVIDERS_AND_RUNTIME" });
   if (server.listening || accepted.has(server))
@@ -1321,7 +1324,7 @@ export async function startServer({
       server.once("error", reject);
       server.listen(port, host, resolve);
     });
-    const { address, port: heardPort } = server.address() as net.AddressInfo;
+    const { address, port: heardPort } = listeningAddress(server);
     listening = {
       url: `http://${authority({ host: reachable(address), port: heardPort })}`,
       port: heardPort,
@@ -1386,7 +1389,7 @@ function fakeChannelResponse(
     case "invalid_input":
       return { status: 422, body: invalidInputBody(result.issues) };
     case "refused": {
-      const response = ownerRefusalResponses[result.reason as OwnerRefusal];
+      const response = responseOfRefusal(result.reason);
       if (!response)
         invariantBroken(
           `no response code for channel refusal ${result.reason}`

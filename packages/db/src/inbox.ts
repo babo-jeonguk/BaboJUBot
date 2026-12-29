@@ -9,6 +9,7 @@ import {
   approvalStatusesAwaitingDecision,
   closedStages,
   inboxItemTime,
+  invariantBroken,
   submissionAwaitsDecision,
   submissionStatusesAwaitingDecision,
 } from "@babojubot/contracts";
@@ -218,16 +219,18 @@ export async function updateInboxItem(
       .from(inboxStates)
       .where(eq(sourceColumn[kind], sourceId))
       .for("update");
+    if (!current)
+      invariantBroken(`inbox state for ${kind} ${sourceId} is missing`);
     const state = {
-      read: input.read ?? current!.read,
-      archived: input.archived ?? current!.archived,
+      read: input.read ?? current.read,
+      archived: input.archived ?? current.archived,
     };
-    if (state.read === current!.read && state.archived === current!.archived)
+    if (state.read === current.read && state.archived === current.archived)
       return stored(state);
     await tx
       .update(inboxStates)
       .set({ ...state, updatedAt: new Date() })
-      .where(eq(inboxStates.id, current!.id));
+      .where(eq(inboxStates.id, current.id));
     const event = await insertEvent(tx, {
       organizationId,
       type: "inbox_item.updated",

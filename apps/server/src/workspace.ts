@@ -3,6 +3,8 @@ import path from "node:path";
 import {
   artifactFileMaxBytes,
   continueAfterFailure,
+  failureCode,
+  hasErrorCode,
   orIfUnreadable,
   type ArtifactFileRead,
   type ArtifactFileRefusal,
@@ -43,7 +45,7 @@ const readerRefusals: Record<number, ArtifactFileRefusal> = {
 };
 
 type PinnedRead =
-  | { ok: true; parts: string[]; bytes: Buffer }
+  | { ok: true; parts: string[]; name: string; bytes: Buffer }
   | { ok: false; refusal: ArtifactFileRefusal };
 
 type WorkspaceIdentityDetail =
@@ -89,7 +91,7 @@ function identityBlocked(
   file: string,
   error: unknown
 ) {
-  const errno = (error as NodeJS.ErrnoException).code ?? "unknown";
+  const errno = failureCode(error);
   return new WorkspaceIdentityError({ code, file, errno }, { cause: error });
 }
 
@@ -171,7 +173,10 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
       !parts.every((part): part is string => typeof part === "string")
     )
       throw new PinnedReaderFailure({ code: "READER_HEADER_INVALID" });
-    return { ok: true, parts, bytes: run.stdout.subarray(at + 1) };
+    const name = parts.at(-1);
+    if (name === undefined)
+      throw new PinnedReaderFailure({ code: "READER_HEADER_INVALID" });
+    return { ok: true, parts, name, bytes: run.stdout.subarray(at + 1) };
   }
   // 끝난 코드가 있으면 읽기를 거부한 것이고, 없으면(신호로 끝남) 서버 쪽 문제다.
   if (run.code === null)
@@ -281,8 +286,7 @@ export class Workspaces {
       path.join(organizations, orgId, "shared"),
     ]);
     if (!read.ok) return read;
-    const { parts, bytes } = read;
-    const name = parts[parts.length - 1]!;
+    const { parts, name, bytes } = read;
     const extension = path.extname(name).toLowerCase();
     let content = "";
     let format: ArtifactSnapshot["format"] = "binary";
@@ -421,12 +425,14 @@ async function readUpTo(handle: FileHandle, limit: number): Promise<Buffer> {
   return buffer.subarray(0, length);
 }
 
+const isMissing = hasErrorCode("ENOENT");
+
 async function exists(target: string) {
   try {
     await lstat(target);
     return true;
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if (isMissing(e)) return false;
     throw identityBlocked("MARK_READ_BLOCKED", target, e);
   }
 }

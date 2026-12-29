@@ -49,11 +49,11 @@ export function channelInlet({
     switch (parsed.kind) {
       case "lead_message": {
         const organization = await findOrganization(db, organizationId);
-        const conversation = await findConversation(
-          db,
-          organizationId,
-          notification.conversationId!
-        );
+        const { conversationId } = notification;
+        const conversation =
+          conversationId === null
+            ? undefined
+            : await findConversation(db, organizationId, conversationId);
         if (!organization || !conversation)
           return [notificationId, refused("not_found")];
         const sent = await actions.sendOwnerMessage(

@@ -1,4 +1,5 @@
-import type http from "node:http";
+import http from "node:http";
+import { invariantBroken, isRecord } from "@babojubot/contracts";
 import type express from "express";
 
 export type PeriodicCheck = "heartbeats" | "compactions" | "notifications";
@@ -119,21 +120,36 @@ export function workLabel(name: WorkName): string {
 }
 
 type Layer = {
-  handle: ((...args: unknown[]) => unknown) & { stack?: Layer[] };
+  handle: (...args: unknown[]) => unknown;
   route?: { stack: Layer[] };
 };
+
+/** Express 5(router 2)의 층이 이 모양이라는 것에 기댄다(`server-work.test.ts`가 확인). */
+const isStack = (value: unknown): value is Layer[] =>
+  Array.isArray(value) &&
+  value.every(
+    (layer) =>
+      isRecord(layer) &&
+      typeof layer.handle === "function" &&
+      (layer.route === undefined ||
+        (isRecord(layer.route) && isStack(layer.route.stack)))
+  );
+
+/** 하위 router는 함수이면서 자기 층을 갖는다. */
+const nestedStack = (handle: Layer["handle"]) =>
+  "stack" in handle && isStack(handle.stack) ? handle.stack : undefined;
 
 /** 앱 둘이 같은 router를 달아도 한 번만 센다. 한 stack은 한 장부에만 올린다. */
 const watched = new WeakSet<Layer[]>();
 
 /**
- * Express 5(router 2)가 층을 stack 배열에 `push`로 더하는 것에 기대어 이 뒤에 거는 처리기도 센다(`server-work.test.ts`가 확인).
+ * Express가 층을 stack 배열에 `push`로 더하는 것에 기대어 이 뒤에 거는 처리기도 센다(`server-work.test.ts`가 확인).
  * 오류 처리기는 인자 4개를 유지해야 Express가 알아본다. 하위 `express()` 앱 안은 세지 못하므로 하위에는 `express.Router()`를 단다.
  */
 export function trackHandlers(app: express.Express, work: ServerWork) {
   const adopt = (layer: Layer) => {
-    if (layer.route) watch(layer.route.stack);
-    else if (layer.handle.stack) watch(layer.handle.stack);
+    const nested = layer.route?.stack ?? nestedStack(layer.handle);
+    if (nested) watch(nested);
     else layer.handle = wrap(layer.handle, work);
   };
   const watch = (stack: Layer[]) => {
@@ -146,7 +162,10 @@ export function trackHandlers(app: express.Express, work: ServerWork) {
       return push(...layers);
     };
   };
-  watch((app.router as unknown as { stack: Layer[] }).stack);
+  const root: unknown = app.router.stack;
+  if (!isStack(root))
+    invariantBroken("the Express router keeps its handlers in another shape");
+  watch(root);
 }
 
 /** 한 요청은 처리기 여러 개를 지나므로 응답마다 한 번만 센다. */
@@ -155,14 +174,16 @@ const countedResponses = new WeakSet<object>();
 function wrap(handle: Layer["handle"], work: ServerWork): Layer["handle"] {
   return handle.length === 4
     ? function (this: unknown, error, req, res, next) {
-        countResponse(res, req, work);
-        return track(work, { kind: "request", route: routeOf(req) }, () =>
+        const route = routeOf(req);
+        countResponse(res, route, work);
+        return track(work, { kind: "request", route }, () =>
           handle.call(this, error, req, res, next)
         );
       }
     : function (this: unknown, req, res, next) {
-        countResponse(res, req, work);
-        return track(work, { kind: "request", route: routeOf(req) }, () =>
+        const route = routeOf(req);
+        countResponse(res, route, work);
+        return track(work, { kind: "request", route }, () =>
           handle.call(this, req, res, next)
         );
       };
@@ -172,17 +193,16 @@ function wrap(handle: Layer["handle"], work: ServerWork): Layer["handle"] {
  * 응답은 닫힐 때까지(오류 응답 포함) 처리기와 따로 센다. 요청을 보낸 쪽이 먼저 떠나도 처리기는 DB를 계속 쓰고, 처리기가 끝나도 응답은
  * 남을 수 있다. 닫힌 응답은 세지 않는다(그 뒤 `"close"`는 다시 오지 않는다).
  */
-function countResponse(res: unknown, req: unknown, work: ServerWork) {
-  const response = res as http.ServerResponse;
-  if (response.closed || countedResponses.has(response)) return;
-  countedResponses.add(response);
-  response.once("close", work.begin({ kind: "response", route: routeOf(req) }));
+function countResponse(res: unknown, route: string, work: ServerWork) {
+  if (!(res instanceof http.ServerResponse))
+    invariantBroken("Express called a handler without a response");
+  if (res.closed || countedResponses.has(res)) return;
+  countedResponses.add(res);
+  res.once("close", work.begin({ kind: "response", route }));
 }
 
 function routeOf(req: unknown) {
-  const { method, originalUrl } = req as {
-    method: string;
-    originalUrl: string;
-  };
-  return `${method} ${originalUrl.split("?")[0]}`;
+  if (!isRecord(req) || typeof req.originalUrl !== "string")
+    return invariantBroken("Express called a handler without a request");
+  return `${String(req.method)} ${req.originalUrl.split("?")[0]}`;
 }

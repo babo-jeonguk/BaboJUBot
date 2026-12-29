@@ -126,9 +126,9 @@ async function session<T>(
   ) =>
     timed(phase, limitMs, async () => {
       outcome = "unknown";
-      const result = await client.query<R>(sql);
+      const answer = await client.query<R>(sql);
       outcome = "acknowledged";
-      return result;
+      return answer;
     });
   const failure = (timeout: PhaseTimeout, end: "confirmed" | "unconfirmed") =>
     new EmbeddedPostgresFailure(

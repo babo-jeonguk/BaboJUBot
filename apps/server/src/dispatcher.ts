@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  isRecord,
   type AgentRecoveryBlockReason,
   isolateUsageNumbers,
   runResultSchema,
@@ -76,9 +77,10 @@ type Ending =
   | RunResult
   | "server_restart"
   | { beforeModel: { blocked: AgentRecoveryBlockReason } | "cancelled" };
-const isShutdown = (signal: AbortSignal) =>
-  signal.aborted &&
-  (signal.reason as RunCancel | undefined)?.reason === "server_shutdown";
+const isShutdown = (signal: AbortSignal) => {
+  const reason: unknown = signal.reason;
+  return isRecord(reason) && reason.reason === "server_shutdown";
+};
 const cancelled: RunResult = {
   ...failedResult(""),
   stopReason: "cancelled",
@@ -169,10 +171,11 @@ export class RunDispatcher {
 
   /** admission과 프로바이더 등록 사이의 실행 시도는 등록 직후 DB의 취소 요청을 다시 읽어 받는다(`#execute`). */
   cancel(cancellation: RunCancellation | null): void {
-    for (const runId of cancellation?.runIds ?? [])
+    if (!cancellation) return;
+    for (const runId of cancellation.runIds)
       this.#active.get(runId)?.controller.abort({
         type: "cancel",
-        reason: cancellation!.reason,
+        reason: cancellation.reason,
       } satisfies RunCancel);
   }
 
@@ -432,19 +435,20 @@ export class RunDispatcher {
         if (!(await countSettleAttempt(this.#db, listed.recovered)))
           return { kind: "blocked", reason: "retry_exhausted" };
         if (listed.intents.length) {
-          if (!this.#settleIntent)
+          const settleIntent = this.#settleIntent;
+          if (!settleIntent)
             return { kind: "blocked", reason: "inconsistent_record" };
           void this.#emit(run.id, {
             type: "progress",
             text: `서버 재시작으로 남은 실행 의도 ${listed.intents.length}개를 모델보다 먼저 정산합니다.`,
           });
-        }
-        for (const intent of listed.intents) {
-          const active =
-            !signal.aborted && (await findActiveRun(this.#db, run.id));
-          if (!active) return { kind: "run_finished" };
-          const settled = await this.#settleIntent!(intent, active);
-          if (settled.kind !== "settled") return settled;
+          for (const intent of listed.intents) {
+            const active =
+              !signal.aborted && (await findActiveRun(this.#db, run.id));
+            if (!active) return { kind: "run_finished" };
+            const settled = await settleIntent(intent, active);
+            if (settled.kind !== "settled") return settled;
+          }
         }
         const current = new Map(
           (await loadRunWakeReasons(this.#db, run.id)).map((r) => [r.wakeId, r])

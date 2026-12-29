@@ -3,7 +3,7 @@ import {
   approves,
   explicitProposedChoice,
   sameProviderChoice,
-  proposedWorkers,
+  proposedMembers,
   resolveProposedChoice,
   orgToolNames,
   orgTools,
@@ -102,10 +102,10 @@ export function buildInitialResearchProposal(
   }: { workerDefault: ProviderChoice; connections: ProviderModels }
 ): InitialResearchProposal | ProposalProblem {
   if (!organization.goal) return "goal_missing";
-  if (organization.completionCriteria && input.completionCriteria)
-    return "completion_criteria_set";
-  if (!organization.completionCriteria && !input.completionCriteria)
-    return "completion_criteria_required";
+  const { completionCriteria: recorded } = organization;
+  if (recorded && input.completionCriteria) return "completion_criteria_set";
+  const completionCriteria = recorded || input.completionCriteria;
+  if (!completionCriteria) return "completion_criteria_required";
   const team: InitialResearchProposal["team"] = [];
   for (const member of input.team) {
     const role = library.roles.get(member.role);
@@ -126,12 +126,10 @@ export function buildInitialResearchProposal(
     input.team.flatMap((m) => explicitProposedChoice(m) ?? [])
   );
   if (choiceProblem) return choiceProblem;
-  const proposed = !organization.completionCriteria;
   return {
     goal: organization.goal,
-    completionCriteria:
-      organization.completionCriteria ?? input.completionCriteria!,
-    ...(proposed ? { completionCriteriaProposed: true } : {}),
+    completionCriteria,
+    ...(recorded ? {} : { completionCriteriaProposed: true }),
     plan: input.plan,
     environment: input.environment,
     team,
@@ -196,11 +194,42 @@ export const decisionStatus: Record<
 };
 
 export function decisionOfStatus(status: ApprovalStatus): ApprovalDecision {
-  const found = (
-    Object.entries(decisionStatus) as [ApprovalDecision, ApprovalStatus][]
-  ).find(([, s]) => s === status);
-  if (!found) invariantBroken(`approval status ${status} has no decision`);
-  return found[0];
+  switch (status) {
+    case "approved":
+      return "approve";
+    case "rejected":
+      return "reject";
+    case "changes_requested":
+      return "request_changes";
+    case "pending":
+      return invariantBroken("a pending approval has no decision");
+  }
+}
+
+/** 승인으로 들어올 작업자 하나. `ownerOverride`는 Lead의 제안과 다르게 사용자가 고른 것이다. */
+type WorkerPick = {
+  member: ReturnType<typeof proposedMembers>[number]["member"];
+  choice: ProviderChoice;
+  ownerOverride: ProviderChoice | null;
+};
+
+function pickWorkers(
+  approval: ApprovalSubject,
+  choices: ProviderChoice[] | undefined,
+  workerDefault: ProviderChoice
+): WorkerPick[] | "choices_mismatch" {
+  const members = proposedMembers(approval);
+  if (choices && choices.length !== members.length) return "choices_mismatch";
+  return members.map(({ member }, i) => {
+    const lead = member.choice;
+    const owner = choices?.[i];
+    return {
+      member,
+      choice: owner ?? lead ?? workerDefault,
+      ownerOverride:
+        owner && !(lead && sameProviderChoice(owner, lead)) ? owner : null,
+    };
+  });
 }
 
 export type ApprovalDecisionPlan = {
@@ -253,22 +282,37 @@ export function planApprovalDecision(
     approvalKindDecisions[approval.kind];
   if (!allowed.includes(input.decision)) return "decision_not_allowed";
   const approved = approves(input.decision);
-  const proposed = proposedWorkers(approval);
-  if (input.choices && (!approved || input.choices.length !== proposed.length))
-    return "choices_mismatch";
-  const ownerChoices = (input.choices ?? []).filter((choice, i) => {
-    const lead = proposed[i]!.choice;
-    return !lead || !sameProviderChoice(choice, lead);
-  });
-  const choiceProblem = checkProviderChoices(connections, ownerChoices);
-  if (choiceProblem) return choiceProblem;
-  const choices = proposed.map(
-    (w, i) => input.choices?.[i] ?? w.choice ?? workerDefault
+  if (input.choices && !approved) return "choices_mismatch";
+  const picks = approved
+    ? pickWorkers(approval, input.choices, workerDefault)
+    : [];
+  if (picks === "choices_mismatch") return picks;
+  const choiceProblem = checkProviderChoices(
+    connections,
+    picks.flatMap((pick) => pick.ownerOverride ?? [])
   );
+  if (choiceProblem) return choiceProblem;
   const createdAt = now().toISOString();
   const { organizationId } = approval;
   const workers: NewAgent[] = [];
   const copies: InstructionCopy[] = [];
+  for (const { member, choice } of picks) {
+    // 함께 들어오는 작업자도 제안한 차례대로 홈 자리를 받도록 1ms씩 늦춰 들어온 순서를 남긴다.
+    const added = planWorker(
+      organizationId,
+      member,
+      [...agentNames, ...workers.map((w) => w.name)],
+      {
+        newId,
+        createdAt: new Date(
+          Date.parse(createdAt) + workers.length
+        ).toISOString(),
+        choice,
+      }
+    );
+    workers.push(added.worker);
+    copies.push(...added.copies);
+  }
   let template: FlowTemplateCopy | null = null;
   let completionCriteria: string | null = null;
   let nextStage = stage;
@@ -276,25 +320,6 @@ export function planApprovalDecision(
     const { proposal } = approval;
     if (approved && proposal.completionCriteriaProposed)
       completionCriteria = proposal.completionCriteria;
-    if (approved)
-      for (const member of proposal.team)
-        for (let i = 1; i <= member.count; i++) {
-          // 함께 들어오는 작업자도 팀 순서대로 홈 자리를 받도록 1ms씩 늦춰 들어온 순서를 남긴다.
-          const added = planWorker(
-            organizationId,
-            member,
-            [...agentNames, ...workers.map((w) => w.name)],
-            {
-              newId,
-              createdAt: new Date(
-                Date.parse(createdAt) + workers.length
-              ).toISOString(),
-              choice: choices[workers.length]!,
-            }
-          );
-          workers.push(added.worker);
-          copies.push(...added.copies);
-        }
     template = approved
       ? {
           ...proposal.template,
@@ -305,14 +330,6 @@ export function planApprovalDecision(
         }
       : null;
     nextStage = approved ? "researching" : "planning";
-  } else if (approved) {
-    const added = planWorker(organizationId, approval.proposal, agentNames, {
-      newId,
-      createdAt,
-      choice: choices[0]!,
-    });
-    workers.push(added.worker);
-    copies.push(...added.copies);
   }
   const note = input.note || null;
   return {

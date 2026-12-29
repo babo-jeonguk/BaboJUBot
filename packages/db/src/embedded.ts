@@ -267,7 +267,7 @@ async function launchPostmaster(
   log: string,
   args: readonly string[]
 ): Promise<LaunchedTree> {
-  const held = await holdClusterEnd(dataDir);
+  const input = await holdClusterEnd(dataDir);
   try {
     return launchTree({
       command: [postgres],
@@ -276,13 +276,13 @@ async function launchPostmaster(
       cwd: path.dirname(postgres),
       // 재부팅 뒤 남은 잠금 파일의 번호가 이 프로세스에 다시 주어졌으면 Postgres는 그것을 도는 Postgres로 본다(`miscinit.c`). `pg_ctl`처럼 알려 준다.
       env: { ...process.env, PG_GRANDPARENT_PID: String(process.pid) },
-      stdio: [held ?? "ignore", "ignore", "ignore"],
+      stdio: [input ?? "ignore", "ignore", "ignore"],
       output: log,
       interruptFirst: fastStop,
       withoutAdministrator: true,
     });
   } finally {
-    if (held !== undefined) fs.closeSync(held);
+    if (input !== undefined) fs.closeSync(input);
   }
 }
 
@@ -541,6 +541,8 @@ async function removeTemporary(dataDir: string, endMs: number) {
   );
 }
 
+const alreadyExists = hasErrorCode("EEXIST");
+
 function generations(dir: string): number[] {
   try {
     return fs
@@ -549,7 +551,7 @@ function generations(dir: string): number[] {
       .map(Number)
       .sort((a, b) => a - b);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if (isMissing(error)) return [];
     throw error;
   }
 }
@@ -572,7 +574,7 @@ function claim(dir: string, generation: number, record: object): boolean {
     fs.linkSync(temp, path.join(dir, String(generation)));
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    if (alreadyExists(error)) return false;
     throw error;
   } finally {
     removeQuietly(temp);
@@ -614,9 +616,8 @@ type OwnerConnection = {
 const held = new Map<string, OwnerConnection>();
 const swept = new Set<string>();
 
-async function listenInPrivateFolder(): Promise<OwnerConnection> {
+async function listenInPrivateFolder(uid: number): Promise<OwnerConnection> {
   const limit = socketPathLimit[process.platform] ?? 103;
-  const uid = process.getuid!();
   const sample = `${handlePrefix}${"0".repeat(16)}.sock`;
   const bases = [
     ...(process.platform !== "darwin" && process.env.XDG_RUNTIME_DIR
@@ -735,12 +736,14 @@ function sweepStaleSockets(folder: string): Sweep {
 
 async function holdConnection(dir: string) {
   let connection: OwnerConnection;
-  if (process.platform === "win32") {
+  // Windows에는 사용자 번호가 없다.
+  const uid = process.getuid?.();
+  if (uid === undefined) {
     const id = randomUUID().replaceAll("-", "");
     const handle = `\\\\.\\pipe\\${handlePrefix}${id}`;
     connection = { handle, server: await listenAt(handle), sweeps: [] };
   } else {
-    connection = await listenInPrivateFolder();
+    connection = await listenInPrivateFolder(uid);
   }
   connection.server.unref();
   held.set(dir, connection);

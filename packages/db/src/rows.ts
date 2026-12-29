@@ -22,6 +22,7 @@ import {
 } from "@babojubot/core";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import {
   agents,
   artifacts,
@@ -44,15 +45,22 @@ export async function insertEvent(
   event: NewEvent
 ): Promise<Event> {
   const { payload } = event;
-  const [row] = await db
-    .insert(events)
-    .values({
-      ...event,
-      agentId: "agentId" in payload ? payload.agentId : null,
-      runId: "runId" in payload ? payload.runId : null,
-    })
-    .returning();
-  const stored = toEvent(row!);
+  const row = exactlyOne(
+    await db
+      .insert(events)
+      .values({
+        ...event,
+        agentId: "agentId" in payload ? payload.agentId : null,
+        runId: "runId" in payload ? payload.runId : null,
+      })
+      .returning(),
+    {
+      operation: `record ${event.type}`,
+      entity: "event",
+      organizationId: event.organizationId,
+    }
+  );
+  const stored = toEvent(row);
   const notification = notificationOf(stored);
   if (notification)
     await db.insert(notificationOutbox).values({

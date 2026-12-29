@@ -9,6 +9,7 @@ import {
 } from "@babojubot/core";
 import { approvalSummaryColumns, toApprovalSummary } from "./approvals.ts";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { readProviderDefaults } from "./providers.ts";
 import {
@@ -66,32 +67,34 @@ export function addWorker(
         options.source
       );
       if (plan.kind === "added") {
-        const [worker] = await tx
-          .insert(agents)
-          .values(agentRow(plan.worker))
-          .returning();
+        const worker = exactlyOne(
+          await tx.insert(agents).values(agentRow(plan.worker)).returning(),
+          { operation: "add_worker", entity: "agent", id: plan.worker.id }
+        );
         await insertInstructionCopies(tx, plan.copies);
-        const event = await insertEvent(tx, plan.event);
         return {
           kind: "ok",
-          value: { status: "added", agent: toAgent(worker!) },
-          events: [event],
+          value: { status: "added", agent: toAgent(worker) },
+          events: [await insertEvent(tx, plan.event)],
         };
       }
-      const [row] = await tx
-        .insert(approvals)
-        .values({
-          ...plan.approval,
-          status: "pending",
-          createdAt: new Date(plan.approval.createdAt),
-        })
-        .returning(approvalSummaryColumns);
+      const requested = exactlyOne(
+        await tx
+          .insert(approvals)
+          .values({
+            ...plan.approval,
+            status: "pending",
+            createdAt: new Date(plan.approval.createdAt),
+          })
+          .returning(approvalSummaryColumns),
+        { operation: "add_worker", entity: "approval", id: plan.approval.id }
+      );
       const event = await insertEvent(tx, plan.event);
       return {
         kind: "ok",
         value: {
           status: "pending_approval",
-          approval: toApprovalSummary(row!),
+          approval: toApprovalSummary(requested),
         },
         events: [event],
       };

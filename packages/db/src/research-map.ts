@@ -53,6 +53,7 @@ import {
   tasks,
   wakes,
 } from "./schema.ts";
+import { storedAuthor } from "./stored-author.ts";
 import { selectFlowKinds } from "./harness.ts";
 import {
   toolWrite,
@@ -345,7 +346,8 @@ async function applyTaskLink(
   );
   if (result.kind === "invalid") return result;
   const linked = await selectTaskRow(tx, map.organizationId, command.taskId);
-  return { ...result, value: toTask(linked!) };
+  if (!linked) invariantBroken(`task ${task.id} vanished under the lock`);
+  return { ...result, value: toTask(linked) };
 }
 
 const applyParentChange = (
@@ -522,15 +524,6 @@ const editorRow = (actor: MapActor) => ({
   editorRunId: actor.author === "agent" ? actor.runId : null,
 });
 
-const actorOf = (
-  author: MapActor["author"],
-  agentId: string | null,
-  runId: string | null
-): MapActor =>
-  author === "owner"
-    ? { author }
-    : { author, agentId: agentId!, runId: runId! };
-
 const nodeRow = ({ createdBy, ...node }: ResearchNode) => ({
   ...node,
   ...createdByRow(createdBy),
@@ -548,7 +541,14 @@ const toNode = ({
   ...row
 }: typeof researchNodes.$inferSelect): ResearchNode => ({
   ...row,
-  createdBy: actorOf(createdByAuthor, createdByAgentId, createdByRunId),
+  createdBy: storedAuthor(
+    {
+      author: createdByAuthor,
+      agentId: createdByAgentId,
+      runId: createdByRunId,
+    },
+    `research node ${row.id}`
+  ),
   createdAt: createdAt.toISOString(),
   updatedAt: updatedAt.toISOString(),
 });
@@ -562,7 +562,14 @@ const toLink = ({
   ...row
 }: typeof researchLinks.$inferSelect): ResearchLink => ({
   ...row,
-  createdBy: actorOf(createdByAuthor, createdByAgentId, createdByRunId),
+  createdBy: storedAuthor(
+    {
+      author: createdByAuthor,
+      agentId: createdByAgentId,
+      runId: createdByRunId,
+    },
+    `research link ${row.id}`
+  ),
   createdAt: createdAt.toISOString(),
 });
 
@@ -575,6 +582,9 @@ const toEdit = ({
   ...row
 }: typeof researchMapEdits.$inferSelect): ResearchMapEdit => ({
   ...row,
-  editor: actorOf(editorAuthor, editorAgentId, editorRunId),
+  editor: storedAuthor(
+    { author: editorAuthor, agentId: editorAgentId, runId: editorRunId },
+    `research map edit ${row.id}`
+  ),
   createdAt: createdAt.toISOString(),
 });
