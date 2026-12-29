@@ -11,7 +11,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
-import { grantingRelay } from "@babojubot/runtime/testing";
+import { grantedToken } from "@babojubot/runtime/testing";
 import { createServerWork } from "./server-work.ts";
 import {
   containerOwner,
@@ -725,9 +725,8 @@ describe.each([
           verified: true,
         },
       });
-      const { credentialRelay } = provider;
-      const granting = grantingRelay(
-        credentialRelay,
+      const credentialRelay = present(
+        provider.credentialRelay,
         "the relay of the connection"
       );
       const target = { isolatable: true, credentialRelay };
@@ -757,15 +756,19 @@ describe.each([
       // 배치 거절)은 이 로그인 없음을 본다. 링크 거절 때문에 나는 것이 아니다(거절은 옮길 로그인이 없어 바꾼 것이 없다).
       const relayServer = await acquireListener(
         owner,
-        () => http.createServer((req, res) => granting.handle(req, res)),
+        () => http.createServer((req, res) => credentialRelay.handle(req, res)),
         { port: 0, host: "127.0.0.1" },
         "the relay server"
       );
-      const { token } = granting.grant({
-        signal: neverAborted,
-        organizationId: crypto.randomUUID(),
-        runId: crypto.randomUUID(),
-      });
+      const token = grantedToken(
+        credentialRelay,
+        {
+          signal: neverAborted,
+          organizationId: crypto.randomUUID(),
+          runId: crypto.randomUUID(),
+        },
+        "the relay of the connection"
+      );
       const port = listeningAddress(relayServer).port;
       const refused = await owner.step(
         "ISOLATION_RELAY_REQUEST",

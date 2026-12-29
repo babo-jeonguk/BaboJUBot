@@ -14,10 +14,11 @@ import {
 import http from "node:http";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   environmentSchema,
-  grantingRelay,
+  grantedToken,
   jsonLines,
   runMountsIn,
 } from "../testing.ts";
@@ -174,7 +175,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     relay: { upstream, verified: true },
   });
   const provider = providers.ownProvider(created, connection.limits);
-  const relay = grantingRelay(
+  const relay = present(
     provider.credentialRelay,
     "the connection's credential relay"
   );
@@ -305,11 +306,15 @@ describe.each(connections)("$name", (connection) => {
   // 옮기는 도중에 읽으면 되돌아오는 방향의 rename 두 번 사이에서 두 자리 모두 비어 보인다.
   // 그 실패는 파일 입출력이 끝나는 때에 달려 있어, 시험은 실패 결과 대신 읽기 시작과 옮기기 끝의 차례를 본다.
   const relayRequest = (env: Awaited<ReturnType<typeof setup>>) => {
-    const { token } = env.relay.grant({
-      signal: new AbortController().signal,
-      organizationId: crypto.randomUUID(),
-      runId: crypto.randomUUID(),
-    });
+    const token = grantedToken(
+      env.relay,
+      {
+        signal: new AbortController().signal,
+        organizationId: crypto.randomUUID(),
+        runId: crypto.randomUUID(),
+      },
+      "the connection's credential relay"
+    );
     const handed = folders.signal();
     env.handed.onHanded = handed.fire;
     let settled = false;

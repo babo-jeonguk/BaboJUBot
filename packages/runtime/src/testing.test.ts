@@ -14,8 +14,8 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { expect, it } from "vitest";
-import { grantingRelay } from "./testing.ts";
+import { expect, it, vi } from "vitest";
+import { grantedToken } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -243,7 +243,7 @@ it("does not report the client's own cancellation while the handler reads the re
   expect(processingFailureLines(fake.stderr())).toEqual([]);
 });
 
-it("gives back a relay that can grant, and names one that only receives", () => {
+it("gives the token a relay granted, and names a relay that only receives or an answer without a token", () => {
   const receiving: CredentialRelayEndpoint = {
     verified: true,
     failed: () => false,
@@ -251,10 +251,13 @@ it("gives back a relay that can grant, and names one that only receives", () => 
     onFailure: () => () => {},
     handle: () => {},
   };
-  const granting = { ...receiving, grant: () => ({ token: "synthetic" }) };
-  expect(grantingRelay(granting, "the relay")).toBe(granting);
-  for (const relay of [receiving, { ...receiving, grant: "synthetic" }])
-    expect(() => grantingRelay(relay, "the relay")).toThrow(
+  const granting = (grant: unknown) => ({ ...receiving, grant });
+  const scope = { signal: new AbortController().signal };
+  const giving = vi.fn(() => ({ token: "synthetic" }));
+  expect(grantedToken(granting(giving), scope, "the relay")).toBe("synthetic");
+  expect(giving.mock.calls).toEqual([[scope]]);
+  for (const relay of [receiving, granting("synthetic")])
+    expect(() => grantedToken(relay, scope, "the relay")).toThrow(
       failureOf(TestEvidenceFailure, {
         detail: {
           code: "UNEXPECTED_KIND",
@@ -264,9 +267,21 @@ it("gives back a relay that can grant, and names one that only receives", () => 
         },
       })
     );
-  expect(() => grantingRelay(undefined, "the relay")).toThrow(
-    failureOf(TestEvidenceFailure, {
-      detail: { code: "VALUE_MISSING", what: "the relay" },
-    })
-  );
+  for (const [answer, at] of [
+    [undefined, []],
+    ["synthetic", []],
+    [{}, ["token"]],
+    [{ token: 1 }, ["token"]],
+  ] as const)
+    expect(() =>
+      grantedToken(
+        granting(() => answer),
+        scope,
+        "the relay"
+      )
+    ).toThrow(
+      failureOf(z.ZodError, {
+        issues: [expect.objectContaining({ code: "invalid_type", path: at })],
+      })
+    );
 });

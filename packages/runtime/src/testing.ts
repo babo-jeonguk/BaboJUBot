@@ -6,7 +6,7 @@ import type {
   RuntimeAdapter,
 } from "@babojubot/contracts";
 import { z } from "zod";
-import type { CredentialRelay } from "./providers/credential-relay.ts";
+import type { RelayGrantScope } from "./providers/credential-relay.ts";
 import {
   createScriptedRuntime,
   type FakeProviderSettings,
@@ -42,23 +42,21 @@ export const runMountsIn = (text: string): string[][] =>
       )
     );
 
-type GrantingRelay = CredentialRelayEndpoint & Pick<CredentialRelay, "grant">;
-
-/** 연결은 중계의 받는 쪽만 알린다. 권한을 직접 내어 보는 시험이 이어 갈, 내주는 쪽도 있는 중계. */
-export function grantingRelay(
-  endpoint: CredentialRelayEndpoint | undefined,
+/** 연결은 중계의 받는 쪽만 알린다. 시험이 그 중계에서 권한을 직접 내어 토큰만 받는다. */
+export function grantedToken(
+  relay: CredentialRelayEndpoint,
+  scope: RelayGrantScope,
   what: string
-): GrantingRelay {
-  const grants = (given: CredentialRelayEndpoint): given is GrantingRelay =>
-    "grant" in given && typeof given.grant === "function";
-  const relay = present(endpoint, what);
-  if (grants(relay)) return relay;
-  throw new TestEvidenceFailure({
-    code: "UNEXPECTED_KIND",
-    what,
-    expected: "a relay that grants",
-    actual: Object.keys(relay).join(),
-  });
+): string {
+  if (!("grant" in relay) || typeof relay.grant !== "function")
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_KIND",
+      what,
+      expected: "a relay that grants",
+      actual: Object.keys(relay).join(),
+    });
+  const granted: unknown = Reflect.apply(relay.grant, relay, [scope]);
+  return z.object({ token: z.string() }).parse(granted).token;
 }
 
 /** 검사가 `execute`를 직접 쓰는 adapter에 붙인다. 가짜 프로바이더의 실행을 쓰지 않으므로 끼워 넣기는 늘 거절된다. */
