@@ -296,14 +296,15 @@ describe("beforeCall", () => {
   });
 
   it("keeps the receiver, the name and the very answer of the real function", async () => {
-    const answer = Promise.reject(new TypeError("the real refusal"));
+    const refusal = new TypeError("the real refusal");
+    const answer = Promise.reject(refusal);
     function give(this: { answer: Promise<never> }) {
       return this.answer;
     }
     const { calls, see } = seen();
     const holder = { answer, give: beforeCall(give, see) };
     expect(holder.give()).toBe(answer);
-    await expect(answer).rejects.toBeInstanceOf(TypeError);
+    await expect(answer).rejects.toBe(refusal);
     expect(calls).toEqual([[]]);
     expect(holder.give.name).toBe("give");
   });
