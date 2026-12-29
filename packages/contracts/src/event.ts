@@ -539,9 +539,10 @@ export const eventSchema = z.discriminatedUnion("type", [
 ]);
 export type Event = z.infer<typeof eventSchema>;
 export type EventType = Event["type"];
-export type NewEvent = Event extends unknown
-  ? Omit<Event, "id" | "createdAt">
+type BeforeStored<E extends Event> = E extends unknown
+  ? Omit<E, "id" | "createdAt">
   : never;
+export type NewEvent = BeforeStored<Event>;
 
 export const eventListSchema = z.array(eventSchema);
 

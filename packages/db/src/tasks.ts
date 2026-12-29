@@ -32,6 +32,8 @@ import type { Database } from "./client.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 import {
   artifactSummaryColumns,
+  toArtifactFile,
+  toArtifactSummary,
   insertEvent,
   isUuid,
   toTask,
@@ -342,10 +344,7 @@ export async function findTaskDetail(
         createdAt: createdAt.toISOString(),
       })
     ),
-    artifacts: linked.map(({ createdAt, ...a }): ArtifactSummary => ({
-      ...a,
-      createdAt: createdAt.toISOString(),
-    })),
+    artifacts: linked.map(toArtifactSummary),
   };
 }
 
@@ -366,7 +365,11 @@ export async function findArtifact(
     );
   if (!row) return undefined;
   const { seq: _seq, fileBytes: _fileBytes, createdAt, ...artifact } = row;
-  return { ...artifact, createdAt: createdAt.toISOString() };
+  return {
+    ...artifact,
+    file: toArtifactFile(row.id, row.file),
+    createdAt: createdAt.toISOString(),
+  };
 }
 
 async function agentInOrganization(
@@ -460,8 +463,5 @@ export async function listArtifacts(
     .from(artifacts)
     .where(eq(artifacts.organizationId, organizationId))
     .orderBy(asc(artifacts.seq));
-  return rows.map(({ createdAt, ...row }) => ({
-    ...row,
-    createdAt: createdAt.toISOString(),
-  }));
+  return rows.map(toArtifactSummary);
 }

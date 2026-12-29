@@ -1,6 +1,7 @@
 import type {
   AgentInstructions,
   EditInstructionCopyInput,
+  FlowKinds,
   FlowTemplateCopy,
   InstructionCopy,
   InstructionEditor,
@@ -8,6 +9,8 @@ import type {
   InstructionRevisionSummary,
 } from "@babojubot/contracts";
 import {
+  flowKindsSchema,
+  flowTemplateCopySchema,
   instructionRevisionNumberSchema,
   invariantBroken,
 } from "@babojubot/contracts";
@@ -37,6 +40,7 @@ import {
   instructionRevisions,
   wakes,
 } from "./schema.ts";
+import { readStored } from "./stored-contract.ts";
 
 export type InstructionCopyRef = {
   organizationId: string;
@@ -212,7 +216,35 @@ export async function findFlowTemplate(
     .select()
     .from(flowTemplates)
     .where(eq(flowTemplates.organizationId, organizationId));
-  return row && withIsoTime(row);
+  return (
+    row &&
+    readStored(
+      { table: "flow_templates", id: row.id, reading: "copy" },
+      flowTemplateCopySchema,
+      withIsoTime(row)
+    )
+  );
+}
+
+export async function selectFlowKinds(
+  db: Executor,
+  organizationId: string
+): Promise<FlowKinds | undefined> {
+  const [row] = await db
+    .select({
+      id: flowTemplates.id,
+      nodeKinds: flowTemplates.nodeKinds,
+      linkKinds: flowTemplates.linkKinds,
+    })
+    .from(flowTemplates)
+    .where(eq(flowTemplates.organizationId, organizationId));
+  if (!row) return undefined;
+  const { id, ...kinds } = row;
+  return readStored(
+    { table: "flow_templates", id, reading: "kinds" },
+    flowKindsSchema,
+    kinds
+  );
 }
 
 const copyWhere = (ref: InstructionCopyRef) =>

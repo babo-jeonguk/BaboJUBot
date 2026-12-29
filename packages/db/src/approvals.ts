@@ -6,7 +6,11 @@ import type {
   RecordGoalInput,
   RequestInitialApprovalInput,
 } from "@babojubot/contracts";
-import { approvalAwaitsDecision, invariantBroken } from "@babojubot/contracts";
+import {
+  approvalAwaitsDecision,
+  approvalSchema,
+  invariantBroken,
+} from "@babojubot/contracts";
 import {
   buildInitialResearchProposal,
   planApprovalDecision,
@@ -14,7 +18,6 @@ import {
   planGoalRecord,
   planInitialApprovalRequest,
   type HarnessLibraryContents,
-  type PendingApproval,
   type ProposalProblem,
   type ProviderChoiceProblem,
   type ProviderModels,
@@ -24,6 +27,7 @@ import { and, desc, eq } from "drizzle-orm";
 import type { Database } from "./client.ts";
 import { readProviderDefaults } from "./providers.ts";
 import { refused, stored, type Stored } from "./stored.ts";
+import { readStored } from "./stored-contract.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import {
   agentRow,
@@ -173,9 +177,8 @@ export async function decideApproval(
       );
     const resumed = decisionStage.resumed;
 
-    // 저장할 때 `kind`에 맞는 내용만 넣으므로 행의 kind·proposal 짝이 PendingApproval의 짝이다(toApproval과 같음).
     const plan = planApprovalDecision(
-      current as typeof current & PendingApproval,
+      toApproval(current),
       input,
       {
         stage: resumed ? "awaiting_approval" : org.stage,
@@ -244,7 +247,7 @@ export async function listApprovals(
 ): Promise<ApprovalSummary[]> {
   if (!isUuid(organizationId)) return [];
   const rows = await db
-    .select()
+    .select(approvalSummaryColumns)
     .from(approvals)
     .where(eq(approvals.organizationId, organizationId))
     .orderBy(desc(approvals.seq));
@@ -269,46 +272,39 @@ export async function findApproval(
   return row && toApproval(row);
 }
 
-/** 승인 요청 행 → 계약. 저장할 때 `kind`에 맞는 내용만 넣으므로 둘의 짝은 행이 보장한다. */
-const toApproval = ({
-  seq: _seq,
-  requestedByRunId: _run,
-  createdAt,
-  decidedAt,
-  ...row
-}: typeof approvals.$inferSelect): Approval => {
-  const shared = {
-    ...row,
-    createdAt: createdAt.toISOString(),
-    decidedAt: decidedAt?.toISOString() ?? null,
-  };
-  return row.kind === "initial_research"
-    ? {
-        ...shared,
-        kind: row.kind,
-        proposal: row.proposal as Extract<
-          Approval,
-          { kind: "initial_research" }
-        >["proposal"],
-      }
-    : {
-        ...shared,
-        kind: row.kind,
-        proposal: row.proposal as Extract<
-          Approval,
-          { kind: "add_worker" }
-        >["proposal"],
-      };
+/** 목록은 승인 요청의 내용을 싣지 않으므로 읽지 않는다: 내용이 깨진 요청도 목록에는 그대로 있다. */
+export const approvalSummaryColumns = {
+  id: approvals.id,
+  organizationId: approvals.organizationId,
+  kind: approvals.kind,
+  status: approvals.status,
+  requestedByAgentId: approvals.requestedByAgentId,
+  previousApprovalId: approvals.previousApprovalId,
+  createdAt: approvals.createdAt,
+  decidedAt: approvals.decidedAt,
 };
 
 export const toApprovalSummary = (
-  row: typeof approvals.$inferSelect
-): ApprovalSummary => {
-  const {
-    proposal: _proposal,
-    decisionNote: _note,
-    decidedWorkers: _workers,
-    ...summary
-  } = toApproval(row);
-  return summary;
-};
+  row: Pick<typeof approvals.$inferSelect, keyof typeof approvalSummaryColumns>
+): ApprovalSummary => ({
+  id: row.id,
+  organizationId: row.organizationId,
+  kind: row.kind,
+  status: row.status,
+  requestedByAgentId: row.requestedByAgentId,
+  previousApprovalId: row.previousApprovalId,
+  createdAt: row.createdAt.toISOString(),
+  decidedAt: row.decidedAt?.toISOString() ?? null,
+});
+
+const toApproval = (row: typeof approvals.$inferSelect): Approval =>
+  readStored(
+    { table: "approvals", id: row.id, reading: "approval" },
+    approvalSchema,
+    {
+      ...toApprovalSummary(row),
+      proposal: row.proposal,
+      decisionNote: row.decisionNote,
+      decidedWorkers: row.decidedWorkers,
+    }
+  );

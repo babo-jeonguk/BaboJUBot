@@ -112,6 +112,12 @@ export type FlowTemplateDefinition = z.infer<
   typeof flowTemplateDefinitionSchema
 >;
 
+export const flowKindsSchema = flowTemplateDefinitionSchema.pick({
+  nodeKinds: true,
+  linkKinds: true,
+});
+export type FlowKinds = z.infer<typeof flowKindsSchema>;
+
 export const flowTemplateSnapshotSchema = flowTemplateDefinitionSchema.extend({
   name: harnessNameSchema,
   source: z.string(),

@@ -13,7 +13,7 @@ import {
   submissionStatusesAwaitingDecision,
 } from "@babojubot/contracts";
 import { and, asc, eq, notInArray, or } from "drizzle-orm";
-import { toApprovalSummary } from "./approvals.ts";
+import { approvalSummaryColumns, toApprovalSummary } from "./approvals.ts";
 import type { Database } from "./client.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 import { toResultSubmissionSummary } from "./results.ts";
@@ -51,7 +51,7 @@ function readOnArrival(kind: InboxItemKind, awaitsDecision: boolean): boolean {
 export async function listInbox(db: Database): Promise<InboxItem[]> {
   const approvalRows = await db
     .select({
-      approval: approvals,
+      approval: approvalSummaryColumns,
       organizationName: organizations.name,
       ...stateColumns,
     })

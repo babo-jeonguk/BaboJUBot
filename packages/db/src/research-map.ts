@@ -35,6 +35,7 @@ import type { Database } from "./client.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 import {
   artifactSummaryColumns,
+  toArtifactSummary,
   insertEvent,
   isUuid,
   lockOrganization,
@@ -44,13 +45,13 @@ import {
 import {
   agents,
   artifacts,
-  flowTemplates,
   researchLinks,
   researchMapEdits,
   researchNodes,
   tasks,
   wakes,
 } from "./schema.ts";
+import { selectFlowKinds } from "./harness.ts";
 import {
   toolWrite,
   type ActiveRunRef,
@@ -269,10 +270,7 @@ export async function findResearchNodeDetail(
   return {
     ...toNode(row),
     tasks: linked,
-    artifacts: taskArtifacts.map(({ createdAt, ...a }) => ({
-      ...a,
-      createdAt: createdAt.toISOString(),
-    })),
+    artifacts: taskArtifacts.map(toArtifactSummary),
     edits: edits.map(toEdit),
   };
 }
@@ -282,21 +280,15 @@ async function loadMap(
   tx: Executor,
   organizationId: string
 ): Promise<MapSnapshot | undefined> {
-  const [template] = await tx
-    .select({
-      nodeKinds: flowTemplates.nodeKinds,
-      linkKinds: flowTemplates.linkKinds,
-    })
-    .from(flowTemplates)
-    .where(eq(flowTemplates.organizationId, organizationId));
-  if (!template) return undefined;
+  const kinds = await selectFlowKinds(tx, organizationId);
+  if (!kinds) return undefined;
   const rows = await tx
     .select()
     .from(researchNodes)
     .where(eq(researchNodes.organizationId, organizationId));
   return {
     organizationId,
-    ...template,
+    ...kinds,
     nodes: new Map(rows.map((r) => [r.id, toNode(r)])),
   };
 }

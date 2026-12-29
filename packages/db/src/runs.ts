@@ -40,6 +40,7 @@ import {
   markRequeued,
   runConversations,
 } from "./conversations.ts";
+import { selectFlowKinds } from "./harness.ts";
 import { lockProviderSlot } from "./providers.ts";
 import {
   findRunningRunId,
@@ -64,14 +65,7 @@ import {
   toOrganization,
   type Executor,
 } from "./rows.ts";
-import {
-  agents,
-  flowTemplates,
-  organizations,
-  runs,
-  runWakes,
-  wakes,
-} from "./schema.ts";
+import { agents, organizations, runs, runWakes, wakes } from "./schema.ts";
 
 export type ClaimedRun = {
   run: NewRun;
@@ -535,13 +529,7 @@ export async function loadRunContext(
   if (!row) return undefined;
   const { run, agent, organization } = row;
   const wakeReasons = (await selectRunWakes(db, run.id)).map((w) => w.reason);
-  const [template] = await db
-    .select({
-      nodeKinds: flowTemplates.nodeKinds,
-      linkKinds: flowTemplates.linkKinds,
-    })
-    .from(flowTemplates)
-    .where(eq(flowTemplates.organizationId, run.organizationId));
+  const researchFlow = await selectFlowKinds(db, run.organizationId);
   return {
     identity: {
       organizationId: run.organizationId,
@@ -572,7 +560,7 @@ export async function loadRunContext(
         .where(eq(agents.organizationId, run.organizationId))
         .orderBy(asc(agents.createdAt), asc(agents.name)),
       ...(await runConversations(db, run, agent.role)),
-      researchFlow: template ?? null,
+      researchFlow: researchFlow ?? null,
     },
   };
 }

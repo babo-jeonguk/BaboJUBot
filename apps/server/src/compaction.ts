@@ -8,6 +8,7 @@ import {
   compactionLeaseActive,
   finishCompaction,
   listCompactionCandidates,
+  StoredContractError,
   recoverCompactions,
   type Database,
 } from "@babojubot/db";
@@ -110,7 +111,7 @@ export class CompactionScheduler {
     );
   }
   private async sweep() {
-    const { db, providers, now } = this.options;
+    const { db, providers } = this.options;
     const supported = [...providers]
       .filter(
         ([, adapter]) => adapter.capabilities.precompact && adapter.precompact
@@ -120,7 +121,7 @@ export class CompactionScheduler {
     await this.settle();
     for (const candidate of await listCompactionCandidates(db)) {
       if (this.closed) return;
-      const lease = await claimCompaction(db, candidate, now(), supported);
+      const lease = await this.claim(candidate, supported);
       if (!lease) continue;
       if (this.closed) {
         this.settlements.set(lease.id, { ok: false, nextSession: null });
@@ -132,6 +133,19 @@ export class CompactionScheduler {
         { kind: "compaction", leaseId: lease.id },
         () => this.execute(lease)
       );
+    }
+  }
+  /** 깨진 기록 하나는 그 세션의 압축만 막는다(진단은 읽는 쪽이 남긴다). 다른 세션의 차례는 이어진다. */
+  private async claim(
+    candidate: Parameters<typeof claimCompaction>[1],
+    supported: readonly string[]
+  ) {
+    const { db, now } = this.options;
+    try {
+      return await claimCompaction(db, candidate, now(), supported);
+    } catch (error) {
+      if (!(error instanceof StoredContractError)) throw error;
+      return undefined;
     }
   }
   private async execute(

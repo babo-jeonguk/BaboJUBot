@@ -27,6 +27,7 @@ export * from "./memories.ts";
 export * from "./notifications.ts";
 export * from "./dashboard.ts";
 export * from "./stored.ts";
+export { StoredContractError } from "./stored-contract.ts";
 
 export * from "./compaction.ts";
 export * from "./intents.ts";

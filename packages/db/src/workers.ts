@@ -7,7 +7,7 @@ import {
   type ProviderModels,
   type RecordSource,
 } from "@babojubot/core";
-import { toApprovalSummary } from "./approvals.ts";
+import { approvalSummaryColumns, toApprovalSummary } from "./approvals.ts";
 import type { Database } from "./client.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { readProviderDefaults } from "./providers.ts";
@@ -82,7 +82,7 @@ export function addWorker(
           status: "pending",
           createdAt: new Date(plan.approval.createdAt),
         })
-        .returning();
+        .returning(approvalSummaryColumns);
       const event = await insertEvent(tx, plan.event);
       return {
         kind: "ok",

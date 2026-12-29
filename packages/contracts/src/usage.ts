@@ -21,6 +21,12 @@ export const usageSchema = z.strictObject({
   costUsd: z.number().refine(isCostUsd, "0 이상 유한수여야 합니다.").nullable(),
 });
 export type Usage = z.infer<typeof usageSchema>;
+/** 캐시·비용 칸이 생기기 전에 저장한 사용량에는 그 칸이 없다. */
+export const recordedUsageSchema = usageSchema.partial({
+  cacheReadTokens: true,
+  cacheWriteTokens: true,
+  costUsd: true,
+});
 export type UsageField = keyof Usage;
 export const usageFields = [
   "inputTokens",

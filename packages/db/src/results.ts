@@ -23,7 +23,7 @@ import {
   insertEvent,
   isUuid,
   lockOrganization,
-  withIsoTime,
+  toArtifactSummary,
   type Executor,
 } from "./rows.ts";
 import {
@@ -220,7 +220,7 @@ async function selectSubmission(
       )
     )
     .orderBy(asc(resultSubmissionArtifacts.position));
-  return toResultSubmission(row, evidence.map(withIsoTime));
+  return toResultSubmission(row, evidence.map(toArtifactSummary));
 }
 
 /** 다른 조직의 것과 없는 것은 빠진다. */
@@ -238,7 +238,7 @@ async function selectArtifactSummaries(
         inArray(artifacts.id, ids)
       )
     );
-  const byId = new Map(rows.map((r) => [r.id, withIsoTime(r)]));
+  const byId = new Map(rows.map((r) => [r.id, toArtifactSummary(r)]));
   return ids.flatMap((id) => byId.get(id) ?? []);
 }
 

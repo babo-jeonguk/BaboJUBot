@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type {
   Acquiring,
   StageDeadline,
@@ -1019,6 +1020,18 @@ export async function failArtifactRecord(db: Database): Promise<{
       );
     },
   };
+}
+
+/** 저장된 JSON 칸 하나를 계약을 거치지 않고 바꾼다. 손상된 기록이나 지난 판이 남긴 모양의 기록을 만드는 테스트 전용 조작이다. */
+export async function setStoredJson(
+  db: Database,
+  { table, id, column }: { table: string; id: string | number; column: string },
+  value: unknown
+) {
+  const { rowCount } = await db.execute(
+    sql`update ${sql.identifier(table)} set ${sql.identifier(column)} = ${JSON.stringify(value)}::jsonb where id = ${id}`
+  );
+  assert.equal(rowCount, 1, `${table} has no row to change`);
 }
 
 /**
