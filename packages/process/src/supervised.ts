@@ -228,6 +228,24 @@ export function onlyOutsideLeft({ leftReason, programs }: TreeStopFailure) {
   }
 }
 
+/**
+ * 이 트리의 것으로 아는 프로그램은 대표까지 모두 끝났고, 남은 것은 우리 것인지 확인하지 못한 프로그램뿐이다. 그래서 대표가 하던 일은
+ * 더 이어지지 않는다. 도는 실행기가 제 트리를 끈 답에만 쓴다: 실행기를 잃은 실행의 정리는 대표의 그룹을 보지 못한다.
+ */
+export function knownProgramsEnded({ leftReason }: TreeStopFailure) {
+  switch (leftReason) {
+    case "UNCHECKED":
+      return true;
+    case undefined:
+    case "TREE_NOT_ENDED":
+    case "UNCOUNTED":
+    case "PROGRAM_NOT_ENDED":
+    case "PROGRAM_END_UNREAD":
+    case "JOB_NOT_EMPTIED":
+      return false;
+  }
+}
+
 /** 모든 필드를 빠짐없이 적게 하는 형: 끄기 실패에 필드가 늘면 `stopProblemOf`가 형 검사에서 걸린다. */
 type EveryField<T> = { [K in keyof Required<T>]: T[K] };
 

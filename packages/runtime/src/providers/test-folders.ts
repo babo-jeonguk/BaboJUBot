@@ -70,6 +70,8 @@ export type TreeScene = {
   expectStop?: "TREE_LEFT";
   launched?: (tree: LaunchedLeader) => void;
   failProductStop?: "without-stopping" | "after-stopping";
+  /** `failProductStop`이 답할 실패. 없으면 트리가 끝나지 않았다는 답이다. */
+  stopFailure?: TreeStopFailure;
 };
 
 type Provider = {
@@ -242,7 +244,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
     { stopMs, TreeStopFailure }: TreeStop,
-    { expectStop, launched, failProductStop }: TreeScene,
+    { expectStop, launched, failProductStop, stopFailure }: TreeScene,
     calls: unknown[][] = []
   ): T => {
     const tree = face.held(
@@ -271,6 +273,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       stop: async (...received: Parameters<T["stop"]>) => {
         calls.push(received);
         if (failProductStop === "after-stopping") await tree.stop(...received);
+        if (stopFailure) throw stopFailure;
         // 실제 끄기가 남은 프로그램을 알릴 때와 같은 모양이다(@babojubot/process `supervised.ts`).
         throw new TreeStopFailure(
           "TREE_LEFT",

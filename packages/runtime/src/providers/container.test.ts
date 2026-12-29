@@ -133,6 +133,11 @@ import {
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
+import {
+  programsLeft,
+  supervisorSilent,
+  uncheckedLeft,
+} from "./tree-stop-failures-support.ts";
 import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { grantsOf } from "./issued-grants-support.ts";
 import { slowPoint, stoodFor } from "./slow-program-support.ts";
@@ -3938,113 +3943,136 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       (signal) => environment.probe(input, signal),
       isolationProbeMs
     );
-  // 트리가 끝난 것은 확인했고 출력만 열려 있다. 컨테이너를 더 만들 수 없으므로 다음 서버 시작까지 남기지 않고 바로 지운다.
-  it("removes the probe's container and still fails when its docker client ended with its output held open", async () => {
-    // docker처럼 `run`이 만든 이름만 알고, 그 이름을 지운 뒤에만 없다고 답한다.
-    const container = { name: "", removed: false };
-    const stub: TreeStub = {
-      result: () => {
-        const [{ args }] = stub.ran.at(-1) as [{ args: string[] }];
-        const known = args.at(-1) === container.name && !container.removed;
-        const answered = (code: number, stderr = "") => ({
-          started: true as const,
-          code,
-          signal: null,
-          stdout: Buffer.alloc(0),
-          stderr: Buffer.from(stderr),
-        });
-        switch (args[0]) {
-          case "run":
-            container.name = args[args.indexOf("--name") + 1]!;
-            return Promise.reject(new OutputOpenAfterEnd(endLimitMs));
-          case "rm":
-            if (known) container.removed = true;
-            return known ? answered(0) : answered(1, "No such container");
-          default:
-            return known ? answered(0) : answered(1, "No such container");
-        }
-      },
-      ran: [],
-    };
-    const environment = createDockerEnvironment({
-      docker: ["docker"],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-      lateWork: createLateWork(),
-    });
-    const probed = providers.ownCall(
-      neverAborted,
-      (signal) =>
-        treeCalls.run(
-          stub,
-          () => environment.probe({ blocked: [], forbidden: [] }, signal),
-          folders
-        ),
-      isolationProbeMs
-    );
-    expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
-      failureOf(DockerCommandFailure, {
-        code: "PROBE_CONTAINER_FAILED",
-        failure: "output-open",
-        cause: failureOf(OutputOpenAfterEnd, { ms: endLimitMs }),
-      })
-    );
-    const [ran, ...after] = (stub.ran as [{ args: string[] }][]).map(
-      ([{ args }]) => args
-    );
-    expect(ran?.[0]).toBe("run");
-    expect(container).toEqual({
-      name: expect.stringMatching(/^babojubot-probe-/),
-      removed: true,
-    });
-    expect(after).toEqual([
-      ["rm", "-f", container.name],
-      ["container", "inspect", container.name],
-    ]);
-  });
+  // 만드는 명령이 끝났으면 컨테이너를 더 만들 수 없으므로, 다음 서버 시작까지 남기지 않고 바로 지운다.
+  it.each([
+    {
+      how: "ended with its output held open",
+      failure: "output-open" as const,
+      cause: new OutputOpenAfterEnd(endLimitMs),
+    },
+    {
+      how: "ended and only programs that could not be checked are left",
+      failure: "not-confirmed-stopped" as const,
+      cause: uncheckedLeft(),
+    },
+  ])(
+    "removes the probe's container and still fails when its docker client $how",
+    async ({ failure, cause }) => {
+      // docker처럼 `run`이 만든 이름만 알고, 그 이름을 지운 뒤에만 없다고 답한다.
+      const container = { name: "", removed: false };
+      const stub: TreeStub = {
+        result: () => {
+          const [{ args }] = stub.ran.at(-1) as [{ args: string[] }];
+          const known = args.at(-1) === container.name && !container.removed;
+          const answered = (code: number, stderr = "") => ({
+            started: true as const,
+            code,
+            signal: null,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from(stderr),
+          });
+          switch (args[0]) {
+            case "run":
+              container.name = args[args.indexOf("--name") + 1]!;
+              return Promise.reject(cause);
+            case "rm":
+              if (known) container.removed = true;
+              return known ? answered(0) : answered(1, "No such container");
+            default:
+              return known ? answered(0) : answered(1, "No such container");
+          }
+        },
+        ran: [],
+      };
+      const environment = createDockerEnvironment({
+        docker: ["docker"],
+        image,
+        owner: "owner-test",
+        relay: relayHub,
+        lateWork: createLateWork(),
+      });
+      const probed = providers.ownCall(
+        neverAborted,
+        (signal) =>
+          treeCalls.run(
+            stub,
+            () => environment.probe({ blocked: [], forbidden: [] }, signal),
+            folders
+          ),
+        isolationProbeMs
+      );
+      expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
+        failureOf(DockerCommandFailure, {
+          code: "PROBE_CONTAINER_FAILED",
+          failure,
+          cause: sameAs(cause),
+        })
+      );
+      const [ran, ...after] = (stub.ran as [{ args: string[] }][]).map(
+        ([{ args }]) => args
+      );
+      expect(ran?.[0]).toBe("run");
+      expect(container).toEqual({
+        name: expect.stringMatching(/^babojubot-probe-/),
+        removed: true,
+      });
+      expect(after).toEqual([
+        ["rm", "-f", container.name],
+        ["container", "inspect", container.name],
+      ]);
+    }
+  );
 
-  it("fails with the original error as the cause of both failures when the probe's docker client was not confirmed stopped", async () => {
-    const left = new Error("the docker client was left");
-    const stub: TreeStub = { ran: [], result: () => Promise.reject(left) };
-    const environment = createDockerEnvironment({
-      docker: ["docker"],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-      lateWork: createLateWork(),
-    });
-    const probed = providers.ownCall(
-      neverAborted,
-      (signal) =>
-        treeCalls.run(
-          stub,
-          () => environment.probe({ blocked: [], forbidden: [] }, signal),
-          folders
-        ),
-      isolationProbeMs
-    );
-    expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
-      failureOf(AggregateError, {
-        errors: [
-          failureOf(DockerCommandFailure, {
-            code: "PROBE_CONTAINER_FAILED",
-            failure: "not-confirmed-stopped",
-            cause: sameAs(left),
-          }),
-          failureOf(ContainerLeaseFailure, {
-            code: "CREATION_UNCONFIRMED",
-            cause: failureOf(DockerCommandFailure, {
-              code: "CLIENT_NOT_CONFIRMED_STOPPED",
+  it.each([
+    ["an unknown failure", new Error("the docker client was left")],
+    ["programs of its group left", programsLeft(1, 0)],
+    ["its programs outside the group left", programsLeft(0, 1)],
+    ["no answer of its supervisor", supervisorSilent()],
+  ])(
+    "keeps the probe's container and fails with the original error as the cause of both failures when its docker client was not confirmed stopped: %s",
+    async (_what, left) => {
+      const stub: TreeStub = { ran: [], result: () => Promise.reject(left) };
+      const environment = createDockerEnvironment({
+        docker: ["docker"],
+        image,
+        owner: "owner-test",
+        relay: relayHub,
+        lateWork: createLateWork(),
+      });
+      const probed = providers.ownCall(
+        neverAborted,
+        (signal) =>
+          treeCalls.run(
+            stub,
+            () => environment.probe({ blocked: [], forbidden: [] }, signal),
+            folders
+          ),
+        isolationProbeMs
+      );
+      expect(await folders.rejection(probed, "CONTAINER_PROBE")).toEqual(
+        failureOf(AggregateError, {
+          errors: [
+            failureOf(DockerCommandFailure, {
+              code: "PROBE_CONTAINER_FAILED",
               failure: "not-confirmed-stopped",
               cause: sameAs(left),
             }),
-          }),
-        ],
-      })
-    );
-    expect(stub.ran).toHaveLength(1);
-  });
+            failureOf(ContainerLeaseFailure, {
+              code: "CREATION_UNCONFIRMED",
+              cause: failureOf(DockerCommandFailure, {
+                code: "CLIENT_NOT_CONFIRMED_STOPPED",
+                failure: "not-confirmed-stopped",
+                cause: sameAs(left),
+              }),
+            }),
+          ],
+        })
+      );
+      expect(
+        (stub.ran as [{ args: string[] }][]).map(([{ args }]) => args[0])
+      ).toEqual(["run"]);
+    }
+  );
 
   // 확인하지 못한 검사는 "막혔다"가 아니다. 결과를 모를 때 안전한 쪽은 확인 불가다.
   it("reports the checks it could not complete as unverified and names each failure from the original error's code and name", async () => {

@@ -33,6 +33,7 @@ import {
   processStartTicks,
 } from "@babojubot/process/test-support";
 import { recoveryMs } from "./end-limits-support.ts";
+import { uncheckedLeft } from "./tree-stop-failures-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -735,10 +736,6 @@ const leaves = (pid: number, name?: string) =>
     },
     unchecked: 0,
   });
-const uncheckedOnly = new TreeStopFailure("TREE_LEFT", "one is unknown", {
-  leftReason: "UNCHECKED",
-  unchecked: 1,
-});
 
 describe("what recovery could not settle", () => {
   it.each<
@@ -974,7 +971,7 @@ describe("what recovery could not settle", () => {
     acceptLeftRun(
       await leftRun(
         { pid: process.pid, lease: crypto.randomUUID() },
-        uncheckedOnly
+        uncheckedLeft()
       )
     );
     expect(cleanupList.notices()).toEqual(before);
@@ -1005,7 +1002,7 @@ describe("what recovery could not settle", () => {
       else await recover(root);
       const told = programsNotice(process.pid)!;
 
-      fails.failure = uncheckedOnly;
+      fails.failure = uncheckedLeft();
       const before = warned.seen().length;
       expect((await recheck()).unconfirmed).not.toContain(told.id);
       expect(programsNotice(process.pid)).toBeUndefined();

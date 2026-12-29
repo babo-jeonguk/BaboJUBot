@@ -4,6 +4,7 @@ import { failureOf } from "./failure-of-support.ts";
 import {
   ControlMessageMalformed,
   encodeMessage,
+  knownProgramsEnded,
   leftReasons,
   MessageReader,
   nextPhase,
@@ -12,6 +13,7 @@ import {
   stepFailures,
   supervisorProtocol,
   SupervisorProtocolDefinitionError,
+  TreeStopFailure,
   type Told,
 } from "./supervised.ts";
 
@@ -257,6 +259,13 @@ describe("control channel framing", () => {
       "start",
     ]);
   });
+});
+
+it("takes the programs known to be a tree's as ended only when those left could not be checked", () => {
+  const ended = [undefined, ...leftReasons].filter((leftReason) =>
+    knownProgramsEnded(new TreeStopFailure("TREE_LEFT", "left", { leftReason }))
+  );
+  expect(ended).toEqual(["UNCHECKED"]);
 });
 
 describe("the end of a program by a signal", () => {

@@ -10,6 +10,7 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
+  knownProgramsEnded,
   launchTree,
   onlyOutsideLeft,
   realClock,
@@ -66,7 +67,7 @@ export function startProcess(options: {
   const lease = container
     ? reserveContainer(container.settings, clock)
     : undefined;
-  /** 컨테이너를 만드는 docker 명령은 트리 끄기를 확인한 뒤에는 더는 컨테이너를 만들 수 없다. 확인하지 못하면 그 원인으로 거절한다. */
+  /** 컨테이너를 만드는 docker 명령(트리의 대표)이 끝나 더는 컨테이너를 만들 수 없다. 그 끝을 확인하지 못하면 그 원인으로 거절한다. */
   const creationClosed = Promise.withResolvers<void>();
   requireSupervisor();
   const relay = options.container?.settings.relay.open({
@@ -336,6 +337,8 @@ export function startProcess(options: {
                 const left = await unconfirmedEnd(tree);
                 if (left) {
                   leftOutside = onlyOutsideLeft(left.failure);
+                  if (knownProgramsEnded(left.failure))
+                    creationClosed.resolve();
                   acceptLeftRun(
                     left,
                     options.record && { home: options.record.home, restEnded }
@@ -343,7 +346,8 @@ export function startProcess(options: {
                   throw left.failure;
                 }
               } catch (error) {
-                // 끄기를 확인하지 못한 만드는 명령은 아직 컨테이너를 만들 수 있다: 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
+                // 끝을 확인하지 못한 만드는 명령은 아직 컨테이너를 만들 수 있다: 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
+                // 위에서 그 끝을 이미 알렸으면 이 거절은 아무것도 바꾸지 않는다.
                 if (lease) creationClosed.reject(error);
                 throw error;
               }

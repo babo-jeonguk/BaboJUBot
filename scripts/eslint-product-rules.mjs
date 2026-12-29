@@ -785,6 +785,7 @@ export const processNonLaunchers = [
   "recordFile",
   "supervisorBoot",
   "onlyOutsideLeft",
+  "knownProgramsEnded",
   "stopProblemOf",
   "requireSupervisor",
   "TreeLaunchRefused",
