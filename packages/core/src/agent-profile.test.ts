@@ -88,12 +88,10 @@ describe("defaultAgentAppearance", () => {
       { length: 12 },
       (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`
     );
-    expect(defaultAgentAppearance(ids[0]!)).toEqual(
-      defaultAgentAppearance(ids[0]!)
+    const faces = ids.map((id) => JSON.stringify(defaultAgentAppearance(id)));
+    expect(ids.map((id) => JSON.stringify(defaultAgentAppearance(id)))).toEqual(
+      faces
     );
-    const faces = new Set(
-      ids.map((id) => JSON.stringify(defaultAgentAppearance(id)))
-    );
-    expect(faces.size).toBeGreaterThan(6);
+    expect(new Set(faces).size).toBeGreaterThan(6);
   });
 });

@@ -3,7 +3,9 @@ import {
   type InstructionCopy,
   type LifecycleStage,
 } from "@babojubot/contracts";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
+import { accepted } from "./accepted-support.ts";
 import {
   decodeInstructionText,
   instructionKindOf,
@@ -148,11 +150,12 @@ describe("planInstructionEdit", () => {
 
   it("replaces the content, appends the next revision by the owner and wakes the Lead with the edit as the reason", () => {
     const role = copy("AGENTS.md", "# 연구원\n");
-    const result = plan(role, {
-      content: "# 고친 연구원\n",
-      expectedRevision: 1,
-    });
-    if (typeof result === "string") throw new Error(result);
+    const result = accepted(
+      plan(role, {
+        content: "# 고친 연구원\n",
+        expectedRevision: 1,
+      })
+    );
     expect(result.copy).toEqual({
       ...role,
       content: "# 고친 연구원\n",
@@ -194,8 +197,7 @@ describe("planInstructionEdit", () => {
 
   it("keeps the copy source and digest: they describe where the copy came from, not its content", () => {
     const soul = copy("SOUL.md", "a");
-    const result = plan(soul, { content: "b", expectedRevision: 1 });
-    if (typeof result === "string") throw new Error(result);
+    const result = accepted(plan(soul, { content: "b", expectedRevision: 1 }));
     expect(result.copy).toMatchObject({
       source: soul.source,
       sourceDigest: soul.sourceDigest,
@@ -204,8 +206,9 @@ describe("planInstructionEdit", () => {
 
   it("records every accepted save, including one that keeps the same content", () => {
     const soul = copy("SOUL.md", "same");
-    const result = plan(soul, { content: "same", expectedRevision: 1 });
-    if (typeof result === "string") throw new Error(result);
+    const result = accepted(
+      plan(soul, { content: "same", expectedRevision: 1 })
+    );
     expect(result.revision.number).toBe(2);
   });
 
@@ -273,7 +276,10 @@ function rejectedIssues(run: () => unknown) {
       );
     throw failure;
   }
-  throw new Error("nothing was thrown");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the parse of the name",
+  });
 }
 
 /** Node의 `TextDecoder`가 거절한 code. 글은 Node 판의 문구라 보지 않는다. 던지지 않거나 다른 실패면 던진다. */
@@ -285,7 +291,10 @@ function decodingFailure(run: () => unknown) {
       return { code: failure.code };
     throw failure;
   }
-  throw new Error("nothing was thrown");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the decoding",
+  });
 }
 
 /** SKILL.md frontmatter를 거절한 code. 던지지 않거나 다른 실패면 던진다. */
@@ -297,5 +306,8 @@ function frontmatterRefusal(run: () => unknown) {
       return { code: failure.code };
     throw failure;
   }
-  throw new Error("nothing was thrown");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the parse of the frontmatter",
+  });
 }
