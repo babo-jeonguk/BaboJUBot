@@ -4,8 +4,11 @@ import "./research-map.css";
 import dagre from "@dagrejs/dagre";
 import {
   acceptsOwnerMapEdit,
+  cyclic,
   isDiscarded,
+  isRecord,
   researchNodeWorkStatuses,
+  researchNodeWorkStatusSchema,
   settled,
   type Agent,
   type FlowKind,
@@ -91,28 +94,42 @@ const kindTones = [
   "bg-brand-50 text-brand-700 ring-brand-200",
   "bg-emerald-50 text-emerald-700 ring-emerald-200",
   "bg-slate-100 text-slate-700 ring-slate-200",
-];
-const linkColors = ["#059669", "#e11d48", "#64748b", "#d97706", "#0284c7"];
+] as const;
+/** 화살표 marker는 색마다 하나라 색과 함께 둔다. */
+const linkColors = [
+  { stroke: "#059669", marker: "rm-link-arrow-0" },
+  { stroke: "#e11d48", marker: "rm-link-arrow-1" },
+  { stroke: "#64748b", marker: "rm-link-arrow-2" },
+  { stroke: "#d97706", marker: "rm-link-arrow-3" },
+  { stroke: "#0284c7", marker: "rm-link-arrow-4" },
+] as const;
+type LinkColor = (typeof linkColors)[number];
 const shortId = (id: string) => id.slice(0, 8);
 const discarded = (n: ResearchNode) => isDiscarded(n.status);
 
-const problemText: Partial<Record<OrgToolErrorCode | "stage_closed", string>> =
-  {
-    primary_cycle:
-      "자기 자신이나 후손은 주 부모가 될 수 없습니다. 주 연결은 순환할 수 없습니다.",
-    primary_parent_exists: "이미 주 부모가 있습니다.",
-    node_discarded:
-      "폐기된 노드는 폐기 취소만 할 수 있고 새 연결의 대상이 될 수 없습니다.",
-    unknown_kind: "조직의 연구 흐름 템플릿에 없는 종류입니다.",
-    stage_closed: "지금 조직 단계에서는 연구 지도를 편집할 수 없습니다.",
-    not_found: "노드를 찾을 수 없습니다. 지도를 다시 불러왔습니다.",
-    invalid_input:
-      "입력을 확인하세요. 자기 자신과는 보조 연결을 맺을 수 없습니다.",
-  };
+const problemText: ReadonlyMap<string, string> = new Map<
+  OrgToolErrorCode | "stage_closed",
+  string
+>([
+  [
+    "primary_cycle",
+    "자기 자신이나 후손은 주 부모가 될 수 없습니다. 주 연결은 순환할 수 없습니다.",
+  ],
+  ["primary_parent_exists", "이미 주 부모가 있습니다."],
+  [
+    "node_discarded",
+    "폐기된 노드는 폐기 취소만 할 수 있고 새 연결의 대상이 될 수 없습니다.",
+  ],
+  ["unknown_kind", "조직의 연구 흐름 템플릿에 없는 종류입니다."],
+  ["stage_closed", "지금 조직 단계에서는 연구 지도를 편집할 수 없습니다."],
+  ["not_found", "노드를 찾을 수 없습니다. 지도를 다시 불러왔습니다."],
+  [
+    "invalid_input",
+    "입력을 확인하세요. 자기 자신과는 보조 연결을 맺을 수 없습니다.",
+  ],
+]);
 const editFailure = (error: unknown) =>
-  (error instanceof ApiError &&
-    error.code &&
-    problemText[error.code as keyof typeof problemText]) ||
+  (error instanceof ApiError && error.code && problemText.get(error.code)) ||
   "저장했는지 확인하지 못했습니다. 다시 시도하세요.";
 
 type MapIndex = {
@@ -156,8 +173,8 @@ function indexMap(
 function descendantsOf(index: MapIndex, id: string) {
   const out = new Set<string>();
   const stack = [id];
-  while (stack.length)
-    for (const c of index.children.get(stack.pop()!) ?? [])
+  for (let at = stack.pop(); at !== undefined; at = stack.pop())
+    for (const c of index.children.get(at) ?? [])
       if (!out.has(c.id)) {
         out.add(c.id);
         stack.push(c.id);
@@ -168,13 +185,17 @@ function descendantsOf(index: MapIndex, id: string) {
 /** 숫자·문자열·배열·평범한 객체로 된 두 값의 내용이 같은가. */
 function same(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
-  const ka = Object.keys(a);
+  if (Array.isArray(a))
+    return (
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => same(item, b[i]))
+    );
+  if (!isRecord(a) || !isRecord(b)) return false;
+  const keys = Object.keys(a);
   return (
-    ka.length === Object.keys(b).length &&
-    ka.every((k) =>
-      same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])
-    )
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => same(a[key], b[key]))
   );
 }
 /** 내용이 같은 항목은 이전 객체로 바꾸고, cache는 다음 비교를 위해 갱신한다. */
@@ -192,19 +213,18 @@ const kindLabel = (kinds: FlowKind[], name: string) =>
   kinds.find((k) => k.name === name)?.label ?? name;
 const kindTone = (kinds: FlowKind[], name: string) => {
   const i = kinds.findIndex((k) => k.name === name);
-  return kindTones[i < 0 ? kindTones.length - 1 : i % kindTones.length]!;
+  return i < 0 ? kindTones[5] : cyclic(kindTones, i);
 };
-const linkColorIndex = (kinds: FlowKind[], name: string) => {
+const linkColor = (kinds: FlowKind[], name: string): LinkColor => {
   const i = kinds.findIndex((k) => k.name === name);
-  return i < 0 ? 2 : i % linkColors.length;
+  return i < 0 ? linkColors[2] : cyclic(linkColors, i);
 };
-const linkColor = (kinds: FlowKind[], name: string) =>
-  linkColors[linkColorIndex(kinds, name)]!;
 
 /** 제목·상태·보조 연결은 넣지 않아 그것이 바뀌어도 다시 배치하지 않는다. */
 function layoutKey(nodes: ResearchNode[]) {
   return JSON.stringify(nodes.map((n) => [n.id, n.parentNodeId]));
 }
+const layoutPointSchema = z.object({ x: z.number(), y: z.number() });
 const layoutItemsSchema = z.array(z.tuple([z.string(), z.string().nullable()]));
 /** 좌표는 카드 왼쪽 위다. */
 function layoutOf(key: string): Map<string, XY> {
@@ -217,7 +237,7 @@ function layoutOf(key: string): Map<string, XY> {
   dagre.layout(g);
   return new Map(
     items.map(([id]) => {
-      const p = g.node(id) as { x: number; y: number };
+      const p = layoutPointSchema.parse(g.node(id));
       return [id, { x: p.x - NODE_W / 2, y: p.y - NODE_H / 2 }];
     })
   );
@@ -283,10 +303,7 @@ type CardData = {
 };
 type CardNode = Node<CardData, "research">;
 
-const ResearchCard = memo(function ResearchCard({
-  data,
-  selected,
-}: NodeProps<CardNode>) {
+function ResearchCard({ data, selected }: NodeProps<CardNode>) {
   const { node, kind, tone, tasks } = data;
   const gone = discarded(node);
   const handle = "!h-1.5 !w-1.5 !min-w-0 !border-0 !opacity-0";
@@ -331,8 +348,8 @@ const ResearchCard = memo(function ResearchCard({
       />
     </div>
   );
-});
-const nodeTypes = { research: ResearchCard };
+}
+const nodeTypes = { research: memo(ResearchCard) };
 
 const mapKeyboardHelp =
   "Tab으로 노드 사이를 옮겨 다닙니다. Enter나 Space로 노드를 고르면 상세 패널 제목으로 갑니다. 고른 노드에 포커스가 있으면 화살표 키로 카드 위치를 옮기고(Shift와 함께 크게), Escape로 선택을 풉니다. 아래 ‘노드·연결을 글로 보기’에 모든 노드와 연결이 표로 있습니다.";
@@ -391,7 +408,7 @@ function lanePath(
 }
 
 type LinkEdgeType = Edge<{ lane: number }, "link">;
-const LinkEdge = memo(function LinkEdge({
+function LinkEdge({
   id,
   sourceX,
   sourceY,
@@ -415,8 +432,8 @@ const LinkEdge = memo(function LinkEdge({
       markerEnd={markerEnd}
     />
   );
-});
-const edgeTypes = { link: LinkEdge };
+}
+const edgeTypes = { link: memo(LinkEdge) };
 
 // React Flow는 카드 핸들(6px) 바깥 끝을 연결 끝점으로 쓴다. 카드 크기가 고정이라 정적 레이어도 같은 끝점을 계산한다.
 const HANDLE_HALF = 3;
@@ -468,20 +485,13 @@ type StaticLink = {
   id: string;
   source: string;
   target: string;
-  /** linkColors 순번 */
-  color: number;
+  color: LinkColor;
   lane: number;
 };
 const MISSING: XY = { x: 0, y: 0 };
-const PrimaryPath = memo(function PrimaryPath({
-  id,
-  from,
-  to,
-}: {
-  id: string;
-  from: XY;
-  to: XY;
-}) {
+const positionIn = (positions: ReadonlyMap<string, XY>, id: string) =>
+  positions.get(id) ?? MISSING;
+function PrimaryPath({ id, from, to }: { id: string; from: XY; to: XY }) {
   return (
     <path
       data-id={id}
@@ -492,8 +502,9 @@ const PrimaryPath = memo(function PrimaryPath({
       markerEnd="url(#rm-primary-arrow)"
     />
   );
-});
-const LinkPath = memo(function LinkPath({
+}
+const MemoPrimaryPath = memo(PrimaryPath);
+function LinkPath({
   id,
   from,
   to,
@@ -504,7 +515,7 @@ const LinkPath = memo(function LinkPath({
   from: XY;
   to: XY;
   lane: number;
-  color: number;
+  color: LinkColor;
 }) {
   const e = ends(from, to);
   return (
@@ -512,15 +523,16 @@ const LinkPath = memo(function LinkPath({
       data-id={id}
       d={lanePath(e.sourceX, e.sourceY, e.targetX, e.targetY, lane).path}
       fill="none"
-      stroke={linkColors[color]}
+      stroke={color.stroke}
       strokeWidth={1.2}
-      markerEnd={`url(#rm-link-arrow-${color})`}
+      markerEnd={`url(#${color.marker})`}
     />
   );
-});
+}
+const MemoLinkPath = memo(LinkPath);
 type EdgeSet = { primary: [string, string][]; links: StaticLink[] };
 /** 선택해도 바뀌지 않아 다시 그리지 않는다. 노드를 끄는 동안 움직이는 노드의 연결은 moving 레이어(합성 레이어 한 장)로 옮겨 나머지 연결을 매 프레임 다시 그리지 않는다. */
-const EdgeLayer = memo(function EdgeLayer({
+function EdgeLayer({
   moving = false,
   positions,
   edges,
@@ -529,9 +541,9 @@ const EdgeLayer = memo(function EdgeLayer({
   positions: Map<string, XY>;
   edges: EdgeSet;
 }) {
-  const at = (id: string) => positions.get(id) ?? MISSING;
+  const at = (id: string) => positionIn(positions, id);
   const primary = edges.primary.map(([parent, child]) => (
-    <PrimaryPath
+    <MemoPrimaryPath
       key={child}
       id={`primary:${child}`}
       from={at(parent)}
@@ -539,7 +551,7 @@ const EdgeLayer = memo(function EdgeLayer({
     />
   ));
   const links = edges.links.map((l) => (
-    <LinkPath
+    <MemoLinkPath
       key={l.id}
       id={l.id}
       from={at(l.source)}
@@ -561,11 +573,11 @@ const EdgeLayer = memo(function EdgeLayer({
       <svg className="rm-layer" aria-hidden="true">
         <defs>
           <ArrowMarker id="rm-primary-arrow" color="#94a3b8" closed size={14} />
-          {linkColors.map((color, i) => (
+          {linkColors.map(({ stroke, marker }) => (
             <ArrowMarker
-              key={i}
-              id={`rm-link-arrow-${i}`}
-              color={color}
+              key={marker}
+              id={marker}
+              color={stroke}
               closed={false}
               size={12}
             />
@@ -578,7 +590,8 @@ const EdgeLayer = memo(function EdgeLayer({
       </svg>
     </>
   );
-});
+}
+const MemoEdgeLayer = memo(EdgeLayer);
 
 type Panel = { mode: "add_root" } | { mode: "node"; id: string } | null;
 
@@ -599,6 +612,8 @@ function MapWorkspace({
   const [live, setLive] = useState<Map<string, XY> | null>(null);
   const drag = useRef<{
     id: string;
+    /** 잡은 노드의 처음 위치. */
+    from: XY;
     start: Map<string, XY>;
     moved?: Map<string, XY>;
   } | null>(null);
@@ -676,19 +691,22 @@ function MapWorkspace({
     [focus]
   );
 
-  const settled = useMemo(
+  /** 끄는 중이 아닐 때의 위치. */
+  const placedNodes = useMemo(
     () =>
-      new Map(
-        mapNodes.map((n) => [
-          n.id,
-          pinned.get(n.id) ?? laidOut.get(n.id) ?? MISSING,
-        ])
-      ),
+      mapNodes.map((n): [ResearchNode, XY] => [
+        n,
+        pinned.get(n.id) ?? positionIn(laidOut, n.id),
+      ]),
     [mapNodes, pinned, laidOut]
   );
+  const restingPositions = useMemo(
+    () => new Map(placedNodes.map(([n, resting]) => [n.id, resting])),
+    [placedNodes]
+  );
   const positions = useMemo(
-    () => (live ? new Map([...settled, ...live]) : settled),
-    [settled, live]
+    () => (live ? new Map([...restingPositions, ...live]) : restingPositions),
+    [restingPositions, live]
   );
   // React Flow는 객체가 바뀐 노드·연결만 다시 그린다. 내용이 같으면 이전 객체를 다시 쓴다.
   const [cardCache] = useState(() => new Map<string, CardNode>());
@@ -696,10 +714,10 @@ function MapWorkspace({
     () =>
       reuse(
         cardCache,
-        mapNodes.map((n): CardNode => ({
+        placedNodes.map(([n, resting]): CardNode => ({
           id: n.id,
           type: "research",
-          position: positions.get(n.id)!,
+          position: live?.get(n.id) ?? resting,
           // 카드 크기는 고정이다. 다시 그려도 측정값과 연결 핸들 위치를 잃지 않게 함께 넘긴다.
           measured: { width: NODE_W, height: NODE_H },
           selected: n.id === selected,
@@ -714,7 +732,7 @@ function MapWorkspace({
           },
         }))
       ),
-    [cardCache, mapNodes, positions, selected, index]
+    [cardCache, placedNodes, live, selected, index]
   );
 
   const structure = useMemo(() => {
@@ -723,22 +741,23 @@ function MapWorkspace({
       if (n.parentNodeId) primary.push([n.parentNodeId, n.id]);
     const shown = index.map.links;
     const pair = (l: ResearchLink) => `${l.sourceNodeId}>${l.targetNodeId}`;
-    const parallel = new Map<string, number>();
-    for (const l of shown)
-      parallel.set(pair(l), (parallel.get(pair(l)) ?? 0) + 1);
-    const placed = new Map<string, number>();
-    const links = shown.map((l): StaticLink & { link: ResearchLink } => {
-      const lane = placed.get(pair(l)) ?? 0;
-      placed.set(pair(l), lane + 1);
-      return {
-        id: l.id,
-        source: l.sourceNodeId,
-        target: l.targetNodeId,
-        color: linkColorIndex(index.linkKinds, l.kind),
-        lane: lane - (parallel.get(pair(l))! - 1) / 2,
-        link: l,
-      };
+    // 같은 두 노드를 잇는 연결은 나란한 차선에 놓는다. 차선은 묶음을 다 센 뒤에 정해진다.
+    const bundles = new Map<string, { size: number }>();
+    const placed = shown.map((link) => {
+      const bundle = bundles.get(pair(link)) ?? { size: 0 };
+      bundles.set(pair(link), bundle);
+      return { link, bundle, order: bundle.size++ };
     });
+    const links = placed.map(
+      ({ link, bundle, order }): StaticLink & { link: ResearchLink } => ({
+        id: link.id,
+        source: link.sourceNodeId,
+        target: link.targetNodeId,
+        color: linkColor(index.linkKinds, link.kind),
+        lane: order - (bundle.size - 1) / 2,
+        link,
+      })
+    );
     return { primary, links };
   }, [mapNodes, index]);
 
@@ -765,7 +784,7 @@ function MapWorkspace({
         });
     for (const l of structure.links) {
       if (l.source !== selected && l.target !== selected) continue;
-      const color = linkColors[l.color]!;
+      const color = l.color.stroke;
       fresh.push({
         // 관계 ID를 그대로 쓴다. 같은 두 노드 사이의 여러 연결이 합쳐지지 않는다.
         id: l.id,
@@ -803,8 +822,8 @@ function MapWorkspace({
     };
   }, [structure, movingIds]);
   const staticEdges = useMemo(
-    () => <EdgeLayer positions={settled} edges={split.fixed} />,
-    [settled, split.fixed]
+    () => <MemoEdgeLayer positions={restingPositions} edges={split.fixed} />,
+    [restingPositions, split.fixed]
   );
 
   // 점선 간격은 화면에서 일정하게 둔다. 축소해도 점선 조각이 촘촘해지지 않아 그리는 비용이 늘지 않는다.
@@ -849,9 +868,8 @@ function MapWorkspace({
         if (c.type !== "position" || !c.position) continue;
         const session = drag.current;
         if (session?.id === c.id) {
-          const p0 = session.start.get(c.id)!;
-          const dx = c.position.x - p0.x;
-          const dy = c.position.y - p0.y;
+          const dx = c.position.x - session.from.x;
+          const dy = c.position.y - session.from.y;
           session.moved = new Map(
             [...session.start].map(([id, p]) => [
               id,
@@ -866,15 +884,17 @@ function MapWorkspace({
   );
   const onNodeDragStart = useCallback(
     (_: unknown, n: CardNode) => {
-      const ids = [n.id, ...descendantsOf(index, n.id)];
-      drag.current = {
-        id: n.id,
-        start: new Map(
-          ids.filter((x) => settled.has(x)).map((x) => [x, settled.get(x)!])
-        ),
-      };
+      const from = restingPositions.get(n.id);
+      // 끌기 시작할 때 이미 지도에서 빠진 노드는 옮길 것이 없다.
+      if (!from) return;
+      const start = new Map([[n.id, from]]);
+      for (const id of descendantsOf(index, n.id)) {
+        const at = restingPositions.get(id);
+        if (at) start.set(id, at);
+      }
+      drag.current = { id: n.id, from, start };
     },
-    [index, settled]
+    [index, restingPositions]
   );
   const onNodeDragStop = useCallback(() => {
     const moved = drag.current?.moved;
@@ -1016,7 +1036,11 @@ function MapWorkspace({
             <ViewportPortal>
               {staticEdges}
               {split.moving && (
-                <EdgeLayer moving positions={positions} edges={split.moving} />
+                <MemoEdgeLayer
+                  moving
+                  positions={positions}
+                  edges={split.moving}
+                />
               )}
               <div className="rm-dots" style={around} />
               <div className="rm-veil" style={around} />
@@ -1246,7 +1270,7 @@ function NodeDetail({
     );
   };
   const linkRow = (l: ResearchLink, outgoing: boolean) => {
-    const color = linkColor(index.linkKinds, l.kind);
+    const color = linkColor(index.linkKinds, l.kind).stroke;
     const label = kindLabel(index.linkKinds, l.kind);
     return (
       <div
@@ -1330,8 +1354,9 @@ function NodeDetail({
                     op: "update_node",
                     nodeId: node.id,
                     input: {
-                      status: e.target
-                        .value as (typeof researchNodeWorkStatuses)[number],
+                      status: researchNodeWorkStatusSchema.parse(
+                        e.target.value
+                      ),
                     },
                   })
                 )
@@ -1798,7 +1823,9 @@ function NodePicker({
         role="listbox"
         aria-label="찾은 노드"
         tabIndex={items.length ? 0 : -1}
-        aria-activedescendant={at >= 0 ? optionId(items[at]!) : undefined}
+        aria-activedescendant={
+          value !== undefined && at >= 0 ? optionId(value) : undefined
+        }
         onKeyDown={onListKeyDown}
       >
         {none && option(null, none)}
@@ -1901,6 +1928,7 @@ function LinkForm({
   const [reversed, setReversed] = useState(false);
   const add = useEditResearchMap(orgId);
   const [from, to] = reversed ? [target, node.id] : [node.id, target];
+  const link = from && to ? { sourceNodeId: from, targetNodeId: to } : null;
   const title = (id: string | null) =>
     id ? `“${index.byId.get(id)?.title ?? shortId(id)}”` : "?";
   if (!index.linkKinds.length)
@@ -1924,7 +1952,7 @@ function LinkForm({
           options={index.linkKinds.map((k) => ({
             name: k.name,
             label: k.label,
-            color: linkColor(index.linkKinds, k.name),
+            color: linkColor(index.linkKinds, k.name).stroke,
           }))}
           value={kind}
           onChange={setKind}
@@ -1943,13 +1971,13 @@ function LinkForm({
       </div>
       <button
         className="btn-primary w-full"
-        disabled={!target || add.isPending}
+        disabled={!link || add.isPending}
         onClick={() =>
-          target &&
+          link &&
           add.mutate(
             {
               op: "add_link",
-              input: { sourceNodeId: from!, targetNodeId: to!, kind },
+              input: { ...link, kind },
             },
             { onSuccess: () => onDone() }
           )

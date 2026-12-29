@@ -14,9 +14,9 @@ import {
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -214,20 +214,19 @@ function focusOpener(opener: HTMLElement | null) {
 /** 열면 패널 제목으로 포커스를 옮긴다. 본문 뒤 DOM이라 Tab으로는 멀다. */
 function DockedInbox() {
   const { opener } = useInboxPanel();
-  const aside = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), []);
-  // 패널이 DOM에서 빠지기 전에 포커스 위치를 본다(layout effect 정리는 DOM 제거보다 먼저 돈다).
-  useLayoutEffect(() => {
-    const panel = aside.current!;
-    return () => {
+  // 패널이 DOM에서 빠지기 전에 포커스 위치를 본다(ref 정리는 DOM 제거보다 먼저 돈다).
+  const returnFocus = useCallback(
+    (panel: HTMLElement) => () => {
       if (!focusLost() && !panel.contains(document.activeElement)) return;
       focusOpener(opener());
-    };
-  }, [opener]);
+    },
+    [opener]
+  );
   return (
     <aside
-      ref={aside}
+      ref={returnFocus}
       id={inboxPanelId}
       aria-label="Inbox"
       className="animate-slide-in-right flex w-[340px] shrink-0 flex-col border-l border-slate-200/70 bg-white/80 backdrop-blur"

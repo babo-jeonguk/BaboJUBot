@@ -329,9 +329,10 @@ function useWidth(ref: React.RefObject<HTMLElement | null>) {
     const el = ref.current;
     if (!el) return;
     setWidth(el.clientWidth);
-    const observer = new ResizeObserver(([entry]) =>
-      setWidth(Math.round(entry!.contentRect.width))
-    );
+    const observer = new ResizeObserver((entries) => {
+      for (const { contentRect } of entries)
+        setWidth(Math.round(contentRect.width));
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, [ref]);

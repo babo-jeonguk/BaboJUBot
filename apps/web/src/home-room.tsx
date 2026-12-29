@@ -1,4 +1,4 @@
-import type { OverviewAgent } from "@babojubot/contracts";
+import { cyclic, type OverviewAgent } from "@babojubot/contracts";
 import type { CSSProperties, ReactNode } from "react";
 import { Link } from "react-router";
 import { AgentFace, faceColorStyle } from "./agent-face.tsx";
@@ -38,9 +38,14 @@ export function Room({
   now: number;
 }) {
   const mode = roomModeOf(org);
-  const [lead, ...workers] = org.agents;
-  const places = new Map(org.agents.map((a) => [a.id, placeOf(a, org)]));
-  const resting = org.agents.filter((a) => places.get(a.id)!.lounge);
+  const residents = org.agents.map((agent) => ({
+    agent,
+    place: placeOf(agent, org),
+  }));
+  const [lead, ...workers] = residents;
+  const resting = residents.flatMap(({ agent, place }) =>
+    place.lounge ? [agent] : []
+  );
   const h = hue(org.organizationId);
   const seat = small ? dims.workerSmall : dims.worker;
   const leadSeat = small ? dims.leadSmall : dims.lead;
@@ -114,8 +119,8 @@ export function Room({
             <div className="room-lead">
               <Seat
                 orgPath={orgPath}
-                agent={lead}
-                place={places.get(lead.id)!}
+                agent={lead.agent}
+                place={lead.place}
                 mode={mode}
                 d={leadSeat}
               />
@@ -130,12 +135,12 @@ export function Room({
                 maxWidth: columnsOf(workers.length) * seat.w,
               }}
             >
-              {workers.map((a) => (
+              {workers.map(({ agent, place }) => (
                 <Seat
-                  key={a.id}
+                  key={agent.id}
                   orgPath={orgPath}
-                  agent={a}
-                  place={places.get(a.id)!}
+                  agent={agent}
+                  place={place}
                   mode={mode}
                   d={seat}
                 />
@@ -358,7 +363,13 @@ function Say({ text, children }: { text: string; children: ReactNode }) {
   );
 }
 
-const lineColors = ["#8b92ff", "#7fe0b8", "#ffd27a", "#ff9fb5", "#aab4c6"];
+const lineColors = [
+  "#8b92ff",
+  "#7fe0b8",
+  "#ffd27a",
+  "#ff9fb5",
+  "#aab4c6",
+] as const;
 
 function Monitor({
   kind,
@@ -378,7 +389,7 @@ function Monitor({
     return {
       indent: (r % 3) * 3,
       width: 30 + (r % 55),
-      color: lineColors[r % lineColors.length]!,
+      color: cyclic(lineColors, r),
     };
   });
   return (
@@ -424,6 +435,16 @@ function Monitor({
 
 const perSofa = 3;
 
+/** 소파마다 앉은 에이전트와 빈 자리(`undefined`). 쉬는 에이전트가 없어도 소파는 하나 있다. */
+function sofasOf(agents: OverviewAgent[]) {
+  const sofas: (OverviewAgent | undefined)[][] = [];
+  do {
+    const from = sofas.length * perSofa;
+    sofas.push(Array.from({ length: perSofa }, (_, i) => agents[from + i]));
+  } while (sofas.length * perSofa < agents.length);
+  return sofas;
+}
+
 function Lounge({
   orgPath,
   agents,
@@ -433,42 +454,38 @@ function Lounge({
   agents: OverviewAgent[];
   face: number;
 }) {
-  const sofas = Math.max(1, Math.ceil(agents.length / perSofa));
   return (
     <div className="room-lounge" role="group" aria-label="라운지">
       <span className="lounge-rug" aria-hidden />
       <div className="lounge-sofas">
-        {Array.from({ length: sofas }, (_, s) => (
+        {sofasOf(agents).map((spots, s) => (
           <div className="sofa" key={s} style={{ "--face": `${face}px` }}>
             <span className="sofa-back" aria-hidden />
             <div className="sofa-spots">
-              {Array.from({ length: perSofa }, (_, i) => {
-                const a = agents[s * perSofa + i];
-                return (
-                  <span className="sofa-spot" key={a?.id ?? i}>
-                    {a && (
-                      <Say text="쉬는 중">
-                        <Link
-                          to={`${orgPath}/agents/${a.id}`}
-                          className="sofa-sitter"
-                          aria-label={`${a.name} · 쉬는 중`}
-                          data-agent-id={a.id}
-                          style={{
-                            "--stagger": `-${(hashOf(a.id) % 900) / 300}s`,
-                          }}
-                        >
-                          <AgentFace
-                            appearance={a.appearance}
-                            mood="idle"
-                            size={face}
-                            seed={a.id}
-                          />
-                        </Link>
-                      </Say>
-                    )}
-                  </span>
-                );
-              })}
+              {spots.map((a, i) => (
+                <span className="sofa-spot" key={a?.id ?? i}>
+                  {a && (
+                    <Say text="쉬는 중">
+                      <Link
+                        to={`${orgPath}/agents/${a.id}`}
+                        className="sofa-sitter"
+                        aria-label={`${a.name} · 쉬는 중`}
+                        data-agent-id={a.id}
+                        style={{
+                          "--stagger": `-${(hashOf(a.id) % 900) / 300}s`,
+                        }}
+                      >
+                        <AgentFace
+                          appearance={a.appearance}
+                          mood="idle"
+                          size={face}
+                          seed={a.id}
+                        />
+                      </Link>
+                    </Say>
+                  )}
+                </span>
+              ))}
             </div>
             <span className="sofa-seat" aria-hidden />
             <span className="sofa-arm sofa-arm-l" aria-hidden />

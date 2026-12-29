@@ -260,12 +260,10 @@ function DocumentTitle({ parts }: { parts: string[] }) {
 }
 
 function OrganizationTitle({ orgId }: { orgId: string }) {
-  const { trail, loaded } = useTrail(orgId);
+  const { name, trail, loaded } = useTrail(orgId);
   const screens = trail.slice(1).map((c) => c.label);
   return (
-    <DocumentTitle
-      parts={[...screens.reverse(), ...(loaded ? [trail[0]!.label] : [])]}
-    />
+    <DocumentTitle parts={[...screens.reverse(), ...(loaded ? [name] : [])]} />
   );
 }
 
@@ -505,21 +503,20 @@ function Sections({ orgId }: { orgId: string }) {
         </div>
       </div>
       {sectionGroups.map((g, gi) => {
-        const closed = g.label && shut[g.label];
+        const { label } = g;
+        const closed = label && shut[label];
         const shown = closed
           ? g.items.filter((s) => s.slug === section)
           : g.items;
         return (
           <div key={gi}>
-            {g.label && (
+            {label && (
               <button
-                onClick={() =>
-                  setShut((x) => ({ ...x, [g.label!]: !x[g.label!] }))
-                }
+                onClick={() => setShut((x) => ({ ...x, [label]: !x[label] }))}
                 aria-expanded={!closed}
                 className="group mb-0.5 flex w-full items-center gap-1 rounded-lg px-3 py-1 text-[11px] font-semibold tracking-wide text-slate-500 transition hover:text-slate-600"
               >
-                {g.label}
+                {label}
                 <span
                   className={`ml-auto text-[10px] transition-transform duration-200 ${closed ? "-rotate-90" : ""}`}
                 >
@@ -591,8 +588,14 @@ function useTrail(orgId: string) {
       to: `/orgs/${orgId}/tasks/${taskId}`,
     });
   if (artifactMatch) trail.push({ label: artifact.data?.title ?? "산출물" });
-  trail[trail.length - 1] = { label: trail[trail.length - 1]!.label };
-  return { trail, loaded: org.data !== undefined };
+  return {
+    name,
+    // 지금 보는 화면인 마지막 칸은 링크가 아니다.
+    trail: trail.map((c, i) =>
+      i === trail.length - 1 ? { label: c.label } : c
+    ),
+    loaded: org.data !== undefined,
+  };
 }
 
 function Crumbs({ orgId, compact }: { orgId: string; compact?: boolean }) {

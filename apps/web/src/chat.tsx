@@ -49,6 +49,7 @@ import {
   trimConversation,
   useConversation,
   type ListShape,
+  type ScrollAnchor,
 } from "./transcript-window.ts";
 import {
   AgentStatusBadge,
@@ -505,7 +506,7 @@ function useTranscriptScroll({
   const sentinel = useRef<HTMLDivElement>(null);
   const toast = useToast();
   /** 위에 붙이기 직전 보이던 맨 위 메시지와 그 위치. 붙인 뒤 같은 자리로 되돌린다. */
-  const anchor = useRef<{ id: string; offset: number } | null>(null);
+  const anchor = useRef<ScrollAnchor | null>(null);
   /** 받은 뒤 사용자가 새로 스크롤해야 다시 받는다. */
   const armed = useRef(true);
   /** 코드가 바꾼 스크롤은 사용자의 스크롤로 치지 않는다. */
@@ -559,12 +560,11 @@ function useTranscriptScroll({
     const visible = [
       ...el.querySelectorAll<HTMLElement>("[data-message-id]"),
     ].find((m) => m.getBoundingClientRect().bottom > top);
-    anchor.current = visible
-      ? {
-          id: visible.dataset.messageId!,
-          offset: visible.getBoundingClientRect().top - top,
-        }
-      : null;
+    const id = visible?.dataset.messageId;
+    anchor.current =
+      visible && id !== undefined
+        ? { id, offset: visible.getBoundingClientRect().top - top }
+        : null;
     const result = await loadOlder();
     if (result.isError) {
       anchor.current = null;
@@ -581,20 +581,20 @@ function useTranscriptScroll({
     const before = previous.current;
     previous.current = listShape(messages);
     if (!el) return;
-    const { scroll, arrivals } = afterListChange(before, messages, {
-      anchored: anchor.current !== null,
+    const change = afterListChange(before, messages, {
+      anchor: anchor.current,
       following: atBottom.current,
       jumping: jumping.current,
     });
-    switch (scroll) {
+    switch (change.scroll) {
       case "restore_anchor": {
         const target = el.querySelector<HTMLElement>(
-          `[data-message-id="${CSS.escape(anchor.current!.id)}"]`
+          `[data-message-id="${CSS.escape(change.anchor.id)}"]`
         );
         if (target) {
           const offset =
             target.getBoundingClientRect().top - el.getBoundingClientRect().top;
-          scrollTo(el.scrollTop + offset - anchor.current!.offset);
+          scrollTo(el.scrollTop + offset - change.anchor.offset);
         }
         // 되돌린 자리에서 따라가기를 다시 정한다. 그러지 않으면 크기 변화가 맨 아래로 끌고 간다.
         atBottom.current =
@@ -611,7 +611,7 @@ function useTranscriptScroll({
       case "stay":
         break;
     }
-    if (arrivals > 0) setArrivals((n) => n + arrivals);
+    if (change.arrivals > 0) setArrivals((n) => n + change.arrivals);
   }, [messages]);
 
   // 영역이 줄어들 때는 스크롤 Event가 없으므로, 따라가는 동안 크기가 바뀌면 직접 맨 아래로 간다.
