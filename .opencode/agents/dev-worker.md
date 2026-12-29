@@ -774,6 +774,12 @@ permissions:
     resource: "*/packages/process/src/organization-events-support.ts"
     effect: deny
   - action: edit
+    resource: "packages/process/src/owner-ticket-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/owner-ticket-support.ts"
+    effect: deny
+  - action: edit
     resource: "packages/process/src/proc-stat-support.ts"
     effect: deny
   - action: edit

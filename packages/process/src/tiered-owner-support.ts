@@ -15,6 +15,11 @@ import type {
   Unthenable,
 } from "./acquire-types-support.ts";
 import type { Clock } from "./clock.ts";
+import {
+  ObservationTicket,
+  Ticket,
+  type Observing,
+} from "./owner-ticket-support.ts";
 import { folderHolds } from "./folder-holds.ts";
 import { removeFolder } from "./remove-folder.ts";
 import {
@@ -30,6 +35,7 @@ import {
   ownedChildParts,
   ownedGateParts,
   ownerCore,
+  type Begun,
   uncaughtLate,
   type CleanupKind,
   type CleanupTiming,
@@ -72,25 +78,36 @@ import { pauseOn, withinOn } from "./within.ts";
 /** 사슬을 만드는 입구의 열쇠: 시험 파일은 소유자에서 이것을 부르지 않고 `separateCleanup`만 쓴다. */
 const separating = Symbol("separate cleanup");
 
-const hears = (target: object): target is EventEmitter | EventTarget =>
-  "on" in target || "addEventListener" in target;
-
-/** 비동기 획득의 표. 시작의 Promise는 이 모듈만 꺼낸다: 다른 소유자의 `observe`도 그 끝을 보지만, 시험은 소유자의 기다림을 거친다. */
-class AcquisitionHandle {
-  readonly #started: Promise<unknown>;
-  constructor(started: Promise<unknown>) {
-    this.#started = started;
-    Object.freeze(this);
-  }
-  static startedOf(acquired: object): Promise<unknown> | undefined {
-    return #started in acquired ? acquired.#started : undefined;
-  }
-}
+type Arrival = [target: Promise<unknown> | Acquiring<unknown>, what: string];
+type Emitted = [
+  target: EventEmitter,
+  event: string,
+  options?: { until?: (args: unknown[]) => boolean },
+];
+type Dispatched = [
+  target: EventTarget,
+  event: string,
+  options?: { until?: (event: Event) => boolean },
+];
+const isEvent = (
+  given: Arrival | Emitted | Dispatched
+): given is Emitted | Dispatched =>
+  !(given[0] instanceof Promise) &&
+  ("on" in given[0] || "addEventListener" in given[0]);
+const isDispatched = (given: Emitted | Dispatched): given is Dispatched =>
+  "addEventListener" in given[0];
 
 /** 등록(`ownerCore`)이 Promise로 받은 시작만 표가 된다. 표는 획득마다 새것이다. */
-function issued<R>(started: R): Acquired<R>;
-function issued(started: unknown): unknown {
-  return started instanceof Promise ? new AcquisitionHandle(started) : started;
+const issued = <R>(begun: Begun<R>) =>
+  begun.kind === "later" ? new Ticket(begun.promise) : begun.value;
+
+/** `restore`가 돌려준 표: 그 되돌리기를 `end`로 먼저 부를 때만 쓴다. */
+class RestoreReceipt {
+  readonly what: string;
+  constructor(what: string) {
+    this.what = what;
+    Object.freeze(this);
+  }
 }
 
 /** 구조 필드가 없는 단계. 본문의 기다림과 소유자의 정리 단계는 이것만 받는다. */
@@ -154,14 +171,14 @@ function groupChain(entries: readonly OwnerEntry[]) {
   const releasing = (entry: OwnerEntry) =>
     entry.outcome?.acquired !== false && entry.released !== true;
   const released = (entry: OwnerEntry, independent: boolean) =>
-    typeof entry.release === "function" &&
+    entry.releaseKind === "in order" &&
     entry.independent === independent &&
     releasing(entry);
   // 아직 서지 않은 시작은 얻으면 놓기만, 거절되면 판정만 돈다(결과는 한 번만 선다): 둘 중 긴 상한 하나로 센다.
   const eitherOf = (entry: OwnerEntry) =>
     entry.failedStart !== undefined &&
     entry.outcome === undefined &&
-    typeof entry.release === "function";
+    entry.releaseKind === "in order";
   const releaseTerm = (entry: OwnerEntry, named: CleanupTerm["term"]) =>
     eitherOf(entry)
       ? term(
@@ -204,20 +221,11 @@ function groupChain(entries: readonly OwnerEntry[]) {
       .map((entry) => term(entry, "judgement", entry.judgementMs)),
     ...later
       .filter(
-        (entry) =>
-          typeof entry.release === "object" &&
-          "whenEnded" in entry.release &&
-          releasing(entry)
+        (entry) => entry.releaseKind === "after the end" && releasing(entry)
       )
       .map((entry) => term(entry, "release after the end", entry.releaseMs)),
     ...later
-      .filter(
-        (entry) =>
-          (entry.release === "remove folder" ||
-            (typeof entry.release === "object" &&
-              "removeFolders" in entry.release)) &&
-          releasing(entry)
-      )
+      .filter((entry) => entry.releaseKind === "folders" && releasing(entry))
       .map((entry) => term(entry, "folder removal", folderRemoveMs)),
   ];
   return { ms: sum(chain), chain };
@@ -236,15 +244,6 @@ function cleanupChain(entries: readonly OwnerEntry[]) {
   const chain = [...(longestApart?.chain ?? []), ...groupChain(shared).chain];
   return { ms: sum(chain), chain };
 }
-
-/** `taken`: 기다림이 본문에 넘긴 실패를 받는다. 그 실패가 도착의 거절이면 정리는 다시 알리지 않는다. */
-type Observing = {
-  arrived: Promise<unknown>;
-  /** 부른 쪽이 이름을 준 도착(promise 관찰)의 이름. 그 도착을 기다린 단계의 시한 실패가 `waiting`에 싣는다. */
-  what?: string;
-  detach?: () => void;
-  taken?: (failure: unknown) => void;
-};
 
 /** 닫힌 회차가 남긴 것: 본문 기한의 실패(본문이 받았든 아니든)와 그 밖에 회차가 낸 실패. 러너 어댑터는 기록을 이것에서만 만든다. */
 export type RoundEnd = { budget?: StageTimeout; failures: unknown[] };
@@ -396,11 +395,7 @@ export function tieredRoundsOn(
           code: "SHARED_AFTER_SEPARATE",
           what: entry.what,
         });
-      if (
-        entry.chain !== undefined &&
-        typeof entry.release === "object" &&
-        "restore" in entry.release
-      )
+      if (entry.chain !== undefined && entry.restore !== undefined)
         throw new TestResourceMisuse({
           code: "RESTORE_IN_SEPARATE",
           what: entry.what,
@@ -555,7 +550,7 @@ export function tieredRoundsOn(
   const attribution = callAttribution<OwnerRound>();
   const roundParts = () => ({
     core: ownerCore(timing, clock, lateFailure, attribution),
-    observations: new WeakMap<object, Observing>(),
+    observations: new WeakSet<object>(),
   });
   let { core, observations } = roundParts();
   const bodies = new WeakMap<
@@ -685,10 +680,8 @@ export function tieredRoundsOn(
     return acquiredWait(site, entry, stage, () => waited);
   };
   /** 이 소유자의 지금 회차가 등록한 획득의 표면 그 등록과 시작의 Promise. */
-  const takenOf = <T>(acquired: Acquiring<T> | object) => {
-    // 표의 형 인수는 그 표를 발급한 획득이 정했다.
-    const started = AcquisitionHandle.startedOf(acquired) as
-      Promise<T> | undefined;
+  const takenOf = <T>(acquired: Ticket<T>) => {
+    const started = Ticket.startedOf(acquired);
     const entry = started && core.byStarted.get(started);
     return entry && { entry, started };
   };
@@ -715,7 +708,7 @@ export function tieredRoundsOn(
     for (const entry of core.open().entries) {
       const { outcome } = entry;
       if (outcome?.acquired !== true || crossing(entry) === undefined) continue;
-      const listed = removedFolders(entry, outcome.value);
+      const listed = removedFolders(entry, outcome.bound);
       if (!("folders" in listed)) throw listed.failure;
       for (const folder of listed.folders) {
         if (folderHolds(folder, place)) throw crossing(entry);
@@ -754,7 +747,7 @@ export function tieredRoundsOn(
       failedStart,
       failedRelease,
     }: AcquireDeclared<Awaited<R>> = {}
-  ): Acquired<R> {
+  ): R | Ticket<Awaited<R>> {
     return issued(
       core.acquire(start, release, what, {
         startMs: cap,
@@ -771,12 +764,15 @@ export function tieredRoundsOn(
 
   const observation = <T>(
     arrived: Promise<T>,
-    parts: Omit<Observing, "arrived"> = {}
+    parts: Omit<Observing<T>, "arrived"> = {}
   ): Observation<T> => {
-    const key = Object.freeze({});
-    observations.set(key, { arrived, ...parts });
-    return key as Observation<T>;
+    const ticket = new ObservationTicket({ arrived, ...parts });
+    observations.add(ticket);
+    return ticket;
   };
+  /** 이 회차가 만든 관찰만 읽는다. */
+  const observingOf = <T>(ticket: ObservationTicket<T>) =>
+    observations.has(ticket) ? ObservationTicket.read(ticket) : undefined;
   const arrivalOf = (arrival: Promise<unknown>, what: string) => {
     const owning = liveRound();
     let refused: { reason: unknown } | undefined;
@@ -836,42 +832,41 @@ export function tieredRoundsOn(
     event: string,
     options?: { until?: (event: Event) => boolean }
   ): Observation<Event>;
-  function observe(
-    target: EventEmitter | EventTarget | Promise<unknown> | Acquiring<unknown>,
-    event: string,
-    options: { until?: (value: never) => boolean } = {}
-  ): Observation<unknown> {
+  function observe(...given: Arrival | Emitted | Dispatched) {
+    if (isEvent(given)) return eventOf(given);
+    const [target, what] = given;
     const arrival =
-      target instanceof Promise ? target : AcquisitionHandle.startedOf(target);
-    if (arrival) return arrivalOf(arrival, event);
-    if (!hears(target))
-      throw new TestResourceMisuse({ code: "NOT_ACQUISITION", what: event });
-    return heardOf(target, event, options);
+      target instanceof Promise ? target : Ticket.startedOf(target);
+    if (arrival) return arrivalOf(arrival, what);
+    throw new TestResourceMisuse({ code: "NOT_ACQUISITION", what });
+  }
+  function eventOf(given: Emitted | Dispatched) {
+    if (isDispatched(given)) {
+      const [target, event, { until } = {}] = given;
+      return heardOf<Event>(until, (send) => {
+        target.addEventListener(event, send);
+        return () => target.removeEventListener(event, send);
+      });
+    }
+    const [target, event, { until } = {}] = given;
+    return heardOf<unknown[]>(until, (send) => {
+      const listener = (...args: unknown[]) => send(args);
+      target.on(event, listener);
+      return () => target.off(event, listener);
+    });
   }
   /** 듣기는 지금 달아 그 뒤의 사건을 놓치지 않는다. 그 사건을 기다린 단계가 끝나거나 회차가 닫히면 뗀다. */
-  function heardOf(
-    target: EventEmitter | EventTarget,
-    event: string,
-    options: { until?: (value: never) => boolean }
-  ): Observation<unknown> {
+  function heardOf<V>(
+    until: ((value: V) => boolean) | undefined,
+    listen: (send: (value: V) => void) => () => void
+  ): Observation<V> {
     const owning = liveRound();
-    const arrived = Promise.withResolvers<unknown>();
-    const until = options.until as ((value: unknown) => boolean) | undefined;
-    const heard = (value: unknown) => {
+    const arrived = Promise.withResolvers<V>();
+    const detach = listen((value) => {
       if (until && !until(value)) return;
       detach();
       arrived.resolve(value);
-    };
-    let detach: () => void;
-    if ("addEventListener" in target) {
-      const listener = (value: Event) => heard(value);
-      target.addEventListener(event, listener);
-      detach = () => target.removeEventListener(event, listener);
-    } else {
-      const listener = (...args: unknown[]) => heard(args);
-      target.on(event, listener);
-      detach = () => target.off(event, listener);
-    }
+    });
     owning.armings.push(detach);
     return observation(arrived.promise, { detach });
   }
@@ -880,12 +875,14 @@ export function tieredRoundsOn(
   const endOf = (
     unless: Acquiring<unknown> | Observation<unknown>
   ):
-    | { ended: Promise<unknown>; observing?: Observing }
+    | { ended: Promise<unknown>; observing?: Observing<unknown> }
     | { crossed: TestResourceMisuse }
     | null => {
-    const observing = observations.get(unless);
+    const watched = ObservationTicket.of(unless);
+    const observing = watched && observingOf(watched);
     if (observing) return { ended: observing.arrived, observing };
-    const taken = takenOf(unless);
+    const ticket = Ticket.of(unless);
+    const taken = ticket && takenOf(ticket);
     if (!taken) return null;
     const crossed = crossing(taken.entry);
     return crossed ? { crossed } : { ended: taken.started };
@@ -931,23 +928,30 @@ export function tieredRoundsOn(
       });
     },
     /** 본문이 상한을 두고 기다리는 실제 일. 일은 획득으로 남아, 상한 뒤의 끝도 정리가 확인한다. */
-    step: <F extends (signal: AbortSignal) => Promise<unknown>>(
+    step: <
+      R extends Promise<unknown>,
+      F extends (signal: AbortSignal) => Promise<unknown>,
+    >(
       stage: BareStageCode,
-      work: F,
+      work: F & ((signal: AbortSignal) => R),
       ...declared: CancelDeclared<F, { cap?: number }>
-    ): Promise<Awaited<ReturnType<F>>> => {
+    ): Promise<Awaited<R>> => {
+      const start: (signal: AbortSignal) => R = work;
       const site = callSiteOf(owner.step);
       const [{ cap = stageTierMs.step, cancel } = {}] = declared;
-      return bodyWait(site, stage, cap, undefined, () =>
-        core.acquire(work, "ends by itself", stage, {
+      return bodyWait(site, stage, cap, undefined, () => {
+        const begun = core.acquire(start, "ends by itself", stage, {
           startMs: cap,
           confirmMs: cancel?.endMs,
           releaseMs: stageTierMs.step,
           cancellable: cancel !== undefined,
           kind: "step",
           stage,
-        })
-      ) as Promise<Awaited<ReturnType<F>>>;
+        });
+        return begun.kind === "later"
+          ? begun.promise
+          : Promise.resolve(begun.value);
+      });
     },
     /**
      * 소유자가 만든 관찰만 기다린다. `unless`(획득이나 관찰, 출력의 끝처럼 사건으로 오는 끝)가 먼저 끝나면 그 값을 원인으로 실패한다.
@@ -965,7 +969,7 @@ export function tieredRoundsOn(
       } = {}
     ): Promise<T> => {
       const site = callSiteOf(owner.wait);
-      const observing = observations.get(observed);
+      const observing = observingOf(observed);
       if (!observing)
         return Promise.reject(
           new TestResourceMisuse({ code: "NOT_OBSERVATION", stage })
@@ -981,8 +985,7 @@ export function tieredRoundsOn(
         observing.what === undefined ? undefined : { awaited: observing.what };
       return bodyWait(site, stage, cap, naming, () =>
         Promise.race([
-          // 관찰의 형 인수는 그 관찰을 만든 입구가 정했다.
-          observing.arrived as Promise<T>,
+          observing.arrived,
           ...(ending === undefined
             ? []
             : [
@@ -1007,19 +1010,19 @@ export function tieredRoundsOn(
     /** 함수 놓기가 없는 획득(폴더 지우기, 스스로 끝나는 획득)과 이 소유자의 획득이 아닌 값은 거절한다. */
     end: async (acquired: object): Promise<void> => {
       const site = callSiteOf(owner.end);
-      const taken = takenOf(acquired);
+      const ticket = Ticket.of(acquired);
+      const taken = ticket && takenOf(ticket);
       const entry = core.endable(taken?.started ?? acquired);
       const crossed = crossing(entry);
       if (crossed) throw crossed;
-      const value = taken
-        ? await valueOf(site, entry, taken.started, "ACQUISITION_BEFORE_END")
-        : acquired;
+      if (taken)
+        await valueOf(site, entry, taken.started, "ACQUISITION_BEFORE_END");
       const ended = await bodyWait(
         site,
         "RELEASE",
         undefined,
         entry.what,
-        () => core.releaseOnce(entry, value),
+        () => core.releaseOnce(entry),
         entry.releaseMs
       );
       // 판정이 끝을 확인한 놓기의 실패도 본문은 그대로 받는다.
@@ -1068,13 +1071,14 @@ export function tieredRoundsOn(
      * 기다림 없이 그 자리에서 끝나는 되돌리기(환경 값, 엿본 메서드, 주입한 실패)를 바꾸기 전에 맡긴다. 정리는 늦게 얻은 것부터
      * 놓는 차례의 그 자리에서 부르고 정리 길이에 더하지 않는다. 돌려준 표는 `end`로 먼저 되돌릴 때 쓴다.
      */
-    restore: (undo: SyncRestore, what = "a restore"): RestoreToken =>
-      core.acquire(
-        () => Object.freeze({}) as RestoreToken,
-        { restore: undo },
-        what,
-        { startMs: 0, releaseMs: 0 }
-      ),
+    restore: (undo: SyncRestore, what = "a restore"): RestoreReceipt => {
+      const receipt = new RestoreReceipt(what);
+      core.acquire(() => receipt, { restore: undo }, what, {
+        startMs: 0,
+        releaseMs: 0,
+      });
+      return receipt;
+    },
     /** 정리가 무엇을 기다리기 전에 풀어야 하는 것(호출 무장의 끝, 대역이 붙잡은 것, gate)에 쓴다. */
     atClose: (end: () => void) => {
       liveRound().armings.push(end);
@@ -1311,10 +1315,6 @@ export function separateCleanup<T>(
 ): T {
   return owner[separating](what, work);
 }
-
-declare const restoring: unique symbol;
-/** `restore`가 돌려준 표: 그 되돌리기를 `end`로 먼저 부를 때만 쓴다. */
-export type RestoreToken = { readonly [restoring]: true };
 
 /**
  * 시험 대상 회차를 바깥 소유자에 맡기고 연다. 본문이 그 회차를 닫지 못하고 끝나도(단언 실패 등) 바깥 정리가 무엇을 놓기 전에

@@ -15,11 +15,21 @@ const realClearTimeout = clearTimeout;
 // 켜거나(`vi.setSystemTime`) 시스템 시각이 바뀌면 타이머와 갈린다.
 const realNow: () => number = performance.now.bind(performance);
 
-const realTimers = {
-  setTimeout: realSetTimeout,
-  clearTimeout: (handle: unknown) =>
-    realClearTimeout(handle as ReturnType<typeof setTimeout>),
-} as const satisfies Timers;
+/** 자기가 건 타이머만 푸는 실제 타이머. */
+function ownedTimers(): Timers {
+  const own = new WeakMap<object, ReturnType<typeof setTimeout>>();
+  return {
+    setTimeout: (callback: () => void, ms: number, use?: TimerUse) => {
+      const timer = realTimer(realSetTimeout, callback, ms, use);
+      own.set(timer, timer);
+      return timer;
+    },
+    clearTimeout: (handle: unknown) => {
+      if (typeof handle === "object" && handle !== null)
+        realClearTimeout(own.get(handle));
+    },
+  };
+}
 
 /** 패키지 안 seam: 실제 시간으로 재고, 시한이 지나면 부른 module이 만든 실패(`expired`)로 거절한다. 패키지 exports에 넣지 않는다. */
 export function realWithin<T>(
@@ -27,7 +37,7 @@ export function realWithin<T>(
   ms: number,
   expired: () => Error
 ): Promise<T> {
-  return withinOn(realTimers, promise, ms, expired);
+  return withinOn(ownedTimers(), promise, ms, expired);
 }
 
 type Check<T> = () => T | undefined | Promise<T | undefined>;
@@ -120,13 +130,7 @@ const uncaught: LateFailure = (failure) =>
   });
 
 /** 실제 단조 시계: 시험이 가짜 시계나 가짜 시각을 켜도 실제 시간으로 잰다. 패키지 exports에 넣지 않는다. */
-export const realMonotonicClock = {
-  now: realNow,
-  setTimeout: (callback: () => void, ms: number, use?: TimerUse) =>
-    realTimer(realSetTimeout, callback, ms, use),
-  clearTimeout: (handle: unknown) =>
-    realClearTimeout(handle as ReturnType<typeof setTimeout>),
-} as const satisfies Clock;
+export const realMonotonicClock: Clock = { now: realNow, ...ownedTimers() };
 
 // 손으로 만든 객체가 기한으로 넘어가지 않게 하는 표시. 값으로는 `openStagedDeadline`만 붙인다.
 const coded: unique symbol = Symbol("stage deadline");

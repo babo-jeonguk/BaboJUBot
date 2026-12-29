@@ -54,10 +54,20 @@ export const runnerTimeoutRefused = (runnerMs: number, actual: unknown) =>
       });
 
 const isSuiteContext = (value: unknown): value is SuiteContext => {
-  if (typeof value !== "object" || value === null) return false;
-  const { name, tier, owner } = value as Record<string, unknown>;
-  if (typeof owner !== "object" || owner === null) return false;
-  const { test, suite } = owner as Record<string, unknown>;
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("name" in value && "tier" in value && "owner" in value)
+  )
+    return false;
+  const { name, tier, owner } = value;
+  if (
+    typeof owner !== "object" ||
+    owner === null ||
+    !("test" in owner && "suite" in owner)
+  )
+    return false;
+  const { test, suite } = owner;
   return (
     typeof name === "string" &&
     typeof tier === "string" &&

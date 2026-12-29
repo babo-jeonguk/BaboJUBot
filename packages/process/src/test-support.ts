@@ -127,7 +127,7 @@ export function manualClock() {
         else onlyWaiters.push({ ms, arrived });
       }),
     clearTimeout: (handle: unknown) => {
-      timers.delete(handle as number);
+      if (typeof handle === "number") timers.delete(handle);
       settleOnly();
     },
     scheduled,

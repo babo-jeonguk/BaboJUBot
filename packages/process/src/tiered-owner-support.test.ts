@@ -785,6 +785,40 @@ it("takes as the end before the arrival only an observation or an acquisition of
   await finish("passed");
 });
 
+it("takes neither kind of ticket for the other, and gives each value back with its own type", async () => {
+  const { owner, finish } = opened();
+  const started = owner.acquire(
+    async () => "started",
+    "ends by itself",
+    "a start"
+  );
+  await expect(
+    // @ts-expect-error 획득은 관찰이 아니다.
+    owner.wait(started, "TIERED_ARRIVAL")
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_OBSERVATION", stage: "TIERED_ARRIVAL" },
+    })
+  );
+  await expect(
+    // @ts-expect-error 관찰은 획득이 아니다.
+    owner.within(owner.observe(new EventEmitter(), "never"), "TIERED_ACQUIRED")
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_ACQUISITION", what: "TIERED_ACQUIRED" },
+    })
+  );
+  // @ts-expect-error 글을 얻은 획득은 수를 주지 않는다.
+  const acquired: number = await owner.within(started, "TIERED_ACQUIRED");
+  // @ts-expect-error 글로 끝난 일은 수를 주지 않는다.
+  const stepped: number = await owner.step("TIERED_STEP", async () => "done");
+  expect({ acquired, stepped }).toEqual({
+    acquired: "started",
+    stepped: "done",
+  });
+  await finish("passed");
+});
+
 it("refuses a wait on a value the owner did not make", async () => {
   const { owner, finish } = opened();
   await expect(
@@ -1049,13 +1083,15 @@ it("refuses a restore that gives back a value or a promise, and reports the prom
   const { owner, finish, late } = opened();
   // @ts-expect-error 기다림이 있는 되돌리기는 형이 막는다.
   owner.restore(async () => undefined, "an awaited restore");
-  // 형을 좁혀 단언하면 형이 막지 못한다: 실행 때 거절한다.
+  // 형을 우회한 되돌리기는 실행 때 거절한다.
   const valued = (): unknown => 1;
-  owner.restore(valued as () => undefined, "a restore giving a value");
+  // @ts-expect-error 값을 돌려주는 되돌리기를 형이 막는다.
+  owner.restore(valued, "a restore giving a value");
   const rejected = Promise.withResolvers<void>();
   const given = awaitedLater(rejected.promise);
   const awaited = (): unknown => given;
-  owner.restore(awaited as () => undefined, "a restore giving a promise");
+  // @ts-expect-error 약속을 돌려주는 되돌리기를 형이 막는다.
+  owner.restore(awaited, "a restore giving a promise");
   const cleaning = awaitedLater(finish("passed"));
   await expect(cleaning).rejects.toEqual(
     failureOf(AggregateError, {
