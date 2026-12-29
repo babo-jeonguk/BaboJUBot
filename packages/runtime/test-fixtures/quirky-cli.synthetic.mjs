@@ -2,7 +2,7 @@
 // Not a recording. Usage: quirky-cli.synthetic.mjs <claude|codex|antigravity> <variant> [adapter arguments...]
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { endActed } from "@babojubot/process/fake-end";
+import { endActed, expectSubcommand } from "@babojubot/process/fake-end";
 import { answerLate, takePoints } from "./fixture-point.ts";
 
 const [kind, variant] = process.argv.slice(2);
@@ -15,9 +15,12 @@ if (args.includes("--version")) {
 }
 if (args[0] === "login") await endActed(variant === "no-file-login" ? 1 : 0);
 if (args[0] === "auth") await endActed(variant === "logged-out" ? 1 : 0);
-// 이전 세션으로는 어떤 문구로든 시작하지 못하는 프로그램. 문구에 기대지 않는다는 것을 확인한다.
-const resuming = args.includes("--resume");
-if (variant === "fails-on-resume" && resuming) {
+// 이전 세션으로는 어떤 문구로든 시작하지 못하는 프로그램. 문구에 기대지 않는다는 것을 확인한다. 자기가 준 적 없는 세션도 열지 못한다.
+const resumeAt = args.indexOf("--resume");
+if (
+  resumeAt >= 0 &&
+  (variant === "fails-on-resume" || args[resumeAt + 1] !== "session-one")
+) {
   console.error("Something unexpected happened with that conversation.");
   await endActed(1);
 }
@@ -109,6 +112,7 @@ if (kind === "claude")
   }
 
 if (kind === "codex") {
+  expectSubcommand(args, "app-server");
   const firstTotal = {
     inputTokens: 43619,
     cachedInputTokens: 38400,
@@ -128,6 +132,14 @@ if (kind === "codex") {
     if (method === "thread/resume") {
       if (variant === "fails-on-resume")
         out({ id, error: { code: -1, message: "that went badly" } });
+      else if (params.threadId !== "thread-one")
+        out({
+          id,
+          error: {
+            code: -32600,
+            message: `no rollout found for thread id ${params.threadId}`,
+          },
+        });
       else {
         resumed = true;
         out({ id, result: { thread: { id: "thread-one" } } });
@@ -193,7 +205,7 @@ if (kind === "codex") {
 
 if (kind === "antigravity")
   for await (const line of input) {
-    const { id, method } = JSON.parse(line);
+    const { id, method, params } = JSON.parse(line);
     const answer = (body) => out({ jsonrpc: "2.0", id, ...body });
     if (method === "initialize") {
       if (variant === "slow-start") await answerLate(points);
@@ -202,6 +214,11 @@ if (kind === "antigravity")
       // 실제 프로그램(1.5.4)이 로그인 없이 세션을 열 때 내는 오류다.
       if (variant === "logged-out")
         answer({ error: { code: -32000, message: "Authentication required" } });
+      else if (
+        method === "session/load" &&
+        params.sessionId !== "conversation-one"
+      )
+        answer({ error: { code: -32603, message: "conversation not found" } });
       else answer({ result: { sessionId: "conversation-one" } });
     } else if (method === "session/prompt") {
       answer({ result: { stopReason: "end_turn" } });

@@ -3,8 +3,12 @@ import { createInterface } from "node:readline";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts/failure";
-import { bind, recording } from "./recording.mjs";
-import { endActed, FakeFault } from "@babojubot/process/fake-end";
+import { bind, programArguments, recording } from "./recording.mjs";
+import {
+  endActed,
+  expectSubcommand,
+  FakeFault,
+} from "@babojubot/process/fake-end";
 const args = process.argv.slice(2),
   out = (x) => process.stdout.write(JSON.stringify(x) + "\n");
 if (args.includes("--version")) {
@@ -12,6 +16,7 @@ if (args.includes("--version")) {
   await endActed(0);
 }
 if (args.includes("login")) await endActed(0);
+expectSubcommand(programArguments, "app-server");
 /** 시험이 이 프로그램에 주는 CODEX_HOME(세션 메모를 둔다). */
 function codexHome() {
   const folder = process.env.CODEX_HOME;

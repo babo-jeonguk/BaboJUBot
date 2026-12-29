@@ -4,10 +4,20 @@
 import { createInterface } from "node:readline";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
-import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
+import {
+  breakFake,
+  endActed,
+  expectSubcommand,
+  FakeFault,
+} from "@babojubot/process/fake-end";
 import { modelStatus } from "./model-status.ts";
 
 const args = process.argv.slice(2);
+const ownFlags = new Set(["--never-start-thread", "--die-on-thread"]);
+expectSubcommand(
+  args.filter((arg) => !ownFlags.has(arg)),
+  "app-server"
+);
 function codexHome() {
   const folder = process.env.CODEX_HOME;
   if (!folder)

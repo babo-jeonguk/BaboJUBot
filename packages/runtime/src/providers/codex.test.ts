@@ -196,6 +196,7 @@ it("reads the app-server model catalog without starting a model turn", async () 
       fixture,
       JSON.stringify({
         version: "codex-cli 9.9.9",
+        argv: { "app-server": true },
         steps: [
           { input: { id: 1, method: "initialize" } },
           { frame: { id: 1, result: {} } },
