@@ -111,17 +111,6 @@ export class IntentMismatchError extends Error {
   }
 }
 
-/** 저장된 거부가 그 도구가 낼 수 있는 것이 아니다. 저장된 글은 싣지 않는다. */
-class RefusalNotOfTool extends Error {
-  override readonly name = "RefusalNotOfTool";
-  readonly code = "REFUSAL_NOT_OF_TOOL";
-  readonly tool: OrgToolName;
-  constructor(tool: OrgToolName) {
-    super(`${tool} gives no such refusal`);
-    this.tool = tool;
-  }
-}
-
 /** 다시 주는 결과는 지난 판이 저장했을 수 있어 나중에 생긴 칸이 없을 수 있다. */
 export type ToolValue<K extends OrgToolName> =
   OrgToolOutput<K> | OrgToolRecordedOutput<K>;
@@ -152,10 +141,7 @@ function recordedOutcome<K extends OrgToolName, P extends string>(
       if (reason) return { kind: "refused", reason, after: { events: [] } };
       const problem = problems.find((p) => p === state.refusal);
       if (problem) return { kind: "invalid", problem };
-      return brokenStored(
-        { ...at, reading: "refusal" },
-        new RefusalNotOfTool(tool)
-      );
+      return brokenStored({ ...at, reading: "refusal" });
     }
     case "abandoned":
       return { kind: "invalid", problem: "intent_cancelled" };
