@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import {
@@ -34,7 +35,10 @@ async function failureFor(body: string, status = 409) {
     }
   );
   if (answered instanceof ApiError) return answered;
-  throw new Error(`status ${status} was not reported as a failure`);
+  throw new TestEvidenceFailure({
+    code: "VALUE_MISSING",
+    what: `the failure reported for status ${status}`,
+  });
 }
 
 test("a failure keeps the error code the server sent as text", async () => {
@@ -108,7 +112,7 @@ describe("a follow-up the screen asked for after a save fails", () => {
       loads += 1;
       return loads;
     };
-    await client.prefetchQuery({ queryKey, queryFn });
+    await client.query({ queryKey, queryFn });
     const unwatch = new QueryObserver(client, { queryKey, queryFn }).subscribe(
       () => {}
     );

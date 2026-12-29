@@ -4,6 +4,7 @@ import {
   QueryObserver,
 } from "@tanstack/react-query";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { present } from "@babojubot/contracts/testing";
 import { createLiveRefresh } from "./live-refresh.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { watchDiagnostics } from "@babojubot/process/test-support";
@@ -15,6 +16,7 @@ import { testFolders } from "@babojubot/process/testing";
  */
 function fakeServer() {
   const gates: { settle: () => void; fail: () => void }[] = [];
+  const serverError = new Error("server error");
   const server = {
     version: 0,
     calls: 0,
@@ -33,7 +35,7 @@ function fakeServer() {
           },
           fail: () => {
             server.running--;
-            reject(new Error("server error"));
+            reject(serverError);
           },
         })
       );
@@ -41,8 +43,10 @@ function fakeServer() {
     async release(ok = true) {
       // 아직 시작하지 않은 조회는 예약된 타이머가 시작한다. 다 돌려도 없으면 놓아줄 조회가 없는 것이라 바로 실패한다.
       if (gates.length === 0) await flush();
-      const gate = gates.shift();
-      if (!gate) throw new Error("no request is waiting for its response");
+      const gate = present(
+        gates.shift(),
+        "the request waiting for its response"
+      );
       if (ok) gate.settle();
       else gate.fail();
       await flush();
@@ -358,7 +362,7 @@ describe("live refresh", () => {
   test("a query no screen is watching is only marked stale", async () => {
     const server = fakeServer();
     const key = ["organizations", "a"];
-    await client.prefetchQuery({
+    await client.query({
       queryKey: key,
       queryFn: () => Promise.resolve(0),
     });

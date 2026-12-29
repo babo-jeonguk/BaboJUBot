@@ -4,6 +4,7 @@ import type {
 } from "@babojubot/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, test, vi } from "vitest";
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { queryKeys } from "./api.ts";
 import {
@@ -100,7 +101,7 @@ test("drops an already loaded message from the older page, not from the arrived 
   expect(bodies(next)).toEqual(
     Array.from({ length: 12 }, (_, i) => `m${i + 1}`)
   );
-  expect(next.pages[0]!.before).toBe("b10");
+  expect(next.pages.map((p) => p.before)).toEqual(["b10", null]);
 });
 
 test("keeps the transcript as it is up to the window and trims the oldest whole pages beyond it", () => {
@@ -119,8 +120,7 @@ test("keeps the transcript as it is up to the window and trims the oldest whole 
     Array.from({ length: 50 }, (_, i) => `m${i + 61}`)
   );
   // 남은 마지막 쪽의 커서로 덜어 낸 쪽을 다시 받는다.
-  const last = trimmed.pages.at(-1)!;
-  expect([last.hasMore, last.before]).toEqual([true, "b61"]);
+  expect(trimmed.pages.at(-1)).toMatchObject({ hasMore: true, before: "b61" });
   expect(trimmed.pageParams).toHaveLength(trimmed.pages.length);
 });
 
@@ -153,9 +153,13 @@ function fakeCatchUpServer(newest: number, gated = 2) {
     arrived: Promise.withResolvers<void>(),
     response: Promise.withResolvers<Response>(),
     respond: (): void => {
-      throw new Error("the request to answer has not arrived");
+      throw new TestEvidenceFailure({
+        code: "VALUE_MISSING",
+        what: "the request to answer",
+      });
     },
   }));
+  const slotOf = (i: number) => present(slots[i], `the held response ${i}`);
   const server = {
     newest,
     requests: [] as string[],
@@ -177,13 +181,13 @@ function fakeCatchUpServer(newest: number, gated = 2) {
     /** `catchUp`의 요청이 `i`번째로 닿을 때까지 기다리고, 그때까지 온 요청이 그것뿐인지 본다. 요청 전에 끝나면 바로 실패한다. */
     async arrived(i: number, catchUp: Observation<unknown>) {
       await owner.wait(
-        owner.observe(slots[i]!.arrived.promise, "the request of the catch-up"),
+        owner.observe(slotOf(i).arrived.promise, "the request of the catch-up"),
         "CATCH_UP_ARRIVED",
         { unless: catchUp }
       );
       expect(server.requests).toHaveLength(i + 1);
     },
-    respond: (i: number) => slots[i]!.respond(),
+    respond: (i: number) => slotOf(i).respond(),
   };
   answerRequests(owner, server.fetch);
   return server;
@@ -209,9 +213,12 @@ test("a catch-up whose response comes back after a later one's keeps the deliver
   server.respond(0);
   await first;
 
-  const data = client.getQueryData<TranscriptData>(key)!;
+  const data = present(
+    client.getQueryData<TranscriptData>(key),
+    "the conversation in the cache"
+  );
   expect(bodies(data).slice(-4)).toEqual(["m100", "m101", "m102", "m103"]);
-  expect(data.pages[0]!.after).toBe("a103");
+  expect(data.pages[0]?.after).toBe("a103");
   expect(server.requests).toEqual(["a100", "a100", "a103"]);
 });
 
@@ -241,9 +248,12 @@ test("an empty conversation's first page that comes back after another catch-up 
   server.respond(1);
   await second;
 
-  const data = client.getQueryData<TranscriptData>(key)!;
+  const data = present(
+    client.getQueryData<TranscriptData>(key),
+    "the conversation in the cache"
+  );
   expect(bodies(data)).toEqual(["m1", "m2"]);
-  expect(data.pages[0]!.after).toBe("a2");
+  expect(data.pages[0]?.after).toBe("a2");
   expect(server.requests).toEqual(["first", "first", "a1"]);
 });
 
