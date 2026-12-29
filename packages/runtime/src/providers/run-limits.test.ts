@@ -1,3 +1,4 @@
+import { only } from "@babojubot/contracts/testing";
 import { createLateWork } from "@babojubot/process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -193,8 +194,9 @@ it(
     expect(opened).toEqual([
       { directory: expect.any(String), closing: expect.any(Promise) },
     ]);
-    await folders.step("RUN_LIMITS_RELAY", async () => opened[0]!.closing);
-    expect(entryState(opened[0]!.directory)).toBe("absent");
+    const relay = only(opened, "the relay the run opened");
+    await folders.step("RUN_LIMITS_RELAY", async () => relay.closing);
+    expect(entryState(relay.directory)).toBe("absent");
     expect(await recordsIn(root)).toEqual([]);
     // 만들라고 한 적 없는 컨테이너는 지우라고도 하지 않는다.
     expect(
@@ -238,6 +240,9 @@ it(
 it("ends as failed when asking what else it received throws", async () => {
   const logged = quietErrors();
   const home = await place();
+  const feedBroke = Object.assign(new Error("the feed broke"), {
+    code: "FEED_BROKE",
+  });
   const run = providers.ownBrokenRun(
     () =>
       startProcess({
@@ -248,9 +253,7 @@ it("ends as failed when asking what else it received throws", async () => {
         env: { PATH: process.env.PATH },
         onFrame: async () => {},
         alsoHandling: () => {
-          throw Object.assign(new Error("the feed broke"), {
-            code: "FEED_BROKE",
-          });
+          throw feedBroke;
         },
       }),
     runEndMs

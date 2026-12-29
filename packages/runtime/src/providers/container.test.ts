@@ -220,22 +220,26 @@ const opening = vi.hoisted(() => ({
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const { beforeCall } = await import("@babojubot/contracts/testing");
-  const failing = (message: string, code: string) =>
-    Promise.reject(Object.assign(new Error(message), { code }));
+  const coded = (message: string, code: string) =>
+    Object.assign(new Error(message), { code });
   return {
     ...actual,
     rm: (...args: Parameters<typeof actual.rm>) => {
       const fault = lockCalls.current();
       if (!fault?.made.includes(String(args[0]))) return actual.rm(...args);
       fault.failedAt.push(String(args[0]));
-      return failing("EBUSY: resource busy or locked, rm", "EBUSY");
+      return Promise.reject(
+        coded("EBUSY: resource busy or locked, rm", "EBUSY")
+      );
     },
     symlink: (...args: Parameters<typeof actual.symlink>) => {
       // 결함은 불린 순간 읽는다(기다리기 전).
       if (!refusal || !insideFolder(refusal.in, String(args[1])))
         return actual.symlink(...args);
       refusal.refused.push(realPlace(String(args[1])));
-      return failing(`${refusal.code}: cannot link`, refusal.code);
+      return Promise.reject(
+        coded(`${refusal.code}: cannot link`, refusal.code)
+      );
     },
     lstat: beforeCall(actual.lstat, ([file]) => {
       const before = opening.beforeNameCheck;
@@ -249,7 +253,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const { missMain: miss, beforeWal: before } = opening;
       if (miss && miss.missed === 0 && insideFolder(miss.at, String(args[0]))) {
         miss.missed += 1;
-        return failing("no such file", "ENOENT");
+        return Promise.reject(coded("no such file", "ENOENT"));
       }
       if (before && !before.ran && insideFolder(before.at, String(args[0]))) {
         before.ran = true;

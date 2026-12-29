@@ -1144,9 +1144,9 @@ describe("isolated run relay", needs("file-path-socket"), () => {
 
   it("refuses when the policy cannot be read", async () => {
     const target = await fixture("echo");
+    const down = new Error("db down");
     const { relays } = hub({
       research: async () => {
-        const down = new Error("db down");
         throw down;
       },
     });
@@ -2197,9 +2197,9 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   it("refuses a connection while the protected ports cannot be read", async () => {
     const warned = watchDiagnostics(folders, "warn");
     const { port, holding } = await heldDestination();
+    const down = new Error("protected ports down");
     const { relays, setResearch } = hub({
       protectedPorts: () => {
-        const down = new Error("protected ports down");
         throw down;
       },
     });
@@ -2241,8 +2241,8 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       `localhost:${target.port}`
     );
     expectEstablished(tunnel);
+    const down = new Error("protected ports down");
     ports = () => {
-      const down = new Error("protected ports down");
       throw down;
     };
     await revalidated(() => relays.revalidate(identity.organizationId));
@@ -2275,8 +2275,8 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       `localhost:${target.port}`
     );
     expectEstablished(tunnel);
+    const down = new Error("db down");
     research = async () => {
-      const down = new Error("db down");
       throw down;
     };
     await revalidated(() => relays.revalidate(identity.organizationId));

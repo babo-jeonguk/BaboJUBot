@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -128,9 +129,10 @@ function run(
         env: { PATH: process.env.PATH },
         onFrame: async (frame) => {
           frames.push(record(frame));
-          if (typeof record(frame).child === "string") {
-            descendants.push(record(frame).child as string);
-            childName ??= record(frame).child as string;
+          const { child: named } = record(frame);
+          if (typeof named === "string") {
+            descendants.push(named);
+            childName ??= named;
             reported.fire();
           }
         },
@@ -139,7 +141,7 @@ function run(
   );
   const child = async () => {
     await owner.wait(reported.arrived, "PROCESS_WINDOWS_CHILD");
-    return childName!;
+    return present(childName, "the child the program named");
   };
   return { attempt, frames, child };
 }
@@ -182,7 +184,7 @@ const launchEnvironment = (launch: Launch) => ({
 async function throughSupervisor(launch: Launch): Promise<LaunchEnd> {
   await prepareSupervisorForTest();
   const limitMs = stageTierMs.step;
-  const run = await owner.within(
+  const ran = await owner.within(
     acquireRun(
       owner,
       (signal) =>
@@ -201,17 +203,17 @@ async function throughSupervisor(launch: Launch): Promise<LaunchEnd> {
     ),
     "TREE_RUN_END"
   );
-  if (!run.started) {
-    if (isMissingProgram(run.error)) return { kind: "missing" };
-    throw run.error;
+  if (!ran.started) {
+    if (isMissingProgram(ran.error)) return { kind: "missing" };
+    throw ran.error;
   }
   return {
     kind: "ended",
-    code: run.code,
-    signal: run.signal,
-    stdout: run.stdout.toString("utf8"),
-    stderr: run.stderr.toString("utf8"),
-    ...(run.stopped && { stopped: run.stopped }),
+    code: ran.code,
+    signal: ran.signal,
+    stdout: ran.stdout.toString("utf8"),
+    stderr: ran.stderr.toString("utf8"),
+    ...(ran.stopped && { stopped: ran.stopped }),
   };
 }
 

@@ -1,3 +1,4 @@
+import { only, present } from "@babojubot/contracts/testing";
 import { execFile } from "node:child_process";
 import {
   chmod,
@@ -177,14 +178,18 @@ const script = (
       );
       endChild = () => folders.end(child);
       // 계획에 따라 자식은 입력을 읽기 전에 끝날 수 있다. 그때의 쓰기 오류(EPIPE)는 예상된 것이며 결과는 종료 코드로 본다.
-      child.stdin!.on("error", (error) => {
+      const input = present(child.stdin, "the input of the script");
+      input.on("error", (error) => {
         if (!isDisconnect(error)) throw error;
       });
-      child.stdin!.end();
+      input.end();
       return done.promise;
     },
     { cap: stageTierMs.boot }
   );
+/** 정리가 알린 까닭 하나가 적은, 설정을 남긴 이름. */
+const keptName = (read: ReturnType<typeof readCleanupReasons>) =>
+  present(only(read, "the reason the script gave").keptAs, "the kept name");
 /** 스크립트의 정한 파일 작업에 `steps`를 끼운다. */
 const interrupted = (cwd: string, steps: PlannedStep[]) =>
   script(cwd, { preload: plannedStepsPreload, plan: steps });
@@ -361,7 +366,7 @@ it("clears only leftovers carrying our mark at server start", async () => {
 
 it("keeps the reasons given before the configuration script was stopped, with why it was stopped and the signal that ended it", async () => {
   const { cwd } = await workspace();
-  const given = {
+  const given: CleanupReason = {
     reason: "kept_aside",
     name: ".babojubot-left.tmp",
     keptAs: ".babojubot-left.tmp.kept.removing",
@@ -384,16 +389,18 @@ it("keeps the reasons given before the configuration script was stopped, with wh
     ),
     "AGY_CONFIG_RUN"
   );
-  if (!(failed instanceof ConfigNotCleared))
-    throw new Error(`expected ConfigNotCleared, got ${String(failed)}`);
-  expect(failed.reasons).toEqual([
-    given,
-    {
-      reason: "incomplete_run",
-      name: "",
-      code: "stopped: limit, signal SIGKILL",
-    },
-  ]);
+  expect(failed).toEqual(
+    failureOf(ConfigNotCleared, {
+      reasons: [
+        given,
+        {
+          reason: "incomplete_run",
+          name: "",
+          code: "stopped: limit, signal SIGKILL",
+        },
+      ],
+    })
+  );
   expect(faked.ran).toEqual([cwd]);
 });
 
@@ -569,7 +576,7 @@ it("names where it kept the configuration when it could neither confirm it nor p
       ),
     },
   ]);
-  const keptAs = read[0]!.keptAs!;
+  const keptAs = keptName(read);
   const [kept, configContent] = await folders.step(
     "AGY_CONFIG_READ",
     async () => [
@@ -600,7 +607,7 @@ it("names the read failure and where it kept the configuration when confirming i
       ),
     },
   ]);
-  const keptAs = read[0]!.keptAs!;
+  const keptAs = keptName(read);
   const [kept, configContent] = await folders.step(
     "AGY_CONFIG_READ",
     async () => [
@@ -635,7 +642,7 @@ it("keeps the confirmation failure and the unexpected put-back failure apart", a
   ]);
   expect(
     await folders.step("AGY_CONFIG_READ", () =>
-      readFile(path.join(agents, read[0]!.keptAs!), "utf8")
+      readFile(path.join(agents, keptName(read)), "utf8")
     )
   ).toBe(ownedLeftover);
 });
@@ -659,10 +666,8 @@ it(
       }),
     ]);
     expect(ended.status).toBe(1);
-    const early = readCleanupReasons(ended.stderr, false);
-    const keptAs = early[0]?.keptAs;
-    if (keptAs === undefined)
-      throw new Error("the cleanup script did not name the kept file");
+    const [early] = readCleanupReasons(ended.stderr, false);
+    const keptAs = present(early?.keptAs, "the kept name");
     expect(
       await folders.step("AGY_CONFIG_READ", () =>
         readFile(path.join(agents, keptAs), "utf8")
@@ -690,19 +695,21 @@ it(
       ),
       "AGY_CONFIG_RUN"
     );
-    if (!(failed instanceof ConfigNotCleared))
-      throw new Error(`expected ConfigNotCleared, got ${String(failed)}`);
-    expect(failed.reasons).toEqual([
-      {
-        reason: "changed",
-        name: ".babojubot-left.tmp",
-        keptAs: expect.stringMatching(
-          /^\.\.babojubot-left\.tmp\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
-        ),
-      },
-      { reason: "unreadable_output", name: "" },
-      { reason: "incomplete_run", name: "", code: "exit 1" },
-    ]);
+    expect(failed).toEqual(
+      failureOf(ConfigNotCleared, {
+        reasons: [
+          {
+            reason: "changed",
+            name: ".babojubot-left.tmp",
+            keptAs: expect.stringMatching(
+              /^\.\.babojubot-left\.tmp\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/
+            ),
+          },
+          { reason: "unreadable_output", name: "" },
+          { reason: "incomplete_run", name: "", code: "exit 1" },
+        ],
+      })
+    );
     expect(faked.ran).toEqual([cwd]);
   }
 );

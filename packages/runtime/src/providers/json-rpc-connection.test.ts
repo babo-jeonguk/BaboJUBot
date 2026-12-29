@@ -1,6 +1,6 @@
 import { PassThrough, Writable } from "node:stream";
 import { inspect } from "node:util";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, assert } from "vitest";
 import type { AllPiped, LaunchedTree, TreeExit } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -115,7 +115,7 @@ function open(
     program,
     () =>
       providers[options.breaks ? "ownBrokenRun" : "ownRun"](() => {
-        const connection = openJsonRpcConnection({
+        const opened = openJsonRpcConnection({
           header,
           command: ["fake"],
           args: [],
@@ -128,9 +128,9 @@ function open(
           onRequest: options.onRequest,
         });
         return {
-          connection,
-          end: () => connection.close(),
-          done: connection.done,
+          connection: opened,
+          end: () => opened.close(),
+          done: opened.done,
         };
       }, runEndMs),
     owner
@@ -317,11 +317,11 @@ describe("what a connection says about its program", () => {
       { method: secret, result: secret },
       { id: secret, result: secret }
     );
-    const outcomes = [await refused.outcome, await broken.outcome];
-    const [rejection] = outcomes;
-    if (!(rejection && "error" in rejection))
-      throw new Error("the request was not refused");
-    if (!(rejection.error instanceof ProtocolRejection)) throw rejection.error;
+    const rejection = await refused.outcome;
+    const outcomes = [rejection, await broken.outcome];
+    expect(rejection).toEqual({ error: expect.any(ProtocolRejection) });
+    assert("error" in rejection);
+    assert(rejection.error instanceof ProtocolRejection);
     expect(rejection.error.peerMessageMatches((text) => text === secret)).toBe(
       true
     );

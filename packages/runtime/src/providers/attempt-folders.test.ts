@@ -1,3 +1,4 @@
+import { only } from "@babojubot/contracts/testing";
 import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -45,7 +46,7 @@ vi.mock("@babojubot/process", async (original) => {
   const owning = (await import("./test-folders.ts")).owningLaunchTree(
     await original<typeof import("@babojubot/process")>()
   );
-  const launchTree = ((options: Parameters<typeof owning.launchTree>[0]) => {
+  const launchTree = (options: Parameters<typeof owning.launchTree>[0]) => {
     const told = launches.current();
     const { record, env } = options;
     if (!told || !record) return owning.launchTree(options);
@@ -59,7 +60,7 @@ vi.mock("@babojubot/process", async (original) => {
         },
       },
     });
-  }) as typeof owning.launchTree;
+  };
   return { ...owning, launchTree };
 });
 // 실행 시도 폴더와 Antigravity 기록 폴더의 지우기를 Windows에서 파일이 잠깐 잠겼을 때와 같은 EBUSY로, 다시 시도해도 계속 실패하게 한다.
@@ -89,18 +90,18 @@ const inject = vi.hoisted(() => ({
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
+  const coded = (message: string, code: string) =>
+    Object.assign(new Error(message), { code });
   const rm: typeof real.rm = async (target, options) => {
     const fault = inject.fault ?? faultCalls.current();
     inject.removed(String(target), [...inject.written]);
     if (fault?.fails === "remove" && fault.made.includes(String(target))) {
       fault.failedAt.push(String(target));
-      throw Object.assign(new Error(`EBUSY: resource busy or locked, rm`), {
-        code: "EBUSY",
-      });
+      throw coded("EBUSY: resource busy or locked, rm", "EBUSY");
     }
     return real.rm(target, options);
   };
-  const writeFile: typeof real.writeFile = async (target, ...rest) => {
+  const write: typeof real.writeFile = async (target, ...rest) => {
     // 기록 칸은 불린 순간 잡는다. 쓰기가 끝난 뒤 칸을 다시 찾으면 그 사이 대역 되돌리기가 바꿔 끼운 다음 시험의 칸에 남는다.
     const { written } = inject;
     const fault = inject.fault ?? faultCalls.current();
@@ -113,14 +114,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       )
     ) {
       fault.failedAt.push(String(target));
-      throw Object.assign(new Error("ENOSPC: no space left on device"), {
-        code: "ENOSPC",
-      });
+      throw coded("ENOSPC: no space left on device", "ENOSPC");
     }
     await real.writeFile(target, ...rest);
     written.push(path.basename(String(target)));
   };
-  return { ...real, rm, writeFile, default: { ...real, rm, writeFile } };
+  const doubled = { ...real, rm, writeFile: write };
+  return { ...doubled, default: doubled };
 });
 // 만들기와 결함의 기록을 한 동기 구간에서 한다. 경로로 고른 결함(`inject.fault`)의 폴더는 그 시험의 폴더(`root`) 아래에 생겨 그
 // 폴더의 정리가 지운다. 무장의 문맥에서 만드는 폴더는 만들기 전에 그 무장을 맡은 폴더 정리에 등록하고(끝난 무장이나 닫힌 정리면
@@ -128,10 +128,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 vi.mock("./owned-folder.ts", async (importOriginal) => {
   const real = await importOriginal<typeof import("./owned-folder.ts")>();
   const makeFolder: typeof real.makeFolder = (options) => {
-    const record = (fault: Fault | undefined) => {
-      const made = real.makeFolder(options);
-      if (fault && options.parent === fault.in) fault.made.push(made.path);
-      return made;
+    const record = (armed: Fault | undefined) => {
+      const folder = real.makeFolder(options);
+      if (armed && options.parent === armed.in) armed.made.push(folder.path);
+      return folder;
     };
     const { fault } = inject;
     if (fault) return record(fault);
@@ -249,8 +249,8 @@ async function recordsLeft(root: string, connection: string) {
     runs: runs.map(({ name, written }) => ({
       run: name,
       folders: written.folders.map(
-        (name) =>
-          recorded.find((folder) => folder.name === name)?.written.path ?? name
+        (used) =>
+          recorded.find((folder) => folder.name === used)?.written.path ?? used
       ),
     })),
   };
@@ -375,7 +375,7 @@ describe("an attempt folder that cannot be removed", () => {
     );
     const left = await leftRecords(root, "opencode");
     expect(new Set(left.folders)).toEqual(
-      new Set(fault.made.map((path) => ({ path, container: false })))
+      new Set(fault.made.map((folder) => ({ path: folder, container: false })))
     );
     expect(left.usedByRuns).toEqual([]);
   });
@@ -426,12 +426,12 @@ describe("an OpenCode server that cannot be prepared", () => {
       "PROVIDER_EXECUTE"
     );
 
-    expect(fault.made).toHaveLength(1);
+    const attempt = only(fault.made, "the attempt folder");
     expect(fault.failedAt).toEqual([
-      path.join(fault.made[0]!, "plugins", "babojubot-organization-keys.js"),
+      path.join(attempt, "plugins", "babojubot-organization-keys.js"),
     ]);
     expect(result.stopReason).toBe("failed");
-    expect(fault.made.map((folder) => entryState(folder))).toEqual(["absent"]);
+    expect(entryState(attempt)).toBe("absent");
   });
 });
 
@@ -471,10 +471,9 @@ describe("an attempt whose programs were not confirmed ended", () => {
       "PROVIDER_EXECUTE"
     );
 
-    const kept = watched.made;
-    expect(kept).toHaveLength(1);
+    const kept = only(watched.made, "the attempt folder");
     expect(
-      await folders.step("ATTEMPT_FOLDERS_IO", () => readdir(kept[0]!))
+      await folders.step("ATTEMPT_FOLDERS_IO", () => readdir(kept))
     ).toEqual(["instructions.md"]);
     expect(logged.seen()).toEqual([
       { event: "provider.tree-stop-failed", cause: "TREE_LEFT" },
@@ -484,7 +483,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
           kind: "attempt folder",
           connection: "claude",
           runId: input.identity.runId,
-          folder: kept[0],
+          folder: kept,
           causes: ["TREE_LEFT"],
           credentialCopies: 1,
           credentialRemovalFailures: [],
@@ -493,8 +492,8 @@ describe("an attempt whose programs were not confirmed ended", () => {
     ]);
     expect(logged.text()).not.toContain("private-run-token");
     expect(await leftRecords(root, "claude")).toEqual({
-      folders: [{ path: kept[0], container: false }],
-      usedByRuns: [kept],
+      folders: [{ path: kept, container: false }],
+      usedByRuns: [[kept]],
     });
   });
 
@@ -509,14 +508,14 @@ describe("an attempt whose programs were not confirmed ended", () => {
     });
     diagnostics();
     // 서버마다 자기에게 준 설정 폴더와, 그 실행의 기록 이름.
-    const given: { run: string; folder: string }[] = [];
+    const given: { run: string; folder: string | undefined }[] = [];
     const watched = inTemporary();
     // 실행 하나가 자기 서버와 로그인을 옮겨 올 서버를 띄운다.
     await folders.within(
       providers.treeScene({ failProductStop: "after-stopping" }, () =>
         armedRun(watched, () =>
           launches.run(
-            (run, env) => given.push({ run, folder: env.OPENCODE_CONFIG_DIR! }),
+            (run, env) => given.push({ run, folder: env.OPENCODE_CONFIG_DIR }),
             () => provider.adapter.execute(request(), control()),
             folders
           )
@@ -533,7 +532,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
         given.map(({ run, folder }) => ({ run, folders: [folder] }))
       )
     );
-    expect(given.map(({ folder }) => entryState(folder))).toEqual([
+    expect(watched.made.map((folder) => entryState(folder))).toEqual([
       "present",
       "present",
     ]);
@@ -613,7 +612,7 @@ describe("an attempt folder being removed", () => {
 
   it("starts no program and writes no credential copy once its removal began", async () => {
     const { folder, attempt } = await made();
-    let first!: Promise<void>;
+    let first: Promise<void> | undefined;
     const removing = awaitedLater(
       folders.step("ATTEMPT_FOLDERS_REMOVE", () => (first = attempt.remove()))
     );

@@ -1,3 +1,4 @@
+import { only } from "@babojubot/contracts/testing";
 import net from "node:net";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -9,7 +10,7 @@ import {
   stagesOf,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi, assert } from "vitest";
 import {
   RelayCloseFailure,
   failingRelayCloses,
@@ -150,8 +151,7 @@ it("hands a held connect to the owner of its arming, whose cleanup ends it and c
   const { held } = holdingConnectsDuring(rounds.owner, port, () =>
     net.connect({ port, host: "127.0.0.1" })
   );
-  const [socket] = held;
-  if (!socket) throw new Error("the connect was not held");
+  const socket = only(held, "the held connect");
   // 끊길 때의 오류와 닫힘을 따로 듣는다(닫힘을 기다리는 `events.once`는 그 전의 `error`로 거절된다).
   const failure = folders.observe(socket, "error");
   const closed = folders.observe(socket, "close");
@@ -160,9 +160,7 @@ it("hands a held connect to the owner of its arming, whose cleanup ends it and c
   expect(errors).toEqual([]);
   expect(socket.destroyed).toBe(true);
   const [error] = await folders.wait(failure, "HELD_SOCKET_ERROR");
-  expect({ code: (error as NodeJS.ErrnoException).code }).toEqual({
-    code: "ECONNABORTED",
-  });
+  expect(error).toMatchObject({ code: "ECONNABORTED" });
   expect(await folders.wait(closed, "HELD_SOCKET_CLOSED")).toEqual([]);
 });
 
@@ -240,8 +238,7 @@ it(
       })
     );
     const timeout = errors[1];
-    if (!(timeout instanceof StageTimeout))
-      throw new Error("expected the release deadline failure");
+    assert(timeout instanceof StageTimeout);
     expect(stagesOf(timeout)).toEqual({
       waiting: [{ code: "CLOSABLE_CLOSE", progress: "none" }],
       inProgress: [{ kind: "release", stage: "RELEASE", cancelled: false }],

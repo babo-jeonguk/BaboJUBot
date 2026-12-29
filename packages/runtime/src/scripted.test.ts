@@ -859,16 +859,16 @@ describe("demo Lead scenario", () => {
         );
       }
       if (method === "POST" && path === "/messages") {
-        const message = orgTools.send_message.input.parse(body);
-        sent.push(message.body);
+        const posted = orgTools.send_message.input.parse(body);
+        sent.push(posted.body);
         return Response.json(
           {
             id: crypto.randomUUID(),
             organizationId: ids.organizationId,
             agentId: lead,
-            conversationId: message.conversationId ?? defaultConversationId,
+            conversationId: posted.conversationId ?? defaultConversationId,
             author: "agent",
-            body: message.body,
+            body: posted.body,
             delivery: null,
             sentByRunId: ids.runId,
             deliveredToRunId: null,
@@ -1018,7 +1018,7 @@ describe("demo worker scenario", () => {
           body: "근거를 보강해 주세요",
         },
       ])
-    )!;
+    );
     const state: ScriptState = {
       request,
       context: undefined,

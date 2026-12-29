@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { spawn } from "node:child_process";
 import net from "node:net";
 import {
@@ -79,6 +80,7 @@ const monitorEvents = (stderr: string) =>
     .filter((line) => line.startsWith("@failure "))
     .map((line) => JSON.parse(line.slice("@failure ".length)) as unknown);
 const processingFailurePrefix = "FakeServerFailure: 가짜 HTTP 서버가";
+const exitCode = z.number().nullable();
 const processingFailureLines = (stderr: string) =>
   stderr.split("\n").filter((line) => line.startsWith(processingFailurePrefix));
 
@@ -122,9 +124,13 @@ async function startFake() {
       .then(() => text);
   return {
     port: Number(stdout.split("\n")[0]),
-    ended: async () =>
-      (await programs.wait(endedObservation, "TESTING_SERVER_END"))[0] as
-        number | null,
+    ended: async () => {
+      const [code] = await programs.wait(
+        endedObservation,
+        "TESTING_SERVER_END"
+      );
+      return exitCode.parse(code);
+    },
     line,
     stderr: () => stderr,
   };

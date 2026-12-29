@@ -1,3 +1,4 @@
+import { listeningAddress } from "@babojubot/process";
 import http from "node:http";
 import { hasErrorCode } from "@babojubot/contracts";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
@@ -72,9 +73,7 @@ it("stops an ACP session left running and confirms its end before the round clos
     ),
     "ACP_LISTENER_READY"
   );
-  const address = entry.address();
-  if (!address || typeof address === "string")
-    throw new Error("the ACP session entry has no port");
+  const { port } = listeningAddress(entry);
   const { script } = await owner.wait(
     owner.observe(
       writeRecordingAcpPeer(rounds.owner, root, {
@@ -82,7 +81,7 @@ it("stops an ACP session left running and confirms its end before the round clos
         body: [
           "  if (msg.method === 'initialize') out({ id: msg.id, result: { protocolVersion: 1 } });",
           "  else if (msg.method === 'session/new') out({ id: msg.id, result: { sessionId: 's-running' } });",
-          `  else if (msg.method === 'session/prompt') await fetch(${JSON.stringify(`http://127.0.0.1:${address.port}/`)});`,
+          `  else if (msg.method === 'session/prompt') await fetch(${JSON.stringify(`http://127.0.0.1:${port}/`)});`,
         ].join("\n"),
       }),
       "the recording ACP peer file being written"

@@ -1,5 +1,6 @@
+import { listeningAddress } from "@babojubot/process";
+import { present } from "@babojubot/contracts/testing";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
 import { testFolders } from "@babojubot/process/testing";
 import { assert, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -60,6 +61,8 @@ const toolCallSchema = z.object({
     _meta: z.record(z.string(), z.unknown()),
   }),
 });
+/** 권한 확인이 받는 요청에서 어느 호출인지. */
+const checkedCall = z.object({ source: z.object({ id: z.string() }) });
 type ToolCall = z.infer<typeof toolCallSchema>;
 type Captured = { headers: http.IncomingHttpHeaders; body: ToolCall };
 async function mcpServer(reply: (body: ToolCall) => unknown) {
@@ -81,7 +84,7 @@ async function mcpServer(reply: (body: ToolCall) => unknown) {
     "the mock MCP server"
   );
   return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/tools/mcp`,
+    url: `http://127.0.0.1:${listeningAddress(server).port}/api/tools/mcp`,
     captured,
   };
 }
@@ -137,9 +140,7 @@ async function loadPlugin(
   const editor: Editor = {
     list: () => [...tools.values()],
     update: (id, change) => {
-      const tool = tools.get(id);
-      if (!tool) throw new Error(`the plugin updated an unknown tool: ${id}`);
-      change(tool);
+      change(present(tools.get(id), `the tool ${id} the plugin updates`));
     },
   };
   const ctx = {
@@ -167,7 +168,7 @@ async function loadPlugin(
     ),
     "OPENCODE_KEYS_PLUGIN_SETUP"
   );
-  const { execute: send } = tools.get("organization_send_message")!;
+  const send = tools.get("organization_send_message")?.execute;
   assert(typeof send === "function");
   return { tools, permissions, send };
 }
@@ -249,7 +250,7 @@ describe("OpenCode organization call key plugin", () => {
         source: { type: "tool", messageID, id },
       }))
     );
-    expect(tools.get("bash")!.execute).toBe("native");
+    expect(tools.get("bash")?.execute).toBe("native");
   });
 
   it("does not send a call the permission check refuses", async () => {
@@ -258,8 +259,7 @@ describe("OpenCode organization call key plugin", () => {
     }));
     const refusal = new Error("permission refused");
     const { send } = await loadPlugin(server.url, async (request) => {
-      if ((request as { source: { id: string } }).source.id === "refused")
-        throw refusal;
+      if (checkedCall.parse(request).source.id === "refused") throw refusal;
     });
     const refused = await folders.rejection(
       folders.acquire(

@@ -58,10 +58,8 @@ describe("fake provider connections", () => {
 describe("listProviderModels", () => {
   const base = createFakeProvider();
   const fixed = base.models;
-  const failingFetch = async (): Promise<never> => {
-    const offline = new Error("offline");
-    throw offline;
-  };
+  const offline = () => new Error("offline");
+  const failingFetch = (): Promise<never> => Promise.reject(offline());
   const listed = (models: readonly ModelOption[]) => ({
     kind: "listed",
     models,

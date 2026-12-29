@@ -1,3 +1,4 @@
+import { listeningAddress } from "@babojubot/process";
 import http from "node:http";
 import net from "node:net";
 import { expect, it } from "vitest";
@@ -96,13 +97,6 @@ const refusal = (
   failureOf(FixturePointFailure, {
     detail: { code: "POINT_REFUSED", reason, refused },
   });
-
-function portOf(server: net.Server) {
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("a test server did not listen on a TCP port");
-  return address.port;
-}
 
 it("ends all waiters on the second arrival of an event and accepts a later wait at once", async () => {
   const p = points.scene();
@@ -364,7 +358,7 @@ it("fails both promises with POINT_TRANSPORT when the peer cuts the connection",
   );
   const event = "cut";
   const point = enterFixturePoint(
-    { port: portOf(server), scene: "any-scene" },
+    { port: listeningAddress(server).port, scene: "any-scene" },
     event
   );
   await Promise.all([
@@ -391,7 +385,7 @@ it("keeps recorded and fails released with POINT_TRANSPORT when the response is 
   );
   const event = "headers-only";
   const point = enterFixturePoint(
-    { port: portOf(server), scene: "any-scene" },
+    { port: listeningAddress(server).port, scene: "any-scene" },
     event
   );
   await observed(
@@ -416,7 +410,7 @@ it("fails released with POINT_PROTOCOL and the body when the answer is not go", 
   );
   const event = "wrong-body";
   const point = enterFixturePoint(
-    { port: portOf(server), scene: "any-scene" },
+    { port: listeningAddress(server).port, scene: "any-scene" },
     event
   );
   await observed(

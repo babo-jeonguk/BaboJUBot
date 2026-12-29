@@ -71,7 +71,7 @@ describe(
       () => {
         /** 그 실행이 알린 안내 하나에 두 프로그램이 함께 있다. */
         const expectTold = (pids: number[]) => {
-          const told = cleanupList
+          const noticed = cleanupList
             .notices()
             .flatMap((notice) =>
               notice.kind === "programs" ? [notice.programs] : []
@@ -79,7 +79,7 @@ describe(
             .map((programs) => programs.map(({ pid }) => pid).toSorted())
             .filter((listed) => listed.some((pid) => pids.includes(pid)));
           expect(pids).toHaveLength(2);
-          expect(told).toEqual([pids.toSorted()]);
+          expect(noticed).toEqual([pids.toSorted()]);
         };
         const told = {
           broken: true,

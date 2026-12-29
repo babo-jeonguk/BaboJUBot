@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { inspect, isDeepStrictEqual } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { probeTimeoutMs, runProbe } from "./process.ts";
@@ -236,11 +237,12 @@ it("finishes a run when its program ends without waiting on the clock for a chil
 });
 
 it("keeps reading after a frame handler fails", async () => {
+  const handlerFailed = new Error("handler failed");
   const { frames, exit } = await run(
     `console.log('{"n":1}'); console.log('{"n":2}');`,
     {
       onFrame: async () => {
-        throw new Error("handler failed");
+        throw handlerFailed;
       },
     }
   );
@@ -513,7 +515,7 @@ describe("runProbe", () => {
 
   it("names the signal that ended a program", needs(python), async () => {
     const error = await folders.rejection(
-      probeCall(endsItselfBy(python.value!, "SIGTERM")),
+      probeCall(endsItselfBy(present(python.value, "python"), "SIGTERM")),
       "PROVIDER_EXECUTE"
     );
     expect(error).toEqual(

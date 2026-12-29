@@ -1086,9 +1086,9 @@ describe("the credential relay", () => {
 
   it("fails the connection when the credential cannot be read: every run's grant is withdrawn first, new runs are refused until it can be read again", async () => {
     let available = false;
+    const missing = new Error("missing");
     const { up, relay, url } = await setup({
       credential: async () => {
-        const missing = new Error("missing");
         if (!available) throw missing;
         return "real-account-secret";
       },
@@ -1404,13 +1404,13 @@ describe("the credential relay and the run identity the Relay adds", () => {
       organizationId: "org-a",
       runId: "run-1",
     });
-    for (const headers of [
+    for (const foreign of [
       identity("org-b", "run-1"),
       identity("org-a", "run-2"),
       { [relayIdentityHeaders.organization]: "org-a" },
     ])
       expect(
-        (await answered(url, grant.token, "/v1/messages", headers)).status
+        (await answered(url, grant.token, "/v1/messages", foreign)).status
       ).toBe(401);
     expect(reads()).toBe(0);
     expect(up.seen).toHaveLength(0);

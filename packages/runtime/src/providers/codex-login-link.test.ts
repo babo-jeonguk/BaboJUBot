@@ -55,6 +55,10 @@ let originalRenameArrived: (() => void) | undefined;
 let originalRenames = 0;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const notPermitted = () =>
+    Object.assign(new Error("EPERM: operation not permitted"), {
+      code: "EPERM",
+    });
   return {
     ...actual,
     symlink: (...args: Parameters<typeof actual.symlink>) => {
@@ -64,11 +68,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       // handle을 거친 경로(`/proc/self/fd/<n>/…`)는 시험이 handle을 닫은 뒤에도 볼 수 있게 폴더의 실제 경로로 남긴다.
       const link = String(args[1]);
       refusal.refused.push(realPlace(link));
-      return Promise.reject(
-        Object.assign(new Error("EPERM: operation not permitted"), {
-          code: "EPERM",
-        })
-      );
+      return Promise.reject(notPermitted());
     },
     rename: (...args: Parameters<typeof actual.rename>) => {
       if (gatedOriginal && String(args[1]) === gatedOriginal) {
@@ -287,9 +287,9 @@ describe("Codex login link", () => {
     const connection = path.join(root, "providers/codex");
     const original = path.join(connection, "login", "auth.json");
     const fallback = path.join(connection, "auth.json");
-    const links = ["one", "two", "three"].map((name) =>
-      path.join(connection, "links", name, "auth.json")
-    );
+    const linkAt = (name: string) =>
+      path.join(connection, "links", name, "auth.json");
+    const links = [linkAt("one"), linkAt("two"), linkAt("three")] as const;
     await folders.step("CODEX_LOGIN_LINK_IO", async () => {
       await mkdir(connection, { recursive: true });
       await writeFile(fallback, '{"synthetic":1}');
@@ -317,9 +317,9 @@ describe("Codex login link", () => {
       Promise.all(
         [
           () => share(fallback),
-          () => otherShare(links[0]!),
-          () => share(links[1]!),
-          () => otherShare(links[2]!),
+          () => otherShare(links[0]),
+          () => share(links[1]),
+          () => otherShare(links[2]),
         ].map((call) =>
           folders.step("CODEX_LOGIN_LINK_CALL", async () => {
             const value = await call();

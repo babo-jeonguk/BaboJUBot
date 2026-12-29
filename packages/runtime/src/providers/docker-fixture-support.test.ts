@@ -1,3 +1,4 @@
+import { only, present } from "@babojubot/contracts/testing";
 import { runCommand } from "@babojubot/process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -91,8 +92,12 @@ async function fakeEngine(start: Partial<EngineState> = {}) {
     folders.make("babojubot-docker-recipe-"),
     "DOCKER_FIXTURE_FILE"
   );
+  const docker: [string, ...string[]] = [
+    ...fake("fake-docker-images.ts"),
+    stateFile,
+  ];
   return {
-    docker: [...fake("fake-docker-images.ts"), stateFile],
+    docker,
     stateFile,
     out: path.join(folder, "fixture.json"),
     folder,
@@ -210,13 +215,13 @@ it("hands over nothing when the base moved during the build", async () => {
 it("hands over nothing when the engine does not list the image it built", async () => {
   const engine = await fakeEngine({ unlisted: true });
   const failure = await refusal(preparing(engine), "the fixture preparation");
-  const built = Object.keys((await engine.read()).images).filter(
-    (id) => id !== baseId
+  const built = only(
+    Object.keys((await engine.read()).images).filter((id) => id !== baseId),
+    "the image it built"
   );
-  expect(built).toEqual([expect.any(String)]);
   expect(failure).toEqual(
     failureOf(DockerFixtureFailure, {
-      detail: { code: "IMAGE_UNLISTED", invocation: "run-1", id: built[0]! },
+      detail: { code: "IMAGE_UNLISTED", invocation: "run-1", id: built },
     })
   );
   expect(await handedOver(engine)).toBe(false);
@@ -299,8 +304,9 @@ it("refuses a handed over image whose labels are not of that preparation, or tha
   const engine = await fakeEngine();
   const fixture = await prepare(engine);
   await engine.change((state) => {
-    state.images[fixture.imageId]!.labels["babojubot.fixture.invocation"] =
-      "run-2";
+    present(state.images[fixture.imageId], "the built image").labels[
+      "babojubot.fixture.invocation"
+    ] = "run-2";
   });
   expect(await refusal(verifying(engine), "the fixture check")).toEqual(
     mismatch("label", "run-1", "run-2")
@@ -374,10 +380,11 @@ it("fails a removal that leaves the images of its preparation", async () => {
 });
 
 async function runFake(engine: Engine, args: string[]) {
+  const [command, ...given] = engine.docker;
   return folders.step(
     "DOCKER_FIXTURE_ARGUMENTS",
     (signal) =>
-      runCommand(engine.docker[0]!, [...engine.docker.slice(1), ...args], {
+      runCommand(command, [...given, ...args], {
         // 가짜 엔진 부르기는 짧은 한 단계라 그 단계 상한으로 묶는다.
         limitMs: stageTierMs.step,
         signal,

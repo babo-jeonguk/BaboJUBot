@@ -1,4 +1,7 @@
-import { createLateWork } from "@babojubot/process";
+import type { CredentialRelayEndpoint } from "@babojubot/contracts";
+import type { CredentialRelay } from "./credential-relay.ts";
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
+import { createLateWork, listeningAddress } from "@babojubot/process";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import {
   lstat,
@@ -12,7 +15,6 @@ import {
   writeFile,
 } from "node:fs/promises";
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +24,6 @@ import { fixtureFile, runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
-import type { CredentialRelay } from "./credential-relay.ts";
 import {
   attachedRelayHub,
   request,
@@ -109,7 +110,7 @@ const listen = async (handler: http.RequestListener) => {
     { port: 0, host: "127.0.0.1" },
     "a mock server"
   );
-  return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+  return `http://127.0.0.1:${listeningAddress(server).port}`;
 };
 
 const connections = connectionsFor(
@@ -119,6 +120,10 @@ const connections = connectionsFor(
   },
   { codex: codexCallLimits, antigravity: antigravityCallLimits }
 );
+
+/** 연결은 중계의 받는 쪽만 알린다. 권한을 직접 내어 보는 시험은 내주는 쪽도 있는 중계여야 한다. */
+const grants = (relay: CredentialRelayEndpoint): relay is CredentialRelay =>
+  "grant" in relay;
 
 async function setup(connection: (typeof connections)[number]) {
   const made = await folders.within(
@@ -171,7 +176,17 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     relay: { upstream, verified: true },
   });
   const provider = providers.ownProvider(created, connection.limits);
-  const relay = provider.credentialRelay as CredentialRelay;
+  const relay = present(
+    provider.credentialRelay,
+    "the connection's credential relay"
+  );
+  if (!grants(relay))
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_KIND",
+      what: "the connection's credential relay",
+      expected: "a relay that grants",
+      actual: Object.keys(relay).join(),
+    });
   const handed: { onHanded?: () => void } = {};
   const relayUrl = await listen((req, res) => {
     relay.handle(req, res);
@@ -377,20 +392,20 @@ describe.each(connections)("$name", (connection) => {
     await folders.wait(first.arrived, "LOGIN_PREP_GATE", {
       unless: running,
     });
-    const request = relayRequest(env);
-    await folders.wait(request.handed.arrived, "LOGIN_PREP_HANDED", {
-      unless: request.answer,
+    const relayed = relayRequest(env);
+    await folders.wait(relayed.handed.arrived, "LOGIN_PREP_HANDED", {
+      unless: relayed.answer,
     });
-    expect(request.settled()).toBe(false);
+    expect(relayed.settled()).toBe(false);
     first.release();
     await folders.wait(firstMoved.arrived, "LOGIN_PREP_RENAME", {
       unless: running,
     });
     // 두 rename 사이: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
-    expect(request.settled()).toBe(false);
+    expect(relayed.settled()).toBe(false);
     expect(env.upstreamSeen).toEqual([]);
     second.release();
-    const response = await folders.within(request.answer, "LOGIN_PREP_REQUEST");
+    const response = await folders.within(relayed.answer, "LOGIN_PREP_REQUEST");
     expect(response.status).toBe(200);
     expect(events).toEqual(["moved", "read original"]);
     expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
@@ -431,15 +446,15 @@ describe.each(connections)("$name", (connection) => {
     await folders.wait(held.arrived, "LOGIN_PREP_GATE", {
       unless: running,
     });
-    const request = relayRequest(env);
-    await folders.wait(request.handed.arrived, "LOGIN_PREP_HANDED", {
-      unless: request.answer,
+    const relayed = relayRequest(env);
+    await folders.wait(relayed.handed.arrived, "LOGIN_PREP_HANDED", {
+      unless: relayed.answer,
     });
     // 옮기는 rename을 붙잡은 동안: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
-    expect(request.settled()).toBe(false);
+    expect(relayed.settled()).toBe(false);
     expect(env.upstreamSeen).toEqual([]);
     held.release();
-    const response = await folders.within(request.answer, "LOGIN_PREP_REQUEST");
+    const response = await folders.within(relayed.answer, "LOGIN_PREP_REQUEST");
     expect(response.status).toBe(200);
     expect(events).toEqual(["moved", "read original", "read connection place"]);
     expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);

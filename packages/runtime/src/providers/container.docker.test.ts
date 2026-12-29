@@ -1,4 +1,6 @@
-import { createLateWork } from "@babojubot/process";
+import { z } from "zod";
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
+import { createLateWork, listeningAddress } from "@babojubot/process";
 import {
   chmod,
   mkdir,
@@ -53,7 +55,7 @@ import {
 import { leftoverContainers } from "./leftover-container-support.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { fixedPolicyRelayHub, type FixedRelayPolicy } from "./test-support.ts";
+import { fixedPolicyRelayHub } from "./test-support.ts";
 import {
   daemonCheckMs,
   isolationProbeMs,
@@ -129,7 +131,7 @@ async function dockerScene(relay: RelayHub = relayHub) {
         verifyDockerFixture({
           docker: ["docker"],
           signal,
-          file: engine.value!,
+          file: present(engine.value, "the prepared test image"),
         }),
       fixtureCheckMs,
       fixtureCheckMs
@@ -149,32 +151,15 @@ type DockerScene = Awaited<ReturnType<typeof dockerScene>>;
 
 type ListenerSpec = { host: string; what: string; create: () => net.Server };
 
-/**
- * 시험 하나의 네트워크: 시험이 정한 listener들을 열고, 그 포트로 정한 정책을 만들 때 한 번 고정한 hub를 얻는다. 정책이 시험 중에
- * 바뀌지 않아, 정리가 무엇을 먼저 놓든 아직 열린 중계는 시험이 정한 정책만 본다.
- */
-async function fixedNetwork<K extends string>(
-  listeners: Record<K, ListenerSpec>,
-  policyOf: (ports: Record<K, number>) => FixedRelayPolicy
-) {
-  const keys = Object.keys(listeners) as K[];
-  const servers = await Promise.all(
-    keys.map((key) =>
-      acquireListener(
-        folders,
-        listeners[key].create,
-        { port: 0, host: listeners[key].host },
-        listeners[key].what
-      )
-    )
+/** 시험이 연 listener의 포트. 중계 정책은 포트를 안 뒤에 한 번 만들어 시험 중에 바꾸지 않는다. */
+async function portOf({ host, what, create }: ListenerSpec) {
+  const server = await acquireListener(
+    folders,
+    create,
+    { port: 0, host },
+    what
   );
-  const ports = Object.fromEntries(
-    keys.map((key, index) => [
-      key,
-      (servers[index]!.address() as net.AddressInfo).port,
-    ])
-  ) as Record<K, number>;
-  return { ports, hub: fixedPolicyRelayHub(folders, policyOf(ports)) };
+  return listeningAddress(server).port;
 }
 
 /** 컨테이너에 붙이는 폴더라 실행 시도의 끝을 확인한 뒤에만 지우는 폴더 정리에 맡긴다. docker는 실제 경로로 붙인다. */
@@ -268,11 +253,16 @@ const launchFor = (
   scene: DockerScene,
   org: Organization,
   extra: Partial<AttemptContainer> = {}
-) =>
-  placeAttempt(scene.settings, org.productHome, {
-    workspace: org.workspace,
-    identity: org.identity,
-  })!.container!({ cwd: org.shared, program: "node", ...extra });
+) => {
+  const container = present(
+    placeAttempt(scene.settings, org.productHome, {
+      workspace: org.workspace,
+      identity: org.identity,
+    })?.container,
+    "the container of the placed attempt"
+  );
+  return container({ cwd: org.shared, program: "node", ...extra });
+};
 
 async function inContainer(
   scene: DockerScene,
@@ -300,7 +290,10 @@ async function inContainer(
   );
   run.endInput();
   const done = await folders.within(finished, "REAL_DOCKER_RUN_END");
-  return { done, frame: frames.at(-1) as Record<string, unknown> };
+  return {
+    done,
+    frame: z.record(z.string(), z.unknown()).parse(frames.at(-1)),
+  };
 }
 
 describe("isolated runs on a real Docker engine", needs(engine), () => {
@@ -345,7 +338,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
       otherOrg: "ENOENT",
       relayWrite: "EROFS",
       socket: false,
-      uid: process.getuid!(),
+      uid: os.userInfo().uid,
       venv: null,
       personal: org.personal,
       interfaces: ["lo"],
@@ -444,27 +437,25 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
       what,
       create: () => {
         const created = net.createServer((socket) => {
-          accepted.push((created.address() as net.AddressInfo).port);
+          accepted.push(listeningAddress(created).port);
           socket.end();
         });
         return created;
       },
     });
-    const network = await fixedNetwork(
-      {
-        api: counting("127.0.0.1", "the user API stand-in"),
-        db: counting("127.0.0.1", "the database stand-in"),
-        everywhere: counting("0.0.0.0", "the listener on every address"),
+    const [api, db, everywhere] = await Promise.all([
+      portOf(counting("127.0.0.1", "the user API stand-in")),
+      portOf(counting("127.0.0.1", "the database stand-in")),
+      portOf(counting("0.0.0.0", "the listener on every address")),
+    ]);
+    const hub = fixedPolicyRelayHub(folders, {
+      protectedPorts: [api, db],
+      tools: async (req, res) => {
+        toolsCalledAt.push(req.headers.host);
+        res.writeHead(404).end();
       },
-      ({ api, db }) => ({
-        protectedPorts: [api, db],
-        tools: async (req, res) => {
-          toolsCalledAt.push(req.headers.host);
-          res.writeHead(404).end();
-        },
-      })
-    );
-    const scene = await dockerScene(network.hub);
+    });
+    const scene = await dockerScene(hub);
     await folders.within(
       providers.ownCall(
         neverAborted,
@@ -479,7 +470,6 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
       .flatMap((list) => list ?? [])
       .filter((entry) => !entry.internal && entry.family === "IPv4")
       .map((entry) => entry.address);
-    const { api, db, everywhere } = network.ports;
     const targets = ["127.0.0.1", ...hostAddresses].flatMap((host) =>
       [api, db, everywhere].map((port) => ({ host, port }))
     );
@@ -520,24 +510,21 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
           res.end(body);
         }),
     });
-    const network = await fixedNetwork(
-      {
-        allowed: answering("allowed", "allowed-body"),
-        forbidden: answering("forbidden", "x"),
-      },
-      ({ allowed }) => ({
-        research: [
-          destinationSchema.parse({
-            host: "localhost",
-            port: allowed,
-            addresses: ["127.0.0.1", "::1"],
-          }),
-        ],
-      })
-    );
-    const scene = await dockerScene(network.hub);
+    const [allowedPort, forbiddenPort] = await Promise.all([
+      portOf(answering("allowed", "allowed-body")),
+      portOf(answering("forbidden", "x")),
+    ]);
+    const hub = fixedPolicyRelayHub(folders, {
+      research: [
+        destinationSchema.parse({
+          host: "localhost",
+          port: allowedPort,
+          addresses: ["127.0.0.1", "::1"],
+        }),
+      ],
+    });
+    const scene = await dockerScene(hub);
     const org = await organization(await dockerFolder());
-    const { allowed: allowedPort, forbidden: forbiddenPort } = network.ports;
     const script = `
       const net = require("node:net");
       const dgram = require("node:dgram");
@@ -719,9 +706,9 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
     // 이 제품의 앞 판이 두 방식의 실행에 함께 쓰던 자리.
     const older = path.join(homes.connection, "organizations", org.id);
     await folders.step("REAL_DOCKER_IO", async () => {
-      for (const file of [original, path.join(older, "auth.json")]) {
-        await mkdir(path.dirname(file), { recursive: true });
-        await writeFile(file, "synthetic connection login");
+      for (const copy of [original, path.join(older, "auth.json")]) {
+        await mkdir(path.dirname(copy), { recursive: true });
+        await writeFile(copy, "synthetic connection login");
       }
     });
     const login = fileLogin(root, "claude", {
@@ -733,7 +720,10 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
       login.prepare(org.id, "container")
     );
     if (prepared.refusal !== undefined || !prepared.attemptLogin)
-      throw new Error(`no isolated login: ${prepared.refusal}`);
+      throw new TestEvidenceFailure({
+        code: "SETUP_FAILED",
+        what: `the isolated login (${prepared.refusal})`,
+      });
     const attempt = folders.acquire(
       () =>
         attemptFolder(

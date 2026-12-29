@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
@@ -163,7 +164,7 @@ it("keeps the records of two runs apart whose supervisors had the same number", 
   expect(both).toHaveLength(2);
   expect(both).toEqual(expect.arrayContaining(named));
   await folders.step("RECOVERY_SAVE_FORGET", async () => {
-    first!.forget();
+    present(first, "the first run's record").forget();
   });
   expect(await read()).toEqual([named[1]]);
 });

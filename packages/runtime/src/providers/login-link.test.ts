@@ -1,3 +1,4 @@
+import { only } from "@babojubot/contracts/testing";
 import {
   chmod,
   mkdir,
@@ -62,6 +63,8 @@ let linkFailures:
   | undefined;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const cannotLink = (code: string) =>
+    Object.assign(new Error(`${code}: cannot link`), { code });
   return {
     ...actual,
     // 결함은 불린 순간(대역 몸 안, 기다리기 전) 읽는다.
@@ -86,11 +89,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       // handle을 거친 경로(`/proc/self/fd/<n>/…`)는 시험이 handle을 닫은 뒤에도 볼 수 있게 폴더의 실제 경로로 남긴다.
       const link = String(args[1]);
       refusal.refused.push(realPlace(link));
-      return Promise.reject(
-        Object.assign(new Error(`${refusal.code}: cannot link`), {
-          code: refusal.code,
-        })
-      );
+      return Promise.reject(cannotLink(refusal.code));
     },
   };
 });
@@ -363,16 +362,18 @@ describe("a file left at an organization's login place", () => {
         ),
         "LOGIN_LINK_IO"
       );
-      expect({
-        code: (setAside as NodeJS.ErrnoException).code,
-        path: (setAside as NodeJS.ErrnoException).path,
-      }).toEqual({ code: "ENOENT", path: `${planted}.set-aside` });
+      expect(setAside).toMatchObject({
+        code: "ENOENT",
+        path: `${planted}.set-aside`,
+      });
       const kept = path.join(connection, "set-aside");
-      const files = await folders.step("LOGIN_LINK_IO", () => readdir(kept));
-      expect(files).toHaveLength(1);
+      const file = only(
+        await folders.step("LOGIN_LINK_IO", () => readdir(kept)),
+        "the file set aside"
+      );
       expect(
         await folders.step("LOGIN_LINK_IO", () =>
-          readFile(path.join(kept, files[0]!), "utf8")
+          readFile(path.join(kept, file), "utf8")
         )
       ).toBe('{"planted":1}');
     }

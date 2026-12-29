@@ -1,3 +1,4 @@
+import { only } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -321,17 +322,23 @@ it(
     );
     lines.close();
     await lifelines.connected(program);
-    const names = readdirSync(records);
-    const [folderRecord] = names.filter((name) => name.endsWith(".folder"));
-    const [run] = names.filter((name) => name.endsWith(".json"));
-    expect(names).toHaveLength(2);
+    const kept = readdirSync(records);
+    expect(kept).toHaveLength(2);
+    const folderRecord = only(
+      kept.filter((name) => name.endsWith(".folder")),
+      "the folder's record"
+    );
+    const run = only(
+      kept.filter((name) => name.endsWith(".json")),
+      "the run's record"
+    );
     expect(
-      JSON.parse(readFileSync(path.join(records, run!), "utf8"))
-    ).toMatchObject({ folders: [path.basename(folderRecord!, ".folder")] });
+      JSON.parse(readFileSync(path.join(records, run), "utf8"))
+    ).toMatchObject({ folders: [path.basename(folderRecord, ".folder")] });
     const { path: made } = z
       .object({ path: z.string() })
       .parse(
-        JSON.parse(readFileSync(path.join(records, folderRecord!), "utf8"))
+        JSON.parse(readFileSync(path.join(records, folderRecord), "utf8"))
       );
 
     server.kill("SIGKILL");

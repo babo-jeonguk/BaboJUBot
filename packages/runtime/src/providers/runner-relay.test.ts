@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { randomInt } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -48,6 +49,7 @@ async function relayWith(peers: Peers) {
       .replaceAll(inContainer.directory, folder)
       .replaceAll(inContainer.host, host)
   );
+  const places: Record<string, string> = relaySockets;
   for (const [name, take] of Object.entries(peers))
     await acquireListener(
       folders,
@@ -59,7 +61,9 @@ async function relayWith(peers: Peers) {
           });
           take(socket);
         }),
-      { path: path.join(folder, relaySockets[name as keyof Peers]) },
+      {
+        path: path.join(folder, present(places[name], `the place of ${name}`)),
+      },
       `the ${name} peer`
     );
   /** `program`을 자식으로 띄운 중계의 끝. `through`는 중계를 띄우는 프로그램이다. */

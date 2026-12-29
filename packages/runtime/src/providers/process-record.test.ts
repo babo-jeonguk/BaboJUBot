@@ -45,7 +45,7 @@ vi.mock("@babojubot/process", async (original) => {
   const owning = (await import("./test-folders.ts")).owningLaunchTree(
     await original<typeof import("@babojubot/process")>()
   );
-  const launchTree = ((...args: Parameters<typeof owning.launchTree>) => {
+  const launchTree = (...args: Parameters<typeof owning.launchTree>) => {
     const tree = owning.launchTree(...args);
     const fault = faults.current();
     if (!fault) return tree;
@@ -62,7 +62,7 @@ vi.mock("@babojubot/process", async (original) => {
         },
       }),
     };
-  }) as typeof owning.launchTree;
+  };
   return { ...owning, launchTree };
 });
 
