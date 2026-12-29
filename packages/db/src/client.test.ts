@@ -747,7 +747,7 @@ describe("a Postgres left by a killed process", () => {
     );
     const recordFile = path.join(owners, generation);
     const record = await fixture(() =>
-      readJson(fs.readFileSync(recordFile, "utf8"), isJsonObject)
+      readJson(fs.readFileSync(recordFile, "utf8"), isJsonObject, recordFile)
     );
     expect(record).toEqual({
       pid: holder.pid,
@@ -994,7 +994,8 @@ describe("a Postgres left by a killed process", () => {
           await one.reader.next("CLIENT_CHILD_READY", {
             cap: stageTierMs.boot,
           }),
-          isObjectOf({ opened: isMaybe(isOneOf(true)) })
+          isObjectOf({ opened: isMaybe(isOneOf(true)) }),
+          "the ready line of the child"
         ),
       }))
     );

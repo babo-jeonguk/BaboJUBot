@@ -835,7 +835,8 @@ async function migrationsBefore(
   const journalPath = path.join(before, "meta/_journal.json");
   const journal = readJson(
     await fsp.readFile(journalPath, "utf8"),
-    isObjectOf({ entries: isListOf(isObjectOf({ tag: isText })) })
+    isObjectOf({ entries: isListOf(isObjectOf({ tag: isText })) }),
+    journalPath
   );
   const index = journal.entries.findIndex((e) => e.tag === tag);
   journal.entries = journal.entries.slice(0, index);

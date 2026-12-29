@@ -6,14 +6,16 @@ export type JsonReadCode = "NOT_JSON" | "WRONG_SHAPE";
 export class JsonReadFailure extends Error {
   override readonly name = "JsonReadFailure";
   readonly code: JsonReadCode;
-  constructor(code: JsonReadCode, options?: ErrorOptions) {
+  readonly source: string;
+  constructor(code: JsonReadCode, source: string, options?: ErrorOptions) {
     super(
       code === "NOT_JSON"
-        ? "the text is not JSON"
-        : "the JSON is not of the shape its reader expects",
+        ? `${source} is not JSON`
+        : `${source} is not of the shape its reader expects`,
       options
     );
     this.code = code;
+    this.source = source;
   }
 }
 
@@ -69,13 +71,14 @@ export const isObjectOf =
     isJsonObject(value) &&
     Object.entries(fields).every(([name, is]) => is(value[name]));
 
-export function readJson<T>(text: string, is: Is<T>): T {
+/** `source`는 글이 온 자리(파일이면 그 경로)로, 읽지 못한 실패가 말한다. 내용은 비밀일 수 있어 싣지 않는다. */
+export function readJson<T>(text: string, is: Is<T>, source: string): T {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch (error) {
-    throw new JsonReadFailure("NOT_JSON", { cause: error });
+    throw new JsonReadFailure("NOT_JSON", source, { cause: error });
   }
-  if (!is(value)) throw new JsonReadFailure("WRONG_SHAPE");
+  if (!is(value)) throw new JsonReadFailure("WRONG_SHAPE", source);
   return value;
 }

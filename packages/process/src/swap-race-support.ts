@@ -146,7 +146,11 @@ export async function swapRaceRounds(
   await attemptAll(
     records.map((file, round) => async () => {
       try {
-        rounds[round] = readJson(await readFile(file, "utf8"), isRaceRecord);
+        rounds[round] = readJson(
+          await readFile(file, "utf8"),
+          isRaceRecord,
+          file
+        );
       } catch (cause) {
         throw new SwapRaceFailure({ code: "NO_RECORD", round }, { cause });
       }

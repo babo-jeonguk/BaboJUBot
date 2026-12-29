@@ -192,4 +192,4 @@ function run(config: FakeSupervisor) {
 const [given] = process.argv.slice(2);
 if (given === undefined)
   throw new FakeFault({ code: "BAD_USAGE", usage: "fake-supervisor <config>" });
-run(readJson(given, isFakeSupervisor));
+run(readJson(given, isFakeSupervisor, "<config>"));

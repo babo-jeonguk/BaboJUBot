@@ -54,7 +54,8 @@ function revived({ message, detail, cause, ...fields }: ThrownError): Error {
 function readBreakage(file: string): FakeProgramBroken {
   const { program, args, exitCode, thrown } = readJson(
     readFileSync(file, "utf8"),
-    isFakeBreakage
+    isFakeBreakage,
+    file
   );
   return new FakeProgramBroken(
     {

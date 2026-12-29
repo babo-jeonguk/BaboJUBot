@@ -295,7 +295,7 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
         "NEED_CHILD_READY",
         { unless: owner.observe(lines, "end") }
       );
-      return groupSeen(readJson(line, isAsked));
+      return groupSeen(readJson(line, isAsked, "the ready line of the child"));
     },
   },
   "posix-open-errors": {

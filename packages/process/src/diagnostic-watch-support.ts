@@ -32,7 +32,7 @@ function readDiagnostic(given: readonly unknown[]): LoggedDiagnostic {
     return {
       event,
       ...(fields !== undefined && {
-        fields: readJson(fields, isJsonObject),
+        fields: readJson(fields, isJsonObject, `the fields of ${event}`),
       }),
       ...(cause !== undefined && { cause }),
     };

@@ -36,7 +36,7 @@ const isStep: Is<PlannedStep> = isObjectOf({
   actions: isMaybe(isListOf(isAction)),
   fails: isMaybe(isText),
 });
-const steps = readJson(process.env.PLAN ?? "", isListOf(isStep)).map(
+const steps = readJson(process.env.PLAN ?? "", isListOf(isStep), "PLAN").map(
   (step) => ({ ...step, seen: 0 })
 );
 

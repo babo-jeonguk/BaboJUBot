@@ -27,7 +27,7 @@ const isPlan: Is<SwapRacePlan> = isObjectOf({
   watched: isListOf(isOneOf(...fileOperations)),
   record: isText,
 });
-const plan = readJson(process.env.PLAN ?? "", isPlan);
+const plan = readJson(process.env.PLAN ?? "", isPlan, "PLAN");
 const kept = `${plan.from}-kept`;
 const record: SwapRaceRecord = {
   steps: 0,
