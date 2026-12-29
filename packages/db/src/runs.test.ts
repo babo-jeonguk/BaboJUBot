@@ -113,7 +113,7 @@ const completed: FinishedRun = {
   nextSession: null,
 };
 
-/** 여럿이 겨루어, 시작되지 않는 쪽도 있는 가져오기. */
+/** 시작되지 않을 수도 있는 가져오기. 여럿이 겨루거나, 시작되는지가 시험이 보는 답일 때 쓴다. */
 const contender = (agentId: string) => () =>
   owner.step("DATABASE_QUERY", () =>
     claimNextRun(t.db, agentId, { tokenDigest: randomUUID(), source })
@@ -199,7 +199,9 @@ describe("provider connection admission", () => {
       startedAt: started.run.startedAt,
     });
     // 다른 연결은 그 연결의 상한만 따른다.
-    await elsewhere.claim();
+    expect(await contender(elsewhere.lead.id)()).toMatchObject({
+      run: { agentId: elsewhere.lead.id },
+    });
 
     // 상한을 넘는 깨우기는 그대로 기다리며, 가장 오래 기다린 에이전트부터 다시 촉진할 수 있다.
     expect(
@@ -260,15 +262,21 @@ describe("provider connection admission", () => {
     await owner.step("DATABASE_QUERY", () =>
       finishRun(t.db, runB.run.id, completed, source)
     );
-    await c.claim();
+    expect(await contender(c.lead.id)()).toMatchObject({
+      run: { agentId: c.lead.id },
+    });
 
     await owner.step("DATABASE_QUERY", () =>
       updateProviderLimit(t.db, provider, 0)
     );
     await a.send("둘");
     await b.send("둘");
-    await a.claim();
-    await b.claim();
+    expect(await contender(a.lead.id)()).toMatchObject({
+      run: { agentId: a.lead.id },
+    });
+    expect(await contender(b.lead.id)()).toMatchObject({
+      run: { agentId: b.lead.id },
+    });
   });
 
   it("pins the agent's provider and model on each run and starts a new session after a provider change", async () => {
@@ -686,7 +694,9 @@ describe("control commands", () => {
       wakeCount: 1,
     });
     expect(found.finishedAt).not.toBeNull();
-    await claim();
+    expect(await contender(lead.id)()).toMatchObject({
+      run: { agentId: lead.id },
+    });
   });
 });
 
