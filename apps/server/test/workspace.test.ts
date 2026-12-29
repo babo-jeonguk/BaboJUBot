@@ -260,40 +260,51 @@ const ended = {
   stdout: Buffer.alloc(0),
   stderr: Buffer.alloc(0),
 };
-const startFailure = Object.assign(new Error("no memory"), { code: "ENOMEM" });
-it.each([
+it.each<{ what: string; trouble: () => { result: object; failure: unknown } }>([
   {
     what: "it could not start",
-    result: { started: false, reason: "spawn failed", error: startFailure },
-    failure: failureOf(PinnedReaderFailure, {
-      detail: { code: "READER_NOT_STARTED", reason: "spawn failed" },
-      cause: sameAs(startFailure),
-    }),
+    trouble: () => {
+      const error = Object.assign(new Error("no memory"), { code: "ENOMEM" });
+      return {
+        result: { started: false, reason: "spawn failed", error },
+        failure: failureOf(PinnedReaderFailure, {
+          detail: { code: "READER_NOT_STARTED", reason: "spawn failed" },
+          cause: sameAs(error),
+        }),
+      };
+    },
   },
   {
     what: "it answered without a header",
-    result: ended,
-    failure: failureOf(PinnedReaderFailure, {
-      detail: { code: "READER_HEADER_INVALID" },
+    trouble: () => ({
+      result: ended,
+      failure: failureOf(PinnedReaderFailure, {
+        detail: { code: "READER_HEADER_INVALID" },
+      }),
     }),
   },
   {
     what: "a signal ended it",
-    result: { ...ended, code: null, signal: "SIGSEGV" },
-    failure: failureOf(PinnedReaderFailure, {
-      detail: { code: "READER_SIGNALLED", signal: "SIGSEGV" },
+    trouble: () => ({
+      result: { ...ended, code: null, signal: "SIGSEGV" },
+      failure: failureOf(PinnedReaderFailure, {
+        detail: { code: "READER_SIGNALLED", signal: "SIGSEGV" },
+      }),
     }),
   },
   {
     what: "it reports that it failed",
-    result: { ...ended, code: readerExit.failed },
-    failure: failureOf(PinnedReaderFailure, {
-      detail: { code: "READER_FAILED", exitCode: readerExit.failed },
+    trouble: () => ({
+      result: { ...ended, code: readerExit.failed },
+      failure: failureOf(PinnedReaderFailure, {
+        detail: { code: "READER_FAILED", exitCode: readerExit.failed },
+      }),
     }),
   },
 ])(
   "tells the file reader's own trouble from a refused file when $what",
-  async ({ result, failure }) => {
+  async ({ trouble }) => {
+    const { result, failure } = trouble();
     const { root } = await folder();
     const at = await folders.step("WORKSPACE_PREPARE", () =>
       realpath(path.join(root, "organizations"))

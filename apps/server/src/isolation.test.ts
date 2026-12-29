@@ -234,7 +234,7 @@ describe("IsolationGate", () => {
     await owner.end(off);
   });
 
-  const noAnswer = new Error("docker does not answer");
+  const noAnswer = () => new Error("docker does not answer");
   // 남은 폴더를 지울지는 이 답이 정한다. Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 묻지 않는다(docs/providers.md#isolated-execution).
   it.each([
     {
@@ -254,7 +254,7 @@ describe("IsolationGate", () => {
     {
       platform: "linux",
       answer: async () => {
-        throw noAnswer;
+        throw noAnswer();
       },
       cleared: "failed",
       logged: ["isolation.leftover-containers-kept"],

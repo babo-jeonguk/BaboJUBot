@@ -165,14 +165,6 @@ vi.mock("@babojubot/process", async (importOriginal) => {
     },
   };
 });
-const refusedLaunch = new TreeLaunchRefused({
-  code: "FOREIGN_MARKER",
-  variable: "X",
-  reason: "the marker is not ours",
-});
-const missingDocker = Object.assign(new Error("spawn docker ENOENT"), {
-  code: "ENOENT",
-});
 /** 상한에 닿아 끈 명령은 끈 이유와 트리를 끝낸 신호를 함께 가질 수 있어, 둘 다 남는지 본다. */
 const stoppedBySignal = () => ({
   started: true,
@@ -3676,24 +3668,41 @@ describe("docker failures during container cleanup", () => {
     }
   );
 
-  it.each<{ what: string; result: TreeStub["result"]; cause: unknown }>([
+  it.each<{
+    what: string;
+    failed: () => { result: TreeStub["result"]; cause: Error };
+  }>([
     {
       what: "was refused",
-      result: () => Promise.reject(refusedLaunch),
-      cause: sameAs(refusedLaunch),
+      failed: () => {
+        const cause = new TreeLaunchRefused({
+          code: "FOREIGN_MARKER",
+          variable: "X",
+          reason: "the marker is not ours",
+        });
+        return { result: () => Promise.reject(cause), cause };
+      },
     },
     {
       what: "could not start",
-      result: () => ({
-        started: false,
-        error: missingDocker,
-        reason: "spawn docker ENOENT",
-      }),
-      cause: sameAs(missingDocker),
+      failed: () => {
+        const cause = Object.assign(new Error("spawn docker ENOENT"), {
+          code: "ENOENT",
+        });
+        return {
+          result: () => ({
+            started: false,
+            error: cause,
+            reason: "spawn docker ENOENT",
+          }),
+          cause,
+        };
+      },
     },
   ])(
     "keeps the original failure of a docker command that $what",
-    async ({ result, cause }) => {
+    async ({ failed }) => {
+      const { result, cause } = failed();
       const failing = failingSettings();
       await expect(
         treeCalls.run(
@@ -3705,7 +3714,7 @@ describe("docker failures during container cleanup", () => {
         failureOf(DockerCommandFailure, {
           code: "LEFTOVER_LIST_FAILED",
           failure: "not-started",
-          cause,
+          cause: sameAs(cause),
         })
       );
     }

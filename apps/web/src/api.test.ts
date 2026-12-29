@@ -93,9 +93,10 @@ test("a failure whose body cannot be read surfaces that read failure instead of 
 describe("a follow-up the screen asked for after a save fails", () => {
   const orgId = "00000000-0000-4000-8000-000000000001";
   const at = "2026-12-09T00:00:00.000Z";
-  const broken = Object.assign(new Error("the follow-up failed"), {
-    code: "FOLLOW_UP_FAILED",
-  });
+  const broken = () =>
+    Object.assign(new Error("the follow-up failed"), {
+      code: "FOLLOW_UP_FAILED",
+    });
   let client: QueryClient;
 
   /** 화면처럼 `queryKey`를 보고 있게 하고, 그 key를 서버에서 불러온 횟수를 돌려주는 함수를 준다. 첫 조회는 끝난 뒤다. */
@@ -127,7 +128,7 @@ describe("a follow-up the screen asked for after a save fails", () => {
     const warn = watchDiagnostics(owner, "warn");
     const edit = new MutationObserver(client, {
       ...editResearchMapMutation(client, orgId, () => {
-        throw broken;
+        throw broken();
       }),
       mutationFn: async () => ({ id: "node-1" }),
     });
@@ -148,10 +149,10 @@ describe("a follow-up the screen asked for after a save fails", () => {
     [
       "throws",
       () => {
-        throw broken;
+        throw broken();
       },
     ],
-    ["fails later", () => Promise.reject(broken)],
+    ["fails later", () => Promise.reject(broken())],
   ])(
     "a started conversation whose follow-up %s stays started, reloads the list once, and leaves the cause before it settles",
     async (_how, onStarted) => {

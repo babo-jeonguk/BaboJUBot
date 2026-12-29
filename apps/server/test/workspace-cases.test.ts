@@ -440,17 +440,18 @@ it("writes a probe failure with its code, system call, path and causes", () => {
   );
   expect(causeText("EIO")).toBe("EIO");
 });
-const deniedLstat = Object.assign(
-  new Error("EACCES: permission denied, lstat 'C:\\v\\junction'"),
-  { code: "EACCES", syscall: "lstat", path: "C:\\v\\junction" }
-);
+const deniedLstat = () =>
+  Object.assign(
+    new Error("EACCES: permission denied, lstat 'C:\\v\\junction'"),
+    { code: "EACCES", syscall: "lstat", path: "C:\\v\\junction" }
+  );
 it.for([
   [
     { ok: true, output: "long junction name" },
     "이 볼륨이 정션 짧은 이름을 만들지 않음(long junction name)",
   ],
   [
-    { gap: { verdict: "unverified", code: "EACCES", error: deniedLstat } },
+    { gap: { verdict: "unverified", code: "EACCES", error: deniedLstat() } },
     `정션 지원을 확인하지 못함(EACCES lstat C:\\v\\junction: EACCES: permission denied, lstat 'C:\\v\\junction')`,
   ],
   [

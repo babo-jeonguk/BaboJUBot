@@ -3219,68 +3219,85 @@ it("keeps removing the folders of earlier acquisitions when listing the folders 
   expect(ended()).toEqual({ failures: [sameAs(listing)] });
 });
 
-const cancelled = new Error("stopped otherwise");
-const afterwards = new Error("ended after the cleanup gave up");
-it.each([
+/** `start`는 획득이 거절한 값(이루어지면 비운다), `cleanup`은 정리가 거절한 값, `late`는 정리 뒤에 알린 것이다. */
+type CancelledEnd = {
+  abort?: (signal: AbortSignal) => unknown;
+  rejectAfter?: Error;
+  start?: unknown;
+  cleanup?: unknown;
+  late: unknown[][];
+};
+it.each<{ on: string; ending: () => CancelledEnd }>([
   {
     on: "accepts the cancellation",
-    abort: (signal: AbortSignal): unknown => signal.reason,
-    start: failureOf(TestResourceFailure, { code: "CLOSED" }),
-    cleanup: undefined,
-    late: [],
+    ending: () => ({
+      abort: (signal): unknown => signal.reason,
+      start: failureOf(TestResourceFailure, { code: "CLOSED" }),
+      late: [],
+    }),
   },
   {
     on: "ignores the cancellation",
-    abort: undefined,
-    start: undefined,
-    cleanup: failureOf(TestResourceFailure, {
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "a held start",
-        after: "cancel",
-      },
-      cause: failureOf(StageTimeout, {
-        budget: "stage",
-        stage: "ACQUISITION_END",
-        ms: 1_000,
+    ending: () => ({
+      cleanup: failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "a held start",
+          after: "cancel",
+        },
+        cause: failureOf(StageTimeout, {
+          budget: "stage",
+          stage: "ACQUISITION_END",
+          ms: 1_000,
+        }),
       }),
+      late: [],
     }),
-    late: [],
   },
   {
     on: "stops for another reason",
-    abort: () => cancelled,
-    start: sameAs(cancelled),
-    cleanup: failureOf(TestResourceFailure, {
-      detail: { code: "UNRECEIVED_FAILURE", what: "a held start" },
-      cause: sameAs(cancelled),
-    }),
-    late: [],
+    ending: () => {
+      const cancelled = new Error("stopped otherwise");
+      return {
+        abort: () => cancelled,
+        start: sameAs(cancelled),
+        cleanup: failureOf(TestResourceFailure, {
+          detail: { code: "UNRECEIVED_FAILURE", what: "a held start" },
+          cause: sameAs(cancelled),
+        }),
+        late: [],
+      };
+    },
   },
   {
     on: "fails after the cleanup gave up",
-    abort: undefined,
-    rejectAfter: afterwards,
-    start: sameAs(afterwards),
-    cleanup: failureOf(TestResourceFailure, {
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "a held start",
-        after: "cancel",
-      },
-    }),
-    late: [
-      [
-        failureOf(TestResourceFailure, {
-          detail: { code: "FAILED_AFTER_CLEANUP", what: "a held start" },
-          cause: sameAs(afterwards),
+    ending: () => {
+      const afterwards = new Error("ended after the cleanup gave up");
+      return {
+        rejectAfter: afterwards,
+        start: sameAs(afterwards),
+        cleanup: failureOf(TestResourceFailure, {
+          detail: {
+            code: "END_UNCONFIRMED",
+            what: "a held start",
+            after: "cancel",
+          },
         }),
-      ],
-    ],
+        late: [
+          [
+            failureOf(TestResourceFailure, {
+              detail: { code: "FAILED_AFTER_CLEANUP", what: "a held start" },
+              cause: sameAs(afterwards),
+            }),
+          ],
+        ],
+      };
+    },
   },
 ])(
   "ends a cancelled acquisition that $on with the end its cancellation contract gives",
-  async ({ abort, rejectAfter, cleanup, late: expectedLate, start }) => {
+  async ({ ending }) => {
+    const { abort, rejectAfter, cleanup, late: expectedLate, start } = ending();
     const { clock, late, owner, finish, lateArrived } = watched();
     const control = {
       end: (_failure?: Error): void => {

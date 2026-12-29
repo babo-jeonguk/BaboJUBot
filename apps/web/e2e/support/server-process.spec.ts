@@ -357,11 +357,11 @@ test("a Postgres that outlives its removed data is still named and keeps the fol
   expect(cleaned.kept).toBe("present");
 });
 
-const unread = new Error("the evidence could not be read");
+const unread = () => new Error("the evidence could not be read");
 for (const left of [
   held,
   { end: "unconfirmed", why: "no-evidence" },
-  { end: "unconfirmed", why: "unreadable", cause: unread },
+  { end: "unconfirmed", why: "unreadable", cause: unread() },
 ] as const)
   test(`a Postgres whose end is not confirmed after its server failed is waited for, not signalled, and keeps the folder (${left.why})`, async ({
     owner,
@@ -386,10 +386,11 @@ for (const left of [
 test("an end that cannot be read after a clean stop is not told as a Postgres left running", async ({
   owner,
 }) => {
+  const cause = unread();
   const fake = await misbehaving(owner, "remove-data-on-stop", {
     end: "unconfirmed",
     why: "unreadable",
-    cause: unread,
+    cause,
   });
   const { folder, dataDir, stop } = await fake.start();
   expect(await failureFrom(stop())).toBeFailureOf(ServerProcessFailure, {
@@ -398,7 +399,7 @@ test("an end that cannot be read after a clean stop is not told as a Postgres le
       dataDir,
       why: "unreadable",
     }),
-    cause: unread,
+    cause,
   });
   expect((await fake.cleanedUp()).kept).toBe("present");
 });

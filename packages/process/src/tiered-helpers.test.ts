@@ -670,13 +670,14 @@ it("refuses a copy of the watch that was not registered as one, at a holder's en
 });
 
 describe("a tiered run with a step that confirms its end", () => {
-  const failure = new Error("the run could not confirm its end");
+  const endUnknown = () => new Error("the run could not confirm its end");
   /** 취소될 때까지 끝나지 않고, 취소된 뒤 끝을 확인하지 못했다고 거절하는 실행(트리를 끄지 못한 트리 실행과 같다). */
-  const unconfirmedWhenCancelled = (signal: AbortSignal) =>
+  const unconfirmedWhenCancelled = (failure: Error) => (signal: AbortSignal) =>
     new Promise<never>((_, reject) =>
       signal.addEventListener("abort", () => reject(failure), { once: true })
     );
   const unconfirmedRun = (
+    failure: Error,
     judged: "RUN_FAILURE_UNTAKEN" | "RUN_NO_END_STEP",
     what = "the run"
   ) =>
@@ -693,6 +694,7 @@ describe("a tiered run with a step that confirms its end", () => {
     });
 
   it("lets that step confirm the end of a run whose failure the test took, and passes the cleanup", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const folder = await runFolder(rounds.owner);
     const confirmed: string[] = [];
@@ -719,6 +721,7 @@ describe("a tiered run with a step that confirms its end", () => {
 
   // 동기 던짐은 시험이 그 자리에서 받는다: 끝을 확인하는 단계를 넘겼으면 그 단계가 끝을 정한다.
   it("lets that step confirm the end of a run that threw before it returned", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const confirmed: string[] = [];
     expect(() =>
@@ -741,25 +744,31 @@ describe("a tiered run with a step that confirms its end", () => {
   });
 
   it("reports the failure of a run the test did not take, whether or not a step confirmed its end, and keeps the folder", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const folder = await runFolder(rounds.owner);
     const confirmed: string[] = [];
-    const run = acquireRun(rounds.owner, unconfirmedWhenCancelled, "the run", {
-      endMs: stageTierMs.step,
-      endConfirmedBy: async () => {
-        confirmed.push("the holder confirmed the end");
-      },
-    });
+    const run = acquireRun(
+      rounds.owner,
+      unconfirmedWhenCancelled(failure),
+      "the run",
+      {
+        endMs: stageTierMs.step,
+        endConfirmedBy: async () => {
+          confirmed.push("the holder confirmed the end");
+        },
+      }
+    );
     const without = acquireRun(
       rounds.owner,
-      unconfirmedWhenCancelled,
+      unconfirmedWhenCancelled(failure),
       "the run without that step",
       { endMs: stageTierMs.step }
     );
     await expect(rounds.finish("passed")).rejects.toBeDefined();
     expect(rounds.ended().failures).toEqual([
-      unconfirmedRun("RUN_NO_END_STEP", "the run without that step"),
-      unconfirmedRun("RUN_FAILURE_UNTAKEN"),
+      unconfirmedRun(failure, "RUN_NO_END_STEP", "the run without that step"),
+      unconfirmedRun(failure, "RUN_FAILURE_UNTAKEN"),
     ]);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     expect(entryState(folder)).toBe("present");
@@ -779,6 +788,7 @@ describe("a tiered run with a step that confirms its end", () => {
 
   // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: 소유자의 `rejection`으로 받지 않은 거절은 정리가 알린다.
   it("reports the failure of a run the test did not take, though it failed while its owner was open", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const confirmed: string[] = [];
     const thrown = outer.signal();
@@ -799,7 +809,7 @@ describe("a tiered run with a step that confirms its end", () => {
     await outer.wait(thrown.arrived, "TIERED_HELPERS_RUN_THROWN");
     await expect(rounds.finish("passed")).rejects.toBeDefined();
     expect(rounds.ended().failures).toEqual([
-      unconfirmedRun("RUN_FAILURE_UNTAKEN"),
+      unconfirmedRun(failure, "RUN_FAILURE_UNTAKEN"),
     ]);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     await expect(
@@ -811,6 +821,7 @@ describe("a tiered run with a step that confirms its end", () => {
   });
 
   it("fails the cleanup with that step's failure when it cannot confirm the end, and keeps the folder", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const folder = await runFolder(rounds.owner);
     const unended = new Error("the holder's program did not end");

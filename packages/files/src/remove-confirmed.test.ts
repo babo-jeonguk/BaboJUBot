@@ -126,7 +126,8 @@ describe("removing a file in a place others can change, only the one confirmed",
   };
   const keptForm =
     /^\.config\.json\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.removing$/;
-  const failure = Object.assign(new Error("could not read"), { code: "EIO" });
+  const unreadable = () =>
+    Object.assign(new Error("could not read"), { code: "EIO" });
   const confirmFailure = async (work: () => Promise<unknown>) => {
     const failed = await owner.rejection(
       owner.acquire(work, "ends by itself", "the confirmed removal"),
@@ -188,6 +189,7 @@ describe("removing a file in a place others can change, only the one confirmed",
       const fault = linkFails && linkFault(file, linkFails);
       disk.linkFails = fault;
       let movedName = "";
+      const failure = unreadable();
       const failed = await confirmFailure(() =>
         removeConfirmed(file, async (moved) => {
           movedName = path.basename(moved);
@@ -222,6 +224,7 @@ describe("removing a file in a place others can change, only the one confirmed",
     );
     const file = path.join(root, "config.json");
     await owner.step("REMOVE_WRITE", () => writeFile(file, "unknown"));
+    const failure = unreadable();
     const failed = await confirmFailure(() =>
       removeConfirmed(file, async () => {
         throw failure;
