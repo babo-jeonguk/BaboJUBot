@@ -47,6 +47,7 @@ const engineStateSchema = z.strictObject({
   failureOutput: z.string().optional(),
   moveBaseOnBuild: z.string().optional(),
   keepOnRemove: z.boolean().optional(),
+  unlisted: z.boolean().optional(),
   calls: z.array(z.array(z.string())),
 });
 type EngineState = z.infer<typeof engineStateSchema>;
@@ -172,6 +173,7 @@ it("builds the fixture on the pulled base and hands over what the engine confirm
     ["build", "-q"],
     ["image", "inspect"],
     ["image", "inspect"],
+    ["image", "ls"],
   ]);
   expect(
     JSON.parse(
@@ -199,6 +201,21 @@ it("hands over nothing when the base moved during the build", async () => {
   expect(await refusal(preparing(engine), "the fixture preparation")).toEqual(
     failureOf(DockerFixtureFailure, {
       detail: { code: "BASE_MOVED", base, before: baseId, after: movedId },
+    })
+  );
+  expect(await handedOver(engine)).toBe(false);
+});
+
+// 회수는 같은 목록으로 지울 것을 찾는다. 여기서 보이지 않는 이미지는 "0개 지움"으로 남는다.
+it("hands over nothing when the engine does not list the image it built", async () => {
+  const engine = await fakeEngine({ unlisted: true });
+  expect(await refusal(preparing(engine), "the fixture preparation")).toEqual(
+    failureOf(DockerFixtureFailure, {
+      detail: {
+        code: "IMAGE_UNLISTED",
+        invocation: "run-1",
+        id: expect.stringMatching(/^sha256:/),
+      },
     })
   );
   expect(await handedOver(engine)).toBe(false);

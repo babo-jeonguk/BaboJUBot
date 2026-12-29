@@ -21,6 +21,8 @@ type State = {
   calls: string[][];
   moveBaseOnBuild?: string;
   keepOnRemove?: boolean;
+  /** 표식으로 찾는 목록이 만든 이미지를 내지 않는 엔진. */
+  unlisted?: boolean;
 };
 
 const isRecordOf = <T>(
@@ -49,7 +51,8 @@ function isState(value: unknown): value is State {
     value.calls.every(isCall) &&
     (value.moveBaseOnBuild === undefined || isText(value.moveBaseOnBuild)) &&
     (value.keepOnRemove === undefined ||
-      typeof value.keepOnRemove === "boolean")
+      typeof value.keepOnRemove === "boolean") &&
+    (value.unlisted === undefined || typeof value.unlisted === "boolean")
   );
 }
 
@@ -133,23 +136,24 @@ await answerFakeDocker(
     {
       kind: "image ls",
       read(args) {
-        const filter = args[5];
+        const filter = args.at(-1);
+        // Docker 29 lists an untagged image only with `-a`, and every image this fake builds is untagged.
+        const all = args[2] === "-a";
+        const flags = args.slice(all ? 3 : 2, -1);
         if (
           args[0] !== "image" ||
           args[1] !== "ls" ||
-          args.length !== 6 ||
-          args[2] !== "-q" ||
-          args[3] !== "--no-trunc" ||
-          args[4] !== "--filter" ||
+          flags.join(" ") !== "-q --no-trunc --filter" ||
           filter === undefined ||
           !filter.startsWith(invocationFilter) ||
           filter.length <= invocationFilter.length
         )
           return undefined;
-        return { filter };
+        return { filter, all };
       },
-      reply(request: { filter: string }) {
-        for (const id of labelled(request.filter)) console.log(id);
+      reply(request: { filter: string; all: boolean }) {
+        if (request.all && !state.unlisted)
+          for (const id of labelled(request.filter)) console.log(id);
         return 0;
       },
     },

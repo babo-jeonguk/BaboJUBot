@@ -30,9 +30,9 @@ export const fixtureBuildMs = 300_000;
 export const fixtureCheckMs = reportAfter(
   2 * (dockerCommandLimitMs + commandEndMs)
 );
-/** 준비의 가장 긴 길: 짧은 명령 다섯(엔진, 기반 찾기, 기반 조회 두 번, 이미지 조회)과 받기·빌드, 명령마다 끄기의 끝. */
+/** 준비의 가장 긴 길: 짧은 명령 여섯(엔진, 기반 찾기, 기반 조회 두 번, 이미지 조회, 이미지 목록)과 받기·빌드, 명령마다 끄기의 끝. */
 export const fixturePrepareMs = reportAfter(
-  5 * dockerCommandLimitMs + fixturePullMs + fixtureBuildMs + 7 * commandEndMs
+  6 * dockerCommandLimitMs + fixturePullMs + fixtureBuildMs + 8 * commandEndMs
 );
 /** 회수는 목록, 지우기, 다시 목록 세 명령이다. */
 export const fixtureRemoveMs = reportAfter(
@@ -98,6 +98,7 @@ export type DockerFixtureDetail =
     }
   | { code: "HANDOFF_UNREADABLE"; file: string }
   | { code: "IMAGES_LEFT"; invocation: string; ids: readonly string[] }
+  | { code: "IMAGE_UNLISTED"; invocation: string; id: string }
   | { code: "STOPPED"; operation: DockerFixtureOperation };
 
 function fixtureMessage(detail: DockerFixtureDetail) {
@@ -114,6 +115,8 @@ function fixtureMessage(detail: DockerFixtureDetail) {
       return `the prepared fixture handoff ${detail.file} cannot be read`;
     case "IMAGES_LEFT":
       return `images of the fixture ${detail.invocation} are left after their removal: ${detail.ids.join(" ")}`;
+    case "IMAGE_UNLISTED":
+      return `docker does not list the image ${detail.id} by its label of the fixture ${detail.invocation}, so its removal would not find it`;
     case "STOPPED":
       return `the fixture stopped before docker ${detail.operation}`;
   }
@@ -324,6 +327,23 @@ async function baseImageId(run: Docker, base: string) {
   return oneImageId(inspected.answer(), "base inspect");
 }
 
+/** 그 준비 표식을 단 이미지. 이름이 없는 이미지라 `-a`가 있어야 나온다(Docker 29). */
+async function imagesOf(run: Docker, invocation: string) {
+  const listed = await docker(run, "image list", [
+    "image",
+    "ls",
+    "-a",
+    "-q",
+    "--no-trunc",
+    "--filter",
+    `label=${labels.invocation}=${invocation}`,
+  ]);
+  const ids = lines(listed.answer()).map((line) =>
+    oneImageId(line, "image list")
+  );
+  return [...new Set(ids)];
+}
+
 /**
  * 시험 이미지를 만들고 인계물을 `out`에 쓴다. 기반 이미지가 없을 때만 받고, 빌드 동안 기반이 바뀌면 쓰지 않는다. 빌드 재료는
  * 부른 쪽이 맡은 빈 폴더 `workDir`에 둔다. 인계물은 엔진에서 다시 확인한 값으로 쓴 뒤 이름을 바꿔 한 번에 드러낸다.
@@ -382,6 +402,9 @@ export async function prepareDockerFixture({
   expectSame("label", recipe.digest, image.labels[labels.recipe]);
   expectSame("label", invocation, image.labels[labels.invocation]);
   expectSame("label", runnerVersion, image.labels[labels.runner]);
+  // 회수는 이 목록에 나오는 것만 지운다. 나오지 않으면 지운 것 없이 성공으로 보인다.
+  if (!(await imagesOf(run, invocation)).includes(id))
+    throw new DockerFixtureFailure({ code: "IMAGE_UNLISTED", invocation, id });
   const fixture: PreparedDockerFixture = {
     version: 1,
     invocation,
@@ -449,23 +472,10 @@ export async function removeDockerFixture({
   invocation: string;
 }): Promise<readonly string[]> {
   const run = { command, signal };
-  const listed = async () =>
-    lines(
-      (
-        await docker(run, "image list", [
-          "image",
-          "ls",
-          "-q",
-          "--no-trunc",
-          "--filter",
-          `label=${labels.invocation}=${invocation}`,
-        ])
-      ).answer()
-    ).map((line) => oneImageId(line, "image list"));
-  const made = [...new Set(await listed())];
+  const made = await imagesOf(run, invocation);
   if (made.length > 0)
     await docker(run, "image remove", ["image", "rm", ...made]);
-  const left = await listed();
+  const left = await imagesOf(run, invocation);
   if (left.length > 0)
     throw new DockerFixtureFailure({
       code: "IMAGES_LEFT",
