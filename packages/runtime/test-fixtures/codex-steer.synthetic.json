@@ -1,6 +1,6 @@
 {
   "provenance": "Synthetic app-server exchange",
-  "argv": { "app-server": true },
+  "subcommand": "app-server",
   "steps": [
     { "input": { "id": 1, "method": "initialize" } },
     { "frame": { "id": 1, "result": {} } },

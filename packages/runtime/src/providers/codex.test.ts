@@ -3,7 +3,7 @@ import path from "node:path";
 import { assert, describe, expect, it } from "vitest";
 import { jsonLines } from "../testing.ts";
 import { z } from "zod";
-import { runtimeFakes } from "./fake-programs-support.ts";
+import { brokenRun, faultOf, runtimeFakes } from "./fake-programs-support.ts";
 import {
   createCodexProvider as unownedCodexProvider,
   type CodexOptions,
@@ -185,6 +185,19 @@ it("checks version and product login without starting a model turn", async () =>
     )
   ).toEqual({ status: "unknown", reason: "credentials_unverified" });
 });
+it("replays an app-server exchange for no other subcommand, even with app-server among its arguments", async () => {
+  const given = [
+    path.resolve("test-fixtures/codex-finish.synthetic.json"),
+    "exec",
+    "app-server",
+  ];
+  expect(await brokenRun(folders, "replay.mjs", given)).toEqual(
+    faultOf("replay.mjs", given, {
+      code: "UNEXPECTED_REQUEST",
+      request: "the subcommand exec instead of app-server",
+    })
+  );
+});
 it("reads the app-server model catalog without starting a model turn", async () => {
   const root = await folders.within(
     folders.make("codex-catalog-"),
@@ -196,7 +209,7 @@ it("reads the app-server model catalog without starting a model turn", async () 
       fixture,
       JSON.stringify({
         version: "codex-cli 9.9.9",
-        argv: { "app-server": true },
+        subcommand: "app-server",
         steps: [
           { input: { id: 1, method: "initialize" } },
           { frame: { id: 1, result: {} } },
