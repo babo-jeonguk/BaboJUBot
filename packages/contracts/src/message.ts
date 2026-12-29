@@ -70,6 +70,12 @@ export const conversationMessageSchema = z.object({
 });
 export type ConversationMessage = z.infer<typeof conversationMessageSchema>;
 
+/** Lead가 도구로 남긴 메시지. */
+export const agentMessageSchema = conversationMessageSchema.extend({
+  author: z.literal("agent"),
+});
+export type AgentMessage = z.infer<typeof agentMessageSchema>;
+
 export const conversationMessageListSchema = z.array(conversationMessageSchema);
 
 export const conversationPageSize = 50;

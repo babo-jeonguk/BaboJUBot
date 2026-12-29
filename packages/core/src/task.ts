@@ -6,6 +6,7 @@ import type {
   RecordArtifactInput,
   SendAgentToAgentMessageInput,
   Task,
+  AgentTaskComment,
   TaskComment,
   TaskReport,
   TaskStatus,
@@ -193,8 +194,8 @@ export function planAgentTaskComment(
   taskId: string,
   body: string,
   { newId, now }: RecordSource
-): { comment: TaskComment; event: NewEvent } {
-  const comment: TaskComment = {
+): { comment: AgentTaskComment; event: NewEvent } {
+  const comment: AgentTaskComment = {
     id: newId(),
     organizationId: run.organizationId,
     taskId,

@@ -5,6 +5,7 @@ import type {
   ArtifactFileRead,
   ArtifactFileRefusal,
   ArtifactSnapshot,
+  AgentTaskComment,
   ArtifactSummary,
   CreateTaskInput,
   RecordArtifactInput,
@@ -203,7 +204,7 @@ export function commentTask(
   taskId: string,
   body: string,
   { source, ...call }: WriteOptions
-): Promise<ToolWrite<TaskComment, "not_found">> {
+): Promise<ToolWrite<AgentTaskComment, "not_found">> {
   return toolWrite(
     db,
     run,

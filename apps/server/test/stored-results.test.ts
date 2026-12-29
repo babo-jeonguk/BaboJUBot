@@ -51,7 +51,12 @@ async function heldLead() {
   const run = agents.of(org.lead.id).at(-1)!.request.identity;
   const authorization = `Bearer ${capture.tokenOf(org.lead.id)}`;
 
-  const settled = async (tool: OrgToolName, body: object, outcome: Settled) => {
+  const settled = async (
+    tool: OrgToolName,
+    body: object,
+    outcome: Settled,
+    params: Record<string, string> = {}
+  ) => {
     const key = randomUUID();
     const { id } = await statement(() =>
       insertSettledIntent(t.db, {
@@ -61,7 +66,7 @@ async function heldLead() {
         key,
         tool,
         requestDigest: createHash("sha256")
-          .update(JSON.stringify({ params: {}, body }))
+          .update(JSON.stringify({ params, body }))
           .digest("hex"),
         ...outcome,
       })
@@ -85,24 +90,33 @@ async function heldLead() {
         ),
     };
   };
-  return { t, h, org, settled };
+  /** Lead가 올렸고 사용자가 승인한 초기 연구 승인 요청과, 그것을 올릴 때의 답. */
+  const initialApproval = async () => {
+    const base = `/api/organizations/${org.id}/approvals`;
+    const [summary] = await h.get(base, approvalSummaryListSchema);
+    const decided = await h.get(`${base}/${summary!.id}`, approvalSchema);
+    if (decided.kind !== "initial_research") throw new Error(decided.kind);
+    const requested = {
+      ...decided,
+      status: "pending",
+      decidedAt: null,
+      decisionNote: null,
+      decidedWorkers: null,
+    };
+    return { decided, requested };
+  };
+  return { t, h, org, settled, initialApproval };
 }
 
 it("returns results stored before later fields existed exactly as they were stored, over HTTP and MCP, without another effect", async () => {
-  const { t, h, org, settled } = await heldLead();
-  const base = `/api/organizations/${org.id}`;
+  const { t, h, org, settled, initialApproval } = await heldLead();
   const { agents: _agents, ...organization } = await h.get(
-    base,
+    `/api/organizations/${org.id}`,
     organizationDetailSchema
   );
   const { goal, completionCriteria } = organization;
-  const [summary] = await h.get(`${base}/approvals`, approvalSummaryListSchema);
-  const approval = await h.get(
-    `${base}/approvals/${summary!.id}`,
-    approvalSchema
-  );
-  if (approval.kind !== "initial_research") throw new Error(approval.kind);
-  const { decidedWorkers: _workers, proposal, ...requested } = approval;
+  const { requested: latest } = await initialApproval();
+  const { decidedWorkers: _workers, proposal, ...requested } = latest;
   const { completionCriteriaProposed: _proposed, team, ...plan } = proposal;
   const createdAt = "2026-10-25T01:02:03.000Z";
   const made = { organizationId: org.id, createdAt };
@@ -235,35 +249,185 @@ it("returns a stored refusal of that tool as it was first answered", async () =>
 });
 
 it("fails instead of answering with a stored result or refusal the tool could not have given", async () => {
-  const { settled } = await heldLead();
+  const { org, settled, initialApproval } = await heldLead();
+  const { decided, requested } = await initialApproval();
+  const { proposal: initial } = decided;
+  const { role, label, files } = initial.team[0]!;
+  const createdAt = "2026-10-25T01:02:03.000Z";
+  const made = { id: randomUUID(), organizationId: org.id, createdAt };
+  const byOwner = { createdBy: { author: "owner" } };
+  const nodeId = randomUUID();
   const watched = watchDiagnostics(owner, "info", "warn", "error");
-  const broken: { reading: string; outcome: Settled }[] = [
+  const reply = { tool: "send_message", path: "/messages", body } as const;
+  const propose = {
+    tool: "request_initial_approval",
+    path: "/initial-approval",
+    body: {
+      plan: initial.plan,
+      environment: initial.environment,
+      team: [{ role: "researcher", count: 2 }],
+      template: "basic-research",
+    },
+  } as const;
+  const hire = {
+    tool: "add_worker",
+    path: "/workers",
+    body: { role: "researcher" },
+  } as const;
+  const summaryOf = (kind: string, status: string) => ({
+    status: "pending_approval",
+    approval: {
+      ...made,
+      kind,
+      status,
+      requestedByAgentId: org.lead.id,
+      previousApprovalId: null,
+      decidedAt: null,
+    },
+  });
+  // 다른 쓰기나 결정이 남긴, 계약으로는 옳은 기록도 이 도구의 결과가 아니다.
+  const notItsResult: {
+    what: string;
+    call: {
+      tool: OrgToolName;
+      path: string;
+      body: object;
+      params?: Record<string, string>;
+    };
+    result: object;
+  }[] = [
     {
-      reading: "result",
-      outcome: { status: "completed", result: { note: storedText } },
+      what: "a value that is no message",
+      call: reply,
+      result: { note: storedText },
     },
     {
-      reading: "result",
-      outcome: {
-        status: "completed",
-        result: { nodes: [], links: [], note: storedText },
+      what: "a research map",
+      call: reply,
+      result: { nodes: [], links: [], note: storedText },
+    },
+    {
+      what: "a message the Owner sent",
+      call: reply,
+      result: {
+        ...made,
+        agentId: org.lead.id,
+        conversationId: randomUUID(),
+        author: "owner",
+        body: storedText,
+        delivery: "next_run",
+        sentByRunId: null,
+        deliveredToRunId: null,
+        deliveredAt: null,
       },
     },
-    { reading: "refusal", outcome: { status: "refused", refusal: storedText } },
     {
-      reading: "refusal",
-      outcome: { status: "refused", refusal: "primary_cycle" },
+      what: "a request to add a worker",
+      call: propose,
+      result: {
+        ...requested,
+        kind: "add_worker",
+        proposal: { role, label, files },
+      },
+    },
+    {
+      what: "an initial request the Owner decided",
+      call: propose,
+      result: decided,
+    },
+    {
+      what: "a pending initial request",
+      call: hire,
+      result: summaryOf("initial_research", "pending"),
+    },
+    {
+      what: "a decided request to add a worker",
+      call: hire,
+      result: summaryOf("add_worker", "approved"),
+    },
+    {
+      what: "a Lead",
+      call: hire,
+      result: {
+        status: "added",
+        agent: { ...made, role: "lead", name: storedText },
+      },
+    },
+    {
+      what: "a comment the Owner wrote",
+      call: {
+        tool: "comment_task",
+        path: `/tasks/${made.id}/comments`,
+        params: { taskId: made.id },
+        body,
+      },
+      result: {
+        ...made,
+        taskId: randomUUID(),
+        author: "owner",
+        agentId: null,
+        runId: null,
+        body: storedText,
+        deliveredToRunId: null,
+      },
+    },
+    {
+      what: "a node the Owner made",
+      call: {
+        tool: "create_research_node",
+        path: "/research-nodes",
+        body: { kind: "idea", title: "제목", body: "" },
+      },
+      result: {
+        ...made,
+        ...byOwner,
+        kind: "idea",
+        title: storedText,
+        body: "",
+        status: "proposed",
+        statusBeforeDiscard: null,
+        parentNodeId: null,
+        updatedAt: createdAt,
+      },
+    },
+    {
+      what: "a link the Owner made",
+      call: {
+        tool: "add_research_link",
+        path: "/research-links",
+        body: { sourceNodeId: nodeId, targetNodeId: made.id, kind: "supports" },
+      },
+      result: {
+        ...made,
+        ...byOwner,
+        sourceNodeId: nodeId,
+        targetNodeId: made.id,
+        kind: storedText,
+      },
     },
   ];
-  const sites = [];
-  for (const { reading, outcome } of broken) {
-    const call = await settled("send_message", body, outcome);
-    expect(await call.http("/messages")).toEqual({
-      status: 500,
-      body: { error: { code: "internal" } },
-    });
+  const answers: Record<string, number> = {};
+  const sites: object[] = [];
+  const ask = async (
+    what: string,
+    { tool, path, body: input, params }: (typeof notItsResult)[number]["call"],
+    reading: string,
+    outcome: Settled
+  ) => {
+    const call = await settled(tool, input, outcome, params);
+    const answer = await call.http(path);
+    answers[what] = answer.status;
+    if (answer.status === 500)
+      expect(answer.body, what).toEqual({ error: { code: "internal" } });
     sites.push({ table: "tool_operations", id: call.id, reading });
-  }
+  };
+  for (const { what, call, result } of notItsResult)
+    await ask(what, call, "result", { status: "completed", result });
+  for (const refusal of [storedText, "primary_cycle"])
+    await ask(refusal, reply, "refusal", { status: "refused", refusal });
+  expect(answers).toEqual(
+    Object.fromEntries(Object.keys(answers).map((what) => [what, 500]))
+  );
   expect(
     watched
       .seen()

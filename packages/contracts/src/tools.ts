@@ -2,8 +2,8 @@ import { z } from "zod";
 import {
   addWorkerInputSchema,
   addWorkerResultSchema,
-  approvalSchema,
   recordGoalInputSchema,
+  requestedInitialApprovalSchema,
   requestInitialApprovalInputSchema,
 } from "./approval.ts";
 import { harnessLibrarySchema } from "./harness.ts";
@@ -15,6 +15,7 @@ import {
   writeMemoryInputSchema,
 } from "./memory.ts";
 import {
+  agentMessageSchema,
   conversationMessageSchema,
   sendAgentMessageInputSchema,
 } from "./message.ts";
@@ -26,12 +27,15 @@ import {
 import { resultSubmissionSchema, submitResultInputSchema } from "./result.ts";
 import {
   recordedAddWorkerResultSchema,
-  recordedApprovalSchema,
+  recordedInitialApprovalSchema,
+  recordedLinkAdditionSchema,
   recordedMessageSchema,
+  recordedNodeCreationSchema,
   recordedOrganizationSchema,
 } from "./tool-record.ts";
 import {
   addTaskCommentInputSchema,
+  agentTaskCommentSchema,
   agentToAgentMessageSchema,
   artifactFileRefusals,
   artifactSchema,
@@ -40,7 +44,6 @@ import {
   recordArtifactInputSchema,
   sendAgentToAgentMessageInputSchema,
   startTaskInputSchema,
-  taskCommentSchema,
   taskDetailSchema,
   taskListSchema,
   taskSchema,
@@ -207,7 +210,7 @@ const definitions = {
         "ID of the conversation to reply in, from `conversations` in the run context. Required when this run received Owner messages from more than one conversation."
       ),
     }),
-    output: conversationMessageSchema,
+    output: agentMessageSchema,
     recorded: recordedMessageSchema,
     roles: leadOnly,
     stages: "any",
@@ -297,8 +300,8 @@ const definitions = {
         "Name of the research flow template in the harness library."
       ),
     }),
-    output: approvalSchema,
-    recorded: recordedApprovalSchema,
+    output: requestedInitialApprovalSchema,
+    recorded: recordedInitialApprovalSchema,
     roles: leadOnly,
     stages: ["planning"],
   }),
@@ -392,7 +395,7 @@ const definitions = {
       ),
       ...taskIdPath,
     }),
-    output: taskCommentSchema,
+    output: agentTaskCommentSchema,
     roles: everyone,
     stages: researching,
   }),
@@ -518,6 +521,7 @@ const definitions = {
       ),
     }),
     output: researchNodeSchema,
+    recorded: recordedNodeCreationSchema,
     roles: everyone,
     stages: researching,
   }),
@@ -595,6 +599,7 @@ const definitions = {
       ),
     }),
     output: researchLinkSchema,
+    recorded: recordedLinkAdditionSchema,
     roles: everyone,
     stages: researching,
   }),

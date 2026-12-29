@@ -5,6 +5,7 @@ import {
   type Agent,
   type AgentRecoveryBlockReason,
   type Conversation,
+  type AgentMessage,
   type ConversationMessage,
   type LifecycleStage,
   type MessageDelivery,
@@ -154,8 +155,8 @@ export function planAgentMessage(
   conversationId: string,
   body: string,
   { newId, now }: RecordSource
-): { message: ConversationMessage; event: NewEvent } {
-  const message: ConversationMessage = {
+): { message: AgentMessage; event: NewEvent } {
+  const message: AgentMessage = {
     id: newId(),
     organizationId: run.organizationId,
     agentId: run.agentId,

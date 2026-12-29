@@ -169,6 +169,11 @@ export const taskCommentSchema = z.object({
   createdAt: time,
 });
 export type TaskComment = z.infer<typeof taskCommentSchema>;
+/** 에이전트가 도구로 남긴 댓글. */
+export const agentTaskCommentSchema = taskCommentSchema.extend({
+  author: z.literal("agent"),
+});
+export type AgentTaskComment = z.infer<typeof agentTaskCommentSchema>;
 
 export const artifactSchema = z.object({
   id: z.uuid(),

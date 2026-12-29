@@ -141,24 +141,31 @@ export type ApprovalSubject =
   | { kind: "initial_research"; proposal: InitialResearchProposal }
   | { kind: "add_worker"; proposal: AddWorkerProposal };
 
-export type NewApproval = {
+/** 올리는 승인 요청. 결정은 아직 없다. */
+export type NewApproval<K extends ApprovalSubject["kind"]> = {
   id: string;
+  status: "pending";
   organizationId: string;
   requestedByAgentId: string;
   requestedByRunId: string;
   previousApprovalId: string | null;
   createdAt: string;
-} & ApprovalSubject;
+} & Extract<ApprovalSubject, { kind: K }>;
 
 export function planInitialApprovalRequest(
   run: RunRef,
   proposal: InitialResearchProposal,
   previousApprovalId: string | null,
   { newId, now }: RecordSource
-): { approval: NewApproval; stage: LifecycleStage; event: NewEvent } {
+): {
+  approval: NewApproval<"initial_research">;
+  stage: LifecycleStage;
+  event: NewEvent;
+} {
   const stage: LifecycleStage = "awaiting_approval";
-  const approval: NewApproval = {
+  const approval: NewApproval<"initial_research"> = {
     id: newId(),
+    status: "pending",
     organizationId: run.organizationId,
     kind: "initial_research",
     requestedByAgentId: run.agentId,

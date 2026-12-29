@@ -129,10 +129,9 @@ export function insertInitialApprovalRequest(
           .insert(approvals)
           .values({
             ...plan.approval,
-            status: "pending",
             createdAt: new Date(plan.approval.createdAt),
           })
-          .returning(),
+          .returning(approvalSummaryColumns),
         {
           operation: "request_initial_approval",
           entity: "approval",
@@ -144,7 +143,19 @@ export function insertInitialApprovalRequest(
         .set({ stage: plan.stage })
         .where(eq(organizations.id, locked.organizationId));
       const event = await insertEvent(tx, plan.event);
-      return { kind: "ok", value: toApproval(requested), events: [event] };
+      const { kind, status, proposal: submitted } = plan.approval;
+      return {
+        kind: "ok",
+        value: {
+          ...toApprovalSummary(requested),
+          kind,
+          status,
+          proposal: submitted,
+          decisionNote: null,
+          decidedWorkers: null,
+        },
+        events: [event],
+      };
     }
   );
 }

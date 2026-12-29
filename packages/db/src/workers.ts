@@ -74,7 +74,10 @@ export function addWorker(
         await insertInstructionCopies(tx, plan.copies);
         return {
           kind: "ok",
-          value: { status: "added", agent: toAgent(worker) },
+          value: {
+            status: "added",
+            agent: { ...toAgent(worker), role: plan.worker.role },
+          },
           events: [await insertEvent(tx, plan.event)],
         };
       }
@@ -83,7 +86,6 @@ export function addWorker(
           .insert(approvals)
           .values({
             ...plan.approval,
-            status: "pending",
             createdAt: new Date(plan.approval.createdAt),
           })
           .returning(approvalSummaryColumns),
@@ -94,7 +96,11 @@ export function addWorker(
         kind: "ok",
         value: {
           status: "pending_approval",
-          approval: toApprovalSummary(requested),
+          approval: {
+            ...toApprovalSummary(requested),
+            kind: plan.approval.kind,
+            status: plan.approval.status,
+          },
         },
         events: [event],
       };

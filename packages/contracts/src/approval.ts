@@ -223,6 +223,11 @@ export const approvalSchema = z.discriminatedUnion("kind", [
 ]);
 export type Approval = z.infer<typeof approvalSchema>;
 
+/** Lead가 올릴 때의 초기 연구 승인 요청. 아직 아무도 결정하지 않았다. */
+export const requestedInitialApprovalSchema = approvalSchema.options[0].extend({
+  status: z.literal("pending"),
+});
+
 type ProposedMember =
   InitialResearchProposal["team"][number] | AddWorkerProposal;
 
@@ -262,9 +267,15 @@ export const proposedWorkers = (
   }));
 
 export const addWorkerResultSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("added"), agent: agentSchema }),
+  z.object({
+    status: z.literal("added"),
+    agent: agentSchema.extend({ role: z.literal("worker") }),
+  }),
   z.object({
     status: z.literal("pending_approval"),
-    approval: approvalSummarySchema,
+    approval: approvalSummarySchema.extend({
+      kind: z.literal("add_worker"),
+      status: z.literal("pending"),
+    }),
   }),
 ]);
