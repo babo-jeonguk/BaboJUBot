@@ -32,10 +32,17 @@ const failure = async <C extends LayoutFailureDetail["code"]>(
   );
 
 const still = async (at: Locator) => ({
-  value: await at.evaluate((el: HTMLElement) => ({
-    top: el.offsetTop,
-    applied: document.querySelector("#applied") !== null,
-  })),
+  value: present(
+    await at.evaluate((el) =>
+      el instanceof HTMLElement
+        ? {
+            top: el.offsetTop,
+            applied: document.querySelector("#applied") !== null,
+          }
+        : undefined
+    ),
+    "the HTML element to read"
+  ),
 });
 
 test("a value read while the action's response is held is never given back", async ({

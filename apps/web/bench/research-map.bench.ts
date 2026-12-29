@@ -250,10 +250,10 @@ async function selectMs(page: Page, id: string) {
   const ended = await page.waitForFunction(
     ({ nodeId, seen }): { tookMs: number | null } | undefined => {
       if (seen.clickedAt === undefined) {
-        const card = document.querySelector<HTMLElement>(
+        const card = document.querySelector(
           `.react-flow__node[data-id="${nodeId}"]`
         );
-        if (card === null) return { tookMs: null };
+        if (!(card instanceof HTMLElement)) return { tookMs: null };
         seen.clickedAt = performance.now();
         card.click();
         return undefined;

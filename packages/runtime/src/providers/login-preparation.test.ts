@@ -1,6 +1,3 @@
-import type { CredentialRelayEndpoint } from "@babojubot/contracts";
-import type { CredentialRelay } from "./credential-relay.ts";
-import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { createLateWork, listeningAddress } from "@babojubot/process";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import {
@@ -18,7 +15,12 @@ import http from "node:http";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { environmentSchema, jsonLines, runMountsIn } from "../testing.ts";
+import {
+  environmentSchema,
+  grantingRelay,
+  jsonLines,
+  runMountsIn,
+} from "../testing.ts";
 import { z } from "zod";
 import { fixtureFile, runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
@@ -121,12 +123,6 @@ const connections = connectionsFor(
   { codex: codexCallLimits, antigravity: antigravityCallLimits }
 );
 
-/** 연결은 중계의 받는 쪽만 알린다. 권한을 직접 내어 보는 시험은 내주는 쪽도 있는 중계여야 한다. */
-const grants = (
-  relay: CredentialRelayEndpoint
-): relay is CredentialRelayEndpoint & Pick<CredentialRelay, "grant"> =>
-  "grant" in relay && typeof relay.grant === "function";
-
 async function setup(connection: (typeof connections)[number]) {
   const made = await folders.within(
     folders.make("babojubot-login-prep-"),
@@ -178,17 +174,10 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     relay: { upstream, verified: true },
   });
   const provider = providers.ownProvider(created, connection.limits);
-  const relay = present(
+  const relay = grantingRelay(
     provider.credentialRelay,
     "the connection's credential relay"
   );
-  if (!grants(relay))
-    throw new TestEvidenceFailure({
-      code: "UNEXPECTED_KIND",
-      what: "the connection's credential relay",
-      expected: "a relay that grants",
-      actual: Object.keys(relay).join(),
-    });
   const handed: { onHanded?: () => void } = {};
   const relayUrl = await listen((req, res) => {
     relay.handle(req, res);

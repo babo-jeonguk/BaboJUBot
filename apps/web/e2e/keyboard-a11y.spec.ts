@@ -1,4 +1,4 @@
-import { only, present } from "@babojubot/contracts/testing";
+import { present } from "@babojubot/contracts/testing";
 import assert from "node:assert/strict";
 import {
   approvalSchema,
@@ -635,11 +635,13 @@ settingsTest(
     const org = await createOrganization(owner, page, "A11y switches");
     await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);
     const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
-    const label = only(
-      await policy.evaluate((el: HTMLInputElement) =>
-        Array.from(el.labels ?? [], ({ textContent }) => textContent.trim())
+    const label = present(
+      await policy.evaluate((el) =>
+        el instanceof HTMLInputElement
+          ? el.labels?.[0]?.textContent.trim()
+          : undefined
       ),
-      "the label of the switch"
+      "the first label of the switch input"
     );
     await expect(policy).toHaveAccessibleDescription("");
     const before = await policy.isChecked();

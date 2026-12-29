@@ -6,12 +6,12 @@ import {
   createAntigravityProvider,
   createCodexProvider,
   createRelayHub,
-  type CredentialRelay,
   type DockerEnvironment,
 } from "@babojubot/runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
+import { grantingRelay } from "@babojubot/runtime/testing";
 import { createServerWork } from "./server-work.ts";
 import {
   containerOwner,
@@ -59,12 +59,6 @@ declare module "@babojubot/process/test-support" {
     ISOLATION_READ_CHECK: Record<string, never>;
   }
 }
-
-/** 권한을 내주는 중계인지. 어댑터의 계약에는 받는 쪽만 있다. */
-const grants = (
-  endpoint: CredentialRelayEndpoint
-): endpoint is CredentialRelay =>
-  "grant" in endpoint && typeof endpoint.grant === "function";
 
 /**
  * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir) 안에 링크를 만들면 그 오류(`error`)로 거절하고
@@ -732,10 +726,8 @@ describe.each([
         },
       });
       const { credentialRelay } = provider;
-      const granting = present(
-        credentialRelay && grants(credentialRelay)
-          ? credentialRelay
-          : undefined,
+      const granting = grantingRelay(
+        credentialRelay,
         "the relay of the connection"
       );
       const target = { isolatable: true, credentialRelay };

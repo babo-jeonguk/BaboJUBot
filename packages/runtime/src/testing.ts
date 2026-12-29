@@ -1,7 +1,12 @@
-import { present } from "@babojubot/contracts/testing";
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { OrgToolName, RuntimeAdapter } from "@babojubot/contracts";
+import type {
+  CredentialRelayEndpoint,
+  OrgToolName,
+  RuntimeAdapter,
+} from "@babojubot/contracts";
 import { z } from "zod";
+import type { CredentialRelay } from "./providers/credential-relay.ts";
 import {
   createScriptedRuntime,
   type FakeProviderSettings,
@@ -36,6 +41,25 @@ export const runMountsIn = (text: string): string[][] =>
           : []
       )
     );
+
+type GrantingRelay = CredentialRelayEndpoint & Pick<CredentialRelay, "grant">;
+
+/** 연결은 중계의 받는 쪽만 알린다. 권한을 직접 내어 보는 시험이 이어 갈, 내주는 쪽도 있는 중계. */
+export function grantingRelay(
+  endpoint: CredentialRelayEndpoint | undefined,
+  what: string
+): GrantingRelay {
+  const grants = (given: CredentialRelayEndpoint): given is GrantingRelay =>
+    "grant" in given && typeof given.grant === "function";
+  const relay = present(endpoint, what);
+  if (grants(relay)) return relay;
+  throw new TestEvidenceFailure({
+    code: "UNEXPECTED_KIND",
+    what,
+    expected: "a relay that grants",
+    actual: Object.keys(relay).join(),
+  });
+}
 
 /** 검사가 `execute`를 직접 쓰는 adapter에 붙인다. 가짜 프로바이더의 실행을 쓰지 않으므로 끼워 넣기는 늘 거절된다. */
 export function fakeDeclarations(
