@@ -101,12 +101,26 @@ type OwnedAdapter = Omit<
   steer?: OwnedCall<NonNullable<RuntimeAdapter["steer"]>>;
 };
 
-export type OwnedProvider<T extends Provider> = {
+/** 끝 상한을 준 호출은 그 연결에 있다. 없으면 맡길 때 던진다(`CALL_MISSING`). */
+type Limited<L extends CallLimits> = {
+  [K in LimitedCall]: L extends { [P in K]: number } ? K : never;
+}[LimitedCall];
+
+export type OwnedProvider<
+  T extends Provider,
+  L extends CallLimits = CallLimits,
+> = {
   [K in keyof T]: K extends "adapter"
-    ? OwnedAdapter
+    ? OwnedAdapter & {
+        [C in Extract<Limited<L>, keyof OwnedAdapter>]-?: NonNullable<
+          OwnedAdapter[C]
+        >;
+      }
     : K extends "listModels"
       ? OwnedCall<T[K]>
       : T[K];
+} & {
+  [C in Extract<Limited<L>, "listModels">]-?: OwnedCall<NonNullable<T[C]>>;
 };
 
 /**
@@ -186,6 +200,7 @@ type LimitedCall = "precompact" | "listModels" | "steer";
 
 type ProviderOwnershipDetail =
   | { code: "NO_CALL_LIMIT"; call: LimitedCall }
+  | { code: "CALL_MISSING"; call: LimitedCall }
   | { code: "RUN_BROKEN" }
   | { code: "NO_TREE_OWNER" }
   | { code: "TREE_OWNER_ALREADY_ATTACHED" }
@@ -197,6 +212,8 @@ function providerOwnershipMessage(detail: ProviderOwnershipDetail) {
   switch (detail.code) {
     case "NO_CALL_LIMIT":
       return `the provider has ${detail.call} but no end limit was given for it (CallLimits.${detail.call})`;
+    case "CALL_MISSING":
+      return `an end limit was given for ${detail.call} but the provider has no ${detail.call}`;
     case "RUN_BROKEN":
       return "the run attempt ended without confirming that its programs and their cleanup ended (broken); its folder is kept";
     case "NO_TREE_OWNER":
@@ -392,25 +409,31 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
     (signal: AbortSignal) =>
       ownCall(signal, (joined) => listModels(joined), listModelsMs);
   /** 몸은 어느 연결이든 같은 일을 하므로 형 매개변수 없이 쓰고, 이 선언이 부른 쪽에 그 연결의 형을 돌려준다. */
-  function ownProvider<T extends Provider>(
+  function ownProvider<T extends Provider, L extends CallLimits>(
     provider: T,
-    limits: CallLimits
-  ): OwnedProvider<T>;
-  function ownProvider(
-    provider: Provider,
-    limits: CallLimits
-  ): {
-    adapter: OwnedAdapter;
-    listModels?: (signal: AbortSignal) => Acquiring<unknown>;
-  } {
+    limits: L
+  ): OwnedProvider<T, L>;
+  function ownProvider(provider: Provider, limits: CallLimits): object {
     const { adapter, listModels, ...rest } = provider;
-    return {
+    const { precompact, steer } = adapter;
+    for (const { call, given } of [
+      { call: "precompact", given: precompact },
+      { call: "listModels", given: listModels },
+      { call: "steer", given: steer },
+    ] as const)
+      if (limits[call] !== undefined && given === undefined)
+        throw new ProviderOwnershipFailure({ code: "CALL_MISSING", call });
+    const owned: {
+      adapter: OwnedAdapter;
+      listModels?: (signal: AbortSignal) => Acquiring<unknown>;
+    } = {
       ...rest,
       adapter: ownAdapter(adapter, limits),
       ...(listModels && {
         listModels: ownList(listModels, limitOf(limits, "listModels")),
       }),
     };
+    return owned;
   }
   /**
    * 정리는 입력을 닫고, 끄기 유예가 가짜 시계(`clock`) 위면 그 타이머까지 시계를 옮긴 뒤 `done`을 `endMs` 안에서 기다린다.
@@ -541,11 +564,11 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
     ownCall,
     ownProvider,
     /** 시험 파일은 가져온 factory를 이것으로 한 번 묶어 쓰므로, 시험 표나 연결 설정에 값으로 넘긴 factory로 만든 연결도 정리에서 빠지지 않는다. */
-    owning<A extends unknown[], T extends Provider>(
+    owning<A extends unknown[], T extends Provider, L extends CallLimits>(
       create: (...args: A) => T,
-      limits: CallLimits
+      limits: L
     ) {
-      return (...args: A): OwnedProvider<T> =>
+      return (...args: A): OwnedProvider<T, L> =>
         ownProvider(create(...args), limits);
     },
   };

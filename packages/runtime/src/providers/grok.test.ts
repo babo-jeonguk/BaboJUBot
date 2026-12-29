@@ -15,7 +15,7 @@ import {
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
 import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
-import { required, request, grokCallLimits } from "./test-support.ts";
+import { request, grokCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -266,10 +266,7 @@ describe("Grok readiness and models", () => {
       reason: null,
     });
     expect(
-      await folders.within(
-        required(provider, "listModels")(signal),
-        "GROK_LIST"
-      )
+      await folders.within(provider.listModels(signal), "GROK_LIST")
     ).toEqual([
       { id: "grok-4.7", label: "grok-4.7" },
       { id: "grok-4.5", label: "grok-4.5" },
@@ -301,10 +298,7 @@ describe("Grok readiness and models", () => {
       reason: null,
     });
     expect(
-      await folders.within(
-        required(modelsOnly, "listModels")(signal),
-        "GROK_LIST"
-      )
+      await folders.within(modelsOnly.listModels(signal), "GROK_LIST")
     ).toEqual([{ id: "Grok-4.8", label: "Grok-4.8" }]);
 
     const digitless = createGrokProvider({
@@ -322,10 +316,7 @@ describe("Grok readiness and models", () => {
       reason: null,
     });
     expect(
-      await folders.within(
-        required(digitless, "listModels")(signal),
-        "GROK_LIST"
-      )
+      await folders.within(digitless.listModels(signal), "GROK_LIST")
     ).toEqual([{ id: "grok-fast", label: "grok-fast" }]);
 
     const warned = createGrokProvider({
@@ -346,10 +337,7 @@ describe("Grok readiness and models", () => {
       command: [...fake.written(program), "json-array"],
     });
     expect(
-      await folders.within(
-        required(jsonArray, "listModels")(signal),
-        "GROK_LIST"
-      )
+      await folders.within(jsonArray.listModels(signal), "GROK_LIST")
     ).toEqual([{ id: "grok-json-1", label: "Grok JSON 1" }]);
   });
 
@@ -429,9 +417,9 @@ describe("Grok readiness and models", () => {
       id: "grok-empty",
       command: [...fake.written(program), "empty-models"],
     });
-    expect(
-      await modelRefusal(required(emptyModels, "listModels")(signal))
-    ).toEqual(failureOf(ModelListFailure, { code: "NO_MODELS" }));
+    expect(await modelRefusal(emptyModels.listModels(signal))).toEqual(
+      failureOf(ModelListFailure, { code: "NO_MODELS" })
+    );
     const missing = createGrokProvider({
       dataDir: root,
       id: "grok-missing",

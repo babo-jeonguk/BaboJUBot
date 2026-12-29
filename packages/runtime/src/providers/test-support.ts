@@ -28,17 +28,6 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-/** 없는 칸은 그 이름과 함께 던진다. `!`로 감추면 이름 없는 TypeError가 되어 까닭이 흐려진다. */
-export const required = <T extends object, K extends keyof T>(
-  holder: T,
-  key: K
-): NonNullable<T[K]> => {
-  const value = holder[key];
-  if (value === undefined || value === null)
-    throw new Error(`the ${String(key)} this test uses is missing`);
-  return value;
-};
-
 /** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다. 제품 상한이 없는 단계라 `step`을 쓴다. */
 export const claudeSteerMs = stageTierMs.step;
 

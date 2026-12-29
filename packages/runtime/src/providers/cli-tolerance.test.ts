@@ -12,7 +12,6 @@ import {
 } from "./cli-tolerance-support.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {
-  required,
   request,
   claudeCallLimits,
   openCodeCallLimits,
@@ -46,23 +45,22 @@ const adapters = cliAdapters(providers, fake);
 const home = () => createCliHome(folders);
 
 /** Claude는 끄지 않고 프로그램이 스스로 끝나기를 기다린다: 그 늦은 끝은 시계를 옮기는 cli-slow-programs.test.ts가 본다. */
-function lateExits(name: keyof typeof adapters): string[] {
-  switch (name) {
-    case "claude":
-      return [];
-    case "codex":
-    case "antigravity":
-      return ["slow-exit"];
-  }
-}
+const finishing: Record<
+  keyof typeof adapters,
+  { open: (typeof adapters)[keyof typeof adapters]; lateExits: string[] }
+> = {
+  claude: { open: adapters.claude, lateExits: [] },
+  codex: { open: adapters.codex, lateExits: ["slow-exit"] },
+  antigravity: { open: adapters.antigravity, lateExits: ["slow-exit"] },
+};
 
-describe.each(Object.keys(adapters) as (keyof typeof adapters)[])(
+describe.each(Object.entries(finishing))(
   "%s keeps a finished result",
-  (name) => {
-    it.each(["plain", "banner", "exits-1", ...lateExits(name)])(
+  (_name, { open, lateExits }) => {
+    it.each(["plain", "banner", "exits-1", ...lateExits])(
       "when the program behaves: %s",
       async (variant) => {
-        const { adapter } = adapters[name](await home(), variant);
+        const { adapter } = open(await home(), variant);
         const result = await folders.within(
           adapter.execute(request(), control()),
           "PROVIDER_EXECUTE"
@@ -112,12 +110,13 @@ describe("failures around the run", () => {
   it("finishes the run when recording an activity fails", async () => {
     const { adapter } = adapters.claude(await home(), "plain");
     const recorded: unknown[] = [];
+    const storeDown = new Error("activity store is down");
     const result = await folders.within(
       adapter.execute(
         request(),
         control(async (activity) => {
           recorded.push(activity);
-          throw new Error("activity store is down");
+          throw storeDown;
         })
       ),
       "PROVIDER_EXECUTE"
@@ -427,10 +426,7 @@ describe("Claude login and steering", () => {
     const input = request();
     const steer = (body: string) =>
       folders.within(
-        required(
-          adapter,
-          "steer"
-        )({
+        adapter.steer({
           runId: input.identity.runId,
           messageId: crypto.randomUUID(),
           conversationId: crypto.randomUUID(),

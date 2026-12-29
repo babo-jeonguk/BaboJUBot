@@ -1,3 +1,5 @@
+import { runtimeActivitySchema } from "@babojubot/contracts";
+import { only, present } from "@babojubot/contracts/testing";
 import { readdir, readFile, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -5,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { runtimeFakes } from "./fake-programs-support.ts";
-import { required, request, claudeCallLimits } from "./test-support.ts";
+import { request, claudeCallLimits } from "./test-support.ts";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { entryState, watchDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
@@ -147,8 +149,9 @@ it("interrupts through the protocol and deletes attempt credentials after proces
   expect(during).toEqual([
     { folder: expect.any(String), credential: "present" },
   ]);
-  expect(path.dirname(during[0]!.folder)).toBe(path.resolve(tmpdir()));
-  expect(entryState(during[0]!.folder)).toBe("absent");
+  const { folder: attempt } = only(during, "the attempt folder");
+  expect(path.dirname(attempt)).toBe(path.resolve(tmpdir()));
+  expect(entryState(attempt)).toBe("absent");
 });
 it("delivers steering to the active stream and rejects unknown and finished runs", async () => {
   const provider = createClaudeProvider({
@@ -167,17 +170,14 @@ it("delivers steering to the active stream and rejects unknown and finished runs
   };
   expect(provider.adapter.capabilities.steer).toBe(true);
   expect(
-    await folders.within(
-      required(provider.adapter, "steer")(message),
-      "CLAUDE_STEER"
-    )
+    await folders.within(provider.adapter.steer(message), "CLAUDE_STEER")
   ).toBe("rejected");
   const steered: { unknownRun: string; activeRun: string }[] = [];
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
       emit: async () => {
-        const steer = required(provider.adapter, "steer");
+        const steer = provider.adapter.steer;
         steered.push({
           unknownRun: await folders.within(
             steer({ ...message, runId: crypto.randomUUID() }),
@@ -192,10 +192,7 @@ it("delivers steering to the active stream and rejects unknown and finished runs
   expect(result.stopReason).toBe("completed");
   expect(steered).toEqual([{ unknownRun: "rejected", activeRun: "accepted" }]);
   expect(
-    await folders.within(
-      required(provider.adapter, "steer")(message),
-      "CLAUDE_STEER"
-    )
+    await folders.within(provider.adapter.steer(message), "CLAUDE_STEER")
   ).toBe("rejected");
 });
 /** Claude's saved cumulative cost rows for a session, as the program appends them to the transcript. */
@@ -650,8 +647,11 @@ it(
         {
           signal: controller.signal,
           emit: async (value) => {
-            const activity = value as { type?: string; text?: string };
-            if (activity.text === "백그라운드 작업이 끝나기를 기다립니다.")
+            const activity = runtimeActivitySchema.parse(value);
+            if (
+              activity.type === "progress" &&
+              activity.text === "백그라운드 작업이 끝나기를 기다립니다."
+            )
               controller.abort();
           },
         },
@@ -811,7 +811,7 @@ it("compacts the saved launch with the same session and requires a compact bound
     },
   };
   const result = await folders.within(
-    required(provider.adapter, "precompact")(
+    provider.adapter.precompact(
       {
         session,
         access: request().access,
@@ -845,7 +845,7 @@ it("compacts the saved launch with the same session and requires a compact bound
   expect(
     (
       await folders.within(
-        required(provider.adapter, "precompact")(
+        provider.adapter.precompact(
           {
             session,
             access: request().access,
@@ -900,7 +900,7 @@ it("compacts through the real compact protocol output", async () => {
     launch: { instructions: "지침", cwd: root, model: null },
   };
   const result = await folders.within(
-    required(provider.adapter, "precompact")(
+    provider.adapter.precompact(
       {
         session,
         access: request().access,
@@ -932,15 +932,12 @@ it("keeps the run open for a background command and finishes with the turn that 
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
       emit: async (value) => {
-        const activity = value as { type?: string; text?: string };
-        if (activity.type !== "progress" || !activity.text) return;
+        const activity = runtimeActivitySchema.parse(value);
+        if (activity.type !== "progress") return;
         progress.push(activity.text);
         if (activity.text.includes("백그라운드"))
           steeredAfterFirstTurn = await folders.within(
-            required(
-              provider.adapter,
-              "steer"
-            )({
+            provider.adapter.steer({
               runId: input.identity.runId,
               messageId: crypto.randomUUID(),
               conversationId: crypto.randomUUID(),
@@ -986,9 +983,8 @@ it("finishes with its result when a foreground task never reports back", async (
     provider.adapter.execute(request(), {
       signal: new AbortController().signal,
       emit: async (value) => {
-        const activity = value as { type?: string; text?: string };
-        if (activity.type === "progress" && activity.text)
-          progress.push(activity.text);
+        const activity = runtimeActivitySchema.parse(value);
+        if (activity.type === "progress") progress.push(activity.text);
       },
     }),
     "PROVIDER_EXECUTE"
@@ -1012,10 +1008,10 @@ it("cancels a run that is waiting for a background command", async () => {
     provider.adapter.execute(request(), {
       signal: controller.signal,
       emit: async (value) => {
-        const activity = value as { type?: string; text?: string };
+        const activity = runtimeActivitySchema.parse(value);
         if (
           activity.type === "progress" &&
-          activity.text?.includes("백그라운드")
+          activity.text.includes("백그라운드")
         ) {
           cancelled = true;
           controller.abort();
@@ -1031,11 +1027,15 @@ it("cancels a run that is waiting for a background command", async () => {
 });
 
 const recordedFixture = z.looseObject({
-  steps: z.array(z.record(z.string(), z.unknown())),
+  steps: z.array(
+    z.looseObject({
+      frame: z.looseObject({ type: z.string().optional() }).optional(),
+    })
+  ),
 });
 /** 백그라운드 작업이 알리기 전에 끝나는 녹화를 고쳐 재생한다. */
 async function runBackgroundLost(
-  change: (fixture: { steps: Record<string, unknown>[] }) => void
+  change: (fixture: z.infer<typeof recordedFixture>) => void
 ) {
   const fixture = recordedFixture.parse(
     JSON.parse(
@@ -1090,11 +1090,14 @@ it.each([1, 0])(
 // 로그인 판정은 준비 상태를 다시 확인하게 하므로 백그라운드 작업이 남아도 남긴다.
 it("keeps a login problem when the program exits before a background command reports back", async () => {
   const result = await runBackgroundLost((fixture) => {
-    const step = fixture.steps.find(
-      (s) => (s.frame as { type?: string } | undefined)?.type === "result"
-    ) as { frame: Record<string, unknown> };
-    step.frame.is_error = true;
-    step.frame.api_error_status = 401;
+    const recorded = present(
+      fixture.steps
+        .map(({ frame }) => frame)
+        .find((frame) => frame?.type === "result"),
+      "the recorded result"
+    );
+    recorded.is_error = true;
+    recorded.api_error_status = 401;
   });
   expect(result.stopReason).toBe("failed");
   expect(result.nextSession).toBeNull();

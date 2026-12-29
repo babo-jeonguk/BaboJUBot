@@ -1,4 +1,5 @@
-import { expect, it, vi } from "vitest";
+import { only } from "@babojubot/contracts/testing";
+import { expect, it, vi, assert } from "vitest";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -171,12 +172,9 @@ it("keeps the folder and fails by name when a provider run does not end after th
       }),
     }),
   ]);
-  const failure = failures[0];
-  if (
-    !(failure instanceof TestResourceFailure) ||
-    !(failure.cause instanceof StageTimeout)
-  )
-    throw new Error("expected a wrapped stage timeout");
+  const failure = only(failures, "the failure of the cleanup");
+  assert(failure instanceof TestResourceFailure);
+  assert(failure.cause instanceof StageTimeout);
   expect(stagesOf(failure.cause)).toEqual({
     waiting: [],
     inProgress: [{ kind: "acquisition", stage: undefined, cancelled: true }],
@@ -379,6 +377,19 @@ it("refuses to own a provider whose steer has no end limit", () => {
   );
 });
 
+// 상한을 준 호출은 그 연결에 있다고 형이 말하므로, 없으면 맡지 않고 던진다.
+it("refuses to own a provider that lacks a call it was given an end limit for", () => {
+  const owned = providerOwnership(outer);
+  const { adapter } = heldProvider([], "unused");
+  expect(() =>
+    owned.ownProvider({ adapter: { ...adapter, steer: undefined } }, callLimits)
+  ).toThrow(
+    failureOf(ProviderOwnershipFailure, {
+      detail: { code: "CALL_MISSING", call: "steer" },
+    })
+  );
+});
+
 // 끼워 넣기는 멈춤 신호를 받지 않아 정리가 연결의 끼워 넣기 상한 안에서 그 끝을 확인한다.
 it("keeps the folder and fails by name when a provider steer does not end", async () => {
   const clock = manualClock();
@@ -400,7 +411,6 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
     { adapter: steering },
     callLimits
   ).adapter;
-  if (steer === undefined) throw new Error("the owned adapter lost its steer");
   const steered = steer({
     runId: "run",
     messageId: "message",
@@ -421,9 +431,8 @@ it("keeps the folder and fails by name when a provider steer does not end", asyn
       ms: stageTierMs.step,
     }),
   ]);
-  const failure = failures[0];
-  if (!(failure instanceof StageTimeout))
-    throw new Error("expected a stage timeout");
+  const failure = only(failures, "the failure of the cleanup");
+  assert(failure instanceof StageTimeout);
   expect(stagesOf(failure)).toEqual({
     waiting: [],
     inProgress: [{ kind: "acquisition", stage: undefined, cancelled: false }],
