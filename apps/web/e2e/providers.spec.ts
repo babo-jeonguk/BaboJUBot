@@ -239,15 +239,20 @@ test("the owner turns isolated runs on and off with one switch that saves at onc
     providers(p).getByRole("switch", { name: "격리 실행" });
 
   await expect(isolation(page)).not.toBeChecked();
-  await expect(
-    providers(page)
+  const row = (p: Page) =>
+    providers(p)
       .getByRole("listitem")
-      .filter({ has: page.getByRole("switch", { name: "격리 실행" }) })
-  ).toHaveText("격리 실행");
+      .filter({ has: p.getByRole("switch", { name: "격리 실행" }) });
+  await expect(row(page)).toHaveText("격리 실행");
 
   await isolation(page).click();
   await expect(isolation(page)).toBeChecked();
   await expect(isolation(other)).toBeChecked();
+  // 바꾼 화면에만 무엇이 달라지는지 알린다.
+  const notice =
+    "설정을 저장했습니다. 이미 실행 환경을 정한 작업은 그대로 진행하고 다음 작업부터 새 환경을 씁니다. 환경을 바꾸면 프로그램 대화는 새로 시작할 수 있습니다. 조직 기록과 연구 파일은 그대로입니다.";
+  await expect(row(page).getByRole("status").getByText(notice)).toBeVisible();
+  await expect(row(other)).toHaveText("격리 실행");
 
   await isolation(other).focus();
   await other.keyboard.press("Space");
@@ -261,6 +266,7 @@ test("the owner turns isolated runs on and off with one switch that saves at onc
   await expect(providers(page).getByRole("alert")).toContainText(
     "저장하지 못했습니다"
   );
+  await expect(row(page).getByText(notice)).toHaveCount(0);
   await expect(isolation(page)).not.toBeChecked();
   await expect(isolation(other)).not.toBeChecked();
 });
