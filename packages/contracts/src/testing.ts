@@ -176,9 +176,8 @@ export function ofKind<T extends { kind: string }, K extends T["kind"]>(
   value: T,
   kind: K,
   what: string
-): Extract<T, { kind: K }> {
-  const matches = (given: T): given is Extract<T, { kind: K }> =>
-    given.kind === kind;
+): T & { kind: K } {
+  const matches = (given: T): given is T & { kind: K } => given.kind === kind;
   if (matches(value)) return value;
   throw new TestEvidenceFailure({
     code: "UNEXPECTED_KIND",

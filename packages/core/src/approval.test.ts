@@ -4,6 +4,7 @@ import {
   orgToolNames,
   type InitialResearchProposal,
 } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
 import {
   availableOrgTools,
@@ -200,8 +201,10 @@ describe("planApprovalDecision", () => {
     expect(plan.stage).toBe("researching");
     expect(plan.workers.map((w) => w.name)).toEqual(["연구원 1", "연구원 2"]);
     // 함께 들어와도 팀 순서가 들어온 시각에 남아 홈 자리가 이름과 상관없이 정해진다.
-    const entered = plan.workers.map((w) => w.createdAt);
-    expect(entered).toEqual([...new Set(entered)].toSorted());
+    const entered = plan.workers.map((w) => Date.parse(w.createdAt));
+    expect(present(entered[0], "the first worker's time")).toBeLessThan(
+      present(entered[1], "the second worker's time")
+    );
     const own = [
       { path: "AGENTS.md", kind: "role", content: "AGENTS.md 내용" },
       { path: "SOUL.md", kind: "soul", content: "SOUL.md 내용" },
@@ -384,15 +387,15 @@ describe("planApprovalDecision", () => {
 });
 
 describe("buildInitialResearchProposal", () => {
-  const role = {
+  const role = () => ({
     agent: "worker" as const,
     label: "연구원",
     skills: [],
     files: [],
     heartbeatMinutes: 60,
-  };
+  });
   const library = (): HarnessLibraryContents => ({
-    roles: new Map([["researcher", role]]),
+    roles: new Map([["researcher", role()]]),
     templates: new Map([
       [
         "basic-research",
@@ -438,7 +441,7 @@ describe("buildInitialResearchProposal", () => {
           ...base,
           roles: new Map([
             ...base.roles,
-            ...["analyst", "writer"].map((name) => [name, role] as const),
+            ...["analyst", "writer"].map((name) => [name, role()] as const),
           ]),
         },
         { workerDefault, connections: connections() }

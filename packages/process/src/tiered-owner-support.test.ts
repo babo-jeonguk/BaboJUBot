@@ -808,10 +808,10 @@ it("takes neither kind of ticket for the other, and gives each value back with i
       detail: { code: "NOT_ACQUISITION", what: "TIERED_ACQUIRED" },
     })
   );
-  // @ts-expect-error 글을 얻은 획득은 수를 주지 않는다.
-  const acquired: number = await owner.within(started, "TIERED_ACQUIRED");
-  // @ts-expect-error 글로 끝난 일은 수를 주지 않는다.
-  const stepped: number = await owner.step("TIERED_STEP", async () => "done");
+  const acquired = await owner.within(started, "TIERED_ACQUIRED");
+  const stepped = await owner.step("TIERED_STEP", async () => "done");
+  expectTypeOf(acquired).toEqualTypeOf<string>();
+  expectTypeOf(stepped).toEqualTypeOf<string>();
   expect({ acquired, stepped }).toEqual({
     acquired: "started",
     stepped: "done",

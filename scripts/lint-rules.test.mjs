@@ -5346,6 +5346,18 @@ const thrownErrors = {
     `await new Promise((_resolve, reject) => reject(new Error("x")));\n`,
     1,
   ],
+  "a call of an executor's reject by another name": [
+    `await new Promise((_ok, fail) => fail(new Error("x")));\n`,
+    1,
+  ],
+  "a call of an executor's resolve": [
+    `await new Promise((settle) => settle(new Error("x")));\n`,
+    0,
+  ],
+  "a call of the second parameter of a function that is no executor": [
+    `export const run = (_ok: unknown, fail: (failure: Error) => void) => fail(new Error("x"));\n`,
+    0,
+  ],
   "a call of the reject made with its promise": [
     `const gate = Promise.withResolvers();\ngate.reject(new Error("x"));\n`,
     1,
@@ -5396,7 +5408,16 @@ for (const [shape, [code, count]] of Object.entries(thrownErrors))
   });
 
 test("the rule for bare failures of tests knows every built-in error by whatever name it is reached", async () => {
-  for (const name of ["Error", "TypeError", "RangeError", "DOMException"])
+  for (const name of [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "URIError",
+    "EvalError",
+    "DOMException",
+  ])
     for (const { shape, code, same } of accessShapes({
       value: { global: name, path: [] },
       use: (made) => `throw new ${made}("x");\n`,

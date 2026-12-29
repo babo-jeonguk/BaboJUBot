@@ -272,7 +272,20 @@ describe("ofKind", () => {
     const plan = planned("edit");
     const edit = ofKind(plan, "edit", "the plan");
     expect(edit).toBe(plan);
-    expectTypeOf(edit).toEqualTypeOf<{ kind: "edit"; id: string }>();
+    expectTypeOf(edit).toEqualTypeOf<Plan & { kind: "edit" }>();
+    expectTypeOf(edit.id).toEqualTypeOf<string>();
+    // @ts-expect-error 다른 갈래의 칸은 없다.
+    expect(edit.linkId).toBeUndefined();
+  });
+
+  it("keeps the fields of a member that carries several kinds", () => {
+    type Shared = { kind: "edit" | "linked"; id: string };
+    const shared = (): Shared => ({ kind: "edit", id: "a" });
+    const edit = ofKind(shared(), "edit", "the plan");
+    expect(edit).toEqual({ kind: "edit", id: "a" });
+    expectTypeOf(edit).not.toBeNever();
+    expectTypeOf(edit.kind).toEqualTypeOf<"edit">();
+    expectTypeOf(edit.id).toEqualTypeOf<string>();
   });
 
   it("refuses another kind and names both", () => {
@@ -349,11 +362,11 @@ describe("beforeCall", () => {
         throw refusal;
       }
     );
-    expect(watched).toThrow(refusal);
+    expect(thrownBy(RangeError, watched)).toBe(refusal);
     expect(made).toBe(0);
   });
 
-  it("cannot change the arguments the real function gets", () => {
+  it("gives the look a frozen list of the arguments", () => {
     const watched = beforeCall(
       (...args: string[]) => args,
       (args) => {

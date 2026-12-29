@@ -5488,6 +5488,17 @@ const functionAround = (node) => {
   return at;
 };
 
+/** `new Promise(…)`에 바로 넘긴 함수의 둘째 매개변수인지. 이름은 무엇이든 거절이다. 별칭은 따라가지 않는다. */
+const isExecutorReject = (sourceCode, identifier) =>
+  bindingOf(sourceCode, identifier)?.defs.some(
+    ({ type, name, node }) =>
+      type === "Parameter" &&
+      node.params[1] === name &&
+      node.parent.type === "NewExpression" &&
+      node.parent.arguments[0] === node &&
+      originName(sourceCode, node.parent.callee) === "global:Promise"
+  ) === true;
+
 /** 만들기만 한 오류는 대역에 넘겨 받은 것과 견주는 값이라 두고, 시험이 실패를 내는 자리만 본다. 다른 함수와 별칭은 따라가지 않는다. */
 const noBareThrownError = {
   meta: {
@@ -5530,13 +5541,12 @@ const noBareThrownError = {
         take([...thrown, ...thrown.flatMap(namedHere)]);
       },
       CallExpression({ callee, arguments: [reason] }) {
-        const called =
-          callee.type === "MemberExpression"
-            ? propertyName(callee)
-            : callee.type === "Identifier"
-              ? callee.name
-              : undefined;
-        if (called === "reject" && reason) take(results(reason));
+        const rejects =
+          callee.type === "Identifier"
+            ? callee.name === "reject" || isExecutorReject(sourceCode, callee)
+            : callee.type === "MemberExpression" &&
+              propertyName(callee) === "reject";
+        if (rejects && reason) take(results(reason));
       },
       "Program:exit"() {
         for (const node of found) context.report({ node, messageId: "bare" });
