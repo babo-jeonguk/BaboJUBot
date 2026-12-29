@@ -1,10 +1,11 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { EventEmitter, once } from "node:events";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import { describe, expect, it, vi } from "vitest";
-import type { Clock } from "@babojubot/process";
+import { listeningAddress, type Clock } from "@babojubot/process";
 import {
   attemptAll,
   destinationSchema,
@@ -163,7 +164,7 @@ async function fixture(kind: "echo" | "http") {
     server.once("connection", () => resolve())
   );
   return {
-    port: (server.address() as net.AddressInfo).port,
+    port: listeningAddress(server).port,
     accepted,
     connected: () => first,
   };
@@ -207,12 +208,18 @@ function hub(
 }
 
 /** 읽으면 던지는 목적지. 중계가 예상하지 않은 실패를 판정 한가운데서 낸다. */
-const unreadableDestination = (code: string): Destination => ({
-  ...destination({ host: "localhost", port: 1 }),
-  get port(): number {
-    throw Object.assign(new Error("the destination cannot be read"), { code });
-  },
-});
+const unreadableDestination = (code: string): Destination => {
+  const unreadable = Object.assign(
+    new Error("the destination cannot be read"),
+    { code }
+  );
+  return {
+    ...destination({ host: "localhost", port: 1 }),
+    get port(): number {
+      throw unreadable;
+    },
+  };
+};
 
 const identity = {
   organizationId: "00000000-0000-4000-8000-00000000000a",
@@ -304,7 +311,10 @@ async function answerBody(options: http.RequestOptions) {
   expect(answer.statusCode).toBe(200);
   const read = await answerEnding(answer);
   if (read.ending === "broken")
-    throw new Error("the relay's answer broke off", { cause: read.cause });
+    throw new TestEvidenceFailure(
+      { code: "VALUE_MISSING", what: "the end of the relay's answer" },
+      { cause: read.cause }
+    );
   return read.body;
 }
 
@@ -316,7 +326,7 @@ const revalidated = (revalidate: () => Promise<void>) =>
  * 콜백이 시작한 일(다시 보기·닫기)은 사건이 아니라 소유자의 획득이라 `workFromHook`으로 받는다.
  */
 const fromHook = async <T>(held: Promise<T> | undefined, what: string) => {
-  if (!held) throw new Error(`the hook did not start ${what}`);
+  if (!held) throw new TestEvidenceFailure({ code: "VALUE_MISSING", what });
   const observed = folders.observe(held, what);
   const [value] = await Promise.all([
     held,
@@ -329,8 +339,7 @@ async function workFromHook<T>(
   started: Acquiring<T> | undefined,
   what: string
 ) {
-  if (!started) throw new Error(`the hook did not start ${what}`);
-  return folders.within(started, "RELAY_HOOK");
+  return folders.within(present(started, what), "RELAY_HOOK");
 }
 
 const revalidationOf = (revalidate: () => Promise<void>) =>
@@ -559,7 +568,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       { port: 0, host: "127.0.0.1" },
       "the redirecting destination"
     );
-    const port = (redirecting.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(redirecting);
     const { relays } = hub();
     const relay = relays.open({
       identity,
@@ -581,7 +590,10 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       status: 302,
       location: `http://127.0.0.1:${forbidden.port}/inside`,
     });
-    expect((await viaProxy(first.location!)).status).toBe(403);
+    expect(
+      (await viaProxy(present(first.location, "the redirect's location")))
+        .status
+    ).toBe(403);
     expect(accepted).toEqual(["/start"]);
     expect(forbidden.accepted).toHaveLength(0);
   });
@@ -728,7 +740,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
               )
             );
             await recheck.reached;
-            const carrying = dialed.filter((socket) => !socket.destroyed);
+            const carrying = dialed.filter(({ destroyed }) => !destroyed);
             recheck.carrying = carrying;
             const [socket] = carrying;
             if (socket) {
@@ -736,7 +748,10 @@ describe("isolated run relay", needs("file-path-socket"), () => {
               const closed = new Promise<void>((resolve) =>
                 socket.once("close", () => resolve())
               );
-              target.accepted.at(-1)!.resetAndDestroy();
+              present(
+                target.accepted.at(-1),
+                "the connection the destination took"
+              ).resetAndDestroy();
               recheck.closed = awaitedLater(
                 holds.until(
                   closed,
@@ -781,7 +796,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       { port: 0, host: "127.0.0.1" },
       "the destination"
     );
-    const port = (server.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(server);
     const { relays } = hub();
     const relay = relays.open({
       identity,
@@ -824,7 +839,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
         { port: 0, host: "127.0.0.1" },
         "the destination"
       );
-      const port = (server.address() as net.AddressInfo).port;
+      const { port } = listeningAddress(server);
       const { relays, refused, setResearch } = hub();
       setResearch([
         destination({
@@ -840,7 +855,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
         path: `http://localhost:${port}/page`,
       });
       const { body, ending } = await answerEnding(answer, () =>
-        breakOff(answering[0]!)
+        breakOff(present(answering[0], "the destination's connection"))
       );
       expect({ body, ending }).toEqual({ body: "part", ending: "broken" });
       expect(warned.seen()).toEqual([
@@ -871,7 +886,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       { port: 0, host: "127.0.0.1" },
       "the destination"
     );
-    const port = (server.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(server);
     const { relays, refused, setResearch } = hub();
     setResearch([
       destination({
@@ -914,7 +929,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       { port: 0, host: "127.0.0.1" },
       "the destination"
     );
-    const port = (server.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(server);
     const { relays, refused, setResearch } = hub();
     setResearch([
       destination({
@@ -953,7 +968,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       { port: 0, host: "127.0.0.1" },
       "the destination"
     );
-    const port = (server.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(server);
     const { relays, setResearch } = hub();
     setResearch([
       destination({
@@ -1007,7 +1022,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       { port: 0, host: "127.0.0.1" },
       "the destination"
     );
-    const port = (server.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(server);
     const { relays, refused, setResearch } = hub();
     setResearch([
       destination({
@@ -1054,7 +1069,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
         destinationClosed.fire();
       })
     );
-    const port = (server.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(server);
     const { relays, refused, setResearch } = hub();
     setResearch([
       destination({
@@ -1065,7 +1080,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     ]);
     const relay = relays.open({ identity, required: [] });
     await ready(relay);
-    const req = acquireClosable(
+    const upload = acquireClosable(
       folders,
       () =>
         http.request({
@@ -1079,12 +1094,14 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     // 답 전에 스스로 끊은 요청은 Node가 "socket hang up"(ECONNRESET)으로 알린다. 시험 쪽 요청자의 끝이다.
     const hungUp = awaitedLater(
       new Promise<string | undefined>((resolve) =>
-        req.once("error", (error: NodeJS.ErrnoException) => resolve(error.code))
+        upload.once("error", (error: NodeJS.ErrnoException) =>
+          resolve(error.code)
+        )
       )
     );
-    req.write("part");
+    upload.write("part");
     await folders.wait(bodyArrived.arrived, "RELAY_BODY_ARRIVED");
-    req.destroy();
+    upload.destroy();
     expect(await folders.step("RELAY_REQUEST_ENDED", () => hungUp)).toBe(
       "ECONNRESET"
     );
@@ -1129,7 +1146,8 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     const target = await fixture("echo");
     const { relays } = hub({
       research: async () => {
-        throw new Error("db down");
+        const down = new Error("db down");
+        throw down;
       },
     });
     const relay = relays.open({
@@ -1405,7 +1423,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
         failure: { code: "EBUSY" },
       },
       () => relays.open({ identity, required: [] }),
-      (relay) => relay.close()
+      (made) => made.close()
     );
     await ready(relay);
     expect(
@@ -1433,7 +1451,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
         failure: { code: "EBUSY" },
       },
       () => relays.open({ identity, required: [] }),
-      (relay) => relay.close()
+      (made) => made.close()
     );
     await ready(relay);
     const other = new Error("another release of the test failed");
@@ -1480,7 +1498,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
           (address) => path.basename(address) === relaySockets.egress,
           () => relays.open({ identity, required: [] })
         ),
-      (opened) => opened.result.close()
+      (made) => made.result.close()
     );
     const { failedAt } = opened;
     const { refused, result: relay } = opened.result;
@@ -1536,7 +1554,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     expect(failure).toMatchObject({
       errors: [keptFolder(first, "EBUSY"), keptFolder(second, "EBUSY")],
     });
-    expect((failure as AggregateError).errors).toHaveLength(2);
+    expect(failure).toHaveProperty("errors.length", 2);
     expect(warned.seen()).toEqual([
       keptWarning(first, "EBUSY"),
       keptWarning(second, "EBUSY"),
@@ -1624,9 +1642,9 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     }
     const origin = await folders.within(originOf(relay), "RELAY_ORIGIN");
     const { hostname, port, host } = new URL(origin);
-    const ask = async (where: string): Promise<unknown> =>
+    const answerAt = async (where: string): Promise<unknown> =>
       JSON.parse(await answerBody({ host: hostname, port, path: where }));
-    expect([await ask("/one"), await ask("/two")]).toEqual([
+    expect([await answerAt("/one"), await answerAt("/two")]).toEqual([
       { url: "/one", host },
       { url: "/two", host },
     ]);
@@ -1682,9 +1700,12 @@ describe("isolated run relay", needs("file-path-socket"), () => {
           }),
           () => {
             if (left.length > 0)
-              throw new Error(
-                `the relay left ${left.length} loopback server(s) listening`
-              );
+              throw new TestEvidenceFailure({
+                code: "WRONG_COUNT",
+                what: "the loopback servers the relay left listening",
+                expected: 0,
+                actual: left.length,
+              });
           },
         ],
         "the relay's loopback servers"
@@ -1812,9 +1833,10 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       const opened: { directory?: string; closing?: Promise<void> } = {};
       folders.own(async (deadline) => {
         expect(holds.state).toBe("givenUp");
-        if (!opened.closing)
-          throw new Error("the body did not close the relay");
-        await deadline.within(opened.closing, "RELAY_CLOSE");
+        await deadline.within(
+          present(opened.closing, "the close the body asked for"),
+          "RELAY_CLOSE"
+        );
         expect(
           opened.directory !== undefined &&
             entryState(opened.directory) === "present"
@@ -1851,7 +1873,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       { port: 0, host: "127.0.0.1" },
       "the destination"
     );
-    const { port } = server.address() as net.AddressInfo;
+    const { port } = listeningAddress(server);
     const holding = <T>(call: () => T, onHeld?: (socket: net.Socket) => void) =>
       holdingConnectsDuring(folders, port, call, onHeld);
     return { port, holding };
@@ -1902,7 +1924,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     const arrivals = new EventEmitter();
     const nth = async (n: number) => {
       while (sockets.length < n) await once(arrivals, "held");
-      return sockets[n - 1]!;
+      return present(sockets[n - 1], `the held connection ${n}`);
     };
     return {
       onHeld: (socket: net.Socket) => {
@@ -2177,7 +2199,8 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     const { port, holding } = await heldDestination();
     const { relays, setResearch } = hub({
       protectedPorts: () => {
-        throw new Error("protected ports down");
+        const down = new Error("protected ports down");
+        throw down;
       },
     });
     setResearch([
@@ -2219,7 +2242,8 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     );
     expectEstablished(tunnel);
     ports = () => {
-      throw new Error("protected ports down");
+      const down = new Error("protected ports down");
+      throw down;
     };
     await revalidated(() => relays.revalidate(identity.organizationId));
     await tunnelClosed(tunnel);
@@ -2252,7 +2276,8 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     );
     expectEstablished(tunnel);
     research = async () => {
-      throw new Error("db down");
+      const down = new Error("db down");
+      throw down;
     };
     await revalidated(() => relays.revalidate(identity.organizationId));
     await tunnelClosed(tunnel);

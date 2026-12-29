@@ -1,3 +1,5 @@
+import { listeningAddress } from "@babojubot/process";
+import { only, present } from "@babojubot/contracts/testing";
 import http from "node:http";
 import type { ReadableStreamReadResult } from "node:stream/web";
 import net from "node:net";
@@ -74,7 +76,7 @@ declare module "@babojubot/process/test-support" {
 // 연결 실패 무장은 이 파일의 시험 자원 소유자가 맡아, 시험마다 그 정리의 첫 동기 단계에서 끝낸다.
 const owner = testFolders({ tier: "quick" });
 
-type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders };
+type Seen = Pick<http.IncomingMessage, "method" | "url" | "headers">;
 async function listen(handler: http.RequestListener) {
   const server = await acquireListener(
     owner,
@@ -92,7 +94,7 @@ async function listen(handler: http.RequestListener) {
     });
   });
   return {
-    url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+    url: `http://127.0.0.1:${listeningAddress(server).port}`,
     server,
     whenNoConnections: async () => {
       while (open.size > 0) {
@@ -105,7 +107,7 @@ async function listen(handler: http.RequestListener) {
 
 async function upstream() {
   const seen: Seen[] = [];
-  const closed: string[] = [];
+  const closed: Seen["url"][] = [];
   const streams: http.ServerResponse[] = [];
   const seenChanged = new EventEmitter();
   const closedChanged = new EventEmitter();
@@ -115,7 +117,7 @@ async function upstream() {
   // 붙잡은 스트림의 끝은 상류가 얻은 일이다: 시험 본문이 그 끝을 단계로 확인한다.
   const echoEnds: Acquiring<unknown>[] = [];
   const { url, server } = await listen((req, res) => {
-    seen.push({ method: req.method!, url: req.url!, headers: req.headers });
+    seen.push({ method: req.method, url: req.url, headers: req.headers });
     seenChanged.emit("seen");
     req.resume();
     if (req.url?.startsWith("/base/v1/rejected")) {
@@ -193,7 +195,7 @@ async function upstream() {
       res.write("data: first\n\n");
       streams.push(res);
       res.on("close", () => {
-        closed.push(req.url!);
+        closed.push(req.url);
         closedChanged.emit("closed");
       });
       return;
@@ -218,6 +220,12 @@ async function upstream() {
     rejectTogether: (count: number) => {
       rejectedTogether = count;
     },
+    /** 상류가 하나뿐인 스트림의 연결을 RST로 끊는다. */
+    resetStream: () =>
+      present(
+        only(streams, "the upstream's stream").socket,
+        "the stream's connection"
+      ).resetAndDestroy(),
     finishEchoStream: () => echoRead.open(),
     echoStreamEnded: async () => {
       const ending = echoEnds.shift();
@@ -330,7 +338,7 @@ async function holdingTransport(target: string, parkedTag: string) {
     "the holding transport"
   );
   return {
-    url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}${to.pathname}`,
+    url: `http://127.0.0.1:${listeningAddress(server).port}${to.pathname}`,
     parked,
     deliver: () => {
       const late = connect();
@@ -530,18 +538,19 @@ async function streamed(
     (cutBy !== undefined && error === cutBy.signal.reason);
   const opened = owner.acquire(
     async (signal) => {
-      const response = await send(
+      const answer = await send(
         url,
         token,
         pathname,
         {},
         cutBy ? AbortSignal.any([signal, cutBy.signal]) : signal
       );
-      return { response, reader: response.body!.getReader() };
+      const body = present(answer.body, "the body of the streamed answer");
+      return { response: answer, reader: body.getReader() };
     },
-    async ({ reader }, deadline) => {
+    async (streaming, deadline) => {
       await deadline.within(
-        reader.cancel().catch((error: unknown) => {
+        streaming.reader.cancel().catch((error: unknown) => {
           if (!expectedCancel(error)) throw error;
         }),
         "CREDENTIAL_RELAY_STREAM_CLOSE"
@@ -692,7 +701,7 @@ describe("the credential relay", () => {
     expect(new TextDecoder().decode((await stream.next()).value)).toContain(
       "first"
     );
-    up.streams[0]!.socket!.resetAndDestroy();
+    up.resetStream();
     await expect(stream.rest()).rejects.toSatisfy(cutBySocket);
     expect(warned.seen()).toEqual([
       { event: "credential-relay.answer-broke-off", cause: "ECONNRESET" },
@@ -733,7 +742,7 @@ describe("the credential relay", () => {
       { port: 0, host: "127.0.0.1" },
       "the malformed upstream"
     );
-    const port = (malformed.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(malformed);
     const { relay, url } = await setup({
       through: async (up) => `http://127.0.0.1:${port}${new URL(up).pathname}`,
     });
@@ -770,7 +779,7 @@ describe("the credential relay", () => {
       { port: 0, host: "127.0.0.1" },
       "the switching upstream"
     );
-    const port = (switching.address() as net.AddressInfo).port;
+    const { port } = listeningAddress(switching);
     const { relay, url } = await setup({
       through: async (up) => `http://127.0.0.1:${port}${new URL(up).pathname}`,
     });
@@ -854,18 +863,17 @@ describe("the credential relay", () => {
     expect(answer.status).toBe(200);
     expect(JSON.parse(answer.text)).toEqual({ ok: true });
     expect(answer.headers.get("set-cookie")).toBeNull();
-    expect(up.seen).toHaveLength(1);
-    const [request] = up.seen;
-    expect(request!.url).toBe("/base/v1/messages?beta=true");
-    expect(request!.headers.authorization).toBe("Bearer real-account-secret");
-    expect(request!.headers["anthropic-beta"]).toBe("oauth-2025-04-20");
-    expect(request!.headers.cookie).toBeUndefined();
-    expect(request!.headers["x-forwarded-host"]).toBeUndefined();
-    expect(JSON.stringify(request!.headers)).not.toMatch(
+    const request = only(up.seen, "the request the upstream got");
+    expect(request.url).toBe("/base/v1/messages?beta=true");
+    expect(request.headers.authorization).toBe("Bearer real-account-secret");
+    expect(request.headers["anthropic-beta"]).toBe("oauth-2025-04-20");
+    expect(request.headers.cookie).toBeUndefined();
+    expect(request.headers["x-forwarded-host"]).toBeUndefined();
+    expect(JSON.stringify(request.headers)).not.toMatch(
       /x-babojubot|organization-id|run-id/
     );
-    expect(request!.headers.host).not.toBe("attacker.invalid");
-    expect(JSON.stringify(request!.headers)).not.toContain(grant.token);
+    expect(request.headers.host).not.toBe("attacker.invalid");
+    expect(JSON.stringify(request.headers)).not.toContain(grant.token);
   });
 
   it("refuses a missing, unknown or other connection's grant and an operation outside the profile before reading the credential or reaching the upstream", async () => {
@@ -996,7 +1004,9 @@ describe("the credential relay", () => {
       "accept-encoding": "gzip, br",
     });
     expect(plain.status).toBe(200);
-    expect(up.seen[0]!.headers["accept-encoding"]).toBe("identity");
+    expect(up.seen.map(({ headers }) => headers["accept-encoding"])).toEqual([
+      "identity",
+    ]);
     const compressed = await answered(url, grant.token, "/v1/compressed");
     expect(compressed.status).toBe(502);
     expect(compressed.headers.get("content-encoding")).toBeNull();
@@ -1078,7 +1088,8 @@ describe("the credential relay", () => {
     let available = false;
     const { up, relay, url } = await setup({
       credential: async () => {
-        if (!available) throw new Error("missing");
+        const missing = new Error("missing");
+        if (!available) throw missing;
         return "real-account-secret";
       },
     });
@@ -1183,11 +1194,10 @@ describe("the credential relay's per-connection differences", () => {
     const grant = relay.grant(scope());
     const answer = await answered(url, grant.token, "/family/messages?beta=1");
     expect(answer.status).toBe(200);
-    expect(up.seen.map((request) => request.url)).toEqual([
-      "/base/anthropic/v1/messages?beta=1",
-    ]);
-    expect(up.seen[0]!.headers["x-api-key"]).toBe("real-access-token");
-    expect(up.seen[0]!.headers.authorization).toBeUndefined();
+    const sent = only(up.seen, "the request the upstream got");
+    expect(sent.url).toBe("/base/anthropic/v1/messages?beta=1");
+    expect(sent.headers["x-api-key"]).toBe("real-access-token");
+    expect(sent.headers.authorization).toBeUndefined();
     // 중계 주소의 경로 그대로는 허용하지 않는다(상류 경로를 직접 고르지 못한다).
     expect(
       (await answered(url, grant.token, "/anthropic/v1/messages")).status
@@ -1217,14 +1227,14 @@ describe("the credential relay's per-connection differences", () => {
       "x-goog-api-key": grant.token,
     });
     expect(answer.status).toBe(200);
-    const [request] = up.seen;
-    expect(request!.headers.authorization).toBe("Bearer real-access-token");
-    expect(request!.headers["chatgpt-account-id"]).toBeUndefined();
+    const request = only(up.seen, "the request the upstream got");
+    expect(request.headers.authorization).toBe("Bearer real-access-token");
+    expect(request.headers["chatgpt-account-id"]).toBeUndefined();
     expect(
-      request!.headers["x-openai-account-routing-override"]
+      request.headers["x-openai-account-routing-override"]
     ).toBeUndefined();
-    expect(request!.headers["x-goog-api-key"]).toBeUndefined();
-    expect(JSON.stringify(request!.headers)).not.toContain(grant.token);
+    expect(request.headers["x-goog-api-key"]).toBeUndefined();
+    expect(JSON.stringify(request.headers)).not.toContain(grant.token);
   });
 
   it("never returns an injected secret taken from a credential document, in a header, an error body or across stream chunks", async () => {
@@ -1298,11 +1308,10 @@ describe("the credential relay's per-connection differences", () => {
     const grant = relay.grant(scope());
     const response = await answered(url, grant.token, "/free/responses");
     expect(response.status).toBe(200);
-    expect(up.seen.map((request) => request.url)).toEqual([
-      "/base/zen/v1/responses",
-    ]);
-    expect(up.seen[0]!.headers.authorization).toBe("Bearer public");
-    expect(JSON.stringify(up.seen[0]!.headers)).not.toContain(grant.token);
+    const sent = only(up.seen, "the request the upstream got");
+    expect(sent.url).toBe("/base/zen/v1/responses");
+    expect(sent.headers.authorization).toBe("Bearer public");
+    expect(JSON.stringify(sent.headers)).not.toContain(grant.token);
     const refused = await answered(url, grant.token, "/free/rejected");
     expect(refused.status).toBe(401);
     expect(relay.failed()).toBe(false);
@@ -1330,7 +1339,7 @@ describe("the credential relay's per-connection differences", () => {
     expect(new TextDecoder().decode((await stream.next()).value)).toContain(
       "first"
     );
-    up.streams[0]!.socket!.resetAndDestroy();
+    up.resetStream();
     await expect(stream.rest()).rejects.toSatisfy(cutBySocket);
     expect(warned.seen()).toEqual([
       { event: "credential-relay.answer-broke-off", cause: "ECONNRESET" },
@@ -1349,8 +1358,9 @@ describe("the credential relay's per-connection differences", () => {
       "x-api-key": grant.token,
     });
     expect(response.status).toBe(200);
-    expect(up.seen[0]!.headers.authorization).toBe("Bearer public");
-    expect(JSON.stringify(up.seen[0]!.headers)).not.toContain(grant.token);
+    const sent = only(up.seen, "the request the upstream got");
+    expect(sent.headers.authorization).toBe("Bearer public");
+    expect(JSON.stringify(sent.headers)).not.toContain(grant.token);
     // 원본을 쓰는 경로도 같다.
     expect(
       (
@@ -1360,7 +1370,10 @@ describe("the credential relay's per-connection differences", () => {
         })
       ).status
     ).toBe(200);
-    expect(up.seen[1]!.headers.authorization).toBe("Bearer real-access-token");
+    expect(up.seen.map(({ headers }) => headers.authorization)).toEqual([
+      "Bearer public",
+      "Bearer real-access-token",
+    ]);
   });
 
   it("refuses a request that carries two different runs' grants", async () => {
@@ -1408,10 +1421,9 @@ describe("the credential relay and the run identity the Relay adds", () => {
       identity("org-a", "run-1")
     );
     expect(response.status).toBe(200);
-    expect(
-      up.seen[0]!.headers[relayIdentityHeaders.organization]
-    ).toBeUndefined();
-    expect(up.seen[0]!.headers[relayIdentityHeaders.run]).toBeUndefined();
+    const { headers } = only(up.seen, "the request the upstream got");
+    expect(headers[relayIdentityHeaders.organization]).toBeUndefined();
+    expect(headers[relayIdentityHeaders.run]).toBeUndefined();
   });
 
   it("keeps the organization and run a grant was issued for", () => {
@@ -1433,19 +1445,22 @@ describe("the credential relay and the run identity the Relay adds", () => {
 describe("the credential relay with runs that overlap", () => {
   /** 원본 읽기를 하나씩 소유자 gate에 붙잡아 두고 `release(n)`으로 그 읽기를 끝낸다. */
   function heldReads(count: number, login = "real-account-secret") {
-    const holds = Array.from({ length: count }, () => owner.gate());
-    const starts = Array.from({ length: count }, () => owner.signal());
+    const holds = Array.from({ length: count }, () => ({
+      gate: owner.gate(),
+      started: owner.signal(),
+    }));
+    const nth = (n: number) => present(holds[n], `the held read ${n}`);
     let reads = 0;
     return {
       credential: async () => {
-        const n = reads++;
-        starts[n]?.fire();
-        await holds[n]?.wait(neverAborted);
+        const hold = holds[reads++];
+        hold?.started.fire();
+        await hold?.gate.wait(neverAborted);
         return login;
       },
       started: (n: number) =>
-        owner.wait(starts[n]!.arrived, "CREDENTIAL_RELAY_READ_START"),
-      release: (n: number) => holds[n]!.open(),
+        owner.wait(nth(n).started.arrived, "CREDENTIAL_RELAY_READ_START"),
+      release: (n: number) => nth(n).gate.open(),
     };
   }
   /**
@@ -1533,7 +1548,7 @@ describe("the credential relay with runs that overlap", () => {
     await streamB.next();
     cancelA.abort();
     await expect(streamA.rest()).rejects.toSatisfy(cutBySocket);
-    up.streams[1]!.write("data: after\n\n");
+    present(up.streams[1], "the second stream").write("data: after\n\n");
     expect(new TextDecoder().decode((await streamB.next()).value)).toBe(
       "data: after\n\n"
     );
@@ -1620,12 +1635,16 @@ describe("the credential relay with runs that overlap", () => {
     // 중계는 B의 요청을 끊는다. 이미 보낸 B의 바이트는 실패 확정과 재시도가 끝난 뒤에야 상류에 도착한다.
     const held = heldReads(2, "expired-login");
     let login: string | undefined;
-    let transport!: Awaited<ReturnType<typeof holdingTransport>>;
+    const transports: Awaited<ReturnType<typeof holdingTransport>>[] = [];
     const { up, relay, url } = await setup({
       credential: async () => login ?? held.credential(),
-      through: async (target) =>
-        (transport = await holdingTransport(target, "initial-b")).url,
+      through: async (target) => {
+        const made = await holdingTransport(target, "initial-b");
+        transports.push(made);
+        return made.url;
+      },
     });
+    const transport = only(transports, "the holding transport");
     const notified: boolean[] = [];
     relay.onFailure(() => notified.push(relay.failed()));
     const a = relay.grant(scope());

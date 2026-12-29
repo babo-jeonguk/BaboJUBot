@@ -1,6 +1,10 @@
 import type { ModelOption } from "@babojubot/contracts";
 import { describe, expect, it } from "vitest";
-import { createFakeProviders, listProviderModels } from "./providers.ts";
+import {
+  createFakeProvider,
+  createFakeProviders,
+  listProviderModels,
+} from "./providers.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
@@ -30,23 +34,34 @@ const fetchModels = (connection: Parameters<typeof listProviderModels>[0]) =>
 
 describe("fake provider connections", () => {
   it("names each connection apart and gives each its own fixed models", () => {
-    const [first, second] = createFakeProviders(2);
-    expect([first!.id, first!.label]).toEqual(["fake", "가짜 프로바이더"]);
-    expect([second!.id, second!.label]).toEqual([
-      "fake-2",
-      "가짜 프로바이더 2",
-    ]);
-    expect(first!.models.map((m) => m.id)).toEqual(["fake-mini", "fake-max"]);
-    expect(second!.models.map((m) => m.id)).toEqual([
-      "fake-2-mini",
-      "fake-2-max",
+    expect(
+      createFakeProviders(2).map(({ id, label, models }) => ({
+        id,
+        label,
+        models: models.map((model) => model.id),
+      }))
+    ).toEqual([
+      {
+        id: "fake",
+        label: "가짜 프로바이더",
+        models: ["fake-mini", "fake-max"],
+      },
+      {
+        id: "fake-2",
+        label: "가짜 프로바이더 2",
+        models: ["fake-2-mini", "fake-2-max"],
+      },
     ]);
   });
 });
 
 describe("listProviderModels", () => {
-  const [base] = createFakeProviders(1);
-  const fixed = base!.models;
+  const base = createFakeProvider();
+  const fixed = base.models;
+  const failingFetch = async (): Promise<never> => {
+    const offline = new Error("offline");
+    throw offline;
+  };
   const listed = (models: readonly ModelOption[]) => ({
     kind: "listed",
     models,
@@ -56,25 +71,25 @@ describe("listProviderModels", () => {
     const fetched = [{ id: "live-1", label: "받아 온 모델" }];
     expect(
       await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels({ ...base!, listModels: async () => fetched })
+        listProviderModels({ ...base, listModels: async () => fetched })
       )
     ).toEqual(listed(fetched));
-    expect(await fetchModels(base!)).toEqual(listed(fixed));
+    expect(await fetchModels(base)).toEqual(listed(fixed));
     const attempts: string[] = [];
     expect(
       await owner.step("PROVIDER_MODELS", () =>
         listProviderModels({
-          ...base!,
+          ...base,
           listModels: async () => {
             attempts.push("failed");
-            throw new Error("offline");
+            return failingFetch();
           },
         })
       )
     ).toEqual(listed(fixed));
     let empty = true;
     const connection = {
-      ...base!,
+      ...base,
       listModels: async () => {
         attempts.push(empty ? "empty" : "filled");
         return empty ? [] : fetched;
@@ -91,16 +106,14 @@ describe("listProviderModels", () => {
   });
 
   it("tells a confirmed empty list from a list it could not get, when it has nothing else to show", async () => {
-    const without = { ...base!, models: [] };
+    const without = { ...base, models: [] };
     expect(
       await fetchModels({ ...without, listModels: async () => [] })
     ).toEqual({ kind: "empty" });
     expect(
       await fetchModels({
         ...without,
-        listModels: async () => {
-          throw new Error("offline");
-        },
+        listModels: failingFetch,
       })
     ).toEqual({ kind: "unavailable" });
     expect(await fetchModels(without)).toEqual({ kind: "unavailable" });
@@ -113,7 +126,7 @@ describe("listProviderModels", () => {
       owner.step("PROVIDER_MODELS", () =>
         listProviderModels(
           {
-            ...base!,
+            ...base,
             models: [],
             listModels: async () => {
               await late.wait(new AbortController().signal);
@@ -133,13 +146,13 @@ describe("listProviderModels", () => {
   });
 
   it.each([
-    ["fails", () => Promise.reject(new Error("offline"))],
+    ["fails", failingFetch],
     ["comes back empty", () => Promise.resolve([])],
   ])("keeps the list it had when a new fetch %s", async (_name, next) => {
     const fetched = [{ id: "live-1", label: "모델" }];
     let calls = 0;
     const connection = {
-      ...base!,
+      ...base,
       models: [],
       listModels: () => (++calls === 1 ? Promise.resolve(fetched) : next()),
     };
@@ -155,7 +168,7 @@ describe("listProviderModels", () => {
   it("shows the ID when a program gives a model no usable name, so one row cannot break the whole list", async () => {
     const models = await owner.step("PROVIDER_MODELS", () =>
       listProviderModels({
-        ...base!,
+        ...base,
         listModels: async () => [
           { id: "empty", label: "" },
           { id: "blank", label: "   " },
@@ -181,7 +194,7 @@ describe("listProviderModels", () => {
   it("leaves out models whose ID the contract refuses, and keeps the rest", async () => {
     const longest = { id: "m".repeat(200), label: "가장 긴 ID" };
     const models = await fetchModels({
-      ...base!,
+      ...base,
       listModels: async () => [
         ...unusable,
         longest,
@@ -197,7 +210,7 @@ describe("listProviderModels", () => {
     const warned = watchDiagnostics(owner, "warn");
     expect(
       await fetchModels({
-        ...base!,
+        ...base,
         models: [],
         listModels: async () => unusable,
       })
@@ -217,7 +230,7 @@ describe("listProviderModels", () => {
     // The list arrives only when the test lets it, so the wait surely runs out first however slow the machine is.
     const late = owner.gate();
     const connection = {
-      ...base!,
+      ...base,
       listModels: async () => {
         calls++;
         await late.wait(new AbortController().signal);
@@ -251,7 +264,7 @@ describe("listProviderModels", () => {
     const fetched = [{ id: "live-1", label: "받아 온 모델" }];
     let calls = 0;
     const connection = {
-      ...base!,
+      ...base,
       listModels: async () => {
         calls++;
         return fetched;
@@ -268,7 +281,7 @@ describe("listProviderModels", () => {
     const started = owner.signal();
     const released = owner.gate();
     const connection = {
-      ...base!,
+      ...base,
       listModels: () => {
         calls++;
         if (calls === 1)
@@ -307,7 +320,7 @@ describe("listProviderModels", () => {
   it("waits for a new list when the caller asks for a fresh one", async () => {
     let version = 1;
     const connection = {
-      ...base!,
+      ...base,
       listModels: async () => [{ id: `live-${version}`, label: "모델" }],
     };
     await fetchModels(connection);
@@ -328,16 +341,17 @@ describe("listProviderModels", () => {
   it("stops a fetch that outlives its limit", async () => {
     const clock = manualClock();
     const aborted = owner.signal();
+    const stopped = new Error("stopped");
     const warned = watchDiagnostics(owner, "warn");
     let started = false;
     const connection = {
-      ...base!,
+      ...base,
       listModels: (signal: AbortSignal) => {
         started = true;
         return new Promise<never>((_, reject) =>
           signal.addEventListener("abort", () => {
             aborted.fire();
-            reject(new Error("stopped"));
+            reject(stopped);
           })
         );
       },
