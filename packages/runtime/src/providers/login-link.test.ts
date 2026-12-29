@@ -29,6 +29,7 @@ import {
   codexCallLimits,
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -228,11 +229,9 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
         path.dirname(antigravityToken(connection)),
         path.dirname(
           antigravityToken(
-            path.join(
-              connection,
-              "organizations",
+            connectionFolders(env.root, "antigravity").host(
               input.identity.organizationId
-            )
+            ).path
           )
         ),
       ]);
@@ -271,7 +270,8 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
       ).toBe('{"synthetic":1}');
       expect(refusedFolders(refused.refused)).toEqual([
         connection,
-        path.join(connection, "organizations", input.identity.organizationId),
+        connectionFolders(env.root, "codex").host(input.identity.organizationId)
+          .path,
       ]);
     });
 
@@ -324,11 +324,9 @@ describe("a file left at an organization's login place", () => {
       const connection = path.join(env.root, "providers", id);
       const login = path.join(connection, "login", original);
       const input = await env.requestFor();
-      const organization = path.join(
-        connection,
-        "organizations",
+      const organization = connectionFolders(env.root, id).host(
         input.identity.organizationId
-      );
+      ).path;
       const planted = path.join(organization, ...place);
       await folders.step("LOGIN_LINK_IO", async () => {
         await mkdir(path.dirname(login), { recursive: true });
@@ -467,7 +465,9 @@ describe("a machine that stops being able to create links", () => {
     });
     const organization = (id: string) =>
       path.dirname(
-        antigravityToken(path.join(connection, "organizations", id))
+        antigravityToken(
+          connectionFolders(env.root, "antigravity").host(id).path
+        )
       );
     expect(refusedFolders(refused.refused)).toEqual([
       path.dirname(antigravityToken(connection)),
@@ -524,7 +524,7 @@ describe("a machine that stops being able to create links", () => {
     );
     expect(await reader.last()).toBe('{"new":1}');
     const organization = (id: string) =>
-      path.join(connection, "organizations", id);
+      connectionFolders(env.root, "codex").host(id).path;
     expect(refusedFolders(refused.refused)).toEqual([
       connection,
       organization(a),

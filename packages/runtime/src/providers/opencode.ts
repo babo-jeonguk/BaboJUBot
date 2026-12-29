@@ -1173,8 +1173,6 @@ export function createOpenCodeProvider(options: {
     string,
     (message: SteerMessage) => Promise<SteerOutcome>
   >();
-  const isolatedRuns = new Map<string, number>();
-  const copying = new Map<string, Set<Promise<void>>>();
   const catalog = async (signal: AbortSignal) => {
     await prepare();
     const service = await server(signal);
@@ -1269,30 +1267,17 @@ export function createOpenCodeProvider(options: {
   ): Promise<RunResult> {
     let service: Awaited<ReturnType<typeof server>> | undefined,
       grant: RelayGrant | undefined;
-    const organizationId = input.identity.organizationId;
-    let counted = false;
     try {
-      const organization = folders.organization(input.identity.organizationId);
-      const placement = placeAttempt(options.container, organization, input);
+      const productHome = folders.home(
+        input.identity.organizationId,
+        input.execution
+      );
+      const organization = productHome.path;
+      const placement = placeAttempt(options.container, productHome, input);
       if (!placement) return failure();
       const inContainer = placement.container;
-      if (inContainer) {
-        isolatedRuns.set(
-          organizationId,
-          (isolatedRuns.get(organizationId) ?? 0) + 1
-        );
-        counted = true;
-      }
       await prepare();
       await mkdir(organization, { recursive: true, mode: 0o700 });
-      const copies = inContainer && copying.get(organizationId);
-      if (copies && copies.size > 0) {
-        await control.emit({
-          type: "progress",
-          text: "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다.",
-        });
-        await Promise.all(copies);
-      }
       if (inContainer) {
         const refusal = residueRefusalFor(
           await openCodeLoginResidue(home, organization)
@@ -1404,24 +1389,7 @@ export function createOpenCodeProvider(options: {
           objectsIn(await api.json("/api/credential"), "the login list").length
         )
           return { ...failure(), error: residueRefusal };
-      } else if (isolatedRuns.get(organizationId)) {
-        // 살아 있는 격리 컨테이너가 조직의 제품 폴더를 넣은 채 돌고 있다.
-        await runControl.emit({
-          type: "progress",
-          text: "같은 조직의 격리 실행이 진행 중이라 연결의 로그인을 조직 폴더로 옮기지 않았습니다.",
-        });
-      } else {
-        const copy = copyLogin(api, runControl.signal);
-        const pending = copying.get(organizationId) ?? new Set<Promise<void>>();
-        pending.add(copy);
-        copying.set(organizationId, pending);
-        try {
-          await copy;
-        } finally {
-          pending.delete(copy);
-          if (!pending.size) copying.delete(organizationId);
-        }
-      }
+      } else await copyLogin(api, runControl.signal);
       const { selected, events: feed } = await api.choose(input.model);
       let session: ListedSession | undefined;
       if (typeof input.previousSession?.id === "string") {
@@ -1611,16 +1579,7 @@ export function createOpenCodeProvider(options: {
     } finally {
       grant?.revoke();
       active.delete(input.identity.runId);
-      try {
-        await service?.close();
-      } finally {
-        // 컨테이너를 지운 뒤에야 이 격리 실행을 센 것에서 뺀다.
-        if (counted) {
-          const remaining = (isolatedRuns.get(organizationId) ?? 1) - 1;
-          if (remaining) isolatedRuns.set(organizationId, remaining);
-          else isolatedRuns.delete(organizationId);
-        }
-      }
+      await service?.close();
     }
   }
   return {

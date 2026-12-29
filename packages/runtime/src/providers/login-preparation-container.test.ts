@@ -35,6 +35,7 @@ import {
   setRefusal,
   spawned,
 } from "./login-preparation-doubles-support.ts";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -146,7 +147,8 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     };
   };
   const organization = (organizationId: string) =>
-    path.join(folder, "organizations", organizationId);
+    connectionFolders(root, connection.id).home(organizationId, "container")
+      .path;
   const loginAt = (organizationId: string) =>
     path.join(organization(organizationId), ...connection.place);
   /** 프로그램이 돌기 전에는 파일이 없다. */
@@ -358,7 +360,8 @@ describe.each(connections)("$name", (connection) => {
       );
       expect(
         sources.filter((source) => insideFolder(env.folder, source))
-      ).toEqual([env.organization(a)]);
+      ).toEqual([]);
+      expect(sources).toContain(env.organization(a));
       // 붙인 자리는 실행 중에 모두 훑었고(실행이 끝나면 임시 자리는 지워진다), 로그인 내용이 든 파일은 없다.
       expect(await env.mountScans()).toEqual([{ sources, holding: [] }]);
       expect((await env.dumps()).map((one) => one.HOME)).toEqual([

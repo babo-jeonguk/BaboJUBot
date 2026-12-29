@@ -3,6 +3,7 @@ import {
   mkdir,
   readdir,
   readFile,
+  readlink,
   realpath,
   rm,
   symlink,
@@ -35,6 +36,7 @@ import {
   hasErrorCode,
   orIfMissing,
   type EgressRefusal,
+  type Execution,
   type ProviderConnection,
   type RunRequest,
 } from "@babojubot/contracts";
@@ -138,6 +140,7 @@ import type { NetworkScene } from "../../test-fixtures/container-network/scene.t
 import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { cleanupList } from "./cleanup-list.ts";
+import { connectionFolders } from "./folders.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
 type TreeStub = { result: () => unknown; ran: unknown[][] };
@@ -496,8 +499,12 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
     };
   };
   const calls = () => dockerCalls(state);
+  /** 이 조직의 제품 폴더. 적지 않으면 격리 실행의 것이다. */
+  const homeOf = (id: string, execution: Execution = "container") =>
+    connectionFolders(root, id).home(org, execution).path;
   return {
     root,
+    homeOf,
     state,
     container,
     isolated,
@@ -594,7 +601,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const run = runCall(calls);
     const args = run.args;
     // 그 조직의 제품 폴더. 로그인 토큰이 든 연결 폴더는 넣지 않는다.
-    const home = path.join(env.root, "providers/claude/organizations", env.org);
+    const home = env.homeOf("claude");
     // Windows에는 uid가 없어 Docker Desktop이 정한 사용자로 돈다.
     expect(valuesOf(args, "--user")).toEqual(
       process.getuid && process.getgid
@@ -1103,9 +1110,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const calls = await env.calls();
     const run = runCall(calls);
     expect(valuesOf(run.args, "--workdir")).toEqual([env.shared]);
-    expect(run.env?.HOME).toBe(
-      path.join(env.root, "providers/claude/organizations", env.org)
-    );
+    expect(run.env?.HOME).toBe(env.homeOf("claude"));
     expect(removed(calls, nameOf(run))).toBe(true);
   });
 
@@ -1256,7 +1261,7 @@ describe(
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
-      const data = path.join(connection, "organizations", env.org, "data");
+      const data = path.join(env.homeOf("opencode"), "data");
       expect(
         await folders.rejection(
           folders.acquire(
@@ -1293,12 +1298,7 @@ describe(
       const env = await setup({
         opencode: [...fake("opencode-simulator.mjs"), "--catalog", catalog],
       });
-      const data = path.join(
-        env.root,
-        "providers/opencode/organizations",
-        env.org,
-        "data"
-      );
+      const data = path.join(env.homeOf("opencode"), "data");
       await folders.step("CONTAINER_IO", async () => {
         await mkdir(data, { recursive: true });
         await writeFile(
@@ -1337,14 +1337,7 @@ describe(
       "does not start %s over a login left as a file in the organization's product folder",
       async (_name, id, create, file, _limits) => {
         const env = await setup({});
-        const target = path.join(
-          env.root,
-          "providers",
-          id,
-          "organizations",
-          env.org,
-          ...file
-        );
+        const target = path.join(env.homeOf(id), ...file);
         await folders.step("CONTAINER_IO", async () => {
           await mkdir(path.dirname(target), { recursive: true });
           await writeFile(target, "{}");
@@ -1367,13 +1360,7 @@ describe(
 
     it("does not start Antigravity over a file in place of a folder on the way to its login place, saying it could not check", async () => {
       const env = await setup({});
-      const organization = path.join(
-        env.root,
-        "providers",
-        "antigravity",
-        "organizations",
-        env.org
-      );
+      const organization = env.homeOf("antigravity");
       await folders.step("CONTAINER_IO", async () => {
         await mkdir(path.join(organization, ".gemini"), { recursive: true });
         await writeFile(
@@ -1436,8 +1423,8 @@ describe(
         const env = await setup({ codex: scanner, agy: scanner });
         const connection = path.join(env.root, "providers", id);
         const login = path.join(connection, "login", original);
-        // 다른 판의 제품이나 컨테이너가 조직 제품 폴더의 로그인 자리에 남길 수 있는, 로그인 모양의 보통 파일.
-        const left = path.join(connection, "organizations", env.org, ...file);
+        // 링크 대신 보통 파일을 쓰는 프로그램이 이 컴퓨터 쪽 홈의 로그인 자리에 남길 수 있는, 로그인 모양의 파일.
+        const left = path.join(env.homeOf(id, "host"), ...file);
         await folders.step("CONTAINER_IO", async () => {
           await mkdir(path.dirname(login), { recursive: true });
           await writeFile(login, '{"real":1}');
@@ -1512,47 +1499,35 @@ describe(
         antigravityLimits,
       ],
     ] as const)(
-      "starts %s over the link to the connection's login this machine left, but not over a link to anywhere else",
+      "does not start %s over a link at its login place, whatever the link names, and leaves both as they are",
       async (_name, id, create, file, original, _limits) => {
         const env = await setup({});
-        const target = path.join(
-          env.root,
-          "providers",
-          id,
-          "organizations",
-          env.org,
-          ...file
-        );
-        await folders.step("CONTAINER_IO", async () => {
-          await mkdir(path.dirname(target), { recursive: true });
-          // 이 컴퓨터에서 돈 실행이 남긴 링크. 연결 폴더는 컨테이너에 없으므로 안에서는 비어 있다.
-          await symlink(
-            path.join(env.root, "providers", id, "login", original),
-            target
-          );
-        });
+        const target = path.join(env.homeOf(id), ...file);
+        const login = path.join(env.root, "providers", id, "login", original);
+        const beside = path.join(path.dirname(target), "copy");
+        await putFixtureFile(login, "REAL LOGIN", 0o600);
+        await putFixtureFile(beside, "");
         const provider = create({
           dataDir: env.root,
           container: env.container,
         });
-        await folders.within(
-          provider.adapter.execute(env.isolated(), control()),
-          "PROVIDER_EXECUTE"
-        );
+        for (const named of [login, beside]) {
+          await folders.step("CONTAINER_IO", async () => {
+            await rm(target, { force: true });
+            await symlink(named, target);
+          });
+          const refused = await folders.within(
+            provider.adapter.execute(env.isolated(), control()),
+            "PROVIDER_EXECUTE"
+          );
+          expect(refused.stopReason).toBe("failed");
+          expectUnverified(refused.error, "notRegular");
+          expect(await io(() => readlink(target))).toBe(named);
+        }
+        expect(await readText(login)).toBe("REAL LOGIN");
         expect(
           (await env.calls()).some((call) => call.args.includes("run"))
-        ).toBe(true);
-        // 컨테이너에 들어가는 조직 폴더 안의 다른 파일을 가리키는 링크는 남은 로그인이다.
-        await folders.step("CONTAINER_IO", async () => {
-          await rm(target, { force: true });
-          await symlink(path.join(path.dirname(target), "copy"), target);
-        });
-        const refused = await folders.within(
-          provider.adapter.execute(env.isolated(), control()),
-          "PROVIDER_EXECUTE"
-        );
-        expect(refused.stopReason).toBe("failed");
-        expect(refused.error).toContain(leftLogin);
+        ).toBe(false);
       }
     );
   }
@@ -1766,9 +1741,7 @@ describe(
       ],
     ] as const)("does not start over %s", async (_case, leave, because) => {
       const env = await setup(relayProgram());
-      await leave(
-        path.join(env.root, "providers/claude/organizations", env.org, "config")
-      );
+      await leave(path.join(env.homeOf("claude"), "config"));
       const provider = createClaudeProvider({
         dataDir: env.root,
         container: env.container,
@@ -1831,11 +1804,7 @@ describe(
         });
         return required(provider, "credentialRelay");
       });
-      const organization = path.join(
-        env.root,
-        "providers/codex/organizations",
-        env.org
-      );
+      const organization = env.homeOf("codex");
       const input = () => {
         const request = env.isolated();
         request.access = { ...request.access, toolsBaseUrl: network.tools };
@@ -1895,7 +1864,7 @@ describe(
       expect(JSON.stringify(run)).not.toMatch(
         /real-access-token|real-refresh-token|real-id-token/
       );
-      // 조직 폴더는 그 조직의 모든 컨테이너에 들어가므로 권한 값 없는 자리 표시만 두고, 권한이 든 파일은 이 컨테이너에만 그 위에 읽기로 붙인다.
+      // 조직 폴더는 그 조직의 모든 컨테이너에 들어가므로 빈 파일만 두고, 권한이 든 파일은 이 컨테이너에만 그 위에 읽기로 붙인다.
       const loginAt = path.join(t.organization, "auth.json");
       const mount = valuesOf(run.args, "--mount").find((spec) =>
         spec.includes(`target=${loginAt},`)
@@ -1904,7 +1873,7 @@ describe(
       const source = /source=([^,]+)/.exec(mount!)![1]!;
       expect(source).not.toContain(t.organization);
       expect(entryState(source)).toBe("absent");
-      expect(await readText(loginAt)).not.toContain(grant);
+      expect(await readText(loginAt)).toBe("");
       // 실행 시도가 끝나면 권한을 거둔다.
       expect(
         await relayAnswer(`${relayBase}/responses`, {
@@ -1973,28 +1942,21 @@ describe(
       ).toHaveLength(1);
     });
 
-    it("replaces the link to the connection's login this machine left without writing through it, and starts again over the placeholder it left", async () => {
+    it("starts the next run over the empty place it left, without touching the connection's login", async () => {
       const t = await codexSetup();
 
       const original = path.join(t.loginFolder, "auth.json");
       const before = await readText(original);
-      await io(async () => {
-        await mkdir(t.organization, { recursive: true });
-        await symlink(original, path.join(t.organization, "auth.json"));
-      });
-      const first = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
-        "PROVIDER_EXECUTE"
-      );
-      expect(first.stopReason).toBe("completed");
-      expect(await readText(original)).toBe(before);
-      const second = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
-        "PROVIDER_EXECUTE"
-      );
-      expect(second.stopReason).toBe("completed");
-      expect(await readText(original)).toBe(before);
-      expect(t.network.urls).toHaveLength(2);
+      for (const urls of [1, 2]) {
+        const result = await folders.within(
+          t.provider().adapter.execute(t.input(), control()),
+          "PROVIDER_EXECUTE"
+        );
+        expect(result.stopReason).toBe("completed");
+        expect(await readText(original)).toBe(before);
+        expect(await readText(path.join(t.organization, "auth.json"))).toBe("");
+        expect(t.network.urls).toHaveLength(urls);
+      }
     });
 
     it("gives two runs of one organization at the same time each its own grant", async () => {
@@ -2019,34 +1981,6 @@ describe(
       expect(grants).toHaveLength(2);
       expect(new Set(grants).size).toBe(2);
       expect(t.network.urls).toEqual(["/responses", "/responses"]);
-    });
-
-    it("a run with isolation off does not take the placeholder as the connection's login", async () => {
-      const t = await codexSetup();
-
-      const original = path.join(t.loginFolder, "auth.json");
-      const before = await readText(original);
-      expect(
-        (
-          await folders.within(
-            t.provider().adapter.execute(t.input(), control()),
-            "PROVIDER_EXECUTE"
-          )
-        ).stopReason
-      ).toBe("completed");
-      const host: RunRequest = { ...t.input(), execution: "host" };
-      expect(
-        (
-          await folders.within(
-            t.provider().adapter.execute(host, control()),
-            "PROVIDER_EXECUTE"
-          )
-        ).stopReason
-      ).toBe("completed");
-      expect(await readText(original)).toBe(before);
-      expect(await readText(path.join(t.organization, "auth.json"))).toBe(
-        before
-      );
     });
 
     /** Codex의 접근 토큰처럼 만료 시각이 든 JWT 모양 값. */
@@ -2341,7 +2275,7 @@ describe(
         if (model) request.model = model;
         return request;
       };
-      const organization = path.join(connection, "organizations", env.org);
+      const organization = env.homeOf("opencode");
       return { env, network, provider: () => provider, input, organization };
     }
 
@@ -2647,133 +2581,91 @@ describe(
       }
     );
 
-    it("copies no connection login into the organization's product folder while an isolated run of the organization is still going, even after isolation is turned off", async () => {
-      const t = await openCodeSetup(true, true);
-
-      // 이 컴퓨터의 실행이 조직 폴더로 옮겨 가는 연결의 로그인(시뮬레이터 저장소).
-      await io(() =>
-        writeFile(
-          path.join(
-            t.env.root,
-            "providers/opencode/data/synthetic-credentials.json"
-          ),
-          JSON.stringify([
-            {
-              id: "cred_synthetic",
-              integrationID: "opencode-go",
-              label: "Go",
-              active: true,
-              value: { type: "key", key: "synthetic-key" },
-            },
-          ])
-        )
+    /** 이 컴퓨터의 실행이 자기 홈으로 옮겨 가는 연결의 로그인(시뮬레이터 저장소). */
+    const connectionLogin = (t: Awaited<ReturnType<typeof openCodeSetup>>) =>
+      putFixtureFile(
+        path.join(
+          t.env.root,
+          "providers/opencode/data/synthetic-credentials.json"
+        ),
+        JSON.stringify([
+          {
+            id: "cred_synthetic",
+            integrationID: "opencode-go",
+            label: "Go",
+            active: true,
+            value: { type: "key", key: "synthetic-key" },
+          },
+        ])
       );
+    const onHost = (
+      t: Awaited<ReturnType<typeof openCodeSetup>>
+    ): RunRequest => {
+      const base = t.input();
+      return {
+        ...base,
+        execution: "host",
+        identity: { ...base.identity, runId: crypto.randomUUID() },
+      };
+    };
+    const loginIn = (home: string) =>
+      path.join(home, "data", "synthetic-credentials.json");
+
+    it("gives a run with isolation off the connection's login while an isolated run of the organization is still going, and the isolated run's folder none", async () => {
+      const t = await openCodeSetup(true, true);
+      await connectionLogin(t);
       const cancel = new AbortController();
       const isolated = t
         .provider()
         .adapter.execute(t.input(), control(cancel.signal));
-      // 격리 실행의 컨테이너가 조직 제품 폴더를 넣은 채 모델 응답을 기다린다.
+      // 격리 실행의 컨테이너가 제 홈을 넣은 채 모델 응답을 기다린다.
       await folders.wait(t.network.requested, "CONTAINER_UPSTREAM");
       expect(t.network.urls).toHaveLength(1);
-      // 그 사이 사용자가 격리를 끄고, 같은 조직의 다음 실행이 이 컴퓨터에서 돈다.
-      const base = t.input();
       const host = await folders.within(
-        t.provider().adapter.execute(
-          {
-            ...base,
-            execution: "host",
-            identity: { ...base.identity, runId: crypto.randomUUID() },
-          },
-          control()
-        ),
+        t.provider().adapter.execute(onHost(t), control()),
         "PROVIDER_EXECUTE"
       );
       expect(host.stopReason).toBe("completed");
       expect(
-        entryState(
-          path.join(t.organization, "data", "synthetic-credentials.json")
-        )
-      ).toBe("absent");
+        await readText(loginIn(t.env.homeOf("opencode", "host")))
+      ).toContain("synthetic-key");
+      expect(entryState(loginIn(t.organization))).toBe("absent");
       cancel.abort();
       expect(
         (await folders.within(isolated, "PROVIDER_EXECUTE")).stopReason
       ).toBe("cancelled");
     });
 
-    it("starts no container for an isolated run while a run with isolation off is still copying the login into the organization, and refuses once the copy has landed", async () => {
+    it("completes isolated runs before and after a login copy of a run with isolation off lands, and the copy reaches only that run's folder", async () => {
       const t = await openCodeSetup();
-
-      await io(() =>
-        writeFile(
-          path.join(
-            t.env.root,
-            "providers/opencode/data/synthetic-credentials.json"
-          ),
-          JSON.stringify([
-            {
-              id: "cred_synthetic",
-              integrationID: "opencode-go",
-              label: "Go",
-              active: true,
-              value: { type: "key", key: "synthetic-key" },
-            },
-          ])
-        )
-      );
-      // 이 컴퓨터의 실행이 조직 폴더에 로그인을 쓰는 지점에서 기다리게 한다.
-      const data = path.join(t.organization, "data");
-      await io(() => mkdir(data, { recursive: true }));
+      await connectionLogin(t);
+      // 이 컴퓨터의 실행이 제 홈에 로그인을 쓰는 지점에서 기다리게 한다.
+      const hostHome = t.env.homeOf("opencode", "host");
       const p = fixturePoints.scene();
-      await io(() =>
-        writeFile(
-          path.join(data, "fixture-points.json"),
-          JSON.stringify(p.address)
-        )
+      await putFixtureFile(
+        path.join(hostHome, "data", "fixture-points.json"),
+        JSON.stringify(p.address)
       );
-      const base = t.input();
-      const host = t.provider().adapter.execute(
-        {
-          ...base,
-          execution: "host",
-          identity: { ...base.identity, runId: crypto.randomUUID() },
-        },
-        control()
-      );
+      const host = t.provider().adapter.execute(onHost(t), control());
       await p.reached("opencode:credential", "CONTAINER_LOGIN_COPY_HELD", {
         endsWith: host,
       });
-      // 옮기기가 끝나지 않은 동안 같은 조직의 격리 실행이 시작해, 옮기기를 기다린다고 알린 자리에서 멈춘다.
-      // 처음 알린 진행 문구만 담고 신호를 낸다.
-      const waitingForCopy = folders.signal();
-      let waitedFor: string | undefined;
-      const isolated = t.provider().adapter.execute(t.input(), {
-        signal: new AbortController().signal,
-        emit: async (activity: unknown) => {
-          const { type, text } = activity as {
-            type: string;
-            text?: string;
-          };
-          if (type === "progress" && text) {
-            waitedFor ??= text;
-            waitingForCopy.fire();
-          }
-        },
-      });
-      await folders.wait(waitingForCopy.arrived, "CONTAINER_IO");
-      expect(waitedFor).toBe(
-        "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다."
-      );
-      expect(
-        (await t.env.calls()).some((call) => call.args.includes("run"))
-      ).toBe(false);
+      const isolated = async () =>
+        (
+          await folders.within(
+            t.provider().adapter.execute(t.input(), control()),
+            "PROVIDER_EXECUTE"
+          )
+        ).stopReason;
+      expect(await isolated()).toBe("completed");
+      expect(entryState(loginIn(hostHome))).toBe("absent");
       p.release("credential");
       expect((await folders.within(host, "PROVIDER_EXECUTE")).stopReason).toBe(
         "completed"
       );
-      const refused = await folders.within(isolated, "PROVIDER_EXECUTE");
-      expect(refused.stopReason).toBe("failed");
-      expect(refused.error).toContain(leftLogin);
-      expect(t.network.urls).toHaveLength(0);
+      expect(await readText(loginIn(hostHome))).toContain("synthetic-key");
+      expect(await isolated()).toBe("completed");
+      expect(entryState(loginIn(t.organization))).toBe("absent");
     });
 
     it("ends the run as failed with the reason when the relay cannot read the Go login", async () => {
@@ -2834,11 +2726,7 @@ describe(
         });
         return required(provider, "credentialRelay");
       });
-      const organization = path.join(
-        env.root,
-        "providers/antigravity/organizations",
-        env.org
-      );
+      const organization = env.homeOf("antigravity");
       const loginAt = path.join(
         organization,
         ".gemini/antigravity-cli/antigravity-oauth-token"
@@ -2883,10 +2771,8 @@ describe(
       );
       expect(mount).toMatch(/,readonly$/);
       expect(entryState(/source=([^,]+)/.exec(mount!)![1]!)).toBe("absent");
-      // 조직 폴더에는 권한 없는 자리 표시만 남는다.
-      const placeholder: unknown = JSON.parse(await readText(t.loginAt));
-      expect(placeholder).toHaveProperty("token.access_token", "");
-      expect(placeholder).not.toHaveProperty("token.refresh_token");
+      // 조직 폴더에는 빈 파일만 남는다.
+      expect(await readText(t.loginAt)).toBe("");
     });
 
     it("ends the run as failed with the reason when the relay cannot read the login", async () => {
@@ -2959,23 +2845,6 @@ describe(
       expect(t.network.seen[0]!.authorization).toBe(
         `Bearer ${login.token.access_token}`
       );
-    });
-
-    it("a run with isolation off does not take the placeholder as the connection's login", async () => {
-      const t = await agySetup();
-
-      const before = await readText(t.original);
-      await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
-        "PROVIDER_EXECUTE"
-      );
-      const host: RunRequest = { ...t.input(), execution: "host" };
-      await folders.within(
-        t.provider().adapter.execute(host, control()),
-        "PROVIDER_EXECUTE"
-      );
-      expect(await readText(t.original)).toBe(before);
-      expect(await readText(t.loginAt)).toBe(before);
     });
   }
 );
@@ -3402,14 +3271,10 @@ describe(
             const sources = valuesOf(run!.args, "--mount").map(
               (mount) => /source=([^,]+)/.exec(mount)![1]!
             );
-            const organization = path.join(
-              t.folder,
-              "organizations",
-              t.env.org
-            );
             expect(
               sources.filter((source) => folderHolds(t.folder, source))
-            ).toEqual([organization]);
+            ).toEqual([]);
+            expect(sources).toContain(t.env.homeOf(connection.id));
             expect(JSON.stringify(run)).not.toContain("real-access");
             // 로그인은 연결 폴더 자리 하나에만 있다. 조직 폴더에도 없다.
             expect(await t.holding("real-access")).toEqual([t.connectionPlace]);
@@ -3588,13 +3453,13 @@ describe(
         expect(await run(t.isolated())).toBe("completed");
         expect(await run(t.onHost())).toBe("completed");
         // 링크를 모르는 디스크로 데이터 폴더를 옮기면 링크는 따라오지 않는다.
-        const refuse = refuseLinksIn(t.folder, "EPERM");
+        const refuse = refuseLinksIn(t.env.root, "EPERM");
         await io(() => rm(t.connectionPlace, { force: true }));
         expect(await run(t.onHost())).toBe("completed");
         expect(refusedFolders(refuse)).toEqual([
           path.dirname(t.connectionPlace),
           path.dirname(
-            path.join(t.folder, "organizations", t.env.org, ...connection.place)
+            path.join(t.env.homeOf(connection.id, "host"), ...connection.place)
           ),
         ]);
         expect(await run(t.isolated())).toBe("completed");

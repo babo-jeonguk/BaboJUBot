@@ -239,9 +239,9 @@ export async function runAcpSession(
     if (request.workspace?.cwd) {
       cwd = await realpath(request.workspace.cwd);
     } else {
-      const organizationDir = folders.organization(
+      const organizationDir = folders.host(
         request.identity.organizationId
-      );
+      ).path;
       await mkdir(organizationDir, { recursive: true, mode: 0o700 });
       cwd = await realpath(organizationDir);
     }

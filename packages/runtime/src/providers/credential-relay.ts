@@ -1,7 +1,7 @@
 import http from "node:http";
 import https from "node:https";
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, readlink } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
 import {
@@ -584,12 +584,11 @@ const unreadableResidue: ResidueCheck = {
 /** 확인할 수 없는 경로는 남은 로그인으로 접지 않고 확인하지 못한 것으로 돌려준다. 비밀값은 읽지 않는다. */
 export async function credentialResidue(
   home: string,
-  paths: readonly string[],
-  known?: string
+  paths: readonly string[]
 ): Promise<ResidueCheck> {
   for (const relative of paths) {
     const residue = await orIfProbeFailed(
-      () => residueAt(home, relative, known),
+      () => residueAt(home, relative),
       unreadableResidue,
       (error) =>
         diagnostic(
@@ -621,14 +620,10 @@ export async function residueInFolder(
   }
 }
 
-/**
- * 가는 길의 칸이 실제로 없으면 없음이고, 자리에 무엇이 있으면 알려진 원본을 가리키는 링크만 없음이다.
- * 링크 너머는 확인할 수 없으므로 남은 로그인으로 본다.
- */
+/** 가는 길의 칸이 실제로 없으면 없음이고, 자리에 무엇이 있으면 링크여도 남은 로그인이다. */
 async function residueAt(
   home: string,
-  relative: string,
-  known: string | undefined
+  relative: string
 ): Promise<ResidueCheck> {
   const names = relative.split(path.sep === "/" ? "/" : /[/\\]/);
   const name = names.pop();
@@ -640,11 +635,6 @@ async function residueAt(
       hasErrorCode("ENOENT", "ENOTDIR"),
       undefined
     );
-    if (!found) return { state: "none" };
-    if (!found.isSymbolicLink() || known === undefined)
-      return { state: "left" };
-    return (await readlink(at)) !== known
-      ? { state: "left" }
-      : { state: "none" };
+    return { state: found ? "left" : "none" };
   });
 }

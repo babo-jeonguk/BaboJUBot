@@ -21,6 +21,7 @@ import {
   type ContainerLaunch,
   type ContainerSettings,
 } from "./container.ts";
+import { connectionFolders, type ProductHome } from "./folders.ts";
 import { attachedRelayHub } from "./test-support.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
 
@@ -80,11 +81,13 @@ beforeEach(async () => {
         })
       );
   }
-  home = path.join(data, "providers", "claude", "organizations", org);
+  home = homes().home(org, "container").path;
   login = path.join(data, "providers", "claude", "login");
   await fs(() => mkdir(home, { recursive: true }));
   await fs(() => mkdir(login, { recursive: true }));
 });
+
+const homes = (base = data) => connectionFolders(base, "claude");
 
 const workspace = (
   organizationId = org,
@@ -105,18 +108,18 @@ const workspace = (
 function launch(
   options: {
     workspace?: RunRequest["workspace"];
-    home?: string;
+    home?: ProductHome;
     cwd?: string;
     attempt?: string;
     files?: { source: string; target: string }[];
   } = {}
 ): ContainerLaunch {
   const ws = "workspace" in options ? options.workspace : workspace();
-  const placement = placeAttempt(settings, options.home ?? home, {
-    execution: "container",
-    workspace: ws,
-    identity,
-  });
+  const placement = placeAttempt(
+    settings,
+    options.home ?? homes().home(org, "container"),
+    { workspace: ws, identity }
+  );
   return placement!.container!({
     cwd: options.cwd ?? ws?.cwd ?? home,
     program: "claude",
@@ -147,7 +150,6 @@ async function attemptDir() {
 
 describe("container mount grants", needs("docker-isolation"), () => {
   it("mounts the organization folder and own folder writable, peers read-only and the product folder, nothing else", () => {
-    // 연결의 로그인 원본 폴더는 제품 폴더 옆에 있어도 넣지 않는다.
     const { mounts } = launch();
     const base = path.join(data, "organizations", org);
     expect([...mounts].sort((a, b) => a.path.localeCompare(b.path))).toEqual(
@@ -211,9 +213,17 @@ describe("container mount grants", needs("docker-isolation"), () => {
     expect(refusal(() => launch({ workspace: self }))).toBe("mount_overlap");
   });
 
-  it("refuses a product folder outside its slot, such as the user's home or a socket folder", () => {
-    expect(refusal(() => launch({ home: root }))).toBe("mount_outside");
-    expect(refusal(() => launch({ home: "/var/run" }))).toBe("mount_outside");
+  it("refuses the product folder of another organization", () => {
+    expect(
+      refusal(() => launch({ home: homes().home(otherOrg, "container") }))
+    ).toBe("mount_outside");
+  });
+
+  it("makes no container for the product folder of a run on this computer, nor for the connection folder", () => {
+    for (const host of [homes().host(org), homes().withoutLinks()])
+      expect(
+        placeAttempt(settings, host, { workspace: workspace(), identity })
+      ).toEqual({});
   });
 
   it("does not add a working folder that no granted folder contains", () => {
@@ -283,7 +293,7 @@ describe("container mount grants", needs("docker-isolation"), () => {
     await fs(() => symlink(data, alias));
     const { mounts } = launch({
       workspace: workspace(org, alias),
-      home: path.join(alias, "providers", "claude", "organizations", org),
+      home: homes(alias).home(org, "container"),
     });
     const shared = mounts.find(
       (m) => m.path === path.join(alias, "organizations", org, "shared")
@@ -303,7 +313,7 @@ describe("a data folder behind a link", needs("docker-isolation"), () => {
     const real = path.join(data, "organizations", org, "shared");
     const { mounts } = launch({
       workspace: workspace(org, alias),
-      home: path.join(alias, "providers", "claude", "organizations", org),
+      home: homes(alias).home(org, "container"),
       cwd: real,
       files: [
         {
@@ -313,20 +323,7 @@ describe("a data folder behind a link", needs("docker-isolation"), () => {
       ],
     });
     const base = path.join(data, "organizations", org);
-    const product = path.join(
-      data,
-      "providers",
-      "claude",
-      "organizations",
-      org
-    );
-    const targetHome = path.join(
-      alias,
-      "providers",
-      "claude",
-      "organizations",
-      org
-    );
+    const targetHome = homes(alias).home(org, "container").path;
     const targetShared = path.join(alias, "organizations", org, "shared");
     const targetPersonal = path.join(
       alias,
@@ -337,7 +334,7 @@ describe("a data folder behind a link", needs("docker-isolation"), () => {
     );
     const targetPeer = path.join(alias, "organizations", org, "agents", peer);
     expect(mounts).toEqual([
-      { source: product, path: targetHome, writable: true },
+      { source: home, path: targetHome, writable: true },
       { source: real, path: targetShared, writable: true },
       {
         source: path.join(base, "agents", agent),
@@ -364,8 +361,7 @@ describe(
   needs("docker-isolation"),
   () => {
     const maintain = (cwd: string) =>
-      placeAttempt(settings, home, {
-        execution: "container",
+      placeAttempt(settings, homes().home(org, "container"), {
         organizationId: org,
       })!.container!({ cwd, program: "claude" });
 
@@ -402,13 +398,6 @@ describe("container command", needs("docker-isolation"), () => {
     `type=bind,source=${source},target=${target}${writable ? "" : ",readonly"}`;
   const expectedArgv = (environment: string[]) => {
     const base = path.join(data, "organizations", org);
-    const product = path.join(
-      data,
-      "providers",
-      "claude",
-      "organizations",
-      org
-    );
     const shared = path.join(base, "shared");
     const personal = path.join(base, "agents", agent);
     const peerPath = path.join(base, "agents", peer);
@@ -437,7 +426,7 @@ describe("container command", needs("docker-isolation"), () => {
       "--network",
       "none",
       "--mount",
-      mount(product, home, true),
+      mount(home, home, true),
       "--mount",
       mount(shared, shared, true),
       "--mount",

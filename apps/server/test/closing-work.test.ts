@@ -124,7 +124,7 @@ const lease: Lease = {
   provider: "compacting",
   generation: 0,
   status: "running",
-  session: { id: "saved-session" },
+  session: { execution: "host", state: { id: "saved-session" } },
   tools: [],
 };
 

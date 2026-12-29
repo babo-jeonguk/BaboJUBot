@@ -27,6 +27,7 @@ import { request } from "./test-support.ts";
 import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { startupLimitMs } from "./process.ts";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -96,13 +97,10 @@ describe("ACP session client", () => {
         prefix: "acp-planning-cwd-",
         patch: { workspace: null },
         steps: ({ realRoot: resolvedRoot, runRequest: req }) => {
-          const expectedRealOrgDir = path.join(
+          const expectedRealOrgDir = connectionFolders(
             resolvedRoot,
-            "providers",
-            "test-acp",
-            "organizations",
-            req.identity.organizationId
-          );
+            "test-acp"
+          ).host(req.identity.organizationId).path;
           return [
             { input: { method: "initialize" } },
             acpRpc(1, { result: { protocolVersion: 1 } }),
@@ -131,23 +129,15 @@ describe("ACP session client", () => {
       usage: null,
       nextSession: { id: "plan-1" },
     });
-    const expectedOrgDir = path.join(
-      root,
-      "providers",
-      "test-acp",
-      "organizations",
+    const expectedOrgDir = connectionFolders(root, "test-acp").host(
       runRequest.identity.organizationId
-    );
+    ).path;
     await expect(
       owner.step("ACP_FILE_IO", () => realpath(expectedOrgDir))
     ).resolves.toBe(
-      path.join(
-        realRoot,
-        "providers",
-        "test-acp",
-        "organizations",
+      connectionFolders(realRoot, "test-acp").host(
         runRequest.identity.organizationId
-      )
+      ).path
     );
   });
 

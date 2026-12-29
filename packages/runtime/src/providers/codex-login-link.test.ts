@@ -22,6 +22,7 @@ import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import { providerOwnership } from "./test-folders.ts";
 import { insideFolder, realPlace } from "@babojubot/process/test-support";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -197,7 +198,8 @@ describe("Codex login link", () => {
     // 제품은 링크를 그 자리의 폴더에 임시 이름으로 먼저 만들므로, 거절된 자리는 대역이 받은 경로의 폴더로 견준다.
     expect([...new Set(refused.refused.map(path.dirname))]).toEqual([
       env.connection,
-      path.join(env.connection, "organizations", input.identity.organizationId),
+      connectionFolders(env.root, "codex").host(input.identity.organizationId)
+        .path,
     ]);
   });
 
@@ -255,7 +257,10 @@ describe("Codex login link", () => {
     for (const at of [
       path.join(env.connection, "auth.json"),
       ...organizations.map((organizationId) =>
-        path.join(env.connection, "organizations", organizationId, "auth.json")
+        path.join(
+          connectionFolders(env.root, "codex").host(organizationId).path,
+          "auth.json"
+        )
       ),
     ]) {
       const [target, content] = await folders.step(

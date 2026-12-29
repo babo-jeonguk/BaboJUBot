@@ -41,7 +41,6 @@ import {
 } from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { readModelList, refuseCancelled } from "./read-model-list.ts";
-import { readRegularFile } from "./regular-file.ts";
 import { realClock, type Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
@@ -132,20 +131,6 @@ const relayLogin = (token: string) => ({
   },
   last_refresh: new Date().toISOString(),
 });
-/** 서버가 실행 중에 멈춰 남은 파일이면 다음 실행을 시작한다. */
-async function isRelayLogin(file: string): Promise<boolean> {
-  const text = await readRegularFile(file);
-  if (text === undefined) return false;
-  const login = orIfUnreadable(() => fieldsOf(JSON.parse(text)), undefined);
-  if (!login) return false;
-  const tokens = fieldsOf(login.tokens);
-  return (
-    tokens.id_token === relayIdToken &&
-    (tokens.refresh_token === undefined || tokens.refresh_token === "") &&
-    tokens.account_id === undefined &&
-    (login.OPENAI_API_KEY === undefined || login.OPENAI_API_KEY === null)
-  );
-}
 /** Codex 자신은 접근 토큰 만료 5분 전, 또는 마지막 갱신 8일 뒤에 갱신한다. 서버는 그보다 조금 일찍 갱신한다. */
 const refreshWindowMs = 10 * 60 * 1000;
 const refreshIntervalMs = 8 * 24 * 60 * 60 * 1000 - 60 * 60 * 1000;
@@ -244,7 +229,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     label: "Codex",
     loginFile: "auth.json",
     contents: (token) => JSON.stringify(relayLogin(token)),
-    isStandIn: isRelayLogin,
   });
   const { home } = login;
   const command = options.command ?? commandFor(id, "codex");
@@ -422,13 +406,13 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     const isolated = request.execution === "container";
     const prepared = await login.prepare(
       request.identity.organizationId,
-      isolated
+      request.execution
     );
     if (prepared.refusal !== undefined)
       return { ...failed(), error: prepared.refusal };
-    const codexHome = prepared.home;
+    const codexHome = prepared.home.path;
     const cwd = request.workspace?.cwd ?? codexHome;
-    const placement = placeAttempt(options.container, codexHome, request);
+    const placement = placeAttempt(options.container, prepared.home, request);
     if (!placement) return failed();
     // 권한은 실행 시도를 정리하는 이 try 안에서 받는다. 어디서 끝나든 finally가 거두고 이 실행 시도 전용 폴더를 지운다.
     let grant: RelayGrant | undefined;

@@ -26,12 +26,7 @@ import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { createCodexProvider as unownedCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
-import {
-  insideFolder,
-  watchDiagnostics,
-  unwritableByMode,
-  realPlace,
-} from "@babojubot/process/test-support";
+import { unwritableByMode } from "@babojubot/process/test-support";
 import {
   required,
   request,
@@ -47,6 +42,7 @@ import {
   type OwnedProvider,
 } from "./test-folders.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -56,35 +52,6 @@ declare module "@babojubot/process/test-support" {
     ORGANIZATION_FOLDERS_IO: Record<string, never>;
   }
 }
-
-/**
- * 로그인 자리(`at`)의 폴더에서 제품이 자리 파일 말고 읽는 것은 지우려고 옮겨 둔 그 파일뿐이라, 그 폴더의 다른 파일 읽기를 실패시킨다.
- * 제품은 그 폴더를 handle을 거친 경로(`/proc/self/fd/<n>/…`)로 다루므로 읽는 파일의 폴더를 실제 경로로 바꿔 본다.
- * `failedAt`은 실패가 그 자리에서 실제로 났는지 시험이 보는 기록이다.
- */
-let reading: { at: string; code: string; failedAt: string[] } | undefined;
-vi.mock("./regular-file.ts", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./regular-file.ts")>();
-  return {
-    ...real,
-    readRegularFile: async (file: string) => {
-      // 결함은 불린 순간(첫 await 전) 읽는다.
-      if (reading && insideFolder(path.dirname(reading.at), file)) {
-        const spelled = realPlace(file);
-        if (
-          path.dirname(spelled) === path.dirname(reading.at) &&
-          spelled !== reading.at
-        ) {
-          reading.failedAt.push(spelled);
-          throw Object.assign(new Error(`${reading.code}: cannot read`), {
-            code: reading.code,
-          });
-        }
-      }
-      return real.readRegularFile(file);
-    },
-  };
-});
 
 // 한 조직이 써 둔 설정을 다른 조직의 프로그램이 읽어 그 조직의 실행 시도 토큰을 내보내지 못하게 조직마다 제품 폴더를 따로 쓴다.
 
@@ -274,8 +241,9 @@ describe.each(connections)(
       );
       const connection = path.join(env.root, "providers", id);
       const [first, second] = (await env.dumps()).slice(-2);
-      const homeA = path.join(connection, "organizations", a);
-      const homeB = path.join(connection, "organizations", b);
+      const homes = connectionFolders(env.root, id);
+      const homeA = homes.host(a).path;
+      const homeB = homes.host(b).path;
       expect(first?.HOME).toBe(homeA);
       expect(inside(homeA, first?.[configVariable])).toBe(true);
       expect(second?.HOME).toBe(homeB);
@@ -321,14 +289,18 @@ describe.each(connections)(
           ),
           "PROVIDER_EXECUTE"
         );
-        const connection = path.join(env.root, "providers", id);
         const [mountsA, mountsB] = await env.runMounts();
         const product = (mounts: string[] | undefined) =>
           (mounts ?? [])
             .map((mount) => /source=([^,]+)/.exec(mount)![1]!)
-            .filter((source) => inside(connection, source));
-        const homeA = path.join(connection, "organizations", a);
-        const homeB = path.join(connection, "organizations", b);
+            .filter(
+              (source) =>
+                inside(path.join(env.root, "providers"), source) ||
+                inside(path.join(env.root, "product-homes"), source)
+            );
+        const homes = connectionFolders(env.root, id);
+        const homeA = homes.home(a, "container").path;
+        const homeB = homes.home(b, "container").path;
         // 연결의 로그인 원본 폴더는 어느 프로바이더도 넣지 않는다. 모델 인증은 컨테이너 밖의 인증 중계가 붙인다.
         expect(product(mountsA)).toEqual([homeA]);
         expect(product(mountsB)).toEqual([homeB]);
@@ -372,13 +344,11 @@ describe.each(connections)(
           ),
           "PROVIDER_EXECUTE"
         );
-        const connection = path.join(env.root, "providers", id);
+        const homes = connectionFolders(env.root, id);
         const dumped = await env.dumps();
-        const onHost = dumped.filter(
-          (one) => one.HOME === path.join(connection, "organizations", a)
-        );
+        const onHost = dumped.filter((one) => one.HOME === homes.host(a).path);
         const inContainer = dumped.filter(
-          (one) => one.HOME === path.join(connection, "organizations", b)
+          (one) => one.HOME === homes.home(b, "container").path
         );
         expect(onHost.length).toBeGreaterThan(0);
         expect(inContainer.length).toBeGreaterThan(0);
@@ -427,11 +397,9 @@ describe("Claude", () => {
       ),
       "PROVIDER_EXECUTE"
     );
-    const home = path.join(
-      env.root,
-      "providers/claude/organizations",
+    const home = connectionFolders(env.root, "claude").host(
       organizationId
-    );
+    ).path;
     const [dumped] = await env.dumps();
     expect(dumped?.HOME).toBe(home);
     expect(dumped?.CLAUDE_CONFIG_DIR).toBe(path.join(home, "config"));
@@ -497,9 +465,7 @@ describe("Codex", () => {
     expect(connectionIsLink).toBe(true);
     expect(connectionTarget).toBe(original);
     const linked = path.join(
-      connection,
-      "organizations",
-      organizationId,
+      connectionFolders(env.root, "codex").host(organizationId).path,
       "auth.json"
     );
     const [linkedIsLink, linkedTarget, linkedContent] = await folders.step(
@@ -575,7 +541,10 @@ describe("OpenCode", () => {
     const env = await setup();
     const connection = path.join(env.root, "providers/opencode");
     const organizationId = crypto.randomUUID();
-    const data = path.join(connection, "organizations", organizationId, "data");
+    const data = path.join(
+      connectionFolders(env.root, "opencode").host(organizationId).path,
+      "data"
+    );
     await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
       await mkdir(path.join(connection, "data"), { recursive: true });
       await writeFile(
@@ -620,7 +589,10 @@ describe("OpenCode", () => {
     const env = await setup();
     const connection = path.join(env.root, "providers/opencode");
     const organizationId = crypto.randomUUID();
-    const data = path.join(connection, "organizations", organizationId, "data");
+    const data = path.join(
+      connectionFolders(env.root, "opencode").host(organizationId).path,
+      "data"
+    );
     const own = {
       ...login,
       id: "cred_own",
@@ -739,7 +711,7 @@ describe("Antigravity", () => {
     expect(connectionIsLink).toBe(true);
     expect(connectionTarget).toBe(original);
     const linked = tokenAt(
-      path.join(connection, "organizations", organizationId)
+      connectionFolders(env.root, "antigravity").host(organizationId).path
     );
     const [linkedIsLink, linkedTarget] = await folders.step(
       "ORGANIZATION_FOLDERS_IO",
@@ -796,7 +768,7 @@ describe("Antigravity", () => {
     });
     for (const home of [
       connection,
-      path.join(connection, "organizations", a),
+      connectionFolders(env.root, "antigravity").host(a).path,
     ]) {
       expect(
         await folders.step("ORGANIZATION_FOLDERS_IO", async () =>
@@ -804,59 +776,6 @@ describe("Antigravity", () => {
         )
       ).toBe(true);
     }
-  });
-
-  // 격리를 끈 실행은 조직 자리의 자리 표시를 확인해 지운다.
-  // 옮긴 자리 표시를 다시 읽지 못해(EIO) 확인이 실패하면 실행은 실패하고, 기록에는 감싼 오류의 이름이 아니라 원인 코드가 남는다.
-  it("leaves the code of a failed stand-in confirmation in the run's record", async () => {
-    const warned = watchDiagnostics(folders, "warn");
-    const env = await setup();
-    const organizationId = crypto.randomUUID();
-    const place = tokenAt(
-      path.join(env.root, "providers/antigravity/organizations", organizationId)
-    );
-    // 격리 실행이 조직 자리에 두는 자리 표시(권한이 빈 가짜 로그인).
-    await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
-      await mkdir(path.dirname(place), { recursive: true });
-      await writeFile(
-        place,
-        JSON.stringify({
-          token: {
-            access_token: "",
-            token_type: "Bearer",
-            expiry: "2099-01-01T00:00:00Z",
-          },
-          auth_method: "consumer",
-        })
-      );
-    });
-    const failing = {
-      at: place,
-      code: "EIO",
-      failedAt: [] as string[],
-    };
-    folders.own(async () => {
-      reading = undefined;
-    }, "restoring the reading fault");
-    reading = failing;
-    const result = await folders.within(
-      simulator(env.root).adapter.execute(
-        await env.requestFor(organizationId),
-        control()
-      ),
-      "PROVIDER_EXECUTE"
-    );
-    expect(result.stopReason).toBe("failed");
-    expect(warned.seen()).toEqual([
-      {
-        event: "provider.run-failed",
-        fields: { provider: "Antigravity" },
-        cause: "EIO",
-      },
-    ]);
-    const failedAt = [...new Set(failing.failedAt)];
-    expect(failedAt.map(path.dirname)).toEqual([path.dirname(place)]);
-    expect(failedAt).not.toContain(place);
   });
 
   it("reports a run without the connection's login as needing one", async () => {

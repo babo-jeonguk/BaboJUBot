@@ -33,7 +33,7 @@ import { insideFolder, stageTierMs } from "@babojubot/process/test-support";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 import { failureOf, testFolders } from "@babojubot/process/testing";
-import { OrganizationIdRefusal } from "./folders.ts";
+import { connectionFolders, OrganizationIdRefusal } from "./folders.ts";
 import { providerOwnership } from "./test-folders.ts";
 import {
   connectionsFor,
@@ -207,7 +207,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     };
   };
   const organization = (organizationId: string) =>
-    path.join(folder, "organizations", organizationId);
+    connectionFolders(root, connection.id).host(organizationId).path;
   const loginAt = (organizationId: string) =>
     path.join(organization(organizationId), ...connection.place);
   /** 프로그램이 돌기 전에는 파일이 없다. */
@@ -409,7 +409,7 @@ describe.each(connections)("$name", (connection) => {
       })
     );
     const refuse = {
-      in: env.folder,
+      in: env.root,
       code: "ENOTSUP",
       refused: [] as string[],
     };

@@ -10,6 +10,7 @@ import { testFolders, needs } from "@babojubot/process/testing";
 import { entryState, watchDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -205,9 +206,7 @@ async function saveCost(
   ...rows: Record<string, unknown>[]
 ) {
   const folder = path.join(
-    root,
-    "providers/claude/organizations",
-    organizationId,
+    connectionFolders(root, "claude").host(organizationId).path,
     "config/projects/synthetic"
   );
   await folders.step("CLAUDE_FIXTURE_WRITE", async () => {
@@ -705,9 +704,7 @@ it("records the latest primary-session token size, request timestamp and cache T
   const root = await home();
   const input = request();
   const transcripts = path.join(
-    root,
-    "providers/claude/organizations",
-    input.identity.organizationId,
+    connectionFolders(root, "claude").host(input.identity.organizationId).path,
     "config/projects/synthetic"
   );
   await folders.step("CLAUDE_FIXTURE_WRITE", async () => {
@@ -1378,9 +1375,8 @@ describe("usage numbers outside the contract", () => {
     const input = await resumedFrom(root, costState(0.5, [100, 50, 0, 0]));
     // JSON has no Infinity; a huge literal parses to it.
     const folder = path.join(
-      root,
-      "providers/claude/organizations",
-      input.identity.organizationId,
+      connectionFolders(root, "claude").host(input.identity.organizationId)
+        .path,
       "config/projects/synthetic"
     );
     const file = path.join(folder, "session-one.jsonl");

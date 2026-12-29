@@ -25,6 +25,7 @@ import {
   type TreeSignal,
 } from "@babojubot/process";
 import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
+import type { ContainerHome, ProductHome } from "./folders.ts";
 import { isNamed } from "./owned-folder.ts";
 import type { RelayHub, RelayIdentity } from "./relay.ts";
 import { relayClosed } from "./run-limits.ts";
@@ -163,20 +164,19 @@ function readOrRefuse<T>(missing: ContainerRefusalCode, read: () => T): T {
 }
 
 /**
- * 격리 실행인데 컨테이너 설정이 없으면 `null`이며, 이때 프로바이더는 이 컴퓨터에서 대신 돌리지 않고 실패로 끝낸다.
+ * 어디서 도는지는 받은 홈이 정한다. 격리 실행인데 컨테이너 설정이 없으면 `null`이며, 이때 프로바이더는 이 컴퓨터에서 대신 돌리지 않고 실패로 끝낸다.
  * 세션 정비(미리 압축)는 실행 시도·에이전트가 없어 `organizationId`만 준다.
  */
 export function placeAttempt(
   settings: ContainerSettings | undefined,
-  home: string,
+  home: ProductHome,
   request: {
-    execution: RunRequest["execution"];
     workspace?: RunRequest["workspace"];
     identity?: { runId: string; organizationId: string; agentId: string };
     organizationId?: string;
   }
 ): AttemptPlacement | null {
-  if (request.execution !== "container") return {};
+  if (home.execution === "host") return {};
   if (!settings) return null;
   const identity = request.identity && {
     runId: request.identity.runId,
@@ -251,7 +251,7 @@ function attemptFolder(logical: string): string {
 function containerLaunch(
   settings: ContainerSettings,
   options: AttemptContainer & {
-    home: string;
+    home: ContainerHome;
     workspace?: NonNullable<RunRequest["workspace"]>;
     identity?: { runId: string; organizationId: string; agentId: string };
     organizationId?: string;
@@ -264,8 +264,7 @@ function containerLaunch(
     found: { source: string; target: string },
     writable: boolean
   ) => mounts.push({ source: found.source, path: found.target, writable });
-  // 제품 폴더: providers/<연결>/organizations/<조직>
-  const product = slot(options.home, ["organizations", organizationId]);
+  const product = slot(options.home.path, ["organizations", organizationId]);
   grant(product, true);
   const workspace = options.workspace;
   let personal: string | undefined;

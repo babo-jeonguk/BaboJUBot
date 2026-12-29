@@ -29,6 +29,9 @@ import {
   type AttemptContainer,
   type ContainerSettings,
 } from "./container.ts";
+import { attemptFolder } from "./attempt-folder.ts";
+import { fileLogin } from "./file-login.ts";
+import { connectionFolders } from "./folders.ts";
 import { startProcess } from "./start-process.ts";
 import type { RelayHub } from "./relay.ts";
 import { removeFolder } from "@babojubot/process/remove-folder";
@@ -229,7 +232,8 @@ async function organization(root: string) {
   const shared = path.join(orgRoot, "shared");
   const personal = path.join(orgRoot, "agents", agent);
   const peerFolder = path.join(orgRoot, "agents", peer);
-  const home = path.join(root, "providers/claude/organizations", id);
+  const productHome = connectionFolders(root, "claude").home(id, "container");
+  const home = productHome.path;
   await folders.step("REAL_DOCKER_IO", async () => {
     for (const folder of [shared, personal, peerFolder, home])
       await mkdir(folder, { recursive: true });
@@ -245,7 +249,16 @@ async function organization(root: string) {
     agentId: agent,
     runId: crypto.randomUUID(),
   };
-  return { id, shared, personal, peerFolder, home, workspace, identity };
+  return {
+    id,
+    shared,
+    personal,
+    peerFolder,
+    productHome,
+    home,
+    workspace,
+    identity,
+  };
 }
 type Organization = Awaited<ReturnType<typeof organization>>;
 
@@ -254,8 +267,7 @@ const launchFor = (
   org: Organization,
   extra: Partial<AttemptContainer> = {}
 ) =>
-  placeAttempt(scene.settings, org.home, {
-    execution: "container",
+  placeAttempt(scene.settings, org.productHome, {
     workspace: org.workspace,
     identity: org.identity,
   })!.container!({ cwd: org.shared, program: "node", ...extra });
@@ -693,6 +705,98 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
     expect((await inContainer(scene, org, script)).frame).toMatchObject({
       content: "placeholder",
     });
+  });
+
+  // 겹쳐 도는 두 실행이 로그인 자리를 함께 쓰면, 한쪽의 준비가 도는 컨테이너의 로그인을 떼어 내거나 연결의 로그인을 보이게 한다.
+  it("keeps an isolated run's own login, and shows it no login of the connection, while a run on this computer prepares the same organization", async () => {
+    const scene = await dockerScene();
+    const root = await dockerFolder();
+    const org = await organization(root);
+    const homes = connectionFolders(root, "claude");
+    const original = path.join(homes.connection, "login", "auth.json");
+    // 이 제품의 앞 판이 두 방식의 실행에 함께 쓰던 자리.
+    const older = path.join(homes.connection, "organizations", org.id);
+    await folders.step("REAL_DOCKER_IO", async () => {
+      for (const file of [original, path.join(older, "auth.json")]) {
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, "synthetic connection login");
+      }
+    });
+    const login = fileLogin(root, "claude", {
+      label: "Synthetic",
+      loginFile: "auth.json",
+      contents: (token) => `grant ${token}`,
+    });
+    const prepared = await folders.step("REAL_DOCKER_IO", () =>
+      login.prepare(org.id, "container")
+    );
+    if (prepared.refusal !== undefined || !prepared.attemptLogin)
+      throw new Error(`no isolated login: ${prepared.refusal}`);
+    const attempt = folders.acquire(
+      () =>
+        attemptFolder(
+          {
+            home: homes.connection,
+            parent: os.tmpdir(),
+            name: "babojubot-attempt",
+            container: true,
+          },
+          { kind: "attempt folder", connection: "claude" }
+        ),
+      (made) => made.remove(),
+      "the attempt folder"
+    );
+    const file = await folders.step("REAL_DOCKER_IO", () =>
+      prepared.attemptLogin(attempt, "one")
+    );
+    const onHost = homes.host(org.id).path;
+    const script = `const fs = require("node:fs");
+      const attempt = (fn) => { try { return fn(); } catch (e) { return e.code; } };
+      const look = () => console.log(JSON.stringify({
+        login: attempt(() => fs.readFileSync(${JSON.stringify(file.target)}, "utf8")),
+        write: attempt(() => fs.writeFileSync(${JSON.stringify(file.target)}, "changed")),
+        hidden: ${JSON.stringify([homes.connection, onHost, older])}.map((at) => attempt(() => fs.readdirSync(at))),
+      }));
+      look();
+      process.stdin.once("data", () => { look(); process.exit(0); });`;
+    const looks: unknown[] = [];
+    const { run, finished } = providers.ownStoppableRun(
+      () =>
+        startProcess({
+          command: ["unused"],
+          args: ["-e", script],
+          cwd: org.shared,
+          env: { HOME: org.home },
+          container: launchFor(scene, org, { files: [file] }),
+          onFrame: async (frame) => {
+            looks.push(frame);
+            if (looks.length > 1) return;
+            try {
+              await folders.step("REAL_DOCKER_IO", () =>
+                login.prepare(org.id, "host")
+              );
+            } finally {
+              run.write({ go: true });
+            }
+          },
+        }),
+      containerRunEndMs,
+      wholeRun
+    );
+    const done = await folders.within(finished, "REAL_DOCKER_RUN_END");
+    expect(done.code).toBe(0);
+    const seen = {
+      login: "grant one",
+      write: "EROFS",
+      hidden: ["ENOENT", "ENOENT", "ENOENT"],
+    };
+    expect(looks).toEqual([seen, seen]);
+    expect(
+      await folders.step("REAL_DOCKER_IO", async () => ({
+        place: await readFile(file.target, "utf8"),
+        onHost: await readFile(path.join(onHost, "auth.json"), "utf8"),
+      }))
+    ).toEqual({ place: "", onHost: "synthetic connection login" });
   });
 
   it("removes only this product folder's leftover containers", async () => {

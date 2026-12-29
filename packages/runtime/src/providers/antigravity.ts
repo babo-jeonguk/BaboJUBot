@@ -30,7 +30,6 @@ import {
 import { openAcpConnection } from "./acp-connection.ts";
 import { ProtocolRejection } from "./json-rpc-connection.ts";
 import { clearOwnedConfig, ConfigNotCleared } from "./antigravity-config.ts";
-import { readRegularFile } from "./regular-file.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
   ContainerRefusal,
@@ -86,9 +85,9 @@ async function blamesLogin(notice: string, logFile: string | undefined) {
   );
   return saysLoginProblem(log.slice(-4096));
 }
-/** 실제 로그인에는 없는 값이라 이 어댑터가 둔 파일을 알아본다. 이 시각이 멀어 agy가 갱신하지 않는다. */
+/** 이 시각이 멀어 agy가 갱신하지 않는다. */
 const relayExpiry = "2099-01-01T00:00:00Z";
-/** 갱신 값이 없다. 권한이 빈 것은 조직 폴더의 자리 표시다. */
+/** 갱신 값이 없다. */
 const relayToken = (accessToken: string) => ({
   token: {
     access_token: accessToken,
@@ -97,17 +96,6 @@ const relayToken = (accessToken: string) => ({
   },
   auth_method: "consumer",
 });
-async function isRelayToken(file: string): Promise<boolean> {
-  const text = await readRegularFile(file);
-  if (text === undefined) return false;
-  const login = orIfUnreadable(() => fieldsOf(JSON.parse(text)), undefined);
-  if (!login) return false;
-  const token = fieldsOf(login.token);
-  return (
-    token.expiry === relayExpiry &&
-    (token.refresh_token === undefined || token.refresh_token === "")
-  );
-}
 const refreshWindowMs = 10 * 60 * 1000;
 /** 곧 끝나면 `undefined`가 아니라 `expiring`이 참이다. */
 function accessOf(text: string): { token?: string; expiring: boolean } {
@@ -212,7 +200,6 @@ export function createAntigravityProvider(options: {
       "antigravity-oauth-token"
     ),
     contents: (token) => JSON.stringify(relayToken(token)),
-    isStandIn: isRelayToken,
   });
   const { home } = login;
   const env = (productHome = home, isolated = false) =>
@@ -335,14 +322,13 @@ export function createAntigravityProvider(options: {
     try {
       if (control.signal.aborted)
         return { ...failure(), stopReason: "cancelled", error: null };
-      const isolated = request.execution === "container";
       const prepared = await login.prepare(
         request.identity.organizationId,
-        isolated
+        request.execution
       );
       if (prepared.refusal !== undefined) return failure(prepared.refusal);
-      const productHome = prepared.home;
-      const placement = placeAttempt(options.container, productHome, request);
+      const productHome = prepared.home.path;
+      const placement = placeAttempt(options.container, prepared.home, request);
       if (!placement) return failure();
       const cwd = await realpath(request.workspace?.cwd ?? productHome);
       let container: ContainerLaunch | undefined;
@@ -456,7 +442,7 @@ export function createAntigravityProvider(options: {
             args,
             cwd,
             env: {
-              ...env(productHome, isolated),
+              ...env(productHome, container !== undefined),
               ...(grant
                 ? {
                     CLOUD_CODE_URL: relayBase,
