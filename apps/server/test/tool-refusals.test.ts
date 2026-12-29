@@ -17,10 +17,16 @@ import {
   type OrgToolName,
   type ToolRefusalReason,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import {
+  TestEvidenceFailure,
+  answered,
+  only,
+  present,
+} from "@babojubot/contracts/testing";
 import { expectStored, type ExpectedRow } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   calledIn,
   callOk,
@@ -438,16 +444,23 @@ function whenNotFound(
     case "stores nothing":
       return [];
     case "names no record":
-      throw new TypeError(`${tool} names no record that could be missing`);
+      throw new TestEvidenceFailure({
+        code: "UNEXPECTED_CALL",
+        what: `a missing record of ${tool}, which names none`,
+      });
   }
 }
 
 /** 표의 옳은 입력. 아직 없는 기록은 없는 ID로 부른다. */
-const validInput = (tool: OrgToolName, records: Partial<Records>) =>
-  filled<RecordName>(
-    tools[tool].sample,
-    ({ name }) => records[name] ?? randomUUID()
-  );
+const validInput = (
+  tool: OrgToolName,
+  records: Partial<Record<string, string>>
+) =>
+  z
+    .record(z.string(), z.unknown())
+    .parse(
+      filled(tools[tool].sample, ({ name }) => records[name] ?? randomUUID())
+    );
 
 /** 옳은 입력은 성공하고 그 도구의 계약대로 답한다. 답을 돌려준다. */
 async function expectSuccess(
@@ -513,7 +526,8 @@ async function expectStage(
       { what: `valid input in ${stage}`, input: validInput(tool, records) },
     ])
   );
-  const input = (tool: OrgToolName) => calls.get(tool)!;
+  const input = (tool: OrgToolName) =>
+    present(calls.get(tool), `the call of ${tool}`);
   await attemptAll(
     orgToolNames.map((tool) => async () => {
       const answer = answerOf(tool);
@@ -557,7 +571,7 @@ async function expectStage(
             expectRejectedInput(t, caller, tool, {
               what: `a ${field} to act for`,
               input: {
-                ...(validInput(tool, records) as object),
+                ...validInput(tool, records),
                 [field]: randomUUID(),
               },
             })
@@ -579,7 +593,7 @@ it.each(orgToolNames)(
   "names a record of the organization at every ID that %s takes",
   (tool) => {
     const { sample, notFound } = tools[tool];
-    const refs = refsIn<RecordName>(sample);
+    const refs = refsIn(sample);
     expect(plainIdsIn(sample)).toEqual([]);
     expect([...new Set(refs.map(({ at }) => fieldOf(at)))].sort()).toEqual(
       [...idFieldsOf(orgTools[tool].input), ...orgTools[tool].params].sort()
@@ -627,14 +641,17 @@ it("answers every tool by the stage of the organization, from goal setting to fi
   await t.deliverNotifications();
   await expectStage(t, caller, "awaiting_approval", known);
 
-  const [approval] = await get(
-    `/api/organizations/${org.id}/approvals`,
-    approvalSummaryListSchema
+  const approval = only(
+    await get(
+      `/api/organizations/${org.id}/approvals`,
+      approvalSummaryListSchema
+    ),
+    "the initial approval"
   );
   answered(
     await t.request(
       "POST",
-      `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
+      `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
       { decision: "approve" }
     ),
     200,
@@ -644,7 +661,10 @@ it("answers every tool by the stage of the organization, from goal setting to fi
     `/api/organizations/${org.id}`,
     organizationDetailSchema
   );
-  const peer = team.find((a) => a.role === "worker")!.id;
+  const peer = present(
+    team.find((a) => a.role === "worker"),
+    "a Worker of the approved team"
+  ).id;
   // 메시지를 받을 작업자도 붙잡아, 그 실행 시도가 견주는 저장을 바꾸지 않게 한다.
   const worker = await heldRun(org.id, peer, () =>
     callOk(t, caller, "message_agent", { recipientAgentId: peer, body: "준비" })
@@ -658,14 +678,17 @@ it("answers every tool by the stage of the organization, from goal setting to fi
   await t.deliverNotifications();
   await expectStage(t, caller, "result_review", records);
 
-  const [submission] = await get(
-    `/api/organizations/${org.id}/results`,
-    resultSubmissionSummaryListSchema
+  const submission = only(
+    await get(
+      `/api/organizations/${org.id}/results`,
+      resultSubmissionSummaryListSchema
+    ),
+    "the submitted result"
   );
   answered(
     await t.request(
       "POST",
-      `/api/organizations/${org.id}/results/${submission!.id}/decision`,
+      `/api/organizations/${org.id}/results/${submission.id}/decision`,
       { decision: "complete" }
     ),
     200,
@@ -766,7 +789,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
   await attemptAll(
     orgToolNames.flatMap((tool) => {
       const caller = callers[tools[tool].roles];
-      const valid = validInput(tool, a.records) as Record<string, unknown>;
+      const valid = validInput(tool, a.records);
       return orgTools[tool].params.map((param) => () => {
         const input = { ...valid, [param]: "not-a-uuid" };
         return expectRefusal(
@@ -785,7 +808,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
     "형식이 틀린 ID의 거부가 다르다"
   );
 
-  const worker = a.worker.caller;
+  const workerCaller = a.worker.caller;
   await attemptAll(
     orgToolNames
       .filter((tool) => tools[tool].roles === "Lead")
@@ -794,10 +817,10 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
           what: "a worker's token",
           input: validInput(tool, a.records),
         };
-        return expectRefusal(t, worker, tool, call, {
+        return expectRefusal(t, workerCaller, tool, call, {
           status: 403,
           code: "forbidden",
-          stored: [refusedCall(worker, tool, "researching", "role")],
+          stored: [refusedCall(workerCaller, tool, "researching", "role")],
         });
       }),
     "작업자의 거부가 다르다"
@@ -807,7 +830,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
     if (tools[tool].roles === "everyone")
       expectShown(
         tool,
-        await expectSuccess(t, worker, tool, a.records),
+        await expectSuccess(t, workerCaller, tool, a.records),
         tools[tool].shows ?? [],
         a.records,
         foreignParts

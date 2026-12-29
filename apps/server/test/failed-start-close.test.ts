@@ -3,7 +3,11 @@ import net from "node:net";
 import type { NotificationChannel } from "@babojubot/contracts";
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { acquireTestDatabase, unusedDatabase } from "@babojubot/db/testing";
-import { createLateWork, realClock } from "@babojubot/process";
+import {
+  listeningAddress,
+  createLateWork,
+  realClock,
+} from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
@@ -213,7 +217,7 @@ it("detaches everything it attached before listening when its port is already ta
   const relay = { attached: 0, closed: 0 };
   const watches = { begun: 0, ended: 0 };
   const { cleanup, refused, dataDir } = await keptFailingStart({
-    port: (holder.address() as net.AddressInfo).port,
+    port: listeningAddress(holder).port,
     notificationChannels: [channel],
     isolation: {
       protectedPorts: [],

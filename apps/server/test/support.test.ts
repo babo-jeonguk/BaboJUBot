@@ -1,5 +1,4 @@
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import {
   combinedFailure,
@@ -9,7 +8,11 @@ import {
   type ProviderSummary,
 } from "@babojubot/contracts";
 import { acquireTestDatabase } from "@babojubot/db/testing";
-import { realClock, TreeStopFailure } from "@babojubot/process";
+import {
+  listeningAddress,
+  realClock,
+  TreeStopFailure,
+} from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import { acquireListener, awaitedLater } from "@babojubot/process/test-cleanup";
 import {
@@ -139,7 +142,7 @@ describe("requests to the test server", () => {
       { port: 0, host: "127.0.0.1" },
       "the local server answering text"
     );
-    const { port } = server.address() as net.AddressInfo;
+    const { port } = listeningAddress(server);
     const calls = serverCalls(owner, () => `http://127.0.0.1:${port}`);
     expect(
       await owner.rejection(calls.send("GET", "/"), "SERVER_REQUEST")
@@ -728,7 +731,7 @@ describe("an Event stream subscription", () => {
       socket.send(JSON.stringify({ type: "settings_changed" }));
     });
     const connected = owner.observe(sockets, "connection");
-    const { port } = server.address() as net.AddressInfo;
+    const { port } = listeningAddress(server);
     // 구독자가 수동 시계의 회차여도 실제 연결의 준비는 실제 시계의 이 파일 소유자가 기다린다.
     const subscription = await owner.wait(
       owner.observe(

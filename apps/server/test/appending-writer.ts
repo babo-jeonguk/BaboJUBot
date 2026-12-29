@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import type { Acquiring, TieredOwner } from "@babojubot/process/test-cleanup";
 import { appendFile } from "node:fs/promises";
 
@@ -15,10 +16,8 @@ type Failed = { reason: unknown } | undefined;
 function appending(file: string, text: string, append: Append) {
   let stopped = false;
   let next: ReturnType<typeof setTimeout> | undefined;
-  let finish!: (failure: Failed) => void;
-  const finished = new Promise<Failed>((resolve) => {
-    finish = resolve;
-  });
+  const { promise: finished, resolve: finish } =
+    Promise.withResolvers<Failed>();
   let writing = false;
   const write = () => {
     writing = true;
@@ -57,14 +56,15 @@ export function keepAppending(
   text: string,
   { append = appendFile as Append }: { append?: Append } = {}
 ): Acquiring<{ readonly file: string }> {
-  let running!: ReturnType<typeof appending>;
+  let running: ReturnType<typeof appending> | undefined;
   return owner.acquire(
     async (): Promise<{ readonly file: string }> => {
       running = appending(file, text, append);
       return { file };
     },
     async (_writer, deadline) => {
-      const failure = await deadline.within(running.stop(), "APPEND_FINISH", {
+      const { stop } = present(running, `the appends to ${file}`);
+      const failure = await deadline.within(stop(), "APPEND_FINISH", {
         what: `appends to ${file} to finish`,
       });
       if (failure) throw failure.reason;

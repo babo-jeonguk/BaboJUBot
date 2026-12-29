@@ -1,6 +1,6 @@
 import http from "node:http";
-import type { AddressInfo } from "node:net";
 import type { z } from "zod";
+import { listeningAddress } from "@babojubot/process";
 import { answering } from "@babojubot/runtime/testing";
 import {
   acquireListener,
@@ -195,7 +195,7 @@ export async function startLocalModel(
     { port: 0, host: "127.0.0.1" },
     "the local model server"
   );
-  const { port } = server.address() as AddressInfo;
+  const { port } = listeningAddress(server);
   return {
     url: `http://127.0.0.1:${port}/v1`,
     requests,

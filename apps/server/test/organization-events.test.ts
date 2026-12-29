@@ -1,12 +1,12 @@
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
-import type net from "node:net";
 import {
   combinedParts,
   eventStreamPath,
   type Event,
 } from "@babojubot/contracts";
+import { listeningAddress } from "@babojubot/process";
 import {
   acquireListener,
   type Acquiring,
@@ -70,7 +70,7 @@ async function streamServer() {
   );
   const sockets = new WebSocketServer({ server });
   const connected = owner.observe(sockets, "connection");
-  const { port } = server.address() as net.AddressInfo;
+  const { port } = listeningAddress(server);
   return {
     url: `http://127.0.0.1:${port}`,
     /** 구독의 연결. 연결과 답은 구독하는 일(`ended`)이 내므로, 그것이 먼저 끝나면 그 끝으로 실패한다. */
@@ -242,7 +242,7 @@ describe("reading an organization's state on its Events", () => {
       { port: 0, host: "127.0.0.1" },
       "the refusing server"
     );
-    const { port } = server.address() as net.AddressInfo;
+    const { port } = listeningAddress(server);
     let reads = 0;
     expect(
       await owner.rejection(

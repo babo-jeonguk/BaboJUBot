@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { attemptAll } from "@babojubot/contracts";
+import { only, present } from "@babojubot/contracts/testing";
 import { z } from "zod";
 import { runTree, type TreeRun } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
@@ -264,7 +265,9 @@ const lstatOrError = (file: string) => {
   try {
     return lstatSync(file);
   } catch (error) {
-    return error as NodeJS.ErrnoException;
+    if (!(error instanceof Error)) throw error;
+    const failure: NodeJS.ErrnoException = error;
+    return failure;
   }
 };
 /**
@@ -275,21 +278,21 @@ const lstatOrError = (file: string) => {
 export async function probeCleanup(
   made: { invisible?: true },
   volume: string | undefined,
-  remove: () => Promise<void>
+  removeProbe: () => Promise<void>
 ) {
   if (made.invisible && volume !== undefined) return;
-  await remove();
+  await removeProbe();
 }
 /** 탐침 폴더 하나를 만들어 재고 그 자리에서 치운다(`probeCleanup`). 재기의 실패와 치우기의 실패를 함께 알린다. */
 async function probeVolume(): Promise<VolumeFeatures> {
   // 만든 경로를 바로 정리 범위에 넣고, 실제 경로 풀기부터 재기 안에서 한다.
   const probe = mkdtempSync(path.join(filesBase(), "bjc-probe-"));
   const made: { invisible?: true } = {};
-  let features: VolumeFeatures | undefined;
+  let measured: VolumeFeatures | undefined;
   await attemptAll(
     [
       () => {
-        features = look(realpathSync(probe), made);
+        measured = look(realpathSync(probe), made);
       },
       () =>
         probeCleanup(made, testVolume(), () =>
@@ -298,7 +301,7 @@ async function probeVolume(): Promise<VolumeFeatures> {
     ],
     "the volume probe failed"
   );
-  return features!;
+  return present(measured, "the features of the test volume");
 }
 let features: Promise<VolumeFeatures> | undefined;
 /** 시험 파일을 읽는 때(수집 시점) 한 번 잰다. 소유자 없이 자기 폴더를 열고 닫아 값만 남긴다. */
@@ -464,4 +467,4 @@ export async function runPinnedAll(
 export const runPinned = async (
   folders: Pick<Folders, "acquire" | "within" | "own">,
   launch: PinnedLaunch
-) => (await runPinnedAll(folders, [launch]))[0]!;
+) => only(await runPinnedAll(folders, [launch]), "the reading process");

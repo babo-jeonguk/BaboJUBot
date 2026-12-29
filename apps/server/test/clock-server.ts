@@ -3,10 +3,12 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { openEphemeralDatabase } from "@babojubot/db";
 import { afterOutput } from "@babojubot/process/after-output";
 import { breakFake } from "@babojubot/process/fake-end";
 import { createFakeProviders } from "@babojubot/runtime";
+import { z } from "zod";
 import { startServer } from "../src/app.ts";
 import { createServerWork } from "../src/server-work.ts";
 import { closeStarted, reportFailedStep } from "../src/shutdown.ts";
@@ -24,31 +26,44 @@ const repoRoot = path.resolve(
 const start = env.BABOJUBOT_TEST_CLOCK_START;
 let clock = new Date(start ?? Number.NaN);
 if (Number.isNaN(clock.getTime()))
-  throw new Error(`BABOJUBOT_TEST_CLOCK_START가 시각이 아니다: ${start}`);
-if (!process.send) throw new Error("IPC 채널로 띄워야 시계를 옮길 수 있다");
+  throw new TestEvidenceFailure({
+    code: "SETUP_FAILED",
+    what: `the time in BABOJUBOT_TEST_CLOCK_START (${start})`,
+  });
+const answer = process.send?.bind(process);
+if (!answer)
+  throw new TestEvidenceFailure({
+    code: "SETUP_FAILED",
+    what: "the IPC channel that moves the clock",
+  });
 const deadlineMs = Number(env.BABOJUBOT_SHUTDOWN_TIMEOUT_MS ?? 30_000);
 if (!Number.isInteger(deadlineMs) || deadlineMs < 1)
-  throw new Error(
-    `BABOJUBOT_SHUTDOWN_TIMEOUT_MS가 양의 정수가 아니다: ${deadlineMs}`
-  );
+  throw new TestEvidenceFailure({
+    code: "SETUP_FAILED",
+    what: `the positive integer in BABOJUBOT_SHUTDOWN_TIMEOUT_MS (${deadlineMs})`,
+  });
+
+const clockMessageSchema = z.object({ id: z.number(), now: z.unknown() });
 
 /**
  * 부모가 보낸 시각으로 옮기고 같은 id로 답한다. 답을 받은 뒤의 요청은 새 시각으로 기록·집계된다. 멈춤 메시지는 시각이 아니다.
  * 거절하면 그 까닭을 갈래마다 하나인 `code`로, 사람이 읽을 글을 `error`로 답한다.
  */
-process.on("message", (message: { id?: number; now?: unknown }) => {
-  if (typeof message?.id !== "number" || !("now" in message)) return;
-  const next = new Date(message.now as string);
+process.on("message", (received: unknown) => {
+  const message = clockMessageSchema.safeParse(received);
+  if (!message.success || !("now" in message.data)) return;
+  const { id, now } = message.data;
+  const next = new Date(typeof now === "string" ? now : Number.NaN);
   if (Number.isNaN(next.getTime())) {
-    process.send!({
-      id: message.id,
+    answer({
+      id,
       code: "NOT_A_TIME",
-      error: `시각이 아니다: ${message.now}`,
+      error: `시각이 아니다: ${String(now)}`,
     });
     return;
   }
   clock = next;
-  process.send!({ id: message.id });
+  answer({ id });
 });
 
 // 멈춤 요청은 시작 전에 받는다. 시작 중에 온 요청으로 내장 Postgres를 남긴 채 끝나지 않는다.
@@ -78,7 +93,7 @@ const startup = (async () => {
   const handle = await openEphemeralDatabase();
   if (stopping) return { handle, server: undefined };
   try {
-    const server = await startServer({
+    const started = await startServer({
       db: handle.db,
       work: createServerWork(),
       lateWork: createLateWork(),
@@ -91,7 +106,7 @@ const startup = (async () => {
       now: () => new Date(clock),
       webDistDir: path.join(repoRoot, "apps/web/dist"),
     });
-    return { handle, server };
+    return { handle, server: started };
   } catch (error) {
     throw combinedFailure(
       [error, ...(await attemptEach([() => handle.close()]))],

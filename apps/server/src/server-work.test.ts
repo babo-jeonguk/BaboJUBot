@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { InvariantBroken } from "@babojubot/contracts";
+import { listeningAddress } from "@babojubot/process";
 import { fakeClock, neverAborted, outcomeAfterDrain } from "../test/support.ts";
 import {
   createServerWork,
@@ -45,7 +46,7 @@ async function serve(app: express.Express) {
     { port: 0, host: "127.0.0.1" },
     "the test HTTP server"
   );
-  return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+  return `http://127.0.0.1:${listeningAddress(server).port}`;
 }
 
 function heldHandler() {
@@ -165,7 +166,7 @@ describe("stopping while a request fails", () => {
       { port: 0, host: "127.0.0.1" },
       "the test HTTP server"
     );
-    const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    const url = `http://127.0.0.1:${listeningAddress(server).port}`;
     const answered = owner.acquire(
       async (signal) => {
         const res = await fetch(url + "/fails", { signal });

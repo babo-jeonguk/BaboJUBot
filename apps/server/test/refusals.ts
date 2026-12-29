@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { present } from "@babojubot/contracts/testing";
 import {
   storedEventIds,
   storedRows,
@@ -35,7 +36,8 @@ export type Sample<T, N extends string> = T extends string
       ? { [K in keyof T]: Sample<T[K], N> }
       : T;
 
-type Ref<N extends string> = { at: string; name: N };
+/** 표본에서 기록을 가리키는 자리와 그 기록의 이름. 이름이 준비한 기록의 것인지는 찾을 때(`idOf`) 본다. */
+type Ref = { at: string; name: string };
 
 const inside = (at: string, key: string) => (at ? `${at}.${key}` : key);
 
@@ -49,9 +51,9 @@ function leavesOf(value: unknown, at = ""): { at: string; leaf: unknown }[] {
 }
 
 /** 표본에서 기록을 가리키는 자리들. */
-export const refsIn = <N extends string>(sample: unknown): Ref<N>[] =>
+export const refsIn = (sample: unknown): Ref[] =>
   leavesOf(sample).flatMap(({ at, leaf }) =>
-    leaf instanceof RecordRef ? [{ at, name: leaf.name as N }] : []
+    leaf instanceof RecordRef ? [{ at, name: String(leaf.name) }] : []
   );
 
 /** 표본에 기록이 아니라 글로 적은 ID의 자리들. 이 자리는 다른 조직의 기록으로 바꿔 부르지 못하므로 없어야 한다. */
@@ -61,12 +63,13 @@ export const plainIdsIn = (sample: unknown): string[] =>
   );
 
 /** 표본의 기록 자리마다 `idAt`이 준 ID를 넣은 실제 입력. */
-export function filled<N extends string>(
+export function filled(
   sample: unknown,
-  idAt: (ref: Ref<N>) => string,
+  idAt: (ref: Ref) => string,
   at = ""
 ): unknown {
-  if (sample instanceof RecordRef) return idAt({ at, name: sample.name as N });
+  if (sample instanceof RecordRef)
+    return idAt({ at, name: String(sample.name) });
   if (Array.isArray(sample))
     return sample.map((value, i) => filled(value, idAt, inside(at, String(i))));
   if (typeof sample !== "object" || sample === null) return sample;
@@ -81,35 +84,34 @@ export function filled<N extends string>(
 /** 배열 원소의 번호를 뗀 자리. 계약의 자리(`idFieldsOf`)와 견준다. */
 export const fieldOf = (at: string) => at.replace(/\.\d+(?=\.|$)/g, ".[]");
 
-type JsonSchema = {
-  format?: string;
-  properties?: Record<string, JsonSchema>;
-  items?: JsonSchema;
-  anyOf?: JsonSchema[];
-  oneOf?: JsonSchema[];
-  allOf?: JsonSchema[];
-};
+type Inner = z.core.JSONSchema.JSONSchema | boolean;
 
 /** 계약이 UUID만 받는 칸들. 배열의 원소는 `[]`다. */
 export function idFieldsOf(schema: z.ZodType): string[] {
-  const walk = (node: JsonSchema, at: string): string[] => [
-    ...(node.format === "uuid" ? [at] : []),
-    ...Object.entries(node.properties ?? {}).flatMap(([key, value]) =>
-      walk(value, inside(at, key))
-    ),
-    ...(node.items ? walk(node.items, inside(at, "[]")) : []),
-    ...[
-      ...(node.anyOf ?? []),
-      ...(node.oneOf ?? []),
-      ...(node.allOf ?? []),
-    ].flatMap((option) => walk(option, at)),
-  ];
-  const root = z.toJSONSchema(schema, {
-    io: "input",
-    reused: "inline",
-  }) as JsonSchema;
+  const walk = (node: Inner, at: string): string[] =>
+    typeof node === "boolean"
+      ? []
+      : [
+          ...(node.format === "uuid" ? [at] : []),
+          ...Object.entries(node.properties ?? {}).flatMap(([key, value]) =>
+            walk(value, inside(at, key))
+          ),
+          ...[node.items ?? []]
+            .flat()
+            .flatMap((item) => walk(item, inside(at, "[]"))),
+          ...[
+            ...(node.anyOf ?? []),
+            ...(node.oneOf ?? []),
+            ...(node.allOf ?? []),
+          ].flatMap((option) => walk(option, at)),
+        ];
+  const root = z.toJSONSchema(schema, { io: "input", reused: "inline" });
   return [...new Set(walk(root, ""))];
 }
+
+/** 준비한 기록 가운데 그 이름의 ID. */
+const idOf = (records: Readonly<Record<string, string>>, name: string) =>
+  present(records[name], `the prepared record ${name}`);
 
 /**
  * 이 조직에 없는 기록을 가리키는 요청들. 자리마다 그 자리만 다른 조직의 같은 이름 기록이나 없는 기록으로 바꾼다. 기록이 둘 이상이면 모두 같은 다른
@@ -121,24 +123,26 @@ export function strangers<N extends string>(
   foreign: Record<N, string>,
   address?: N
 ): { what: string; input: unknown }[] {
-  const refs = refsIn<N>(sample);
+  const refs = refsIn(sample);
   const together = refs.filter(({ name }) => name !== address).length > 1;
   return [
     ...refs.flatMap(({ at, name }) =>
       [
-        { what: `another organization's ${at}`, id: foreign[name] },
+        { what: `another organization's ${at}`, id: idOf(foreign, name) },
         { what: `an unknown ${at}`, id: randomUUID() },
       ].map(({ what, id }) => ({
         what,
-        input: filled<N>(sample, (ref) => (ref.at === at ? id : own[ref.name])),
+        input: filled(sample, (ref) =>
+          ref.at === at ? id : idOf(own, ref.name)
+        ),
       }))
     ),
     ...(together
       ? [
           {
             what: "only another organization's records",
-            input: filled<N>(sample, ({ name }) =>
-              name === address ? own[name] : foreign[name]
+            input: filled(sample, ({ name }) =>
+              idOf(name === address ? own : foreign, name)
             ),
           },
         ]

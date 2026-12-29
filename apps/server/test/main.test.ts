@@ -26,6 +26,7 @@ import {
   orIfMissing,
   organizationDetailSchema,
 } from "@babojubot/contracts";
+import { listeningAddress } from "@babojubot/process";
 import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import type { ServerStartRefusal } from "../src/server-start-refused.ts";
@@ -319,7 +320,7 @@ it("ends with the HTTP start error and records the database close failure when b
     { port: 0, host: "127.0.0.1" },
     "the port-taking server"
   );
-  const { port } = taken.address() as { port: number };
+  const { port } = listeningAddress(taken);
   const records = await testFolder();
   const closeRecord = path.join(records, "failed-closes.txt");
   const child = await startMain(

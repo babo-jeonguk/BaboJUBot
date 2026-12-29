@@ -3,7 +3,11 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { createLateWork, realClock } from "@babojubot/process";
+import {
+  listeningAddress,
+  createLateWork,
+  realClock,
+} from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import {
   awaitedLater,
@@ -623,7 +627,7 @@ async function overBridge<T>(
           }),
           signal
         );
-        result = await use((bridge.address() as net.AddressInfo).port);
+        result = await use(listeningAddress(bridge).port);
       },
       async () => {
         bridge.close();
@@ -1484,7 +1488,7 @@ describe("organization network allow list", () => {
       { port: 0, host: "127.0.0.1" },
       "the echo listener"
     );
-    return { port: (server.address() as net.AddressInfo).port, accepted };
+    return { port: listeningAddress(server).port, accepted };
   }
 
   /** 본문이 여는 중계 세션: 준비까지 기다리고, 닫기는 소유자가 맡는다. */

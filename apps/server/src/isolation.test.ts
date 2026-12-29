@@ -1,7 +1,6 @@
-import { createLateWork } from "@babojubot/process";
+import { listeningAddress, createLateWork } from "@babojubot/process";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import {
   createAntigravityProvider,
@@ -724,7 +723,7 @@ describe.each([
         // 연결 확인은 프로그램을 띄우지 못하고(없는 프로그램) 끝난다. 로그인 자리 준비는 그 앞에서 한다.
         command: [path.join(dataDir, "no-such-program")],
         relay: {
-          upstream: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+          upstream: `http://127.0.0.1:${listeningAddress(server).port}`,
           verified: true,
         },
       });
@@ -763,7 +762,7 @@ describe.each([
         organizationId: crypto.randomUUID(),
         runId: crypto.randomUUID(),
       });
-      const port = (relayServer.address() as net.AddressInfo).port;
+      const port = listeningAddress(relayServer).port;
       const refused = await owner.step(
         "ISOLATION_RELAY_REQUEST",
         async (signal) => {
