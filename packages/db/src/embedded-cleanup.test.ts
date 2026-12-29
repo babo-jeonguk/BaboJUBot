@@ -113,9 +113,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
-  const mkdirSync = (
-    ...[target, options]: Parameters<typeof real.mkdirSync>
-  ) => {
+  const { beforeCall } = await import("@babojubot/contracts/testing");
+  const mkdirSync = beforeCall(real.mkdirSync, ([target]) => {
     const arming = madeCalls.current();
     if (
       arming?.ownerFolderFails &&
@@ -124,8 +123,8 @@ vi.mock("node:fs", async (importOriginal) => {
       arming.failedAt.push(String(target));
       throw arming.ownerFolderFails;
     }
-    return real.mkdirSync(target, options);
-  };
+    return undefined;
+  });
   const readFileSync = (...args: Parameters<typeof real.readFileSync>) => {
     const fault = inject.ownerReadFails;
     if (fault?.in === path.dirname(String(args[0]))) {

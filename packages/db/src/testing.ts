@@ -176,8 +176,10 @@ function ownedOpening(open: () => Promise<DatabaseHandle>) {
       return { db: opened.db, url: opened.url, progress: opened.progress };
     },
     release: async (_value: OwnedTestDatabase, deadline: StageDeadline) => {
-      const { close, progress } = present(opened, "the database to close");
-      return deadline.within(close(), "DATABASE_CLOSE", { progress });
+      const handle = present(opened, "the database to close");
+      return deadline.within(handle.close(), "DATABASE_CLOSE", {
+        progress: handle.progress,
+      });
     },
   };
 }
@@ -326,8 +328,10 @@ export function acquireEmbeddedCluster(
   return acquireEmbedded(owner, options, scene, what, {
     start: begin,
     release: async (_cluster, deadline) => {
-      const { stop, stopping } = present(started, "the cluster to stop");
-      return deadline.within(stop(), "EMBEDDED_STOP", { progress: stopping });
+      const cluster = present(started, "the cluster to stop");
+      return deadline.within(cluster.stop(), "EMBEDDED_STOP", {
+        progress: cluster.stopping,
+      });
     },
   });
 }

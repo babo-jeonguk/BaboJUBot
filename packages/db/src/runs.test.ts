@@ -930,7 +930,10 @@ describe("run termination", () => {
             agentId: lead.id,
             stopReason: "server_restart",
             summary: null,
-            requeuedWakeIds: interrupted.wakeReasons.map((r) => r.wakeId),
+            requeuedWakeIds: [
+              only(interrupted.wakeReasons, "the wake of the interrupted run")
+                .wakeId,
+            ],
             errorRecorded: true,
           },
         },
@@ -1107,7 +1110,9 @@ describe("run termination", () => {
             agentId: second.lead.id,
             stopReason: "server_restart",
             summary: null,
-            requeuedWakeIds: lateClaim.wakeReasons.map((r) => r.wakeId),
+            requeuedWakeIds: [
+              only(lateClaim.wakeReasons, "the wake of the late run").wakeId,
+            ],
             errorRecorded: true,
           },
         },

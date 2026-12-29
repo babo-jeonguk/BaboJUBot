@@ -274,8 +274,7 @@ describe("ofKind", () => {
     expect(edit).toBe(plan);
     expectTypeOf(edit).toEqualTypeOf<Plan & { kind: "edit" }>();
     expectTypeOf(edit.id).toEqualTypeOf<string>();
-    // @ts-expect-error 다른 갈래의 칸은 없다.
-    expect(edit.linkId).toBeUndefined();
+    expectTypeOf(edit).not.toHaveProperty("linkId");
   });
 
   it("keeps the fields of a member that carries several kinds", () => {
