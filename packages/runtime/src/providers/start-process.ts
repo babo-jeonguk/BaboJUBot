@@ -476,7 +476,6 @@ export function startProcess(options: {
     /** 컨테이너·기록 정리는 기다리지 않는다(정리 완료는 `done`). */
     exited,
     done,
-    interrupt: () => tree.interrupt(),
     endInput: () => tree.stdin.end(),
     inboundOrigin: async () =>
       relay ? relay.inboundOrigin() : invariantBroken("not a container"),

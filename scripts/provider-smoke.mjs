@@ -67,12 +67,6 @@ if (!model && provider !== "opencode") {
 }
 const connection = factories[provider]({
   dataDir: path.resolve(process.env.BABOJUBOT_HOME),
-  ...(provider === "codex"
-    ? {
-        mode:
-          process.env.BABOJUBOT_CODEX_MODE === "exec" ? "exec" : "app-server",
-      }
-    : {}),
 });
 const controller = new AbortController();
 // 준비 확인도 프로그램을 띄운다. 감독 실행기는 서버 시작이 준비하므로 그 전에는 직접 준비한다.

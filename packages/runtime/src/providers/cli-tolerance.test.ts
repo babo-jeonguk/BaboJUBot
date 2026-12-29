@@ -49,8 +49,7 @@ function lateExits(name: keyof typeof adapters): string[] {
   switch (name) {
     case "claude":
       return [];
-    case "codex app-server":
-    case "codex exec":
+    case "codex":
     case "antigravity":
       return ["slow-exit"];
   }
@@ -131,12 +130,9 @@ describe("failures around the run", () => {
 
   // 실행은 버전을 묻지 않는다. 버전을 묻는 곳은 준비 확인뿐이라, 실행이 끝난 뒤 준비 확인으로 이 변형의 버전 확인이 실제로 실패함을
   // 본다(실행 전에 부르면 준비 확인이 실행의 길을 바꿀 수 있다).
-  it("codex app-server runs when only the version probe fails, which the readiness check shows", async () => {
+  it("codex runs when only the version probe fails, which the readiness check shows", async () => {
     const warned = watchDiagnostics(folders, "warn");
-    const { adapter } = adapters["codex app-server"](
-      await home(),
-      "version-fails"
-    );
+    const { adapter } = adapters.codex(await home(), "version-fails");
     const result = await folders.within(
       adapter.execute(request(), control()),
       "PROVIDER_EXECUTE"
@@ -263,7 +259,7 @@ describe("what the program reports", () => {
       },
       nextSession: null,
     },
-    "codex app-server": {
+    codex: {
       stopReason: "failed",
       error: expect.any(String),
       errorCode: "login_required",
@@ -271,16 +267,8 @@ describe("what the program reports", () => {
       usage: null,
       nextSession: { id: "thread-one", tokens: {} },
     },
-    "codex exec": {
-      stopReason: "failed",
-      error: expect.any(String),
-      errorCode: "login_required",
-      summary: null,
-      usage: null,
-      nextSession: null,
-    },
   } as const;
-  for (const name of ["claude", "codex app-server", "codex exec"] as const)
+  for (const name of ["claude", "codex"] as const)
     it(`${name} reports a rejected login as needing one`, async () => {
       const { adapter } = adapters[name](await home(), "auth-fail");
       const result = await folders.within(
@@ -290,9 +278,9 @@ describe("what the program reports", () => {
       expect(result).toEqual(loginResults[name]);
     });
 
-  it("subtracts what the resumed Codex exec session already counted", async () => {
+  it("subtracts what the resumed Codex session already counted", async () => {
     const dataDir = await home();
-    const { adapter } = adapters["codex exec"](dataDir, "cumulative");
+    const { adapter } = adapters.codex(dataDir, "cumulative");
     const first = await folders.within(
       adapter.execute(request(), control()),
       "PROVIDER_EXECUTE"
@@ -301,14 +289,13 @@ describe("what the program reports", () => {
       inputTokens: 5219,
       outputTokens: 461,
       cacheReadTokens: 38400,
-      cacheWriteTokens: 0,
+      cacheWriteTokens: 120,
       costUsd: null,
     });
     const second = await folders.within(
       adapter.execute(
         { ...request(), previousSession: first.nextSession },
-        control(),
-        { attempts: 2 }
+        control()
       ),
       "PROVIDER_EXECUTE"
     );
@@ -316,20 +303,19 @@ describe("what the program reports", () => {
       inputTokens: 1698,
       outputTokens: 130,
       cacheReadTokens: 31232,
-      cacheWriteTokens: 0,
+      cacheWriteTokens: 80,
       costUsd: null,
     });
   });
 });
 
 describe("a session that cannot be resumed", () => {
-  // app-server는 한 연결 안에서 새 세션을 열고, 나머지는 프로그램을 다시 띄운다.
+  // Codex는 한 연결 안에서 새 세션을 열고, Claude는 프로그램을 다시 띄운다.
   const attempts = {
     claude: { attempts: 2 },
-    "codex app-server": undefined,
-    "codex exec": { attempts: 2 },
+    codex: undefined,
   } as const;
-  for (const name of ["claude", "codex app-server", "codex exec"] as const)
+  for (const name of ["claude", "codex"] as const)
     it(`${name} starts a new one whatever the program said`, async () => {
       const dataDir = await home();
       const { adapter } = adapters[name](dataDir, "fails-on-resume");
@@ -383,33 +369,12 @@ describe("a session that cannot be resumed", () => {
             },
           },
         },
-        "codex app-server": {
+        codex: {
           stopReason: "completed",
           error: null,
           summary: null,
           usage: null,
           nextSession: { id: "thread-one", tokens: {} },
-        },
-        "codex exec": {
-          stopReason: "completed",
-          error: null,
-          summary: null,
-          usage: {
-            inputTokens: 1,
-            outputTokens: 1,
-            cacheReadTokens: 0,
-            cacheWriteTokens: null,
-            costUsd: null,
-          },
-          nextSession: {
-            id: "thread-one",
-            tokens: {
-              input_tokens: 1,
-              cached_input_tokens: 0,
-              cache_write_input_tokens: null,
-              output_tokens: 1,
-            },
-          },
         },
       } as const;
       expect(result).toEqual(results[name]);
@@ -498,10 +463,7 @@ describe("Claude login and steering", () => {
 
 describe("connections", () => {
   it("runs Codex when another login is in use and the status check says no", async () => {
-    const { adapter } = adapters["codex app-server"](
-      await home(),
-      "no-file-login"
-    );
+    const { adapter } = adapters.codex(await home(), "no-file-login");
     const result = await folders.within(
       adapter.execute(request(), control()),
       "PROVIDER_EXECUTE"

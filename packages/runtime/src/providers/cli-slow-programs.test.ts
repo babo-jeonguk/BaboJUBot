@@ -110,7 +110,7 @@ describe("slow programs", () => {
     const home = await createCliHome(folders);
     const points = fixturePoints.scene();
     const clock = manualClock();
-    const { adapter } = adapters["codex app-server"](home, "slow-answer", {
+    const { adapter } = adapters.codex(home, "slow-answer", {
       points: points.address,
       clock,
     });

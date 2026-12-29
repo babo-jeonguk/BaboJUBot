@@ -12,7 +12,6 @@ if (args.includes("--version")) {
   await endActed(0);
 }
 if (args.includes("login")) await endActed(0);
-const exec = args.includes("exec");
 /** 시험이 이 프로그램에 주는 CODEX_HOME(세션 메모를 둔다). */
 function codexHome() {
   const folder = process.env.CODEX_HOME;
@@ -58,14 +57,7 @@ async function reply(body) {
   });
   if (!response.ok)
     throw new FakeFault({ code: "TOOL_REFUSED", status: response.status });
-  if (recording && exec)
-    out(
-      bind(
-        recording.frames.findLast((f) => f.type === "turn.completed"),
-        id
-      )
-    );
-  else if (recording) {
+  if (recording) {
     out(
       bind(
         recording.frames.findLast(
@@ -82,12 +74,7 @@ async function reply(body) {
         turn
       )
     );
-  } else if (exec)
-    out({
-      type: "turn.completed",
-      usage: { input_tokens: 10, output_tokens: 2, cached_input_tokens: 0 },
-    });
-  else {
+  } else {
     out({
       method: "thread/tokenUsage/updated",
       params: {
@@ -108,10 +95,8 @@ async function begin(text) {
   context = JSON.parse(text);
   for (const frame of recording?.frames ?? [])
     if (
-      exec
-        ? frame.type !== "thread.started" && frame.type !== "turn.completed"
-        : frame.method !== "turn/completed" &&
-          frame.method !== "thread/tokenUsage/updated"
+      frame.method !== "turn/completed" &&
+      frame.method !== "thread/tokenUsage/updated"
     )
       out(bind(frame, id, turn));
   const body = context.wakeReasons[0].body ?? "";
@@ -126,35 +111,10 @@ async function begin(text) {
   }
   await reply(body === "세션 메모를 알려 주세요" ? note || "없음" : "완료");
 }
-if (exec && args.includes("resume")) {
-  const resumed = args[args.indexOf("resume") + 1];
-  if (resumed === undefined)
-    throw new FakeFault({
-      code: "SETTING_MISSING",
-      setting: "the thread id of resume",
-    });
-  id = resumed;
-}
-if (exec && id === "expired") {
-  // 실제 프로그램은 표준 출력 없이 표준 오류로 알리고 끝난다.
-  console.error(
-    "Error: thread/resume: thread/resume failed: no rollout found for thread id expired (code -32600)"
-  );
-  await endActed(1);
-}
 await load();
 const lines = createInterface({ input: process.stdin });
 for await (const line of lines) {
   const frame = JSON.parse(line);
-  if (exec) {
-    out({ type: "thread.started", thread_id: id });
-    await begin(line);
-    // begin이 같은 줄을 읽어 둔 맥락이 이 frame이다.
-    if (frame.wakeReasons[0].body === "실행 유지 연습") {
-      setInterval(() => {}, 1000);
-    }
-    break;
-  }
   const p = frame.params ?? {};
   if (frame.method === "initialize") out({ id: frame.id, result: {} });
   if (frame.method === "thread/start" || frame.method === "thread/resume") {

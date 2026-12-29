@@ -14,7 +14,7 @@ const scripts = [
     script: "scripts/live/make-stdio-fixture.mjs",
     args: (name, folder) => [name, path.join(folder, "fixture.json")],
     stderr:
-      "Usage: node scripts/live/make-stdio-fixture.mjs <claude|claude-background|codex-app-server|codex-exec|antigravity> <output file> <recording folder...>\n",
+      "Usage: node scripts/live/make-stdio-fixture.mjs <claude|claude-background|codex-app-server|antigravity> <output file> <recording folder...>\n",
   },
   {
     script: "scripts/provider-live.mjs",

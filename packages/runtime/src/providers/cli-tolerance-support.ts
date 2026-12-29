@@ -61,21 +61,12 @@ export const cliAdapters = (
       }),
     claudeCallLimits
   ),
-  "codex app-server": providers.owning(
+  codex: providers.owning(
     (dataDir: string, variant: string, { points, clock }: Scene = {}) =>
       createCodexProvider({
         dataDir,
         command: quirky(fake, "codex", variant, points),
         clock,
-      }),
-    codexCallLimits
-  ),
-  "codex exec": providers.owning(
-    (dataDir: string, variant: string) =>
-      createCodexProvider({
-        dataDir,
-        mode: "exec",
-        command: quirky(fake, "codex", variant),
       }),
     codexCallLimits
   ),

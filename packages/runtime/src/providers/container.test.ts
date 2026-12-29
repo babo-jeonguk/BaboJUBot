@@ -3231,7 +3231,7 @@ describe(
       limits: CallLimits;
     }[] = [
       {
-        name: "Codex (app-server)",
+        name: "Codex",
         id: "codex",
         programs: () => ({ codex: fake("codex-relay.mjs") }),
         place: ["auth.json"],
@@ -3246,26 +3246,6 @@ describe(
             command: [
               ...fake("replay.mjs"),
               fixtureFile("codex-finish.synthetic.json"),
-            ],
-          }),
-      },
-      {
-        name: "Codex (exec)",
-        id: "codex",
-        programs: () => ({ codex: fake("codex-relay.mjs") }),
-        place: ["auth.json"],
-        login: (access: string) => codexLogin(access),
-        limits: codexLimits,
-        create: (options: Parameters<typeof createCodexProvider>[0]) =>
-          providerOwnership(folders).owning(
-            unownedCodexProvider,
-            codexLimits
-          )({
-            ...options,
-            mode: "exec",
-            command: [
-              ...fake("replay.mjs"),
-              fixtureFile("codex-exec.synthetic.json"),
             ],
           }),
       },
@@ -3524,7 +3504,7 @@ describe(
             .join(".") + ".sig";
         return codexLogin(jwt, "first-refresh");
       })();
-      const t = await noLinkSetup(byName("Codex (app-server)"), expiring, {
+      const t = await noLinkSetup(byName("Codex"), expiring, {
         create: (options) =>
           providerOwnership(folders).owning(
             unownedCodexProvider,
