@@ -177,7 +177,7 @@ const claimedRun = (wakeReasons: ClaimedRun["wakeReasons"]): ClaimedRun => ({
   },
 });
 
-const runRequest: RunRequest = {
+const runRequest = (): RunRequest => ({
   identity: { organizationId: "org", agentId: "agent", runId: "run" },
   access: { toolsBaseUrl: "http://127.0.0.1:1", token: "token" },
   wakeReasons: [],
@@ -202,7 +202,7 @@ const runRequest: RunRequest = {
   model: null,
   previousSession: null,
   execution: "host",
-};
+});
 
 /** 이 시험이 부르지 않는 의존성의 함수. 불리면 그 이름으로 실패한다. */
 const uncalled = (what: string) => (): never => {
@@ -248,7 +248,7 @@ const acquireDispatcher = (script: Script) =>
         work: createServerWork(),
         assemble: async (_claimed, _token, progress) => {
           progress?.("요청을 준비하고 있습니다.");
-          return runRequest;
+          return runRequest();
         },
         settleIntent: async () => ({ kind: "run_finished" }),
       })

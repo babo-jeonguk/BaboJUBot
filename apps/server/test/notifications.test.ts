@@ -126,7 +126,7 @@ function helpers(t: ServedTest) {
 
   /** 하나뿐인 작업이 남긴 하나뿐인 산출물. */
   const artifactOf = async (orgId: string) => {
-    const task = only(await served.tasksOf(orgId), "the created task");
+    const task = await served.onlyTask(orgId);
     const { artifacts } = await served.taskDetail(orgId, task.id);
     return only(artifacts, "the recorded artifact");
   };

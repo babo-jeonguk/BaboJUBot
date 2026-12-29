@@ -618,7 +618,7 @@ describe("usage numbers outside the contract", () => {
     const org = await createOrganization(t, "계약 위반 조직");
     await send(t, org.id, "깨진 종료");
     await t.drain();
-    const run = await newestRunOf(t, org.id);
+    const run = present((await runsOf(t, org.id))[0], "the newest run");
     expect(run.status).toBe("failed");
     expect(run.error).toBe(
       "프로바이더가 계약 밖의 종료 결과를 돌려주었습니다."

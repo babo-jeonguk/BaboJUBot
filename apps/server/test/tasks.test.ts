@@ -488,6 +488,9 @@ describe("tasks and worker runs", () => {
     await t.drain();
 
     const run = only(agents.of(w1.id), "the worker's run");
+    expect(run.request.wakeReasons.map((wake) => wake.kind)).toEqual([
+      "task_assigned",
+    ]);
     expect(run.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "record_artifact", ok: true },
       { tool: "record_artifact", ok: true },

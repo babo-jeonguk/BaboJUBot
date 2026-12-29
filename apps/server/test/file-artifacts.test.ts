@@ -39,7 +39,7 @@ const cwdOf = (requests: readonly RunRequest[]) =>
 it("passes organization and personal folders, freezes files, replays across HTTP/MCP after deletion, and refuses escaping paths", async () => {
   const agents = scriptedAgents();
   const t = await serveTest(owner, { runtime: agents.runtime });
-  const { researching, say, tasksOf } = serverHelpers(() => t);
+  const { researching, say, onlyTask } = serverHelpers(() => t);
   const org = await researching(agents, "파일 조직");
   agents.queue(org.workers[0].id, idle);
   agents.queue(
@@ -51,7 +51,7 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   );
   await say(org.id, "작업 만들기");
   await t.drain();
-  const task = only(await tasksOf(org.id), "the created task");
+  const task = await onlyTask(org.id);
   const gate = owner.gate();
   const requests: RunRequest[] = [];
   agents.queue(org.lead.id, (r) => {

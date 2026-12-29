@@ -383,7 +383,7 @@ async function heldLead(
   const agents = scriptedAgents();
   const { runtime, failBeforeModel } = failingBeforeModel(agents.runtime);
   const t = await serveTest(by, { runtime, dataDir: root });
-  const { researching, say, tasksOf } = serverHelpers(() => t);
+  const { researching, say, onlyTask } = serverHelpers(() => t);
   const withTask = async (orgName: string) => {
     const created = await researching(agents, orgName);
     agents.queue(
@@ -398,7 +398,7 @@ async function heldLead(
     await t.drain();
     return {
       org: created,
-      task: only(await tasksOf(created.id), "the task the Lead made"),
+      task: await onlyTask(created.id),
     };
   };
   // 다른 조직의 작업: 이 조직의 도구 호출이 가리키면 없는 작업과 같아야 한다.

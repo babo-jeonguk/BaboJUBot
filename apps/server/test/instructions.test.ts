@@ -453,7 +453,7 @@ describe("Role·Soul·Skill copy editing", () => {
     const {
       researching,
       say,
-      tasksOf,
+      onlyTask,
       get,
       copyAt,
       save,
@@ -477,7 +477,7 @@ describe("Role·Soul·Skill copy editing", () => {
     );
     await say(done.id, "작업을 맡겨 주세요");
     await t.drain();
-    const task = only(await tasksOf(done.id), "the created task");
+    const task = await onlyTask(done.id);
     const detail = await get(
       `/api/organizations/${done.id}/tasks/${task.id}`,
       taskDetailSchema

@@ -209,7 +209,7 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
 it("preserves worker Role refusal, organization isolation, policy decisions and MCP-to-HTTP receipts", async () => {
   const agents = scriptedAgents();
   const t = await serveTest(owner, { runtime: agents.runtime });
-  const { researching, say, tasksOf } = helpers(t);
+  const { researching, say, onlyTask } = helpers(t);
   const org = await researching(agents, "MCP 연구");
   const other = await researching(agents, "다른 조직");
   const workerGate = owner.gate();
@@ -228,7 +228,7 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
   await say(org.id, "분담");
   // Lead의 tool 호출이 깨운 작업자 실행 시도가 붙잡기에 닿기까지.
   await owner.wait(workerGate.arrived, "MCP_WORKER_HELD");
-  const task = only(await tasksOf(org.id), "the created task");
+  const task = await onlyTask(org.id);
   const rpc = (token: string, name: string, args: unknown, key?: string) =>
     t.request(
       "POST",

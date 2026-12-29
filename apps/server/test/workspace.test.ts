@@ -109,23 +109,22 @@ const read = (root: string, relative: string) =>
 /** 받은 거절은 정리가 다시 알리지 않는다. 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패한다. */
 const refusedRead = (root: string, relative: string) =>
   folders.rejection(acquiredRead(root, relative), "SERVER_TREE_CALL");
-/** 읽기마다 요청한 경로와 그 결과를 짝지어 돌려준다. */
-const readWave = (root: string, requests: readonly string[]) =>
+/** 읽기마다 요청한 경로와, 그 결과에서 `take`가 꺼낸 것을 짝지어 돌려준다. 꺼내기의 실패도 읽기의 실패와 함께 모은다. */
+const readsTaking = <T>(
+  root: string,
+  requests: readonly string[],
+  take: (requested: string, result: ArtifactFileRead) => T
+) =>
   folders.within(
     acquireTreeCall(
       folders,
       () =>
         allOwned(
-          requests.map(
-            async (requested) =>
-              [
-                requested,
-                await new Workspaces(root, unusedDatabase()).readArtifact(
-                  org,
-                  requested
-                ),
-              ] as const
-          )
+          requests.map(async (requested) => {
+            const workspaces = new Workspaces(root, unusedDatabase());
+            const result = await workspaces.readArtifact(org, requested);
+            return [requested, take(requested, result)] as const;
+          })
         ),
       "the reads of the data folder"
     ),
@@ -141,10 +140,10 @@ const contentOf = (requested: string, result: ArtifactFileRead) => {
     });
   return result.snapshot.content;
 };
-const contentWave = async (root: string, requests: readonly string[]) =>
-  (await readWave(root, requests)).map(
-    ([requested, result]) => [requested, contentOf(requested, result)] as const
-  );
+const readWave = (root: string, requests: readonly string[]) =>
+  readsTaking(root, requests, (_requested, result) => result);
+const contentWave = (root: string, requests: readonly string[]) =>
+  readsTaking(root, requests, contentOf);
 const content = async (root: string, relative: string) =>
   contentOf(relative, await read(root, relative));
 const refusal = (reason: string) => ({ ok: false, refusal: reason });

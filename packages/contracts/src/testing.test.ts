@@ -275,6 +275,7 @@ describe("ofKind", () => {
     expectTypeOf(edit).toEqualTypeOf<Plan & { kind: "edit" }>();
     expectTypeOf(edit.id).toEqualTypeOf<string>();
     expectTypeOf(edit).not.toHaveProperty("linkId");
+    expect(edit).not.toHaveProperty("linkId");
   });
 
   it("keeps the fields of a member that carries several kinds", () => {
