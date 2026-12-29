@@ -14,11 +14,13 @@ import {
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   folderHolds,
+  knownProgramsEnded,
   OutputOpenAfterEnd,
   pauseOn,
   realClock,
   runTree,
   TreeLaunchRefused,
+  TreeStopFailure,
   type Clock,
   type LateWork,
   type TreeRun,
@@ -556,10 +558,13 @@ function failureEnding(failure: DockerResult["failure"]): string {
 }
 
 /** docker 클라이언트가 더 돌지 않음을 확인했는지. 아니면 아직 컨테이너를 만들 수 있다. */
-function clientEnded(failure: DockerResult["failure"]): boolean {
+function clientEnded({
+  failure,
+  cause,
+}: Pick<DockerResult, "failure" | "cause">): boolean {
   switch (failure) {
     case "not-confirmed-stopped":
-      return false;
+      return cause instanceof TreeStopFailure && knownProgramsEnded(cause);
     case "not-started":
     case "output-open":
     case undefined:
@@ -776,8 +781,8 @@ export class ContainerLeaseFailure extends Error {
 export type ContainerLease = {
   readonly name: string;
   /**
-   * `closed`는 만드는 명령이 더는 컨테이너를 만들 수 없게 된 때(그 명령의 끝이나 확인된 끄기의 끝)에 이행하고, 그것을 확인하지
-   * 못하면 그 원인으로 거절한다.
+   * `closed`는 만드는 명령이 끝나 더는 컨테이너를 만들 수 없을 때 이행하고(확인하지 못한 다른 프로그램이 남아도 된다), 그 끝을
+   * 확인하지 못하면 그 원인으로 거절한다.
    */
   launch<T>(
     create: (name: string) => T,
@@ -1206,10 +1211,10 @@ async function probeIsolation(
               probeRunLimitMs,
               signal
             ),
-          // 끄기를 확인하지 못한 docker 클라이언트는 아직 컨테이너를 만들 수 있다: 닫힘을 확인하지 못한 것이다.
+          // 끝을 확인하지 못한 docker 클라이언트는 아직 컨테이너를 만들 수 있다: 닫힘을 확인하지 못한 것이다.
           (running) =>
             running.then((ended) => {
-              if (!clientEnded(ended.failure))
+              if (!clientEnded(ended))
                 throw new DockerCommandFailure(
                   "CLIENT_NOT_CONFIRMED_STOPPED",
                   "the isolation probe's docker client was not confirmed stopped",

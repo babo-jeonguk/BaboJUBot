@@ -22,6 +22,7 @@ export {
 } from "./launch.ts";
 export {
   endLimitMs,
+  knownProgramsEnded,
   onlyOutsideLeft,
   stopProblemOf,
   supervisorEndMs,

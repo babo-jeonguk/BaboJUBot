@@ -1,6 +1,6 @@
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, TreeStopFailure } from "@babojubot/process";
 import { watchDiagnostics } from "@babojubot/process/test-support";
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { dockerArgsIn } from "../testing.ts";
@@ -15,6 +15,8 @@ import { startProcess } from "./start-process.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { runEndMs } from "./end-limits-support.ts";
+import { dockerCommandLimitMs } from "./container.ts";
+import { relayCloseLimitMs } from "./run-limits.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -93,70 +95,120 @@ describe("stopping a tree", () => {
     ]);
   });
 
-  // 끄기를 확인하지 못한 docker 클라이언트는 아직 컨테이너를 만들 수 있어, 그 컨테이너는 지우지 않고 다음 서버 시작에 맡긴다.
-  it(
-    "keeps the container of an attempt whose docker client it could not confirm stopped",
+  describe(
+    "an isolated attempt whose stop was not confirmed",
     needs("docker-isolation"),
-    async () => {
-      watchDiagnostics(folders, "error");
-      const root = await folders.within(
-        folders.make("babojubot-launch-stop-"),
-        "PROCESS_STOP_FOLDER"
-      );
-      await folders.step("PROCESS_STOP_IO", () =>
-        writeFile(path.join(root, "calls.jsonl"), "")
-      );
-      const attempt = providers.treeScene(
-        { failProductStop: "without-stopping" },
-        () =>
-          providers.ownBrokenRun(
-            () =>
-              startProcess({
-                command: ["unused"],
-                args: ["-e", `process.stdin.resume(); ${keep}`],
-                cwd: root,
-                env: {},
-                container: {
-                  settings: {
-                    docker: [
-                      ...fake("fake-docker.mjs"),
-                      root,
-                      JSON.stringify({ node: [process.execPath] }),
-                    ],
-                    image: "babojubot-runner",
-                    owner: "owner-test",
-                    relay: relayHub,
-                    lateWork: createLateWork(),
-                  },
-                  mounts: [],
-                  labels: {},
-                  program: "node",
+    () => {
+      /** 가짜 docker는 첫 시도에 없어졌다고 답하므로, 컨테이너 지우기는 두 명령이다. */
+      const isolatedEndMs =
+        runEndMs + relayCloseLimitMs + 2 * dockerCommandLimitMs;
+      /** 그 끄기의 답으로 끝난 격리 실행의 끝, 낸 docker 명령, 남은 실행 기록의 수. */
+      async function endedWith(stopFailure: TreeStopFailure) {
+        watchDiagnostics(folders, "error");
+        const root = await folders.within(
+          folders.make("babojubot-launch-stop-"),
+          "PROCESS_STOP_FOLDER"
+        );
+        await folders.step("PROCESS_STOP_IO", () =>
+          writeFile(path.join(root, "calls.jsonl"), "")
+        );
+        const attempt = providers.treeScene(
+          { failProductStop: "after-stopping", stopFailure },
+          () =>
+            providers.ownBrokenRun(
+              () =>
+                startProcess({
+                  command: ["unused"],
+                  args: ["-e", `process.stdin.resume(); ${keep}`],
+                  cwd: root,
                   env: {},
-                  relay: {
-                    identity: { organizationId: "stop-test" },
-                    required: [],
+                  record: { home: root, folders: [] },
+                  container: {
+                    settings: {
+                      docker: [
+                        ...fake("fake-docker.mjs"),
+                        root,
+                        JSON.stringify({ node: [process.execPath] }),
+                      ],
+                      image: "babojubot-runner",
+                      owner: "owner-test",
+                      relay: relayHub,
+                      lateWork: createLateWork(),
+                    },
+                    mounts: [],
+                    labels: {},
+                    program: "node",
+                    env: {},
+                    relay: {
+                      identity: { organizationId: "stop-test" },
+                      required: [],
+                    },
                   },
-                },
-                onFrame: async () => {},
-              }),
-            // 만드는 명령의 닫힘을 확인하지 못하면 컨테이너를 지우지 않아, 끝은 지우기 몫 없는 실행의 끝 상한 안에 온다.
-            runEndMs
-          )
-      );
-      attempt.end();
-      const exit = await folders.wait(
-        folders.observe(attempt.done, "the run did not finish"),
-        "PROVIDER_RUN_DONE"
-      );
-      expect(exit).toMatchObject({ broken: true, ended: false });
-      expect(exit.causes).toContain("CREATION_UNCONFIRMED");
-      const verbs = await folders.step("PROCESS_STOP_IO", async () =>
-        dockerArgsIn(
-          await readFile(path.join(root, "calls.jsonl"), "utf8")
-        ).map(([verb]) => verb)
-      );
-      expect(verbs).toContain("run");
-      expect(verbs).not.toContain("rm");
+                  onFrame: async () => {},
+                }),
+              isolatedEndMs
+            )
+        );
+        attempt.end();
+        const exit = await folders.wait(
+          folders.observe(attempt.done, "the run did not finish"),
+          "PROVIDER_RUN_DONE"
+        );
+        return folders.step("PROCESS_STOP_IO", async () => ({
+          exit,
+          commands: dockerArgsIn(
+            await readFile(path.join(root, "calls.jsonl"), "utf8")
+          ),
+          records: (await readdir(path.join(root, "processes"))).length,
+        }));
+      }
+
+      // 우리 것으로 아는 프로그램이 모두 끝났으면 컨테이너를 만드는 명령도 끝났다. 남은 것이 폴더를 쓸 수 있어 기록은 둔다.
+      it("removes the container and keeps the record when only programs that could not be checked are left", async () => {
+        const { exit, commands, records } = await endedWith(
+          new TreeStopFailure("TREE_LEFT", "left", {
+            leftReason: "UNCHECKED",
+            unchecked: 1,
+          })
+        );
+        expect(exit).toMatchObject({
+          broken: true,
+          ended: false,
+          leftOutside: true,
+          causes: ["TREE_LEFT"],
+        });
+        const [run = [], ...after] = commands;
+        const name = run[run.indexOf("--name") + 1];
+        expect(run[0]).toBe("run");
+        expect(after).toEqual([
+          ["rm", "-f", name],
+          ["container", "inspect", name],
+        ]);
+        expect(records).toBe(1);
+      });
+
+      // 그 밖의 답에서는 만드는 명령이 아직 컨테이너를 만들 수 있어, 지우지 않고 다음 서버 시작에 맡긴다.
+      const left = (group: number, outside: number) =>
+        new TreeStopFailure("TREE_LEFT", "left", {
+          leftReason: "TREE_NOT_ENDED",
+          programs: { group, outside, listed: [] },
+          unchecked: 1,
+        });
+      it.each([
+        ["programs of its group are left", left(1, 0)],
+        ["its programs outside the group are left", left(0, 1)],
+        [
+          "its supervisor did not answer",
+          new TreeStopFailure("SUPERVISOR_NO_ANSWER", "no answer"),
+        ],
+      ])("keeps the container and the record when %s", async (_what, stop) => {
+        const { exit, commands, records } = await endedWith(stop);
+        expect(exit).toMatchObject({ broken: true, ended: false });
+        expect(exit).not.toHaveProperty("leftOutside");
+        expect(exit.causes).toContain("CREATION_UNCONFIRMED");
+        expect(commands.map(([verb]) => verb)).toEqual(["run"]);
+        expect(records).toBe(1);
+      });
     }
   );
 });
