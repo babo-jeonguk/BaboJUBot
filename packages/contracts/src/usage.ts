@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { isRecord } from "./record.ts";
 
 /** 프로바이더 원시 필드·집계 방식은 adapter가 정하고, 숫자 검사와 이상값 처리는 이 파일의 규칙을 쓴다. */
 export const isTokenCount = (value: unknown): value is number =>
-  Number.isSafeInteger(value) && (value as number) >= 0;
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 export const isCostUsd = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value >= 0;
 
@@ -48,12 +49,12 @@ const anomaly = (reason: UsageAnomalyReason): UsageAnomaly => ({
 });
 export const isUsageAnomaly = (amount: UsageAmount): amount is UsageAnomaly =>
   amount !== null && typeof amount === "object";
-const fits = (unit: UsageUnit, value: unknown) =>
+const fits = (unit: UsageUnit, value: unknown): value is number =>
   unit === "tokens" ? isTokenCount(value) : isCostUsd(value);
 
 export function usageAmount(unit: UsageUnit, raw: unknown): UsageAmount {
   if (raw === undefined || raw === null) return null;
-  return fits(unit, raw) ? (raw as number) : anomaly("invalid_value");
+  return fits(unit, raw) ? raw : anomaly("invalid_value");
 }
 
 export function addUsage(
@@ -123,13 +124,11 @@ export function isolateUsageNumbers(value: unknown): {
   value: unknown;
   anomalies: UsageDiagnostic[];
 } {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    return { value, anomalies: [] };
-  const record = value as Record<string, unknown>;
+  if (!isRecord(value)) return { value, anomalies: [] };
   const anomalies: UsageDiagnostic[] = [];
-  const isolated: Record<string, unknown> = { ...record };
+  const isolated: Record<string, unknown> = { ...value };
   for (const field of usageFields) {
-    const raw = record[field];
+    const raw = value[field];
     if (typeof raw !== "number" || fits(unitOf(field), raw)) continue;
     isolated[field] = null;
     anomalies.push({ field, reason: "invalid_value" });
