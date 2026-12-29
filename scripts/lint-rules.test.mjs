@@ -1149,6 +1149,48 @@ test("a module double may not look up state the tests swap after an await or in 
       );
 });
 
+test("the look that beforeCall makes is judged as the body of the double it makes", async () => {
+  const shared = `const { beforeCall } = await import("@babojubot/contracts/testing");\n  `;
+  const other = `const { beforeCall } = await import("./own-doubles.ts");\n  `;
+  const seen = `([file]) => {\n    state.seen.push(file);\n  }`;
+  /** @satisfies {Record<string, [string, number]>} */
+  const looks = {
+    "state taken when it is called": [
+      `${shared}const double = beforeCall(real.open, ${seen});`,
+      0,
+    ],
+    "a look handed over in place": [
+      `${shared}const double = { open: beforeCall(real.open, ${seen}) };`,
+      0,
+    ],
+    "state read by work the look leaves behind": [
+      `${shared}const double = beforeCall(real.open, ([file]) => {\n    queueMicrotask(() => {\n      state.seen.push(file);\n    });\n  });`,
+      1,
+    ],
+    "state read after an await": [
+      `${shared}const double = beforeCall(real.open, async ([file]) => {\n    await real.open(file);\n    state.seen.push(file);\n  });`,
+      1,
+    ],
+    "state read by the function put in the real one's place": [
+      `${shared}const double = beforeCall(async (file) => {\n    await real.open(file);\n    state.seen.push(file);\n  }, () => undefined);`,
+      1,
+    ],
+    "a function of another file with the same name": [
+      `${other}const double = beforeCall(real.open, ${seen});`,
+      1,
+    ],
+  };
+  for (const [shape, [double, count]] of Object.entries(looks))
+    for (const place of testPlaces)
+      await reportedAs(
+        mocked(double),
+        place,
+        hoistedRules,
+        times(count, diagnostic("tests/hoisted-state-at-call", "late")),
+        `${place}: ${shape}`
+      );
+});
+
 test("a module double may take the state the tests swap before its first await and use only what it took", async () => {
   const allowed = {
     "taking before the first await": `const double = async (file) => {\n  const { seen, fails } = state;\n  const handle = await real.open(file);\n  seen.push(file);\n  if (fails) throw fails;\n  return handle;\n};`,

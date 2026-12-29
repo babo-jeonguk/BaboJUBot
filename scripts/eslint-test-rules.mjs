@@ -4636,6 +4636,16 @@ function doubleFindings(source, program, factoriesFrom, exported) {
       if (functionTypes.has(at.type) && at.body === child) {
         return returnsToProduct(at);
       }
+      // beforeCall은 만든 대역이 불린 순간 관찰을 부르므로, 관찰의 몸이 곧 대역의 몸이다.
+      if (
+        at.type === "CallExpression" &&
+        at.arguments[1] === child &&
+        originName(source, at.callee) ===
+          "module:@babojubot/contracts/testing:beforeCall"
+      ) {
+        child = at;
+        continue;
+      }
       // 만드는 함수에 넘겨 그 결과를 건네는 값(`creating(Server)`)도 건네는 자리다. 만드는 함수 안의 쓰임은 그 함수가 판정받는다.
       if (at.type === "CallExpression" && at.arguments.includes(child)) {
         const maker = definitionOf(at.callee);
