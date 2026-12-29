@@ -25,19 +25,21 @@ type Contract<T> = {
 };
 
 /** 진단은 여기서 남긴다. 부르는 쪽의 진단은 실패의 code만 실어 어느 행인지 알 수 없다. */
+export function brokenStored(site: StoredSite, cause: Error): never {
+  diagnostic(
+    "error",
+    "db.stored-contract-broken",
+    "a stored row does not match its contract; what needed it fails",
+    { fields: { ...site }, cause }
+  );
+  throw new StoredContractError(site, cause);
+}
+
 export function readStored<T>(
   site: StoredSite,
   contract: Contract<T>,
   raw: unknown
 ): T {
   const read = contract.safeParse(raw);
-  if (read.success) return read.data;
-  const failure = new StoredContractError(site, read.error);
-  diagnostic(
-    "error",
-    "db.stored-contract-broken",
-    "a stored row does not match its contract; what needed it fails",
-    { fields: { ...site }, cause: read.error }
-  );
-  throw failure;
+  return read.success ? read.data : brokenStored(site, read.error);
 }

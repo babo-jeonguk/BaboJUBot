@@ -1,9 +1,10 @@
-import type { ActiveRun } from "@babojubot/db";
 import type { ToolDispatch } from "./tools.ts";
 import type express from "express";
 import { z } from "zod";
 import {
-  orgToolNames,
+  invariantBroken,
+  isRecord,
+  orgToolNameSchema,
   orgTools,
   idempotencyKeyHeader,
   callKeyRequiredHeader,
@@ -18,11 +19,25 @@ const refuse = (
   message: string
 ) => res.json({ jsonrpc: "2.0", id, error: { code, message } });
 
+/** 부모 router의 인증이 확인한 호출자를 그 요청에 묶어 두고, 뒤의 route가 꺼내 쓴다. */
+export function requestCallers<Caller extends object>() {
+  const callers = new WeakMap<express.Request, Caller>();
+  return {
+    admit: (req: express.Request, caller: Caller) => {
+      callers.set(req, caller);
+    },
+    of: (req: express.Request): Caller =>
+      callers.get(req) ??
+      invariantBroken("a tool route ran before authentication"),
+  };
+}
+
 /** Stateless Streamable HTTP (2025-03-26/2025-06-18/2025-11-25). Authentication is the parent router's responsibility. */
-export function mcpRoutes(
+export function mcpRoutes<Caller>(
   router: express.Router,
-  dispatch: ToolDispatch,
-  available: (run: ActiveRun) => Promise<OrgToolName[]>
+  callerOf: (req: express.Request) => Caller,
+  dispatch: ToolDispatch<Caller>,
+  available: (caller: Caller) => Promise<OrgToolName[]>
 ) {
   router.all("/mcp", async (req, res) => {
     if (req.method !== "POST") {
@@ -71,10 +86,10 @@ export function mcpRoutes(
     }
     if (method === "tools/list") {
       reply({
-        tools: (await available(res.locals.run as ActiveRun)).map((name) => ({
-          name,
-          description: orgTools[name].description,
-          inputSchema: z.toJSONSchema(orgTools[name].input),
+        tools: (await available(callerOf(req))).map((listed) => ({
+          name: listed,
+          description: orgTools[listed].description,
+          inputSchema: z.toJSONSchema(orgTools[listed].input),
         })),
       });
       return;
@@ -83,37 +98,29 @@ export function mcpRoutes(
       refuse(res, id, -32601, "Method not found");
       return;
     }
-    if (
-      typeof params.name !== "string" ||
-      !orgToolNames.includes(params.name as OrgToolName)
-    ) {
+    const tool = orgToolNameSchema.safeParse(params.name);
+    if (!tool.success) {
       refuse(res, id, -32602, "Unknown tool");
       return;
     }
-    const name = params.name as OrgToolName;
+    const name = tool.data;
     const args = params.arguments ?? {};
-    if (typeof args !== "object" || !args || Array.isArray(args)) {
+    if (!isRecord(args)) {
       refuse(res, id, -32602, "Invalid arguments");
       return;
     }
     // Reconstruct the existing HTTP wire representation, preserving field order and omitted defaults for stored receipts.
-    const pathParams = Object.create(null) as Record<string, unknown>;
-    const body = Object.create(null) as Record<string, unknown>;
+    const pathParams: Record<string, unknown> = { __proto__: null };
+    const body: Record<string, unknown> = { __proto__: null };
     const names: readonly string[] = orgTools[name].params;
     for (const key of names)
-      if (Object.hasOwn(args, key))
-        pathParams[key] = (args as Record<string, unknown>)[key];
-    for (const [key, value] of Object.entries(args))
-      if (!names.includes(key)) body[key] = value;
+      if (Object.hasOwn(args, key)) pathParams[key] = args[key];
+    for (const key of Object.keys(args))
+      if (!names.includes(key)) body[key] = args[key];
     let operationKey: unknown = req.headers[idempotencyKeyHeader];
     const meta = params._meta;
-    if (
-      meta &&
-      typeof meta === "object" &&
-      !Array.isArray(meta) &&
-      Object.hasOwn(meta, idempotencyKeyHeader)
-    ) {
-      const key = (meta as Record<string, unknown>)[idempotencyKeyHeader];
+    if (isRecord(meta) && Object.hasOwn(meta, idempotencyKeyHeader)) {
+      const key = meta[idempotencyKeyHeader];
       if (
         typeof key !== "string" ||
         (req.headers[idempotencyKeyHeader] &&
@@ -130,7 +137,7 @@ export function mcpRoutes(
       operationKey === undefined &&
       !isOrgToolRead(name)
     ) {
-      const value = {
+      const refusal = {
         error: {
           code: "invalid_input",
           message:
@@ -139,23 +146,21 @@ export function mcpRoutes(
       };
       reply({
         isError: true,
-        content: [{ type: "text", text: JSON.stringify(value) }],
-        structuredContent: value,
+        content: [{ type: "text", text: JSON.stringify(refusal) }],
+        structuredContent: refusal,
       });
       return;
     }
-    const { status, value } = await dispatch(
-      name,
-      res.locals.run as ActiveRun,
-      { params: pathParams, body, query: body, key: operationKey }
-    );
+    const { status, value } = await dispatch(name, callerOf(req), {
+      params: pathParams,
+      body,
+      query: body,
+      key: operationKey,
+    });
     reply({
       isError: status >= 400,
       content: [{ type: "text", text: JSON.stringify(value) }],
-      structuredContent:
-        typeof value === "object" && value !== null && !Array.isArray(value)
-          ? value
-          : { value },
+      structuredContent: isRecord(value) ? value : { value },
     });
   });
 }

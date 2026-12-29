@@ -28,6 +28,7 @@ import type { HarnessLibraryContents } from "./harness.ts";
 import type { NewAgent, RecordSource } from "./organization.ts";
 import {
   checkProviderChoices,
+  providerChoiceProblems,
   type ProviderChoiceProblem,
   type ProviderModels,
 } from "./provider.ts";
@@ -81,13 +82,15 @@ export function planGoalRecord(
   };
 }
 
-export type ProposalProblem =
-  | "goal_missing"
-  | "completion_criteria_required"
-  | "completion_criteria_set"
-  | "unknown_role"
-  | "unknown_template"
-  | ProviderChoiceProblem;
+export const proposalProblems = [
+  "goal_missing",
+  "completion_criteria_required",
+  "completion_criteria_set",
+  "unknown_role",
+  "unknown_template",
+  ...providerChoiceProblems,
+] as const;
+export type ProposalProblem = (typeof proposalProblems)[number];
 
 export function buildInitialResearchProposal(
   organization: { goal: string | null; completionCriteria: string | null },

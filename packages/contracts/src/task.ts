@@ -82,9 +82,6 @@ export const artifactFileRefusals = [
   "file_unreadable",
 ] as const;
 export type ArtifactFileRefusal = (typeof artifactFileRefusals)[number];
-export type ArtifactFileRead =
-  | { ok: true; snapshot: ArtifactSnapshot }
-  | { ok: false; refusal: ArtifactFileRefusal };
 export const artifactFileSchema = z.object({
   name: z.string(),
   path: z.string(),
@@ -92,12 +89,20 @@ export const artifactFileSchema = z.object({
   size: z.number().int().nonnegative(),
 });
 export type ArtifactFile = z.infer<typeof artifactFileSchema>;
-export type ArtifactSnapshot = {
-  format: ArtifactFormat;
-  content: string;
-  file: ArtifactFile;
-  bytes: string;
-};
+/** `bytes`는 base64다. */
+export const artifactSnapshotSchema = z.object({
+  format: artifactFormatSchema,
+  content: z.string(),
+  file: artifactFileSchema,
+  bytes: z.string(),
+});
+export type ArtifactSnapshot = z.infer<typeof artifactSnapshotSchema>;
+/** 파일 경로 산출물의 읽기 결과. 거부도 고정할 수 있는 결과다. */
+export const artifactFileReadSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), snapshot: artifactSnapshotSchema }),
+  z.object({ ok: z.literal(false), refusal: z.enum(artifactFileRefusals) }),
+]);
+export type ArtifactFileRead = z.infer<typeof artifactFileReadSchema>;
 export type RecordArtifactInput = z.infer<typeof recordArtifactInputSchema>;
 
 export const sendAgentToAgentMessageInputSchema = z.strictObject({

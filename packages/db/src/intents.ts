@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
+  artifactFileReadSchema,
   intentRequestSchema,
   orIfUnreadable,
   type AgentRecoveryBlockReason,
+  type ArtifactFileRead,
   type IntentOutcome,
   type IntentRequest,
   type OrgToolName,
@@ -25,6 +27,7 @@ import {
   wakes,
 } from "./schema.ts";
 import type { AfterCommit } from "./stored.ts";
+import { readStored } from "./stored-contract.ts";
 
 /** `request`는 수락 때 고정한 입력의 JSON 표기 그대로다. */
 export type StoredIntent = {
@@ -41,6 +44,18 @@ export type StoredIntent = {
   refusal: string | null;
   runId: string;
 };
+
+/** 수락할 때 고정한 파일 읽기 결과. 파일 경로 산출물이 아니거나 이미 정산했으면 `null`이다. */
+export const artifactSourceOf = (
+  intent: Pick<StoredIntent, "id" | "source">
+): ArtifactFileRead | null =>
+  intent.source === null
+    ? null
+    : readStored(
+        { table: "tool_operations", id: intent.id, reading: "source" },
+        artifactFileReadSchema,
+        intent.source
+      );
 
 const intentColumns = {
   id: toolOperations.id,

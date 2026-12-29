@@ -709,6 +709,48 @@ describe("execution intent recovery across a server restart", () => {
     );
   });
 
+  it("blocks a recovery whose fixed source is broken instead of recording an artifact from it", async () => {
+    const { agents, org, task, held, api, restart, db } =
+      await heldLead("깨진 원본 조직");
+    const accepted = await owner.step("INTENT_STATE_WRITE", () =>
+      acceptIntent(
+        db,
+        { id: held.identity.runId },
+        draft(
+          "record_artifact",
+          { taskId: task.id, title: "보고서", path: "보고서.md" },
+          "k-broken",
+          null
+        )
+      )
+    );
+    if (accepted.kind !== "accepted") throw new Error("not accepted");
+    await owner.step("INTENT_STATE_WRITE", () =>
+      setIntentSource(db, accepted.intent.id, {
+        ok: true,
+        snapshot: { content: "내용만 남음" },
+      })
+    );
+    const modelRuns = agents.of(org.lead.id).length;
+    await restart();
+    expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
+    expect((await api.agent(org.id, org.lead.id)).recovery).toEqual({
+      state: "blocked",
+      reason: "inconsistent_record",
+      since: expect.any(String),
+    });
+    expect(
+      answered(
+        await api.request(
+          "GET",
+          `/api/organizations/${org.id}/tasks/${task.id}`
+        ),
+        200,
+        taskDetailSchema
+      ).artifacts
+    ).toEqual([]);
+  });
+
   it("keeps counting settlement attempts across restarts, and only the owner's retry, not reading or archiving the Inbox item, lets it settle again", async () => {
     const { agents, org, held, api, restart, db, current } =
       await heldLead("재시도 한도 조직");
@@ -1545,7 +1587,18 @@ describe("recovery delivery confirmed by the provider's session and counted acro
     const stored = draft("create_task", body, "k-stage-race");
     const result = {
       id: "00000000-0000-4000-8000-000000000000",
+      organizationId: org.id,
       title: "경합 작업",
+      description: "",
+      status: "open",
+      assigneeAgentId,
+      parentTaskId: null,
+      researchNodeId: null,
+      createdByAgentId: org.lead.id,
+      createdByRunId: held.identity.runId,
+      startedAt: null,
+      report: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
     };
     const eventsBefore = (await api.events(org.id)).length;
     const locked = owner.signal();

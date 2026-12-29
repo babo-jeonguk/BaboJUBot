@@ -9,7 +9,11 @@ import {
   type ProviderChoice,
 } from "@babojubot/contracts";
 
-export type ProviderChoiceProblem = "unknown_provider" | "unknown_model";
+export const providerChoiceProblems = [
+  "unknown_provider",
+  "unknown_model",
+] as const;
+export type ProviderChoiceProblem = (typeof providerChoiceProblems)[number];
 
 /** `empty`는 비었음을 확인한 목록, `unavailable`은 받아 오지 못한 목록, `open`은 목록 밖의 모델도 받는 연결이다. */
 export type ProviderModelList =

@@ -536,16 +536,18 @@ describe("result submission and final completion", () => {
         input: { summary: "작업자 제출", artifactIds: [org.artifact.id] },
       })
     );
+    // 계약에 없는 칸을 넣은 입력.
+    const movingStage = {
+      summary: "단계를 바꿔 제출",
+      artifactIds: [org.artifact.id],
+      stage: "completed",
+    };
     agents.queue(
       org.lead.id,
       calls(
         {
           tool: "submit_result",
-          input: {
-            summary: "단계를 바꿔 제출",
-            artifactIds: [org.artifact.id],
-            stage: "completed",
-          },
+          input: movingStage,
         },
         {
           tool: "submit_result",

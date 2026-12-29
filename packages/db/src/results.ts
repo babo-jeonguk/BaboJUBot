@@ -46,55 +46,62 @@ export function submitResult(
   input: SubmitResultInput,
   { source, ...call }: ToolCall & { source: RecordSource }
 ): Promise<ToolWrite<ResultSubmission, "not_found">> {
-  return toolWrite(db, run, "submit_result", call, async (tx, locked, org) => {
-    const found = await selectArtifactSummaries(
-      tx,
-      locked.organizationId,
-      input.artifactIds
-    );
-    if (found.length !== input.artifactIds.length)
-      return { kind: "invalid", problem: "not_found" };
-    const [previous] = await tx
-      .select({ id: resultSubmissions.id })
-      .from(resultSubmissions)
-      .where(eq(resultSubmissions.organizationId, locked.organizationId))
-      .orderBy(desc(resultSubmissions.seq))
-      .limit(1);
-    const plan = planResultSubmission(
-      locked,
-      org,
-      input,
-      previous?.id ?? null,
-      source
-    );
-    const { artifactIds, ...submission } = plan.submission;
-    const [row] = await tx
-      .insert(resultSubmissions)
-      .values({
-        ...submission,
-        status: "pending",
-        createdAt: new Date(submission.createdAt),
-      })
-      .returning();
-    await tx.insert(resultSubmissionArtifacts).values(
-      artifactIds.map((artifactId, position) => ({
-        organizationId: locked.organizationId,
-        submissionId: submission.id,
-        artifactId,
-        position,
-      }))
-    );
-    await tx
-      .update(organizations)
-      .set({ stage: plan.stage })
-      .where(eq(organizations.id, locked.organizationId));
-    const event = await insertEvent(tx, plan.event);
-    return {
-      kind: "ok",
-      value: toResultSubmission(row!, found),
-      events: [event],
-    };
-  });
+  return toolWrite(
+    db,
+    run,
+    "submit_result",
+    ["not_found"],
+    call,
+    async (tx, locked, org) => {
+      const found = await selectArtifactSummaries(
+        tx,
+        locked.organizationId,
+        input.artifactIds
+      );
+      if (found.length !== input.artifactIds.length)
+        return { kind: "invalid", problem: "not_found" };
+      const [previous] = await tx
+        .select({ id: resultSubmissions.id })
+        .from(resultSubmissions)
+        .where(eq(resultSubmissions.organizationId, locked.organizationId))
+        .orderBy(desc(resultSubmissions.seq))
+        .limit(1);
+      const plan = planResultSubmission(
+        locked,
+        org,
+        input,
+        previous?.id ?? null,
+        source
+      );
+      const { artifactIds, ...submission } = plan.submission;
+      const [row] = await tx
+        .insert(resultSubmissions)
+        .values({
+          ...submission,
+          status: "pending",
+          createdAt: new Date(submission.createdAt),
+        })
+        .returning();
+      await tx.insert(resultSubmissionArtifacts).values(
+        artifactIds.map((artifactId, position) => ({
+          organizationId: locked.organizationId,
+          submissionId: submission.id,
+          artifactId,
+          position,
+        }))
+      );
+      await tx
+        .update(organizations)
+        .set({ stage: plan.stage })
+        .where(eq(organizations.id, locked.organizationId));
+      const event = await insertEvent(tx, plan.event);
+      return {
+        kind: "ok",
+        value: toResultSubmission(row!, found),
+        events: [event],
+      };
+    }
+  );
 }
 
 export type ResultDecisionRefusal =

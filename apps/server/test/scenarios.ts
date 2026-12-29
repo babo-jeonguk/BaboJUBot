@@ -11,6 +11,8 @@ import {
   resultSubmissionSummaryListSchema,
   taskDetailSchema,
   taskListSchema,
+  type OrgToolInput,
+  type OrgToolName,
   type RunRequest,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
@@ -20,6 +22,7 @@ import {
   createScriptedRuntime,
   defaultScriptSelector,
   leadReplyScript,
+  type CallStep,
   type FakeProviderSettings,
   type Script,
   type ScriptSelector,
@@ -177,18 +180,20 @@ export const proposeScript: Script = {
     },
   ],
 };
-export const calls = (
-  ...steps: {
-    tool: Extract<Script["steps"][number], { do: "call" }>["tool"];
-    input?: Record<string, unknown>;
-  }[]
-): Script => ({
-  steps: steps.map((s) => ({
-    do: "call",
-    tool: s.tool,
-    input: s.input === undefined ? undefined : () => s.input!,
-    allowRefusal: true,
-  })),
+type ToolInput<T extends OrgToolName = OrgToolName> = {
+  [N in T]: { tool: N; input?: OrgToolInput<N> };
+}[T];
+const callStep = <T extends OrgToolName>({
+  tool,
+  input,
+}: ToolInput<T>): CallStep<T> => ({
+  do: "call",
+  tool,
+  input: input && (() => input),
+  allowRefusal: true,
+});
+export const calls = (...steps: ToolInput[]): Script => ({
+  steps: steps.map((step) => callStep(step)),
 });
 /** 맥락만 읽고 끝나는 단계. 바뀌지 않는 값이라 스크립트를 만들 때마다 새 목록으로 담는다. */
 const idleSteps = [{ do: "read_context" }] as const;

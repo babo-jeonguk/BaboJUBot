@@ -67,7 +67,7 @@ export async function writeMemory(
   input: WriteMemoryInput,
   options: ToolCall & { source: RecordSource }
 ): Promise<ToolWrite<MemoryEntry, never>> {
-  return toolWrite(db, run, "write_memory", options, async (tx, locked) => {
+  return toolWrite(db, run, "write_memory", [], options, async (tx, locked) => {
     const entry = await dbMemory(tx, options.source).write(
       memoryScopeOf(locked, input.scope),
       { content: input.content },

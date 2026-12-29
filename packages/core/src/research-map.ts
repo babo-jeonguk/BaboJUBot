@@ -14,14 +14,16 @@ import {
 import type { RecordSource } from "./organization.ts";
 import type { Wake } from "./run.ts";
 
-export type MapRuleProblem =
-  | "not_found"
-  | "unknown_kind"
-  | "self_link"
-  | "primary_cycle"
-  | "primary_parent_exists"
-  | "node_discarded"
-  | "task_already_linked";
+export const mapRuleProblems = [
+  "not_found",
+  "unknown_kind",
+  "self_link",
+  "primary_cycle",
+  "primary_parent_exists",
+  "node_discarded",
+  "task_already_linked",
+] as const;
+export type MapRuleProblem = (typeof mapRuleProblems)[number];
 
 export type MapEditor =
   | { author: "owner"; leadAgentId: string }

@@ -19,6 +19,9 @@ import {
   leadReplyScript,
   parseGoalMessage,
   type Script,
+  type ScriptState,
+  type ScriptStep,
+  type ToolCallRecord,
 } from "./scripted.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { stageTierMs } from "@babojubot/process/test-support";
@@ -991,7 +994,7 @@ describe("demo worker scenario", () => {
         },
       ])
     )!;
-    const state = {
+    const state: ScriptState = {
       request,
       context: undefined,
       sent: [],
@@ -999,51 +1002,116 @@ describe("demo worker scenario", () => {
       steered: [],
       notes: [],
     };
-    expect(
-      script.steps.flatMap((s) =>
-        s.do === "call" ? [[s.tool, s.input?.(state)?.taskId]] : []
-      )
-    ).toEqual([
-      ["get_task", taskId],
-      ["start_task", taskId],
-      ["record_artifact", taskId],
-      ["create_research_node", undefined],
-      ["link_task_research_node", taskId],
-      ["complete_task", taskId],
-      ["comment_task", taskId],
+    /** 그 상태에서 부를 도구와 입력, 차례대로. */
+    const callsIn = (
+      at: ScriptState,
+      steps: ScriptStep[] = script.steps
+    ): { tool: string; input: unknown }[] =>
+      steps.flatMap((s) => {
+        switch (s.do) {
+          case "then":
+            return callsIn(at, s.steps(at));
+          case "call":
+            return s.when && !s.when(at)
+              ? []
+              : [{ tool: s.tool, input: s.input?.(at) }];
+          case "read_context":
+          case "emit":
+          case "send_message":
+          case "read_message":
+          case "hold":
+          case "until_steered":
+          case "note":
+          case "fail":
+            return [];
+        }
+      });
+    const comment = {
+      tool: "comment_task",
+      input: {
+        taskId,
+        body: "(가짜 프로바이더) 댓글을 받았습니다: “근거를 보강해 주세요” 다음 작업에 반영하겠습니다.",
+      },
+    };
+    // 착수하지 못한 작업에는 산출물·노드·완료를 남기지 않는다.
+    expect(callsIn(state)).toEqual([
+      { tool: "get_task", input: { taskId } },
+      { tool: "start_task", input: { taskId } },
+      comment,
     ]);
     // 착수했으면 템플릿의 첫 종류로 작업 제목의 노드를 만들고, 만든 노드에 작업을 연결한다.
+    const { organizationId, agentId, runId } = request.identity;
+    const createdAt = "2026-01-01T00:00:00.000Z";
     const nodeId = crypto.randomUUID();
-    const started = {
-      ...state,
-      calls: [
-        {
-          tool: "start_task" as const,
-          ok: true as const,
-          output: { id: taskId },
-        },
-        {
-          tool: "create_research_node" as const,
-          ok: true as const,
-          output: { id: nodeId, title: "자료 조사" },
-        },
-      ],
+    const startedCall: ToolCallRecord = {
+      tool: "start_task",
+      ok: true,
+      output: {
+        id: taskId,
+        organizationId,
+        title: "자료 조사",
+        description: "",
+        status: "in_progress",
+        assigneeAgentId: agentId,
+        createdByAgentId: agentId,
+        createdByRunId: runId,
+        parentTaskId: null,
+        researchNodeId: null,
+        report: null,
+        createdAt,
+        startedAt: createdAt,
+      },
     };
-    const step = (tool: string) =>
-      script.steps.find(
-        (s): s is Extract<typeof s, { do: "call" }> =>
-          s.do === "call" && s.tool === tool
-      )!;
-    expect(step("create_research_node").when!(started)).toBe(true);
-    expect(step("create_research_node").input!(started)).toEqual({
-      kind: "problem",
-      title: "자료 조사",
-      body: "작업 “자료 조사”에서 정리한 연구 문제 후보. 근거는 이 작업의 산출물에 있습니다. (가짜 프로바이더가 만든 예시입니다.)",
-    });
-    expect(step("link_task_research_node").input!(started)).toEqual({
-      taskId,
-      researchNodeId: nodeId,
-    });
-    expect(step("link_task_research_node").when!(state)).toBe(false);
+    const created: ToolCallRecord = {
+      tool: "create_research_node",
+      ok: true,
+      output: {
+        id: nodeId,
+        organizationId,
+        kind: "problem",
+        title: "자료 조사",
+        body: "",
+        status: "proposed",
+        statusBeforeDiscard: null,
+        parentNodeId: null,
+        createdBy: { author: "agent", agentId, runId },
+        createdAt,
+        updatedAt: createdAt,
+      },
+    };
+    const before = [
+      { tool: "get_task", input: { taskId } },
+      { tool: "start_task", input: { taskId } },
+      {
+        tool: "record_artifact",
+        input: expect.objectContaining({ taskId, format: "markdown" }),
+      },
+      {
+        tool: "create_research_node",
+        input: {
+          kind: "problem",
+          title: "자료 조사",
+          body: "작업 “자료 조사”에서 정리한 연구 문제 후보. 근거는 이 작업의 산출물에 있습니다. (가짜 프로바이더가 만든 예시입니다.)",
+        },
+      },
+    ];
+    const completed = {
+      tool: "complete_task",
+      input: expect.objectContaining({ taskId }),
+    };
+    expect(callsIn({ ...state, calls: [startedCall] })).toEqual([
+      ...before,
+      completed,
+      comment,
+    ]);
+    expect(callsIn({ ...state, calls: [startedCall, created] })).toEqual([
+      ...before,
+      {
+        tool: "link_task_research_node",
+        input: { taskId, researchNodeId: nodeId },
+      },
+      completed,
+      comment,
+    ]);
   });
 });

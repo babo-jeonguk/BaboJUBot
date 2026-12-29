@@ -21,6 +21,7 @@ export * from "./network.ts";
 export * from "./run.ts";
 export * from "./tools.ts";
 export * from "./session-record.ts";
+export * from "./tool-record.ts";
 export * from "./event.ts";
 export * from "./dashboard.ts";
 export * from "./failure.ts";

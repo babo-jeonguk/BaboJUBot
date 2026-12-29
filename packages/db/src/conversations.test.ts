@@ -4,7 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   conversationMessageSchema,
-  type ConversationMessage,
   type Event,
   type RunResult,
 } from "@babojubot/contracts";
@@ -38,6 +37,7 @@ import {
   listConversationMessages,
 } from "./testing.ts";
 import { updateProviderLimit } from "./providers.ts";
+import type { ToolValue } from "./tool-calls.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -189,7 +189,7 @@ const eventViews = (events: readonly Event[]) =>
     }
   });
 
-const messageFields = (message: ConversationMessage) => ({
+const messageFields = (message: ToolValue<"send_message">) => ({
   organizationId: message.organizationId,
   agentId: message.agentId,
   conversationId: message.conversationId,

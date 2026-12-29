@@ -1,10 +1,14 @@
-import type {
-  AgentRole,
-  Event,
-  LifecycleStage,
-  OrgToolName,
-  PublicActivity,
-  ToolRefusalReason,
+import {
+  orgTools,
+  toolRefusalReasons,
+  type AgentRole,
+  type Event,
+  type LifecycleStage,
+  type OrgToolName,
+  type OrgToolOutput,
+  type OrgToolRecordedOutput,
+  type PublicActivity,
+  type ToolRefusalReason,
 } from "@babojubot/contracts";
 import { checkToolCall, toolRefusedEvent } from "@babojubot/core";
 import { eq } from "drizzle-orm";
@@ -23,6 +27,7 @@ import {
 } from "./intents.ts";
 import { organizations, runs } from "./schema.ts";
 import type { AfterCommit } from "./stored.ts";
+import { brokenStored, readStored } from "./stored-contract.ts";
 
 export type ActiveRunRef = { id: string; agentRole: AgentRole };
 /** 도구가 쓰는 기록의 조직·작성자·실행 시도는 여기서만 정한다. */
@@ -103,18 +108,51 @@ export class IntentMismatchError extends Error {
   }
 }
 
-export function replayIntent<T, P extends string>(
-  intent: Pick<StoredIntent, "status" | "result" | "refusal">
-): ToolWrite<T, P> | undefined {
+/** 저장된 거부가 그 도구가 낼 수 있는 것이 아니다. 저장된 글은 싣지 않는다. */
+class RefusalNotOfTool extends Error {
+  override readonly name = "RefusalNotOfTool";
+  readonly code = "REFUSAL_NOT_OF_TOOL";
+  readonly tool: OrgToolName;
+  constructor(tool: OrgToolName) {
+    super(`${tool} gives no such refusal`);
+    this.tool = tool;
+  }
+}
+
+/** 다시 주는 결과는 지난 판이 저장했을 수 있어 나중에 생긴 칸이 없을 수 있다. */
+export type ToolValue<K extends OrgToolName> =
+  OrgToolOutput<K> | OrgToolRecordedOutput<K>;
+
+/** 정산한 의도의 결과. 그 도구의 결과나 그 도구가 낼 수 있는 거부가 아니면 깨진 기록이다. */
+function recordedOutcome<K extends OrgToolName, P extends string>(
+  intent: StoredIntent,
+  tool: K,
+  problems: readonly P[]
+): ToolWrite<ToolValue<K>, P> | undefined {
+  const at = { table: "tool_operations", id: intent.id };
   switch (intent.status) {
     case "accepted":
       return undefined;
     case "completed":
-      return { kind: "ok", value: intent.result as T, after: { events: [] } };
-    case "refused":
-      return intent.refusal === "role" || intent.refusal === "stage"
-        ? { kind: "refused", reason: intent.refusal, after: { events: [] } }
-        : { kind: "invalid", problem: intent.refusal as P };
+      return {
+        kind: "ok",
+        value: readStored(
+          { ...at, reading: "result" },
+          orgTools[tool].recorded,
+          intent.result
+        ),
+        after: { events: [] },
+      };
+    case "refused": {
+      const reason = toolRefusalReasons.find((r) => r === intent.refusal);
+      if (reason) return { kind: "refused", reason, after: { events: [] } };
+      const problem = problems.find((p) => p === intent.refusal);
+      if (problem) return { kind: "invalid", problem };
+      return brokenStored(
+        { ...at, reading: "refusal" },
+        new RefusalNotOfTool(tool)
+      );
+    }
     case "abandoned":
       return { kind: "invalid", problem: "intent_cancelled" };
   }
@@ -124,20 +162,21 @@ export function replayIntent<T, P extends string>(
  * 실행 시도 행을 먼저 잠그면 조직 행을 잠근 채 실행 시도에 취소를 요청하는 제어 명령과 교착한다.
  * 효과와 정산은 같은 transaction이므로 효과가 commit되었으면 결과도 있다.
  */
-export async function toolWrite<T, P extends string>(
+export async function toolWrite<K extends OrgToolName, P extends string>(
   db: Database,
   run: ActiveRunRef,
-  tool: OrgToolName,
+  tool: K,
+  problems: readonly P[],
   { activity, operation }: ToolCall,
   write: (
     tx: Executor,
     locked: LockedRun,
     org: typeof organizations.$inferSelect
   ) => Promise<
-    | { kind: "ok"; value: T; events: Event[]; woken?: string[] }
-    | { kind: "invalid"; problem: P }
+    | { kind: "ok"; value: OrgToolOutput<K>; events: Event[]; woken?: string[] }
+    | { kind: "invalid"; problem: NoInfer<P> }
   >
-): Promise<ToolWrite<T, P>> {
+): Promise<ToolWrite<ToolValue<K>, P>> {
   return db.transaction(async (tx) => {
     // 실행 시도의 조직은 바뀌지 않는다. 잠그기 전에 읽어도 된다.
     const [owner] = await tx
@@ -157,8 +196,8 @@ export async function toolWrite<T, P extends string>(
         intent.tool !== tool
       )
         throw new IntentMismatchError(operation.intentId);
-      const replay = replayIntent<T, P>(intent);
-      if (replay) return replay;
+      const recorded = recordedOutcome(intent, tool, problems);
+      if (recorded) return recorded;
     }
     const gate = await checkOrRefuse(tx, locked, org.stage, tool);
     if (!gate.ok) {

@@ -16,7 +16,7 @@ import type { Placement } from "./isolation.ts";
 import { RerunLoop } from "./rerun-loop.ts";
 import { issueRunToken, digestRunToken } from "./run-token.ts";
 import { track, type ServerWork, type WorkName } from "./server-work.ts";
-import { mcpRoutes } from "./mcp.ts";
+import { mcpRoutes, requestCallers } from "./mcp.ts";
 
 /** 압축은 화면에서 취소할 수 없고 끝날 때까지 그 에이전트의 실행 시도를 막으므로 서버 시계로 시간을 제한한다. */
 export const compactionTimeLimitMs = 15 * 60 * 1000;
@@ -68,6 +68,7 @@ export class CompactionScheduler {
   }
   router() {
     const router = express.Router();
+    const leases = requestCallers<{ tools: OrgToolName[] }>();
     router.use(async (req, res, next) => {
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
       const entry = token && this.tokens.get(digestRunToken(token));
@@ -89,16 +90,14 @@ export class CompactionScheduler {
         res.status(403).json({ error: { code: "forbidden" } });
         return;
       }
-      // Only mcpRoutes consumes this identity; dispatch below always refuses.
-      res.locals.run = { id: entry.id };
+      leases.admit(req, entry);
       next();
     });
     mcpRoutes(
       router,
+      leases.of,
       async () => ({ status: 403, value: { error: { code: "forbidden" } } }),
-      async (run) =>
-        [...this.tokens.values()].find((entry) => entry.id === run.id)?.tools ??
-        []
+      async (lease) => lease.tools
     );
     return router;
   }

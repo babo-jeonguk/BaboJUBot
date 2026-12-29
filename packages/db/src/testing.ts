@@ -1048,6 +1048,29 @@ export async function setIntentSource(
     .where(eq(toolOperations.id, intentId));
 }
 
+/** 이미 정산한 실행 의도를 넣는다. 지난 판이 남긴 모양이나 깨진 결과·거부의 기록을 만드는 테스트 전용 조작이다. */
+export async function insertSettledIntent(
+  db: Database,
+  intent: {
+    organizationId: string;
+    agentId: string;
+    runId: string;
+    key: string;
+    tool: string;
+    requestDigest: string;
+  } & (
+    | { status: "completed"; result: unknown }
+    | { status: "refused"; refusal: string }
+  )
+): Promise<{ id: string }> {
+  const [row] = await db
+    .insert(toolOperations)
+    .values(intent)
+    .returning({ id: toolOperations.id });
+  assert(row, "the settled intent was not stored");
+  return row;
+}
+
 /** 에이전트의 같은 호출 키 실행 의도가 고정한 입력 표기를 바꾼다. 입력이 없는 기록(`null`)이나 읽을 수 없게 손상된 기록을 만드는 테스트 전용 조작이다. */
 export async function setIntentRequest(
   db: Database,

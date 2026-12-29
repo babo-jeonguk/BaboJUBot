@@ -2,7 +2,6 @@ import type {
   Approval,
   ApprovalSummary,
   DecideApprovalInput,
-  Organization,
   RecordGoalInput,
   RequestInitialApprovalInput,
 } from "@babojubot/contracts";
@@ -18,6 +17,7 @@ import {
   planGoalRecord,
   planInitialApprovalRequest,
   type HarnessLibraryContents,
+  proposalProblems,
   type ProposalProblem,
   type ProviderChoiceProblem,
   type ProviderModels,
@@ -48,6 +48,7 @@ import {
   toolWrite,
   type ActiveRunRef,
   type ToolCall,
+  type ToolValue,
   type ToolWrite,
 } from "./tool-calls.ts";
 
@@ -56,8 +57,8 @@ export function recordGoal(
   run: ActiveRunRef,
   input: RecordGoalInput,
   call: ToolCall
-): Promise<ToolWrite<Organization, ProposalProblem>> {
-  return toolWrite(db, run, "record_goal", call, async (tx, locked) => {
+): Promise<ToolWrite<ToolValue<"record_goal">, never>> {
+  return toolWrite(db, run, "record_goal", [], call, async (tx, locked) => {
     const plan = planGoalRecord(locked, input);
     const [row] = await tx
       .update(organizations)
@@ -79,11 +80,12 @@ export function insertInitialApprovalRequest(
     connections: ProviderModels;
     source: RecordSource;
   }
-): Promise<ToolWrite<Approval, ProposalProblem>> {
+): Promise<ToolWrite<ToolValue<"request_initial_approval">, ProposalProblem>> {
   return toolWrite(
     db,
     run,
     "request_initial_approval",
+    proposalProblems,
     options,
     async (tx, locked, org) => {
       const proposal = buildInitialResearchProposal(

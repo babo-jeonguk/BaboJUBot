@@ -86,7 +86,7 @@ export function createOrgToolClient({
         refusal.success ? refusal.data.error.code : undefined
       );
     }
-    return output.parse(json) as OrgToolOutput<T>;
+    return output.parse(json);
   }
   return {
     call,

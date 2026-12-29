@@ -1,9 +1,9 @@
-import type { AddWorkerInput, AddWorkerResult } from "@babojubot/contracts";
+import type { AddWorkerInput } from "@babojubot/contracts";
 import {
   buildAddWorkerProposal,
   planAddWorker,
   type HarnessLibraryContents,
-  type ProviderChoiceProblem,
+  providerChoiceProblems,
   type ProviderModels,
   type RecordSource,
 } from "@babojubot/core";
@@ -23,10 +23,12 @@ import {
   toolWrite,
   type ActiveRunRef,
   type ToolCall,
+  type ToolValue,
   type ToolWrite,
 } from "./tool-calls.ts";
 
-export type AddWorkerProblem = "unknown_role" | ProviderChoiceProblem;
+const addWorkerProblems = ["unknown_role", ...providerChoiceProblems] as const;
+export type AddWorkerProblem = (typeof addWorkerProblems)[number];
 
 /** `connections`는 호출한 쪽이 잠금 밖에서 받아 온 연결별 모델 목록이다. */
 export function addWorker(
@@ -38,11 +40,12 @@ export function addWorker(
     connections: ProviderModels;
     source: RecordSource;
   }
-): Promise<ToolWrite<AddWorkerResult, AddWorkerProblem>> {
-  return toolWrite<AddWorkerResult, AddWorkerProblem>(
+): Promise<ToolWrite<ToolValue<"add_worker">, AddWorkerProblem>> {
+  return toolWrite(
     db,
     run,
     "add_worker",
+    addWorkerProblems,
     options,
     async (tx, locked, org) => {
       const proposal = buildAddWorkerProposal(input, options.library, {

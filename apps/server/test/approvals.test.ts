@@ -410,7 +410,10 @@ describe("goal and initial research approval", () => {
         {
           do: "call",
           tool: "create_task",
-          input: () => ({ title: "x" }),
+          input: () => ({
+            title: "x",
+            assigneeAgentId: crypto.randomUUID(),
+          }),
           allowRefusal: true,
         },
         {
@@ -912,7 +915,10 @@ describe("goal and initial research approval", () => {
         {
           do: "call",
           tool: "create_task",
-          input: () => ({ title: "x" }),
+          input: () => ({
+            title: "x",
+            assigneeAgentId: crypto.randomUUID(),
+          }),
           allowRefusal: true,
         },
       ],

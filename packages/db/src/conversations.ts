@@ -49,6 +49,7 @@ import {
   toolWrite,
   type ActiveRunRef,
   type ToolCall,
+  type ToolValue,
   type ToolWrite,
 } from "./tool-calls.ts";
 
@@ -399,35 +400,46 @@ export async function insertAgentMessage(
   input: { body: string; conversationId?: string },
   options: ToolCall & { source: RecordSource }
 ): Promise<
-  ToolWrite<ConversationMessage, "not_found" | "conversation_required">
+  ToolWrite<ToolValue<"send_message">, "not_found" | "conversation_required">
 > {
-  return toolWrite(db, run, "send_message", options, async (tx, locked) => {
-    if (
-      input.conversationId &&
-      !(await findConversation(tx, locked.organizationId, input.conversationId))
-    )
-      return { kind: "invalid", problem: "not_found" };
-    const fallback = await findDefaultConversation(tx, locked.organizationId);
-    const conversationId = chooseReplyConversation(
-      input.conversationId,
-      await receivedConversationIds(tx, locked.id),
-      fallback!.id
-    );
-    if (conversationId === "conversation_required")
-      return { kind: "invalid", problem: conversationId };
-    const plan = planAgentMessage(
-      locked,
-      conversationId,
-      input.body,
-      options.source
-    );
-    await tx.insert(messages).values(messageRow(plan.message));
-    return {
-      kind: "ok",
-      value: plan.message,
-      events: [await insertEvent(tx, plan.event)],
-    };
-  });
+  return toolWrite(
+    db,
+    run,
+    "send_message",
+    ["not_found", "conversation_required"],
+    options,
+    async (tx, locked) => {
+      if (
+        input.conversationId &&
+        !(await findConversation(
+          tx,
+          locked.organizationId,
+          input.conversationId
+        ))
+      )
+        return { kind: "invalid", problem: "not_found" };
+      const fallback = await findDefaultConversation(tx, locked.organizationId);
+      const conversationId = chooseReplyConversation(
+        input.conversationId,
+        await receivedConversationIds(tx, locked.id),
+        fallback!.id
+      );
+      if (conversationId === "conversation_required")
+        return { kind: "invalid", problem: conversationId };
+      const plan = planAgentMessage(
+        locked,
+        conversationId,
+        input.body,
+        options.source
+      );
+      await tx.insert(messages).values(messageRow(plan.message));
+      return {
+        kind: "ok",
+        value: plan.message,
+        events: [await insertEvent(tx, plan.event)],
+      };
+    }
+  );
 }
 
 const messageRow = (m: ConversationMessage) => ({

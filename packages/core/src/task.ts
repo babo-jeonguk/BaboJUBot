@@ -18,8 +18,12 @@ import type { Wake } from "./run.ts";
 type RunRef = { id: string; organizationId: string; agentId: string };
 type Actor = RunRef & { role: AgentRole };
 
-export type TaskRuleProblem =
-  "not_assignee" | "already_completed" | "invalid_transition";
+export const taskRuleProblems = [
+  "not_assignee",
+  "already_completed",
+  "invalid_transition",
+] as const;
+export type TaskRuleProblem = (typeof taskRuleProblems)[number];
 
 export type TaskState = {
   id: string;
