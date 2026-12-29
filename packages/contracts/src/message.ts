@@ -74,6 +74,19 @@ export const conversationMessageListSchema = z.array(conversationMessageSchema);
 
 export const conversationPageSize = 50;
 
+const storedNumberTextSchema = z
+  .string()
+  .regex(/^[1-9]\d*$/)
+  .transform(Number)
+  .pipe(z.int());
+/** 커서가 담는 순서 키를 글자 칸에서 읽는다: 대화 안의 자리, 같은 자리 안의 순위, 저장 번호. 서버만 쓴다. */
+export const conversationOrderKeySchema = z.tuple([
+  storedNumberTextSchema,
+  z.enum(["0", "1", "2"]).transform(Number),
+  storedNumberTextSchema,
+]);
+export type ConversationOrderKey = z.infer<typeof conversationOrderKeySchema>;
+
 /** 커서는 서버가 준 값을 해석하지 않고 그대로 쓴다. */
 export const conversationPageQuerySchema = z
   .strictObject({

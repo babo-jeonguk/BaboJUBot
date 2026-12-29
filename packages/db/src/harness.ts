@@ -7,7 +7,10 @@ import type {
   InstructionRevision,
   InstructionRevisionSummary,
 } from "@babojubot/contracts";
-import { invariantBroken } from "@babojubot/contracts";
+import {
+  instructionRevisionNumberSchema,
+  invariantBroken,
+} from "@babojubot/contracts";
 import {
   findLead,
   instructionsBundleVersion,
@@ -181,7 +184,8 @@ export async function findInstructionRevision(
   number: number
 ): Promise<InstructionRevision | undefined> {
   if (!isCopyRef(ref)) return undefined;
-  if (!Number.isSafeInteger(number) || number < 1) return undefined;
+  if (!instructionRevisionNumberSchema.safeParse(number).success)
+    return undefined;
   const [row] = await db
     .select({
       ...revisionSummaryColumns,

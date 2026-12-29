@@ -24,12 +24,19 @@ export const instructionKinds = ["role", "soul", "skill"] as const;
 export const instructionKindSchema = z.enum(instructionKinds);
 export type InstructionKind = z.infer<typeof instructionKindSchema>;
 
+/** 저장하는 열이 32비트 정수다. */
+export const instructionRevisionNumberSchema = z
+  .number()
+  .int()
+  .positive()
+  .max(2 ** 31 - 1);
+
 export const instructionCopySchema = instructionSourceFileSchema.extend({
   id: z.uuid(),
   organizationId: z.uuid(),
   agentId: z.uuid(),
   kind: instructionKindSchema,
-  revision: z.number().int().positive(),
+  revision: instructionRevisionNumberSchema,
   createdAt: z.iso.datetime({ offset: true }),
 });
 export type InstructionCopy = z.infer<typeof instructionCopySchema>;
@@ -49,7 +56,7 @@ export const instructionRevisionSummarySchema = z.object({
   organizationId: z.uuid(),
   agentId: z.uuid(),
   copyId: z.uuid(),
-  number: z.number().int().positive(),
+  number: instructionRevisionNumberSchema,
   editor: instructionEditorSchema,
   createdAt: z.iso.datetime({ offset: true }),
 });

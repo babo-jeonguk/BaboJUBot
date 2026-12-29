@@ -1,9 +1,11 @@
 import {
+  conversationOrderKeySchema,
   conversationPageSize,
   newMessageRefusal,
   type AgentRole,
   type Conversation,
   type ConversationMessage,
+  type ConversationOrderKey,
   type ConversationPage,
   type ConversationSummary,
   type RunContextResponse,
@@ -496,7 +498,6 @@ const positionRank =
     Number
   );
 
-type OrderKey = [number, number, number];
 const orderKey = sql`(${messagePosition}, ${positionRank}, ${messages.seq})`;
 const oldestFirst = [
   asc(messagePosition),
@@ -509,19 +510,19 @@ const latestFirst = [
   desc(messages.seq),
 ];
 
-type OrderedMessage = ConversationMessage & { order: OrderKey };
+type OrderedMessage = ConversationMessage & { order: ConversationOrderKey };
 
 const byDeliveryOrder = (a: OrderedMessage, b: OrderedMessage) =>
   a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.order[2] - b.order[2];
 
 /** 화면은 커서의 뜻을 해석하지 않고 그대로 돌려준다. */
-const encodeCursor = (key: OrderKey) =>
+const encodeCursor = (key: ConversationOrderKey) =>
   Buffer.from(key.join(".")).toString("base64url");
-function decodeCursor(cursor: string): OrderKey | null {
-  const parts = Buffer.from(cursor, "base64url").toString().split(".");
-  if (parts.length !== 3 || !parts.every((p) => /^\d{1,18}$/.test(p)))
-    return null;
-  return parts.map(Number) as OrderKey;
+function decodeCursor(cursor: string): ConversationOrderKey | null {
+  const key = conversationOrderKeySchema.safeParse(
+    Buffer.from(cursor, "base64url").toString().split(".")
+  );
+  return key.success ? key.data : null;
 }
 
 export async function countQueuedMessages(db: Executor, agentId: string) {
@@ -675,8 +676,8 @@ async function selectConversation(
   }: {
     agentId?: string;
     upToRunSeq?: number;
-    before?: OrderKey;
-    after?: OrderKey;
+    before?: ConversationOrderKey;
+    after?: ConversationOrderKey;
     limit: number;
   }
 ): Promise<OrderedMessage[]> {
