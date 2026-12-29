@@ -45,15 +45,18 @@ const withoutProc = callArming<{
 }>();
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  const stat = (...args: Parameters<typeof real.stat>) => {
-    const armed = withoutProc.current();
-    const at = String(args[0]);
-    const held =
-      armed && at.startsWith("/proc/self/fd/") ? readlinkSync(at) : undefined;
-    if (!armed || held !== armed.root) return real.stat(...args);
-    armed.refused.push(held);
-    return Promise.reject(armed.error);
-  };
+  const stat = new Proxy(real.stat, {
+    apply(target, receiver, args: unknown[]): unknown {
+      const armed = withoutProc.current();
+      const at = String(args[0]);
+      const held =
+        armed && at.startsWith("/proc/self/fd/") ? readlinkSync(at) : undefined;
+      if (!armed || held !== armed.root)
+        return Reflect.apply(target, receiver, args);
+      armed.refused.push(held);
+      return Promise.reject(armed.error);
+    },
+  });
   return { ...real, stat, default: { ...real, stat } };
 });
 
