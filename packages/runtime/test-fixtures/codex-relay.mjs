@@ -4,10 +4,20 @@
 import { createInterface } from "node:readline";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
-import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
+import {
+  breakFake,
+  endActed,
+  expectSubcommand,
+  FakeFault,
+} from "@babojubot/process/fake-end";
 import { modelStatus } from "./model-status.ts";
 
 const args = process.argv.slice(2);
+const ownFlags = new Set(["--never-start-thread", "--die-on-thread"]);
+expectSubcommand(
+  args.filter((arg) => !ownFlags.has(arg)),
+  "app-server"
+);
 function codexHome() {
   const folder = process.env.CODEX_HOME;
   if (!folder)
@@ -74,31 +84,15 @@ async function runTurn() {
   completed = true;
 }
 
-// As `exec` it calls the relay, once more when refused, then prints the exec JSON lines of a finished turn and exits 0; otherwise it stays until stopped.
-if (args[0] === "exec") {
-  process.stdin.resume();
-  if (await answered()) {
-    out({ type: "thread.started", thread_id: threadId });
-    out({
-      type: "turn.completed",
-      usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
-    });
-    await endActed(0);
-  }
-  setInterval(() => {}, 1000);
-  await new Promise(() => {});
-}
-
 const input = createInterface({ input: process.stdin });
 /** @param {string} line */
 async function take(line) {
   if (!line.trim()) return;
   const frame = JSON.parse(line);
   if (frame.method === "initialize") out({ id: frame.id, result: {} });
-  else if (
-    frame.method === "thread/start" ||
-    frame.method === "thread/resume"
-  ) {
+  else if (frame.method === "thread/resume")
+    throw new FakeFault({ code: "UNEXPECTED_REQUEST", request: line });
+  else if (frame.method === "thread/start") {
     // `--never-start-thread` leaves `thread/start` unanswered; `--die-on-thread` ends (code 1) instead of answering it.
     if (args.includes("--never-start-thread")) return;
     if (args.includes("--die-on-thread")) await endActed(1);

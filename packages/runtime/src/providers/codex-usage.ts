@@ -17,32 +17,33 @@ export type CodexTotals = Record<
   "input" | "cachedInput" | "cacheWrite" | "output",
   UsageAmount
 >;
-/** 키 이름은 경로(app-server·exec)마다 다르다. */
-export const readTotals = (
-  value: unknown,
-  keys: Record<keyof CodexTotals, string>
-): CodexTotals => {
+const totalKeys: Record<keyof CodexTotals, string> = {
+  input: "inputTokens",
+  cachedInput: "cachedInputTokens",
+  cacheWrite: "cacheWriteInputTokens",
+  output: "outputTokens",
+};
+export const readTotals = (value: unknown): CodexTotals => {
   const saved = fieldsOf(value);
+  const total = (key: keyof CodexTotals) =>
+    usageAmount("tokens", saved[totalKeys[key]]);
   return {
-    input: usageAmount("tokens", saved[keys.input]),
-    cachedInput: usageAmount("tokens", saved[keys.cachedInput]),
-    cacheWrite: usageAmount("tokens", saved[keys.cacheWrite]),
-    output: usageAmount("tokens", saved[keys.output]),
+    input: total("input"),
+    cachedInput: total("cachedInput"),
+    cacheWrite: total("cacheWrite"),
+    output: total("output"),
   };
 };
 /** 숫자가 아니므로 다음 실행 시도가 읽으면 보고 안 됨(0)이 아니라 이상값이 된다. */
 const invalidSavedTotal = "invalid";
-export const savedTotals = (
-  totals: CodexTotals,
-  keys: Record<keyof CodexTotals, string>
-) => {
+export const savedTotals = (totals: CodexTotals) => {
   const saved = (amount: UsageAmount) =>
     isUsageAnomaly(amount) ? invalidSavedTotal : amount;
   return {
-    [keys.input]: saved(totals.input),
-    [keys.cachedInput]: saved(totals.cachedInput),
-    [keys.cacheWrite]: saved(totals.cacheWrite),
-    [keys.output]: saved(totals.output),
+    [totalKeys.input]: saved(totals.input),
+    [totalKeys.cachedInput]: saved(totals.cachedInput),
+    [totalKeys.cacheWrite]: saved(totals.cacheWrite),
+    [totalKeys.output]: saved(totals.output),
   };
 };
 /**

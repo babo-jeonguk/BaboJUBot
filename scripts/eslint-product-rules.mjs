@@ -817,6 +817,7 @@ export const processNonLaunchers = [
   "FakeProgramBroken",
   "endActed",
   "breakFake",
+  "expectSubcommand",
   "FakeFault",
   "processStartTicks",
   "cleanThroughSupervisor",

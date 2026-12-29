@@ -12,7 +12,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
+import {
+  breakFake,
+  endActed,
+  expectSubcommand,
+  FakeFault,
+} from "@babojubot/process/fake-end";
 import { answerLate, enterFixturePoint, takePoints } from "./fixture-point.ts";
 
 const {
@@ -29,6 +34,7 @@ if (logArgument === undefined)
     code: "BAD_USAGE",
     usage: "codex-refresh.mjs <log> [mode] ...",
   });
+expectSubcommand(rest, "app-server");
 const log = logArgument;
 function codexHome() {
   const folder = process.env.CODEX_HOME;
