@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { answered, beforeCall } from "@babojubot/contracts/testing";
 import {
   agentDetailSchema,
   conversationMessageSchema,
@@ -238,24 +238,23 @@ describe("organization pause and resume", () => {
     const injected = new Error("temporary lookup failure");
     let armed = false;
     const thrown: unknown[] = [];
-    // 형은 고르는 열을 받는 모양만 알지만, 열 없이 부르는 조회(`select()`)도 같은 함수로 와서 그대로 넘긴다.
-    const select = ((fields: Parameters<typeof db.select>[0]) => {
-      const chosen: object | undefined = fields;
+    const select = beforeCall(db.select, ([fields]) => {
       if (
         armed &&
-        chosen !== undefined &&
-        "agentId" in chosen &&
-        chosen.agentId === wakes.agentId
+        typeof fields === "object" &&
+        fields !== null &&
+        "agentId" in fields &&
+        fields.agentId === wakes.agentId
       ) {
         armed = false;
         thrown.push(injected);
         throw injected;
       }
-      return db.select(fields);
-    }) as typeof db.select;
+      return undefined;
+    });
     const t = await serveTest(owner, {
       runtime: quietCreation(),
-      db: replacing(db, { select }),
+      db: replacing(db, { select } satisfies Pick<typeof db, "select">),
     });
     const { createOrganization, say, control, runsOf } = helpers(t);
     const org = await createOrganization("재개 뒤 깨우기 복구");

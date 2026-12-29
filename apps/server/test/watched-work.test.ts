@@ -1,5 +1,6 @@
 import { invariantBroken } from "@babojubot/contracts/failure";
 import { insertOrganizationCreation, type Database } from "@babojubot/db";
+import { unusedDatabase } from "@babojubot/db/testing";
 import { realClock } from "@babojubot/process";
 import {
   failureOf,
@@ -10,7 +11,6 @@ import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkName } from "../src/server-work.ts";
 import { scriptedAgents, unkickedCreation } from "./scenarios.ts";
-import { unused } from "./stand-ins.ts";
 import {
   fakeClock,
   outcomeAfterDrain,
@@ -53,7 +53,7 @@ vi.mock("@babojubot/db", async (original) => {
 
 /** 조회마다 차례로 `answers`를 답하는 db 위에서 기다리는 `drain`. */
 function drainOver(...answers: (() => string[])[]) {
-  const lookups: Lookups = { db: unused<Database>("db"), answers };
+  const lookups: Lookups = { db: unusedDatabase(), answers };
   owner.restore(() => {
     doubles.lookups = undefined;
   }, "restoring the scripted lookups");

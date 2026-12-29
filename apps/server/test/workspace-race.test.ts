@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { unusedDatabase } from "@babojubot/db/testing";
 import {
   plannedStepsPreload,
   swapRacePreload,
@@ -25,7 +26,6 @@ import {
 import path from "node:path";
 import { expect, it } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
-import { unused } from "./stand-ins.ts";
 import { acquireTreeCall, allOwned } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -211,7 +211,7 @@ it("reads the file when nothing changes", async () => {
       acquireTreeCall(
         folders,
         () =>
-          new Workspaces(root, unused("db")).readArtifact(
+          new Workspaces(root, unusedDatabase()).readArtifact(
             "organization-one",
             relative
           ),

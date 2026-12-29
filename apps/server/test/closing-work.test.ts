@@ -1,16 +1,20 @@
-import type { RuntimeAdapter } from "@babojubot/contracts";
+import {
+  defaultApprovalPolicy,
+  type RunRequest,
+  type RuntimeAdapter,
+} from "@babojubot/contracts";
 import { invariantBroken } from "@babojubot/contracts/failure";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import type { claimCompaction, ClaimedRun, Database } from "@babojubot/db";
+import { unusedDatabase } from "@babojubot/db/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { createScriptedRuntime } from "@babojubot/runtime";
 import { describe, expect, it, vi } from "vitest";
-import type { AfterCommitDeps } from "../src/after-commit.ts";
 import { CompactionScheduler } from "../src/compaction.ts";
 import { RunDispatcher } from "../src/dispatcher.ts";
 import { EventHub } from "../src/event-hub.ts";
 import { createServerWork } from "../src/server-work.ts";
-import { unused } from "./stand-ins.ts";
 import { fakeClock, neverAborted, outcomeAfterDrain } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -87,7 +91,22 @@ vi.mock("@babojubot/db", async (original) => {
     findActiveRun: async () => undefined,
     listIntentsToSettle: async () => ({
       kind: "ok",
-      intents: [unused("intent")],
+      intents: [
+        {
+          id: "00000000-0000-4000-8000-000000000002",
+          organizationId: "org",
+          agentId: "agent",
+          key: null,
+          tool: "get_context",
+          digest: "digest",
+          request: null,
+          source: null,
+          status: "accepted",
+          result: null,
+          refusal: null,
+          runId: "interrupted-run",
+        },
+      ],
       recovered: [],
     }),
     countSettleAttempt: async () => true,
@@ -143,12 +162,54 @@ const claimedRun = (wakeReasons: ClaimedRun["wakeReasons"]): ClaimedRun => ({
   },
   wakeReasons,
   instructions: [],
-  event: unused("the run's started event"),
+  event: {
+    id: 1,
+    organizationId: "org",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    type: "run.started",
+    payload: {
+      runId: "run",
+      agentId: "agent",
+      wakeIds: wakeReasons.map((reason) => reason.wakeId),
+    },
+  },
 });
+
+const runRequest: RunRequest = {
+  identity: { organizationId: "org", agentId: "agent", runId: "run" },
+  access: { toolsBaseUrl: "http://127.0.0.1:1", token: "token" },
+  wakeReasons: [],
+  context: {
+    organization: {
+      id: "org",
+      name: "조직",
+      stage: "goal_setting",
+      goal: null,
+      completionCriteria: null,
+      approvalPolicy: defaultApprovalPolicy,
+    },
+    agent: { id: "agent", role: "lead", name: "Research Lead" },
+    team: [],
+    conversations: [],
+    conversation: [],
+    researchFlow: null,
+  },
+  instructionsBundleVersion: null,
+  instructions: [],
+  workspace: null,
+  model: null,
+  previousSession: null,
+  execution: "host",
+};
+
+/** 이 시험이 부르지 않는 의존성의 함수. 불리면 그 이름으로 실패한다. */
+const uncalled = (what: string) => (): never => {
+  throw new TestEvidenceFailure({ code: "UNEXPECTED_CALL", what });
+};
 
 function scripted(heldCall: Script["heldCall"], claimed?: ClaimedRun): Script {
   const script: Script = {
-    db: unused<Database>("db"),
+    db: unusedDatabase(),
     lookups: 0,
     saves: 0,
     savesFail: false,
@@ -185,7 +246,7 @@ const acquireDispatcher = (script: Script) =>
         work: createServerWork(),
         assemble: async (_claimed, _token, progress) => {
           progress?.("요청을 준비하고 있습니다.");
-          return unused("the run request");
+          return runRequest;
         },
         settleIntent: async () => ({ kind: "run_finished" }),
       })
@@ -283,8 +344,16 @@ describe("closing the compactions", () => {
       () =>
         new CompactionScheduler({
           db: script.db,
-          hub: unused<AfterCommitDeps["hub"]>("hub"),
-          dispatcher: unused<AfterCommitDeps["dispatcher"]>("dispatcher"),
+          hub: {
+            publish: uncalled("hub.publish"),
+            publishSettingsChanged: uncalled("hub.publishSettingsChanged"),
+          },
+          dispatcher: {
+            cancel: uncalled("dispatcher.cancel"),
+            kick: uncalled("dispatcher.kick"),
+            kickOrganization: uncalled("dispatcher.kickOrganization"),
+            kickProvider: uncalled("dispatcher.kickProvider"),
+          },
           now,
           work: createServerWork(),
           place: async () => ({

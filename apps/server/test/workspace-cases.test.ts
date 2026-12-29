@@ -14,6 +14,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
+import { unusedDatabase } from "@babojubot/db/testing";
 import { readCommand } from "@babojubot/process";
 import {
   plannedStepsPreload,
@@ -38,7 +39,6 @@ import {
 import { expect, it, vi, type TestContext } from "vitest";
 import { z } from "zod";
 import { readerExit, Workspaces } from "../src/workspace.ts";
-import { unused } from "./stand-ins.ts";
 import {
   filesBase,
   gapOutcome,
@@ -126,7 +126,7 @@ async function world() {
     await mkdir(path.join(root, "outside-dir"));
     await writeFile(path.join(root, "outside-dir", "a.md"), outsideBytes);
   });
-  const workspaces = new Workspaces(root, unused("db"));
+  const workspaces = new Workspaces(root, unusedDatabase());
   const checkSecret = (requested: string, result: ArtifactFileRead) => {
     if (result.ok)
       expect(
@@ -1809,7 +1809,7 @@ it("C36 matches the working folder part with its exact case and names inside the
         acquireTreeCall(
           folders,
           () =>
-            new Workspaces(parent, unused("db")).readArtifact(
+            new Workspaces(parent, unusedDatabase()).readArtifact(
               A,
               path.join(twin, "a.md")
             ),

@@ -62,8 +62,8 @@ Incomplete test doubles cast onto real types silently miss contract changes.
 - **Construct complete, type-checked values:** Build realistic data verified with `satisfies T` or explicit type annotations, reusing shared fixtures and builders (`fakeDeclarations`, `createScriptedRuntime`). Extract a shared builder whenever the same shape recurs across test files.
 - **Narrow parameter types instead of fabricating fields:** When a function genuinely reads only a subset of fields, narrow its parameter type (`Pick<T, …>` or an existing narrow deps type) and let typecheck verify all callers.
 - **Keep the unit under test real:** Replace only what the unit under test calls, because a double in its own place tests the double.
-- **Pass `unused` for irrelevant dependencies:** Supply `unused` (`apps/server/test/stand-ins.ts`) for dependencies a test path must not touch so any future read fails immediately with the dependency name.
-- **Isolate intentional contract violations:** Seed legacy database shapes via SQL as they actually arrive, and apply `outsideContract` only to the single out-of-contract field under test.
+- **Make an untouched dependency fail by name:** Supply a value of the real type whose use fails with a named failure (`unusedDatabase()` for the database), so a path that starts using it points at that dependency.
+- **Isolate intentional contract violations:** Seed legacy database shapes via SQL as they actually arrive. Break one field of an otherwise type-checked value and expect the type error at that field, so the compiler keeps checking the rest.
 - **Tell an acted end from a broken fake:** An end that a fake program acts out and a failure of the fake itself must surface separately. The owner that launches and cleans up the fake checks this, not the test body.
 
 ---

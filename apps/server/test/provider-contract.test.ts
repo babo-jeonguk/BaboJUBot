@@ -26,7 +26,6 @@ import { watchDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { chatMessages, goal, idle, scriptedAgents } from "./scenarios.ts";
-import { outsideContract } from "./stand-ins.ts";
 import {
   readinessResettled,
   serveTest,
@@ -580,11 +579,12 @@ describe("usage numbers outside the contract", () => {
         async execute(request, control) {
           const result = await adapter.execute(request, control);
           if (!bodies(request.wakeReasons).includes("깨진 종료")) return result;
-          return {
+          const broken: RunResult = {
             ...result,
-            stopReason: outsideContract<RunResult["stopReason"]>("finished"),
-            usage: { ...defaultFakeUsage, outputTokens: -1 },
+            // @ts-expect-error 계약에 없는 종료 이유다.
+            stopReason: "finished",
           };
+          return broken;
         },
       }),
     });

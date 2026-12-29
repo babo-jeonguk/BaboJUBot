@@ -19,8 +19,8 @@ import {
   Workspaces,
 } from "../src/workspace.ts";
 import { readerExit } from "../src/workspace-reader-contract.ts";
-import { unused } from "./stand-ins.ts";
 import { acquireTreeCall, allOwned } from "./support.ts";
+import { unusedDatabase } from "@babojubot/db/testing";
 import {
   failureOf,
   needs,
@@ -99,7 +99,7 @@ async function folder() {
 const acquiredRead = (root: string, relative: string) =>
   acquireTreeCall(
     folders,
-    () => new Workspaces(root, unused("db")).readArtifact(org, relative),
+    () => new Workspaces(root, unusedDatabase()).readArtifact(org, relative),
     "a read of the data folder"
   );
 const read = (root: string, relative: string) =>
@@ -114,7 +114,7 @@ const readWave = (root: string, requests: readonly string[]) =>
       () =>
         allOwned(
           requests.map((requested) =>
-            new Workspaces(root, unused("db")).readArtifact(org, requested)
+            new Workspaces(root, unusedDatabase()).readArtifact(org, requested)
           )
         ),
       "the reads of the data folder"
@@ -130,7 +130,7 @@ const contentWave = (root: string, requests: readonly string[]) =>
           requests.map(async (requested) => {
             const result = await new Workspaces(
               root,
-              unused("db")
+              unusedDatabase()
             ).readArtifact(org, requested);
             if (!result.ok)
               throw new Error(`${requested} was refused: ${result.refusal}`);

@@ -14,7 +14,7 @@ import {
   orgTools,
   providerSettingsSchema,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import { answered, present } from "@babojubot/contracts/testing";
 import {
   createScriptedRuntime,
   leadReplyScript,
@@ -149,22 +149,26 @@ async function competitors() {
   type Acquired = Parameters<typeof owner.within>[0];
   let started: Acquired[] | undefined;
   const passes: PromiseSettledResult<unknown>[][] = [];
-  const transaction = ((...args: Parameters<typeof real.transaction>) => {
+  const transaction: typeof real.transaction = (work, config) => {
+    const begin = () => real.transaction(work, config);
     // 경쟁 소비자를 돌리는 동안 시작한 transaction만 소유자에 등록한다. 그 밖의 transaction(서버가 스스로 여는 것, 정리 중에
     // 여는 것)은 서버 닫기가 기다린다.
-    if (!started) return real.transaction(...args);
-    const running: { result?: ReturnType<typeof real.transaction> } = {};
+    if (!started) return begin();
+    const running: { result?: ReturnType<typeof begin> } = {};
     started.push(
       owner.acquire(
-        () => (running.result = real.transaction(...args)),
+        () => (running.result = begin()),
         "ends by itself",
         "a competitor's transaction"
       )
     );
-    return running.result;
-  }) as typeof real.transaction;
+    return present(running.result, "the competitor's transaction");
+  };
   return {
-    db: replacing(real, { transaction }),
+    db: replacing(real, { transaction } satisfies Pick<
+      typeof real,
+      "transaction"
+    >),
     passes,
     async run(server: ServedTest) {
       const pass: Acquired[] = (started = []);
