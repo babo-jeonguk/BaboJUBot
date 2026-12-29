@@ -76,6 +76,8 @@ declare module "@babojubot/process/test-support" {
     REAL_DOCKER_DAEMON: Record<string, never>;
     /** 격리 확인의 끝을 기다리는 단계. */
     REAL_DOCKER_PROBE: Record<string, never>;
+    /** 컨테이너 안의 프로그램이 본 것을 알리기까지. */
+    REAL_DOCKER_LOOKED: Record<string, never>;
     /** 컨테이너 실행 시도의 끝을 기다리는 단계. */
     REAL_DOCKER_RUN_END: Record<string, never>;
   }
@@ -758,8 +760,10 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
         hidden: ${JSON.stringify([homes.connection, onHost, older])}.map((at) => attempt(() => fs.readdirSync(at))),
       }));
       look();
-      process.stdin.once("data", () => { look(); process.exit(0); });`;
+      process.stdin.once("data", look);`;
     const looks: unknown[] = [];
+    const first = folders.signal();
+    const second = folders.signal();
     const { run, finished } = providers.ownStoppableRun(
       () =>
         startProcess({
@@ -770,19 +774,23 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
           container: launchFor(scene, org, { files: [file] }),
           onFrame: async (frame) => {
             looks.push(frame);
-            if (looks.length > 1) return;
-            try {
-              await folders.step("REAL_DOCKER_IO", () =>
-                login.prepare(org.id, "host")
-              );
-            } finally {
-              run.write({ go: true });
-            }
+            (looks.length === 1 ? first : second).fire();
           },
         }),
       containerRunEndMs,
       wholeRun
     );
+    await folders.wait(first.arrived, "REAL_DOCKER_LOOKED", {
+      unless: finished,
+    });
+    // 컨테이너의 프로그램은 다음 줄을 받을 때까지 서 있다.
+    await folders.step("REAL_DOCKER_IO", () => login.prepare(org.id, "host"));
+    run.write({ go: true });
+    await folders.wait(second.arrived, "REAL_DOCKER_LOOKED", {
+      unless: finished,
+    });
+    // 입력이 닫히면 프로그램이 스스로 끝난다.
+    run.end();
     const done = await folders.within(finished, "REAL_DOCKER_RUN_END");
     expect(done.code).toBe(0);
     const seen = {

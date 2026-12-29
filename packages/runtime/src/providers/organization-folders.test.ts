@@ -241,9 +241,16 @@ describe.each(connections)(
       );
       const connection = path.join(env.root, "providers", id);
       const [first, second] = (await env.dumps()).slice(-2);
-      const homes = connectionFolders(env.root, id);
-      const homeA = homes.host(a).path;
-      const homeB = homes.host(b).path;
+      const homeOf = (organization: string) =>
+        path.join(
+          env.root,
+          "product-homes/host",
+          id,
+          "organizations",
+          organization
+        );
+      const homeA = homeOf(a);
+      const homeB = homeOf(b);
       expect(first?.HOME).toBe(homeA);
       expect(inside(homeA, first?.[configVariable])).toBe(true);
       expect(second?.HOME).toBe(homeB);
@@ -298,9 +305,16 @@ describe.each(connections)(
                 inside(path.join(env.root, "providers"), source) ||
                 inside(path.join(env.root, "product-homes"), source)
             );
-        const homes = connectionFolders(env.root, id);
-        const homeA = homes.home(a, "container").path;
-        const homeB = homes.home(b, "container").path;
+        const homeOf = (organization: string) =>
+          path.join(
+            env.root,
+            "product-homes/container",
+            id,
+            "organizations",
+            organization
+          );
+        const homeA = homeOf(a);
+        const homeB = homeOf(b);
         // 연결의 로그인 원본 폴더는 어느 프로바이더도 넣지 않는다. 모델 인증은 컨테이너 밖의 인증 중계가 붙인다.
         expect(product(mountsA)).toEqual([homeA]);
         expect(product(mountsB)).toEqual([homeB]);

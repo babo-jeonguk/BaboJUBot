@@ -37,6 +37,8 @@ declare module "@babojubot/process/test-support" {
     FILE_LOGIN_FS: Record<string, never>;
     /** 맡긴 로그인 준비가 끝나기까지. */
     FILE_LOGIN_PREPARE: Record<string, never>;
+    /** 함께 맡긴 로그인 준비가 모두 자리 파일을 만들려는 데까지. */
+    FILE_LOGIN_MAKING: Record<string, never>;
     /** 실행 시도의 로그인 파일 쓰기가 끝나기까지. */
     FILE_LOGIN_ATTEMPT: Record<string, never>;
   }
@@ -61,7 +63,14 @@ type Vanishing = {
   gone: () => Promise<void>;
   refused: string[];
 };
+/** 이 폴더에서 새 파일을 만드는 열기. 부르면 `arrive`가 풀 때까지 서 있고, 만들었으면 `made`에 남긴다. */
+type Making = {
+  in: string;
+  arrive: () => Promise<void>;
+  made: string[];
+};
 const race = vi.hoisted(() => ({
+  onMaking: undefined as undefined | Making,
   /** 이 폴더의 열기가 이 오류로 거절되면 `gone`을 부르고 그 자리를 `refused`에 남긴다. */
   onRefusedOpen: undefined as undefined | Vanishing,
 }));
@@ -75,11 +84,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       undefined
     );
   const open: typeof real.open = async (...args) => {
-    const { onRefusedOpen } = race;
-    const vanishing =
-      onRefusedOpen?.in === folderOf(args[0]) ? onRefusedOpen : undefined;
+    const { onRefusedOpen, onMaking } = race;
+    const folder = folderOf(args[0]);
+    const vanishing = onRefusedOpen?.in === folder ? onRefusedOpen : undefined;
+    const making =
+      args[1] === "wx" && onMaking?.in === folder ? onMaking : undefined;
     try {
-      return await real.open(...args);
+      await making?.arrive();
+      const opened = await real.open(...args);
+      making?.made.push(path.basename(String(args[0])));
+      return opened;
     } catch (error) {
       if (vanishing && hasErrorCode(...vanishing.codes)(error)) {
         vanishing.refused.push(path.basename(String(args[0])));
@@ -94,6 +108,7 @@ const folders = testFolders({ tier: "quick" });
 beforeEach(() => {
   folders.restore(() => {
     race.onRefusedOpen = undefined;
+    race.onMaking = undefined;
   }, "the file login double reset");
 });
 const organizationId = "0b7f3c1e-0000-4000-8000-000000000002";
@@ -187,15 +202,38 @@ describe("the place an isolated run's login is mounted over", () => {
     expect(await fs(() => sameFile(env.place))).toEqual(first);
   });
 
-  it("is made once when several runs of one organization prepare together", async () => {
+  it("is made once when several runs of one organization reach making it together", async () => {
     const env = await setup();
-    const prepared = await folders.step("FILE_LOGIN_PREPARE", () =>
-      Promise.all(
-        Array.from({ length: 4 }, () =>
-          env.login.prepare(organizationId, "container")
-        )
-      )
+    await fs(() => mkdir(path.dirname(env.place), { recursive: true }));
+    const together = 4;
+    const all = folders.signal();
+    const held = folders.gate();
+    let arrived = 0;
+    const making: Making = {
+      in: realpathSync(path.dirname(env.place)),
+      arrive: () => {
+        arrived += 1;
+        if (arrived === together) all.fire();
+        return held.wait(new AbortController().signal);
+      },
+      made: [],
+    };
+    race.onMaking = making;
+    const preparing = folders.acquire(
+      () =>
+        Promise.all(
+          Array.from({ length: together }, () =>
+            env.login.prepare(organizationId, "container")
+          )
+        ),
+      "ends by itself",
+      "preparing the logins"
     );
+    await folders.wait(all.arrived, "FILE_LOGIN_MAKING", { unless: preparing });
+    expect(making.made).toEqual([]);
+    held.open();
+    const prepared = await folders.within(preparing, "FILE_LOGIN_PREPARE");
+    expect(making.made).toEqual(["token"]);
     expect(prepared.map((one) => one.refusal)).toEqual(
       Array(4).fill(undefined)
     );

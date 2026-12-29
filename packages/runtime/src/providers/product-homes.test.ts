@@ -10,6 +10,7 @@ import {
 import http from "node:http";
 import type net from "node:net";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   hasErrorCode,
   orIfMissing,
@@ -22,12 +23,12 @@ import { acquireListener } from "@babojubot/process/test-cleanup";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { environmentSchema, jsonLines } from "../testing.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createClaudeProvider } from "./claude.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
 import { fixtureFile, runtimeFakes } from "./fake-programs-support.ts";
+import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { createOpenCodeProvider } from "./opencode.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { providerOwnership, type CallLimits } from "./test-folders.ts";
@@ -46,12 +47,15 @@ declare module "@babojubot/process/test-support" {
     PRODUCT_HOMES_FOLDER: Record<string, never>;
     /** 제품 홈 시험의 파일 읽기·쓰기. */
     PRODUCT_HOMES_IO: Record<string, never>;
+    /** 실행의 프로그램이 제 홈을 본 것을 남기기까지. */
+    PRODUCT_HOMES_LOOKED: Record<string, never>;
   }
 }
 
 const folders = testFolders({ tier: "process" });
 const fake = runtimeFakes(folders);
 const relayHub = sharedRelayHub(folders);
+const fixturePoints = sharedFixturePoints(folders);
 const providers = providerOwnership(folders);
 const io = <T>(work: () => Promise<T>) =>
   folders.step("PRODUCT_HOMES_IO", work);
@@ -84,8 +88,8 @@ type Connection = {
   args?: string[];
   /** 연결의 로그인 원본(합성 값)의 자리와 내용. */
   login: { at: string; contents: () => string };
-  /** 이 컴퓨터의 실행이 받은 로그인. */
-  received: (home: string, env: NodeJS.ProcessEnv) => Promise<string>;
+  /** 프로그램이 제 홈에서 로그인을 읽는 자리. 없으면 환경 변수로 받는다. */
+  place?: string;
 };
 const connections: Connection[] = [
   {
@@ -96,7 +100,6 @@ const connections: Connection[] = [
     fake: "replay.mjs",
     args: [fixtureFile("claude-finish.synthetic.json")],
     login: { at: "setup-token", contents: () => secret },
-    received: async (_home, env) => env.CLAUDE_CODE_OAUTH_TOKEN ?? "",
   },
   {
     id: "codex",
@@ -113,7 +116,7 @@ const connections: Connection[] = [
           last_refresh: new Date().toISOString(),
         }),
     },
-    received: (home) => readFile(path.join(home, "auth.json"), "utf8"),
+    place: "auth.json",
   },
   {
     id: "opencode",
@@ -125,8 +128,7 @@ const connections: Connection[] = [
       at: "data/synthetic-credentials.json",
       contents: () => openCodeLogins,
     },
-    received: (home) =>
-      readFile(path.join(home, "data/synthetic-credentials.json"), "utf8"),
+    place: "data/synthetic-credentials.json",
   },
   {
     id: "antigravity",
@@ -142,13 +144,60 @@ const connections: Connection[] = [
           auth_method: "consumer",
         }),
     },
-    received: (home) =>
-      readFile(
-        path.join(home, ".gemini/antigravity-cli/antigravity-oauth-token"),
-        "utf8"
-      ),
+    place: ".gemini/antigravity-cli/antigravity-oauth-token",
   },
 ];
+
+/** 프로그램이 제 홈에서 본 것. `tree`는 `treeOf`와 같은 모양이고, 로그인이 아직 없으면 `null`이다. */
+const lookSchema = z.object({
+  home: z.string(),
+  login: z.string().nullable(),
+  sources: z.array(z.string()),
+  tree: z.record(z.string(), z.string()),
+});
+
+/**
+ * 가짜 프로그램보다 먼저 도는 앞부분: 제 홈을 본 것을 남기고, 시험이 풀 때까지 서 있다가 다시 본 뒤에야 가짜 프로그램을 돌린다.
+ * 연결 폴더에서 도는 것(로그인 원본을 읽는 서버)은 실행의 프로그램이 아니라 그대로 보낸다. 한 실행에 프로그램이 둘이면 남기기가 실패한다.
+ */
+const lookingFirst = (connectionFolder: string) => `
+import { lstatSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { enterFixturePoint } from ${JSON.stringify(pathToFileURL(fixtureFile("fixture-point.ts")).href)};
+const [, , given, program, ...args] = process.argv;
+const { looks, points, run, place } = JSON.parse(given);
+const { HOME: home, CLAUDE_CODE_OAUTH_TOKEN: token } = process.env;
+const mounts = JSON.parse(process.env.FAKE_DOCKER_MOUNTS ?? "[]");
+const login = () => {
+  if (place === undefined) return token ?? null;
+  const at = path.join(home, place);
+  const from = mounts.find((mount) => mount.target === at)?.source ?? at;
+  return lstatSync(from, { throwIfNoEntry: false }) ? readFileSync(from, "utf8") : null;
+};
+const look = (when) => {
+  const tree = {};
+  const walk = (folder) => {
+    for (const name of readdirSync(folder)) {
+      const at = path.join(folder, name);
+      const info = lstatSync(at);
+      if (info.isDirectory()) walk(at);
+      else tree[path.relative(home, at)] = info.isSymbolicLink() ? "-> " + readlinkSync(at) : readFileSync(at, "utf8");
+    }
+  };
+  walk(home);
+  const seen = { home, login: login(), sources: mounts.map((mount) => mount.source), tree };
+  writeFileSync(path.join(looks, run + "-" + when + ".json"), JSON.stringify(seen), { flag: "wx" });
+};
+if (home !== ${JSON.stringify(connectionFolder)}) {
+  look("started");
+  await enterFixturePoint(points, run + ":started", run + ":go").released;
+  look("released");
+  await enterFixturePoint(points, run + ":released").recorded;
+}
+process.argv.splice(1, process.argv.length - 1, program, ...args);
+await import(pathToFileURL(program).href);
+`;
 
 /** 폴더 안의 모든 것. 링크는 따라가지 않고 가리키는 곳을 적는다. 폴더가 없으면 비어 있다. */
 async function treeOf(folder: string) {
@@ -183,28 +232,16 @@ async function setup(connection: Connection) {
   const folder = path.join(root, "providers", connection.id);
   const original = path.join(folder, connection.login.at);
   const login = connection.login.contents();
-  const received = path.join(root, "received.jsonl");
-  // 받은 환경을 적고 가짜 프로그램을 그대로 돌린다.
-  const recorder = path.join(root, "recorder.mjs");
-  const command = [
-    ...fake.written(recorder),
-    path.resolve("test-fixtures", connection.fake),
-    ...(connection.args ?? []),
-  ] as [string, ...string[]];
+  const looks = path.join(root, "looks");
+  const wrapper = path.join(root, "looking-first.mjs");
+  const points = fixturePoints.scene();
   await io(async () => {
     await mkdir(state);
+    await mkdir(looks);
     await mkdir(shared, { recursive: true });
     await mkdir(path.dirname(original), { recursive: true });
     await writeFile(original, login, { mode: 0o600 });
-    await writeFile(
-      recorder,
-      `import { appendFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
-appendFileSync(${JSON.stringify(received)}, JSON.stringify(process.env) + "\\n");
-process.argv.splice(1, 1);
-await import(pathToFileURL(process.argv[1]).href);
-`
-    );
+    await writeFile(wrapper, lookingFirst(folder));
   });
   // 조직 도구와 인증 중계 대신 모든 요청에 빈 답을 준다.
   const server = await acquireListener(
@@ -218,37 +255,32 @@ await import(pathToFileURL(process.argv[1]).href);
     "the organization tools"
   );
   const { port } = server.address() as net.AddressInfo;
-  const container: ContainerSettings = {
-    docker: [
-      ...fake("fake-docker.mjs"),
-      state,
-      JSON.stringify({ [connection.program]: command }),
-    ],
-    image: "babojubot-runner-test",
-    owner: "owner-test",
-    relay: relayHub,
-    lateWork: createLateWork(),
-  };
-  /** 이제까지 뜬 프로그램의 환경. 컨테이너 안의 것은 들어간 이 컴퓨터의 폴더들도 안다. */
-  const programs = async () =>
-    jsonLines(
-      await io(() =>
-        orIfMissing(
-          () => readFile(received, "utf8"),
-          hasErrorCode("ENOENT"),
-          ""
-        )
-      ),
-      environmentSchema
-    );
-  /**
-   * 실행 하나. 프로그램이 도는 동안 제 홈에 설정 하나를 남기고 `during`을 부른다.
-   * 실행마다 어댑터를 새로 만들어, 다시 시작한 서버처럼 다른 실행이 도는 것을 모른다.
-   */
-  async function run(
-    execution: Execution,
-    during: (home: string) => Promise<void> = async () => {}
-  ) {
+  /** 프로그램을 띄우고 그것이 제 홈을 본 데까지. 프로그램은 `finish`가 풀 때까지 그 자리에 서 있다. */
+  async function start(execution: Execution) {
+    const run = `${execution}-run`;
+    const command = [
+      ...fake.written(wrapper),
+      JSON.stringify({
+        looks,
+        points: points.address,
+        run,
+        place: connection.place,
+      }),
+      path.resolve("test-fixtures", connection.fake),
+      ...(connection.args ?? []),
+    ] as [string, ...string[]];
+    const container: ContainerSettings = {
+      docker: [
+        ...fake("fake-docker.mjs"),
+        state,
+        JSON.stringify({ [connection.program]: command }),
+      ],
+      image: "babojubot-runner-test",
+      owner: "owner-test",
+      relay: relayHub,
+      lateWork: createLateWork(),
+    };
+    // 실행마다 어댑터를 새로 만들어, 다시 시작한 서버처럼 다른 실행이 도는 것을 모른다.
     const provider = providers.owning(
       connection.create,
       containerCallLimits(connection.limits)
@@ -262,39 +294,51 @@ await import(pathToFileURL(process.argv[1]).href);
       context: { ...input.context, conversations: [] },
       workspace: { cwd: shared, organization: shared },
     };
-    const earlier = (await programs()).length;
-    let seen: { home: string; login: string; sources: string[] } | undefined;
-    const result = await folders.within(
-      provider.adapter.execute(asked, {
-        signal: new AbortController().signal,
-        emit: async () => {
-          if (seen) return;
-          // 이 실행의 프로그램이 먼저 뜬다. 로그인을 읽으려고 연결 폴더에 띄우는 서버는 그 뒤다.
-          const env = (await programs())[earlier]!;
-          const home = env.HOME!;
-          const mounts = z
-            .array(z.object({ source: z.string() }))
-            .parse(JSON.parse(env.FAKE_DOCKER_MOUNTS ?? "[]"));
-          seen = {
-            home,
-            sources: mounts.map((mount) => mount.source),
-            login:
-              execution === "host"
-                ? await io(() => connection.received(home, env))
-                : "",
-          };
+    const running = provider.adapter.execute(asked, {
+      signal: new AbortController().signal,
+      emit: async () => {},
+    });
+    const looked = async (when: "started" | "released") => {
+      await points.reached(`${run}:${when}`, "PRODUCT_HOMES_LOOKED", {
+        endsWith: running,
+      });
+      return lookSchema.parse(
+        JSON.parse(
           await io(() =>
-            writeFile(path.join(home, `left-by-${execution}`), "settings")
-          );
-          await during(home);
-        },
-      }),
-      "PROVIDER_EXECUTE"
+            readFile(path.join(looks, `${run}-${when}.json`), "utf8")
+          )
+        )
+      );
+    };
+    const started = await looked("started");
+    const { home, sources } = started;
+    await io(() =>
+      writeFile(path.join(home, `left-by-${execution}`), "settings")
     );
-    expect(result).toMatchObject({ stopReason: "completed", error: null });
-    return seen!;
+    const before = await treeOf(home);
+    return {
+      home,
+      /** 프로그램이 서 있는 동안 홈은 그대로였고, 풀린 프로그램도 제 홈과 로그인을 처음 그대로 본다. */
+      async finish() {
+        expect(await treeOf(home)).toEqual(before);
+        // 붙들린 프로그램이 이제 풀렸다: 그 전에는 서 있었다.
+        expect(points.release(`${run}:go`)).toBe(1);
+        const released = await looked("released");
+        expect(released).toEqual({ ...started, tree: before });
+        const result = await folders.within(running, "PROVIDER_EXECUTE");
+        expect(result).toMatchObject({ stopReason: "completed", error: null });
+        const { place } = connection;
+        // OpenCode는 뜬 뒤에 로그인을 받으므로 이 컴퓨터의 실행이 받은 로그인은 끝난 홈에서 읽는다.
+        const login =
+          execution === "host" && place !== undefined
+            ? await io(() => readFile(path.join(home, place), "utf8"))
+            : released.login;
+        return { home, sources, login };
+      },
+    };
   }
-  return { root, folder, original, login, organizationId, run };
+  const run = async (execution: Execution) => (await start(execution)).finish();
+  return { root, folder, original, login, organizationId, start, run };
 }
 
 const apart = (a: string, b: string) =>
@@ -319,6 +363,7 @@ describe(
     ) {
       const { host, container } = runs;
       expect(host.login).toBe(t.login);
+      expect(container.login ?? "").not.toContain(secret);
       expect(apart(host.home, container.home)).toBe(true);
       for (const source of container.sources) {
         expect(apart(source, host.home)).toBe(true);
@@ -337,17 +382,14 @@ describe(
       "$id: a $second run started while a $first run is going leaves its home as it is",
       async ({ connection, first, second }) => {
         const t = await setup(connection);
-        let other: Awaited<ReturnType<typeof t.run>> | undefined;
-        const ran = await t.run(first, async (home) => {
-          const before = await treeOf(home);
-          other = await t.run(second);
-          expect(await treeOf(home)).toEqual(before);
-        });
+        const held = await t.start(first);
+        const other = await t.run(second);
+        const ran = await held.finish();
         await expectApart(
           t,
           first === "host"
-            ? { host: ran, container: other! }
-            : { host: other!, container: ran }
+            ? { host: ran, container: other }
+            : { host: other, container: ran }
         );
       }
     );
@@ -370,7 +412,7 @@ describe(
     );
 
     it.each(connections)(
-      "$id: neither reads, mounts nor changes a home an earlier version left in the connection folder",
+      "$id: neither runs in, mounts nor changes a home an earlier version left in the connection folder",
       async (connection) => {
         const t = await setup(connection);
         const earlier = path.join(t.folder, "organizations", t.organizationId);
