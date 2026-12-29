@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -58,7 +58,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { jsonBodyLimitBytes } from "../src/app.ts";
 
-import { goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import { leadOf, goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
   readinessResettled,
   serveTest,
@@ -126,7 +126,10 @@ function helpers(t: ServedTest) {
       runSummaryListSchema
     );
   const readinessOf = async (id: string) =>
-    (await settings()).providers.find((p) => p.id === id)!.readiness;
+    present(
+      (await settings()).providers.find((p) => p.id === id),
+      "the provider's settings"
+    ).readiness;
   return { ...served, settings, createOrganization, runsOf, readinessOf };
 }
 
@@ -277,26 +280,41 @@ type DoubleWorks = DoubleParts["works"];
  * 대역이 중계 세션을 열어 준비를 신호와 함께 기다린 뒤 `use`에 넘기고, 어느 길로 끝나든 닫는다(준비 중에 닫으면 `relay_closed`로 끝난다).
  * 닫기의 실패는 본 실패를 덮지 않고 함께 낸다. 세션은 실행의 identity가 있어야 열 수 있어 대역이 연다.
  */
-async function inRelaySessions<T>(
+async function inRelaySession<T>(
   hub: Hub,
-  opens: Parameters<Hub["open"]>[0][],
+  open: Parameters<Hub["open"]>[0],
   signal: AbortSignal,
-  use: (sessions: Session[]) => Promise<T>,
+  use: (session: Session) => Promise<T>,
   what: string
 ) {
-  const sessions = opens.map((input) => hub.open(input));
-  let result!: T;
+  const session = hub.open(open);
+  return closingAfter(
+    async () => {
+      await alongSignal(session.ready, signal);
+      return use(session);
+    },
+    [() => session.close()],
+    what
+  );
+}
+
+/** `work`의 값을 돌려준다. 성공해도 실패해도 `closing`을 차례로 모두 하고, 실패는 함께 낸다. */
+async function closingAfter<T>(
+  work: () => Promise<T>,
+  closing: (() => unknown)[],
+  what: string
+) {
+  const results: { value: T }[] = [];
   await attemptAll(
     [
       async () => {
-        await alongSignal(Promise.all(sessions.map((s) => s.ready)), signal);
-        result = await use(sessions);
+        results.push({ value: await work() });
       },
-      ...sessions.toReversed().map((session) => () => session.close()),
+      ...closing,
     ],
     what
   );
-  return result;
+  return only(results, what).value;
 }
 
 /**
@@ -325,27 +343,28 @@ async function overSocket(
   const closed = new Promise<void>((resolve) =>
     request.once("close", () => resolve())
   );
-  let answer!: { status: number; type: string; body: string };
-  await attemptAll(
-    [
-      async () => {
-        answer = await new Promise<typeof answer>((resolve, reject) => {
-          request.on("error", reject);
-          request.on("response", (res) => {
-            let body = "";
-            res.on("error", reject);
-            res.on("data", (chunk) => (body += chunk));
-            res.on("end", () =>
-              resolve({
-                status: res.statusCode!,
-                type: String(res.headers["content-type"] ?? ""),
-                body,
-              })
-            );
-          });
-          request.end(init.body);
+  return closingAfter(
+    async () => {
+      const { response, body } = await new Promise<{
+        response: http.IncomingMessage;
+        body: string;
+      }>((resolve, reject) => {
+        request.on("error", reject);
+        request.on("response", (res) => {
+          let received = "";
+          res.on("error", reject);
+          res.on("data", (chunk) => (received += chunk));
+          res.on("end", () => resolve({ response: res, body: received }));
         });
-      },
+        request.end(init.body);
+      });
+      return {
+        status: present(response.statusCode, "the status of the relay answer"),
+        type: String(response.headers["content-type"] ?? ""),
+        body,
+      };
+    },
+    [
       async () => {
         request.destroy();
         await closed;
@@ -353,7 +372,6 @@ async function overSocket(
     ],
     `${method} ${route} over the relay socket failed`
   );
-  return answer;
 }
 
 /**
@@ -402,13 +420,13 @@ async function connectOver(
   try {
     request.once("error", answer.reject);
     // CONNECT 답 뒤 Node는 요청이 붙인 소켓 처리기를 떼지만, 터널(같은 소켓)의 오류는 `socketEnd`가 처음부터 받는다.
-    request.once("connect", (response) => answer.resolve(response));
+    request.once("connect", answer.resolve);
     if (signal.aborted) stop();
     else signal.addEventListener("abort", stop, { once: true });
     request.end();
     const response = await answer.promise;
     return {
-      status: response.statusCode!,
+      status: present(response.statusCode, "the status of the CONNECT answer"),
       refusal: response.headers["x-babojubot-refusal"],
       tunnel: { socket, closed: end.closed, ended: end.ended },
     };
@@ -523,6 +541,7 @@ function fakeDocker(
       answer: RelayAnswer;
     }[];
   }[] = [];
+  const daemonDown = new Error("Cannot connect to the Docker daemon");
   const docker: DockerEnvironment = {
     settings: {
       docker: ["docker"],
@@ -533,28 +552,25 @@ function fakeDocker(
     },
     // 데몬 확인은 자원 없이 정한 대로 답하므로 기록할 일이 없다. 깨진 데몬의 실패는 장면이 고른 것이다.
     async checkDaemon() {
-      if (options.broken)
-        throw new Error("Cannot connect to the Docker daemon");
+      if (options.broken) throw daemonDown;
     },
     probe(input, signal) {
       return works.run(signal, async () => {
         probes.push(input);
         answers.push(
-          await inRelaySessions(
+          await inRelaySession(
             hub,
-            [
-              {
-                identity: { organizationId: "isolation-probe" },
-                required: input.forbidden.map(({ host, port }) => ({
-                  host,
-                  port,
-                })),
-              },
-            ],
+            {
+              identity: { organizationId: "isolation-probe" },
+              required: input.forbidden.map(({ host, port }) => ({
+                host,
+                port,
+              })),
+            },
             signal,
-            async ([session]) => {
+            async (session) => {
               const tools = await overSocket(
-                path.join(session!.directory, "tools.sock"),
+                path.join(session.directory, "tools.sock"),
                 "/api/tools/mcp",
                 signal,
                 { method: "POST" }
@@ -567,7 +583,7 @@ function fakeDocker(
                 forbidden.push({
                   target,
                   answer: await answerOver(
-                    session!.directory,
+                    session.directory,
                     `${target.host.includes(":") ? `[${target.host}]` : target.host}:${target.port}`,
                     signal
                   ).then((answer): RelayAnswer => answer, answeredOrFailed),
@@ -616,19 +632,18 @@ async function overBridge<T>(
   const closed = new Promise<void>((resolve) =>
     bridge.once("close", () => resolve())
   );
-  let result!: T;
-  await attemptAll(
+  return closingAfter(
+    async () => {
+      await alongSignal(
+        new Promise<void>((resolve, reject) => {
+          bridge.once("error", reject);
+          bridge.listen({ port: 0, host: "127.0.0.1" }, resolve);
+        }),
+        signal
+      );
+      return use(listeningAddress(bridge).port);
+    },
     [
-      async () => {
-        await alongSignal(
-          new Promise<void>((resolve, reject) => {
-            bridge.once("error", reject);
-            bridge.listen({ port: 0, host: "127.0.0.1" }, resolve);
-          }),
-          signal
-        );
-        result = await use(listeningAddress(bridge).port);
-      },
       async () => {
         bridge.close();
         for (const client of clients) client.destroy();
@@ -643,7 +658,6 @@ async function overBridge<T>(
     ],
     "the tools bridge failed"
   );
-  return result;
 }
 
 /**
@@ -665,15 +679,15 @@ function realConnection(
   connection: ProviderConnection;
   received: RunRequest[];
 } {
-  const [fake] = createFakeProviders(1);
+  const fake = only(createFakeProviders(1), "the fake provider");
   // 이 연결의 인증 중계. 시험의 상류는 닿지 않는 주소이며, 권한 없는 요청은 상류 전에 거부된다.
   const credentialRelay = createCredentialRelay({
     profile: {
       upstream: "http://127.0.0.1:1",
       routes: [{ method: "POST", path: "/v1/messages" }],
-      authorize: (credential) => ({
-        headers: { authorization: `Bearer ${credential}` },
-        secrets: [credential],
+      authorize: (secret) => ({
+        headers: { authorization: `Bearer ${secret}` },
+        secrets: [secret],
       }),
     },
     verified: credential.verified,
@@ -683,29 +697,29 @@ function realConnection(
   return {
     received,
     connection: {
-      ...fake!,
+      ...fake,
       id: "real",
       label: "실제 연결",
       isolatable: true,
       credentialRelay,
       adapter: {
-        ...fake!.adapter,
+        ...fake.adapter,
         execute(request, control) {
           return works.run(control.signal, async () => {
             received.push(request);
             await onRequest?.(request, control.signal);
             if (request.execution !== "container" || !hub)
-              return fake!.adapter.execute(request, control);
-            return inRelaySessions(
+              return fake.adapter.execute(request, control);
+            return inRelaySession(
               hub,
-              [{ identity: request.identity, required: [] }],
+              { identity: request.identity, required: [] },
               control.signal,
-              ([session]) =>
+              (session) =>
                 overBridge(
-                  path.join(session!.directory, "tools.sock"),
+                  path.join(session.directory, "tools.sock"),
                   control.signal,
                   (port) =>
-                    fake!.adapter.execute(
+                    fake.adapter.execute(
                       {
                         ...request,
                         access: {
@@ -868,55 +882,69 @@ describe("isolated runs", () => {
       onRequest: async (request, signal) => {
         if (request.execution !== "container") return;
         // 컨테이너 안 시작 프로그램처럼 이 실행 시도의 중계 소켓으로 조직 도구를 부른다.
-        await inRelaySessions(
-          parts.hub,
-          [
-            { identity: request.identity, required: [] },
-            {
-              identity: {
-                organizationId: crypto.randomUUID(),
-                agentId: crypto.randomUUID(),
-                runId: crypto.randomUUID(),
-              },
-              required: [],
-            },
-          ],
-          signal,
-          async ([session, other]) => {
-            const auth = { authorization: `Bearer ${request.access.token}` };
-            const mcp = (directory: string) =>
-              overSocket(
-                path.join(directory, "tools.sock"),
-                "/api/tools/mcp",
-                signal,
-                {
-                  method: "POST",
-                  headers: { ...auth, "content-type": "application/json" },
-                  body: JSON.stringify({
-                    jsonrpc: "2.0",
-                    id: 1,
-                    method: "tools/list",
-                  }),
-                }
-              );
-            const tools = path.join(session!.directory, "tools.sock");
-            checks.push({
-              health: refusalOf(await overSocket(tools, "/api/health", signal)),
-              settings: refusalOf(
-                await overSocket(tools, "/api/providers", signal)
-              ),
-              tools: (await mcp(session!.directory)).status,
-              otherRelay: refusalOf(await mcp(other!.directory)),
-              // 인증 중계도 이 경로에 있고, 실행 시도 권한이 없는 요청은 상류 전에 거부한다.
-              credentialRelay: refusalOf(
-                await overSocket(tools, "/api/relay/real/v1/messages", signal, {
-                  method: "POST",
-                  headers: auth,
-                })
-              ),
-            });
+        const other: Parameters<Hub["open"]>[0] = {
+          identity: {
+            organizationId: crypto.randomUUID(),
+            agentId: crypto.randomUUID(),
+            runId: crypto.randomUUID(),
           },
-          "the run's tool calls over the relay failed"
+          required: [],
+        };
+        const auth = { authorization: `Bearer ${request.access.token}` };
+        const mcp = ({ directory }: Session) =>
+          overSocket(
+            path.join(directory, "tools.sock"),
+            "/api/tools/mcp",
+            signal,
+            {
+              method: "POST",
+              headers: { ...auth, "content-type": "application/json" },
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: 1,
+                method: "tools/list",
+              }),
+            }
+          );
+        const what = "the run's tool calls over the relay failed";
+        const own = { identity: request.identity, required: [] };
+        await inRelaySession(
+          parts.hub,
+          own,
+          signal,
+          (session) =>
+            inRelaySession(
+              parts.hub,
+              other,
+              signal,
+              async (foreign) => {
+                const tools = path.join(session.directory, "tools.sock");
+                checks.push({
+                  health: refusalOf(
+                    await overSocket(tools, "/api/health", signal)
+                  ),
+                  settings: refusalOf(
+                    await overSocket(tools, "/api/providers", signal)
+                  ),
+                  tools: (await mcp(session)).status,
+                  otherRelay: refusalOf(await mcp(foreign)),
+                  // 인증 중계도 이 경로에 있고, 실행 시도 권한이 없는 요청은 상류 전에 거부한다.
+                  credentialRelay: refusalOf(
+                    await overSocket(
+                      tools,
+                      "/api/relay/real/v1/messages",
+                      signal,
+                      {
+                        method: "POST",
+                        headers: auth,
+                      }
+                    )
+                  ),
+                });
+              },
+              what
+            ),
+          what
         );
       },
     });
@@ -928,10 +956,12 @@ describe("isolated runs", () => {
 
     const before = await createOrganization("real");
     await t.drain();
-    expect(received).toHaveLength(1);
-    expect(received[0]!.execution).toBe("host");
-    expect(new URL(received[0]!.access.toolsBaseUrl).origin).toBe(t.baseUrl);
-    expect((await runsOf(before.id))[0]!.status).toBe("completed");
+    const onHost = only(received, "the run on the host");
+    expect(onHost.execution).toBe("host");
+    expect(new URL(onHost.access.toolsBaseUrl).origin).toBe(t.baseUrl);
+    expect((await runsOf(before.id)).map((r) => r.status)).toEqual([
+      "completed",
+    ]);
 
     answered(
       await t.request("PUT", "/api/providers/isolation", { isolated: true }),
@@ -947,8 +977,8 @@ describe("isolated runs", () => {
 
     const org = await createOrganization("real");
     await t.drain();
-    expect(received).toHaveLength(2);
-    const isolated = received[1]!;
+    expect(received.map((r) => r.execution)).toEqual(["host", "container"]);
+    const isolated = present(received.at(-1), "the isolated run");
     expect(isolated.execution).toBe("container");
     // 컨테이너 안에서 본 주소다. 이 컴퓨터에는 조직 도구 listener가 따로 없다.
     expect(isolated.access.toolsBaseUrl).toBe(containerToolsOrigin);
@@ -974,7 +1004,7 @@ describe("isolated runs", () => {
         { cancel: { endMs: stageTierMs.step } }
       )
     ).toEqual({ status: 404, code: "not_found" });
-    expect((await runsOf(org.id))[0]!.status).toBe("completed");
+    expect((await runsOf(org.id)).map((r) => r.status)).toEqual(["completed"]);
     const sessions = await owner.step("ISOLATION_SESSIONS_READ", () =>
       t.db
         .select({
@@ -994,17 +1024,16 @@ describe("isolated runs", () => {
 
     expect(fake.probes.length).toBeGreaterThan(0);
     // 가짜 Docker가 서버에 돌려준 확인 결과는 시험이 정한 값이라, 중계의 실제 답은 여기서 기대값과 직접 비교한다.
-    expect(fake.answers).toHaveLength(fake.probes.length);
-    for (const [index, { tools, forbidden }] of fake.answers.entries()) {
-      expect(tools).toEqual({ status: 401 });
-      expect(forbidden).toEqual(
-        fake.probes[index]!.forbidden.map((target) => ({
+    expect(fake.answers).toEqual(
+      fake.probes.map((probed) => ({
+        tools: { status: 401 },
+        forbidden: probed.forbidden.map((target) => ({
           target,
           answer: { status: 403, refusal: "address_not_allowed" },
-        }))
-      );
-    }
-    const probe = fake.probes.at(-1)!;
+        })),
+      }))
+    );
+    const probe = present(fake.probes.at(-1), "the last probe");
     const apiPort = Number(new URL(t.baseUrl).port);
     for (const list of [probe.blocked, probe.forbidden])
       expect(list).toEqual(
@@ -1043,12 +1072,13 @@ describe("isolated runs", () => {
     await t.drain();
     expect(received).toEqual([]);
     // 사용자가 보는 실패 문장은 제품이 쓴 안내 그대로다.
-    const [run] = await runsOf(org.id);
-    expect({ status: run!.status, error: run!.error }).toEqual({
-      status: "failed",
-      error:
-        "이 프로바이더 연결은 격리 실행에서 쓸 인증 중계가 아직 검증되지 않아 실행하지 않았습니다.",
-    });
+    expect(await runsOf(org.id)).toMatchObject([
+      {
+        status: "failed",
+        error:
+          "이 프로바이더 연결은 격리 실행에서 쓸 인증 중계가 아직 검증되지 않아 실행하지 않았습니다.",
+      },
+    ]);
   });
 
   it("answers tools through the relay at the container's address, not at a foreign name", async () => {
@@ -1058,11 +1088,11 @@ describe("isolated runs", () => {
     const { connection } = realConnection(parts.works, {
       onRequest: async (request, signal) => {
         const { token, toolsBaseUrl } = request.access;
-        await inRelaySessions(
+        await inRelaySession(
           parts.hub,
-          [{ identity: request.identity, required: [] }],
+          { identity: request.identity, required: [] },
           signal,
-          async ([session]) => {
+          async (session) => {
             for (const host of [new URL(toolsBaseUrl).host, "outside.example"])
               for (const [tool, body] of [
                 ["mcp", { jsonrpc: "2.0", id: 1, method: "ping" }],
@@ -1073,7 +1103,7 @@ describe("isolated runs", () => {
                   host,
                   (
                     await overSocket(
-                      path.join(session!.directory, "tools.sock"),
+                      path.join(session.directory, "tools.sock"),
                       `/api/tools/${tool}`,
                       signal,
                       {
@@ -1146,16 +1176,16 @@ describe("isolated runs", () => {
           }
           return;
         }
-        answers.container = await inRelaySessions(
+        answers.container = await inRelaySession(
           parts.hub,
-          [{ identity: request.identity, required: [] }],
+          { identity: request.identity, required: [] },
           signal,
-          async ([session]) => {
+          async (session) => {
             const container = [];
             for (const body of bodies)
               container.push(
                 await overSocket(
-                  path.join(session!.directory, "tools.sock"),
+                  path.join(session.directory, "tools.sock"),
                   "/api/tools/artifacts",
                   signal,
                   { method: "POST", headers, body }
@@ -1265,11 +1295,12 @@ describe("isolated runs", () => {
       await t.drain();
       expect(received).toEqual([]);
       // 안전하지 않음과 확인하지 못함은 사용자에게 같은 안내다.
-      const [run] = await runsOf(org.id);
-      expect({ status: run!.status, error: run!.error }).toEqual({
-        status: "failed",
-        error: "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다.",
-      });
+      expect(await runsOf(org.id)).toMatchObject([
+        {
+          status: "failed",
+          error: "격리 실행 환경이 안전한지 확인하지 못해 실행하지 않았습니다.",
+        },
+      ]);
     }
   );
 
@@ -1308,9 +1339,9 @@ describe("isolated runs", () => {
     });
     const org = await createOrganization("real");
     await t.drain();
-    expect(received).toHaveLength(1);
-    expect(received[0]!.execution).toBe("host");
-    expect((await runsOf(org.id))[0]!.status).toBe("completed");
+
+    expect(received.map((r) => r.execution)).toEqual(["host"]);
+    expect((await runsOf(org.id)).map((r) => r.status)).toEqual(["completed"]);
   });
 });
 
@@ -1431,9 +1462,7 @@ describe("an AI session and the execution that made it", () => {
         )
         .sort()
     ).toEqual(
-      [s.received[1]!, s.received[3]!]
-        .map(({ identity }) => identity.runId)
-        .sort()
+      [s.received[1], s.received[3]].map((run) => run?.identity.runId).sort()
     );
   });
 
@@ -1470,7 +1499,7 @@ describe("an AI session and the execution that made it", () => {
     // 끝난 예약은 에이전트를 붙잡지 않는다.
     await s.isolate(false);
     await s.message(org.id);
-    expect(s.received.at(-1)!.previousSession).toEqual({ id: "session-1" });
+    expect(s.received.at(-1)?.previousSession).toEqual({ id: "session-1" });
   });
 });
 
@@ -1555,12 +1584,9 @@ describe("organization network allow list", () => {
     const changes = (
       await get(`/api/organizations/${org.id}/events`, eventListSchema)
     ).filter((event) => event.type === "organization.network_policy_changed");
-    expect(changes).toHaveLength(1);
-    expect(changes[0]!.payload).toEqual({
-      by: "owner",
-      previous: [],
-      ...expected,
-    });
+    expect(changes.map((event) => event.payload)).toEqual([
+      { by: "owner", previous: [], ...expected },
+    ]);
 
     for (const body of [
       { destinations: [{ host: "*.com", port: 443 }] },
@@ -1628,6 +1654,7 @@ describe("organization network allow list", () => {
     const destination = `localhost:${target.port}`;
 
     const planning = await create("승인 전 조직");
+    const planningLead = leadOf(planning);
     answered(
       await t.request(
         "PUT",
@@ -1639,7 +1666,7 @@ describe("organization network allow list", () => {
       200,
       networkPolicySchema
     );
-    const early = await relayFor(planning.id, planning.agents[0]!.id);
+    const early = await relayFor(planning.id, planningLead.id);
     expect(await answeredOver(early.directory, destination)).toEqual({
       status: 403,
       refusal: "destination_not_allowed",
@@ -1664,20 +1691,20 @@ describe("organization network allow list", () => {
       await owner.step(
         "ISOLATION_OTHER_ORGANIZATION",
         (signal) =>
-          inRelaySessions(
+          inRelaySession(
             parts.hub,
-            [
-              {
-                identity: {
-                  organizationId: planning.id,
-                  agentId: planning.agents[0]!.id,
-                  runId: crypto.randomUUID(),
-                },
-                required: [],
+
+            {
+              identity: {
+                organizationId: planning.id,
+                agentId: planningLead.id,
+                runId: crypto.randomUUID(),
               },
-            ],
+              required: [],
+            },
+
             signal,
-            ([session]) => answerOver(session!.directory, destination, signal),
+            (session) => answerOver(session.directory, destination, signal),
             "another organization's relay work failed"
           ),
         { cancel: { endMs: stageTierMs.step } }
@@ -1788,17 +1815,13 @@ describe("organization network allow list", () => {
       hub: parts.hub,
       onRequest: async (request, signal) => {
         if (request.execution !== "container") return;
-        await inRelaySessions(
+        await inRelaySession(
           parts.hub,
-          [{ identity: request.identity, required: [] }],
+          { identity: request.identity, required: [] },
           signal,
-          async ([session]) => {
+          async (session) => {
             answers.push(
-              await answerOver(
-                session!.directory,
-                "example.invalid:443",
-                signal
-              )
+              await answerOver(session.directory, "example.invalid:443", signal)
             );
             await held.wait(signal);
           },
