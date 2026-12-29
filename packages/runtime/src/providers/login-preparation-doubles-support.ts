@@ -27,7 +27,7 @@ export type Refusal = { in: string; code: string; refused: string[] };
  * 실행 시도는 공용 실행(`launchTree`) 하나로만 띄우므로(감독 실행기로 띄워 cross-spawn을 거치지 않는다) 그 입구에서 받은 것을 모은다.
  * 여기서 던지면 제품에는 띄우기 실패로 보이므로, 명령은 시험이 `commandsOf`로 읽는다.
  */
-export const launches: unknown[] = [];
+export let launches: unknown[] = [];
 const launchedCommands = z.array(
   z.object({ command: z.array(z.string()), args: z.array(z.string()) })
 );
@@ -54,7 +54,7 @@ export function resetGate() {
 
 export function resetDoubles(): undefined {
   refusal = undefined;
-  launches.length = 0;
+  launches = [];
   race = undefined;
   return undefined;
 }
