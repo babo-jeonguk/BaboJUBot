@@ -90,10 +90,9 @@ async function take(line) {
   if (!line.trim()) return;
   const frame = JSON.parse(line);
   if (frame.method === "initialize") out({ id: frame.id, result: {} });
-  else if (
-    frame.method === "thread/start" ||
-    frame.method === "thread/resume"
-  ) {
+  else if (frame.method === "thread/resume")
+    throw new FakeFault({ code: "UNEXPECTED_REQUEST", request: line });
+  else if (frame.method === "thread/start") {
     // `--never-start-thread` leaves `thread/start` unanswered; `--die-on-thread` ends (code 1) instead of answering it.
     if (args.includes("--never-start-thread")) return;
     if (args.includes("--die-on-thread")) await endActed(1);
