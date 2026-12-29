@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { present, answered } from "@babojubot/contracts/testing";
 import {
   chmod,
   cp,
@@ -51,11 +51,14 @@ async function server() {
       .object({ organizationId: z.string() })
       .parse(JSON.parse(await markerText(id))).organizationId;
   const latestRun = async (id: string) => {
-    return answered(
-      await t.request("GET", `/api/organizations/${id}/runs`),
-      200,
-      runSummaryListSchema
-    )[0]!;
+    return present(
+      answered(
+        await t.request("GET", `/api/organizations/${id}/runs`),
+        200,
+        runSummaryListSchema
+      )[0],
+      "the newest run"
+    );
   };
   return {
     agents,

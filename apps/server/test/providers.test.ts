@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { only, answered } from "@babojubot/contracts/testing";
 import {
   agentDetailSchema,
   organizationDetailSchema,
@@ -14,6 +14,7 @@ import { createFakeProviders } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
+  leadOf,
   calls,
   goal,
   idle,
@@ -106,9 +107,6 @@ function twoConnections(inner: RuntimeAdapter) {
   };
 }
 
-const leadOf = (org: { agents: { role: string; id: string }[] }) =>
-  org.agents.find((a) => a.role === "lead")!;
-
 // 기다리는 DB 요청을 확인해 요청 순서를 고정한다. 시간 지연으로 경합을 추측하지 않는다.
 const waitForSettingsWriters = (t: ServedTest, count: number) =>
   lockWaiting(owner, "PROVIDERS_LOCK_WAITERS", t.db, {
@@ -182,7 +180,7 @@ describe("concurrent global settings writes", () => {
     const t = await serveTest(owner);
     const { settings } = helpers(t);
     const watcher = await t.subscribe({ kind: "all" });
-    const calls = serverCalls(owner, () => t.baseUrl);
+    const direct = serverCalls(owner, () => t.baseUrl);
     const inserted = owner.gate();
     // 상한 행이 아직 없을 때 다른 transaction이 1을 만들고 commit 직전이다.
     const inserting = owner.acquire(
@@ -200,7 +198,7 @@ describe("concurrent global settings writes", () => {
       unless: inserting,
     });
     // 경쟁한 쓰기는 붙잡힌 insert를 기다리므로 문을 연 뒤에 기다린다.
-    const saving = calls.send("PUT", "/api/providers/fake/limit", {
+    const saving = direct.send("PUT", "/api/providers/fake/limit", {
       maxConcurrentRuns: 2,
     });
     await waitForSettingsWriters(t, 1);
@@ -211,7 +209,7 @@ describe("concurrent global settings writes", () => {
       200,
       providerSettingsSchema
     );
-    expect((await settings()).providers[0]!.maxConcurrentRuns).toBe(2);
+    expect((await settings()).providers[0]?.maxConcurrentRuns).toBe(2);
     expect((await watcher.received()).settingsSignals).toBe(1);
   });
 });
@@ -288,7 +286,7 @@ describe("provider connections and agent choices", () => {
     expect(
       new Set(connections.runsOf(org.lead.id).map((r) => r.provider))
     ).toEqual(new Set(["fake-2"]));
-    expect(connections.runsOf(org.lead.id)[0]!.model).toBe("fake-2-max");
+    expect(connections.runsOf(org.lead.id)[0]?.model).toBe("fake-2-max");
     // 모델을 비운 에이전트의 요청은 모델이 비어 프로바이더 기본 모델을 쓴다.
     expect(connections.runsOf(w1.id)).toEqual([
       { provider: "fake", model: null, resumed: false },
@@ -372,20 +370,21 @@ describe("provider connections and agent choices", () => {
   });
 
   it("refuses an unknown model only where there is a list to check it against, and shows the models it has", async () => {
-    const [base] = createFakeProviders(1);
+    const base = only(createFakeProviders(1), "the fake provider");
+    const offline = new Error("offline");
     const connection = (
       id: string,
       rest: Partial<ProviderConnection>
-    ): ProviderConnection => ({ ...base!, id, models: [], ...rest });
+    ): ProviderConnection => ({ ...base, id, models: [], ...rest });
     const t = await serveTest(owner, {
       providers: [
-        base!,
+        base,
         connection("listed", {
           listModels: async () => [{ id: "known", label: "Known" }],
         }),
         connection("empty", { listModels: async () => [] }),
         connection("unavailable", {
-          listModels: () => Promise.reject(new Error("offline")),
+          listModels: () => Promise.reject(offline),
         }),
         connection("open", {
           models: [{ id: "built-in", label: "Built in" }],
@@ -469,11 +468,11 @@ describe("provider connections and agent choices", () => {
       { provider: "fake-2", model: "fake-2-max", resumed: false },
     ]);
     const [latest, previous] = await runsOf(org.id);
-    expect([previous!.provider, previous!.status]).toEqual([
+    expect([previous?.provider, previous?.status]).toEqual([
       "fake",
       "completed",
     ]);
-    expect([latest!.provider, latest!.model]).toEqual(["fake-2", "fake-2-max"]);
+    expect([latest?.provider, latest?.model]).toEqual(["fake-2", "fake-2-max"]);
     const changes = (await eventsOf(org.id)).filter(
       (e) => e.type === "agent.provider_changed"
     );

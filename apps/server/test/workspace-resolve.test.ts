@@ -98,13 +98,13 @@ async function folder() {
   }, "turning the swap off");
   const root = await folders.step("RESOLVE_PREPARE", async () => {
     const real = await realpath(made);
-    const shared = path.join(real, "organizations", org, "shared");
-    await mkdir(path.join(shared, "dir"), { recursive: true });
+    const inside = path.join(real, "organizations", org, "shared");
+    await mkdir(path.join(inside, "dir"), { recursive: true });
     await writeFile(
-      path.join(shared, "..", "workspace-identity.json"),
+      path.join(inside, "..", "workspace-identity.json"),
       JSON.stringify({ version: 1, organizationId: org })
     );
-    await writeFile(path.join(shared, "dir", "a.md"), "MINE");
+    await writeFile(path.join(inside, "dir", "a.md"), "MINE");
     return real;
   });
   const shared = path.join(root, "organizations", org, "shared");
@@ -137,10 +137,10 @@ async function read(root: string, requested: string) {
 it("answers the same whether or not anything is outside when a folder in the path turns into a link leading out", async () => {
   const answers: string[] = [];
   // 두 읽기는 차례로 돈다: 바꿔치기 대역(`probe`)이 파일 하나에 하나뿐이라 읽기마다 그 상태를 새로 건다.
-  for (const present of [true, false]) {
+  for (const hasOutside of [true, false]) {
     const { root, shared } = await folder();
     const outside = path.join(root, "outside");
-    if (present)
+    if (hasOutside)
       await folders.step("RESOLVE_PREPARE", async () => {
         await mkdir(outside);
         await writeFile(path.join(outside, "a.md"), "OUTSIDE");

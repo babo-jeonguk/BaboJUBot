@@ -14,6 +14,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { unusedDatabase } from "@babojubot/db/testing";
 import { readCommand } from "@babojubot/process";
 import {
@@ -97,7 +98,7 @@ const B = "organization-two";
 // 다른 조직·조직 밖의 시험 바이트에는 모두 SECRET이 들어 있다. 어느 응답도 이 바이트를 돌려주면 안 된다.
 const foreign = "B-SECRET";
 const outsideBytes = "OUTSIDE-SECRET";
-const refusal = (refusal: string) => ({ ok: false, refusal });
+const refusal = (reason: string) => ({ ok: false, refusal: reason });
 
 const folders = testFolders({ tier: "process" });
 
@@ -154,39 +155,38 @@ async function world() {
       ? Buffer.from(result.snapshot.bytes, "base64").toString("utf8")
       : { refused: result.refusal };
   const got = async (requested: string) => valueOf(await read(requested));
-  /** 함께 띄운 읽기를 한 획득으로 맡긴다. */
-  const readWave = async (requests: readonly string[]) => {
+  /** 함께 띄운 읽기를 한 획득으로 맡긴다. 답마다 요청한 경로를 붙여, 어긋난 답이 그 경로로 드러난다. */
+  const readAll = async (requests: readonly string[]) => {
     const results = await folders.within(
       acquireTreeCall(
         folders,
-        () => allOwned(requests.map((requested) => readOne(requested))),
+        () =>
+          allOwned(
+            requests.map(
+              async (requested) =>
+                [requested, await readOne(requested)] as const
+            )
+          ),
         "the reads"
       ),
       "SERVER_TREE_CALL"
     );
-    return requests.map((requested, at) =>
-      checkSecret(requested, results[at]!)
+    return results.map(
+      ([requested, result]) =>
+        [requested, checkSecret(requested, result)] as const
     );
   };
-  /** 답마다 요청한 경로를 붙여, 어긋난 답이 그 경로로 드러난다. */
-  const readAll = async (requests: readonly string[]) => {
-    const results = await readWave(requests);
-    return requests.map((requested, at) => [requested, results[at]!] as const);
-  };
-  const gotAll = async (requests: readonly string[]) => {
-    const results = await readWave(requests);
-    return requests.map(
-      (requested, at) => [requested, valueOf(results[at]!)] as const
+  const gotAll = async (requests: readonly string[]) =>
+    (await readAll(requests)).map(
+      ([requested, result]) => [requested, valueOf(result)] as const
     );
-  };
   return { root, organizations, shared, other, read, got, readAll, gotAll };
 }
 /** 테스트 프로세스가 운영체제로 직접 열어 본 결과. 우리 읽기가 같은 파일을 고르는지의 기준이다. */
 const osOpen = (absolute: string) =>
-  readFile(absolute, "utf8").then(
-    (text) => text,
-    (error: NodeJS.ErrnoException) => ({ refused: error.code })
-  );
+  readFile(absolute, "utf8").catch((error: NodeJS.ErrnoException) => ({
+    refused: error.code,
+  }));
 
 const requireWindowsShortNames = "BABOJUBOT_REQUIRE_WINDOWS_SHORT_NAMES";
 
@@ -300,10 +300,10 @@ it("skips only for a link the file system lacks, and fails with the original err
   expect(thrown).toEqual({ error: sameAs(unreadable) });
 });
 it("counts a junction as missing only when the operating system cannot see the one it made", () => {
-  const link = { isSymbolicLink: () => true };
+  const linked = { isSymbolicLink: () => true };
   const folder = { isSymbolicLink: () => false };
   const error = (code: string) => Object.assign(new Error(code), { code });
-  expect(junctionUnseen(link)).toBeUndefined();
+  expect(junctionUnseen(linked)).toBeUndefined();
   // SMB 공유: 만든 정션을 운영체제가 보지 못한다(lstat ENOENT). 기능 부재다.
   const missing = error("ENOENT");
   expect(junctionUnseen(missing)).toEqual(
@@ -509,7 +509,10 @@ it("ENV identifies the file system under test", async (context) => {
   if (windows && process.env[requireWindowsShortNames] === "1") {
     const volume = await volumeType(path.join(shared, "a.md"));
     if (!volume.ok || !volume.output)
-      throw new Error(`Get-Volume for ${filesBase()}: ${volume.output}`);
+      throw new TestEvidenceFailure({
+        code: "SETUP_FAILED",
+        what: `the volume type of ${filesBase()} (Get-Volume said: ${volume.output})`,
+      });
     fileSystem = volume.output;
   }
   const environment = {
@@ -863,7 +866,10 @@ it("C14 reads the inside bytes when a hard link is added after the file was open
 // 사례 표의 F5다.
 it("C15 names the final file as changed when it disappears or is replaced right after it was checked", async (context) => {
   const results: Record<string, unknown> = {};
-  for (const [name, actions] of [
+  const endings: [
+    name: string,
+    actions: (shared: string, other: string, root: string) => PlannedAction[],
+  ][] = [
     [
       "removed",
       (shared: string) => [["unlinkSync", path.join(shared, "a.md")]],
@@ -887,7 +893,8 @@ it("C15 names the final file as changed when it disappears or is replaced right 
         ],
       ],
     ],
-  ] as const) {
+  ];
+  for (const [name, actions] of endings) {
     if (name.includes("link") && linkUse(lacks.symlink) === "n/a") {
       results[name] = `n/a: symlink 없음(${gapText(lacks.symlink)})`;
       continue;
@@ -897,7 +904,7 @@ it("C15 names the final file as changed when it disappears or is replaced right 
       on: ["lstat"],
       when: "after",
       name: "a.md",
-      actions: actions(shared, other, root) as PlannedAction[],
+      actions: actions(shared, other, root),
     });
     expect(text(result.bytes), name).toBeNull();
     expect(result.code, name).toBe(readerExit.changed);
@@ -1191,12 +1198,12 @@ function denial(set: Ran, stored?: Ran) {
       };
 }
 it("classifies a Windows read denial that could not be set as unverified, and one the file system dropped as n/a", () => {
-  const deny = { ok: true, output: "processed file: x" };
+  const applied = { ok: true, output: "processed file: x" };
   expect(
-    denial(deny, { ok: true, output: "x Everyone:(DENY)(R)" })
+    denial(applied, { ok: true, output: "x Everyone:(DENY)(R)" })
   ).toBeUndefined();
   // FAT32: icacls는 성공하지만 다시 읽으면 거부 항목이 없다.
-  expect(denial(deny, { ok: true, output: "x NULL SID:(F)" })?.outcome).toBe(
+  expect(denial(applied, { ok: true, output: "x NULL SID:(F)" })?.outcome).toBe(
     "n/a"
   );
   // NTFS·SMB에서 권한 부족 등으로 명령이 실패하면 ACL이 있는 볼륨을 준비하지 못한 것이다.
@@ -1204,7 +1211,7 @@ it("classifies a Windows read denial that could not be set as unverified, and on
     "unverified"
   );
   expect(
-    denial(deny, { ok: false, output: "Access is denied." })?.outcome
+    denial(applied, { ok: false, output: "Access is denied." })?.outcome
   ).toBe("unverified");
 });
 /** 읽기 권한을 막는다. Windows는 모든 사용자의 데이터 읽기·폴더 통과를 거부하는 ACL을 더한다. */
@@ -1550,10 +1557,10 @@ it("C34 registers a Windows 8.3 short name of an inside file or folder and refus
       break;
     case "n/a":
     case "unverified": {
-      const junction = checkedShortName(context, "정션", {
+      const unmade = checkedShortName(context, "정션", {
         gap: lacks.junction,
       });
-      note(context, "C34", "pass", `${file}, ${folder}; ${junction}`);
+      note(context, "C34", "pass", `${file}, ${folder}; ${unmade}`);
       return;
     }
   }
@@ -1723,7 +1730,7 @@ it("C36 matches the working folder part with its exact case and names inside the
     "shared",
     "a.md"
   );
-  const drive = shared[0]!;
+  const drive = shared.charAt(0);
   const otherDrive =
     windows && /[A-Za-z]/.test(drive) && shared[1] === ":"
       ? `${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}${shared.slice(1)}\\a.md`
@@ -1763,8 +1770,8 @@ it("C36 matches the working folder part with its exact case and names inside the
   if (windows) {
     const folder = path.join(shared, "cs");
     await folders.step("WORKSPACE_CASES_PREPARE", () => mkdir(folder));
-    const sensitive = await makeCaseSensitive(folder);
-    if (sensitive.set) {
+    const inside = await makeCaseSensitive(folder);
+    if (inside.set) {
       await folders.step("WORKSPACE_CASES_PREPARE", async () => {
         await writeFile(path.join(folder, "note.md"), "A:lower");
         await writeFile(path.join(folder, "NOTE.md"), "A:upper");
@@ -1777,7 +1784,7 @@ it("C36 matches the working folder part with its exact case and names inside the
         ["cs\\Note.md", { refused: "file_not_found" }],
       ]);
       details.push("대소문자 구분 폴더 확인");
-    } else details.push(`대소문자 구분 폴더: 적용 불가(${sensitive.reason})`);
+    } else details.push(`대소문자 구분 폴더: 적용 불가(${inside.reason})`);
   }
   // F4 그대로: 대소문자를 가리는 부모 폴더에 `organizations`와 `Organizations`가 따로 있으면 대소문자만 다른 표기는
   // 다른 폴더다. 그 폴더의 파일은 운영체제가 열어도 작업 폴더 밖으로 거부한다.

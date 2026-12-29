@@ -8,7 +8,7 @@ import {
   organizationDetailSchema,
   organizationListSchema,
 } from "@babojubot/contracts";
-import { answered, replyOf } from "@babojubot/contracts/testing";
+import { present, answered, replyOf } from "@babojubot/contracts/testing";
 import { expectStored } from "@babojubot/db/testing";
 import { dualStack } from "@babojubot/process/test-support";
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
@@ -18,6 +18,7 @@ import { ServerStartRefused } from "../src/server-start-refused.ts";
 import { readStored } from "./refusals.ts";
 import { requestFrom, sourcesElsewhere } from "./request-from.ts";
 import {
+  leadOf,
   capturingTokens,
   goal,
   idle,
@@ -77,7 +78,7 @@ it("refuses every other entry to a request from elsewhere before reading it, and
     organizationDetailSchema
   );
   await t.drain();
-  const leadId = org.agents[0]!.id;
+  const leadId = leadOf(org).id;
   const gate = owner.gate();
   agents.queue(leadId, { steps: [{ do: "hold", until: gate.wait }] }, idle);
   expect(
@@ -89,11 +90,14 @@ it("refuses every other entry to a request from elsewhere before reading it, and
   ).toBe(201);
   await owner.wait(gate.arrived, "REQUEST_SOURCE_RUN_HELD");
   await t.deliverNotifications();
-  const message = answered(
-    await t.request("GET", "/api/channels/fake/messages"),
-    200,
-    fakeChannelMessageSchema.array()
-  ).find(({ kind }) => kind === "approval_request")!;
+  const message = present(
+    answered(
+      await t.request("GET", "/api/channels/fake/messages"),
+      200,
+      fakeChannelMessageSchema.array()
+    ).find(({ kind }) => kind === "approval_request"),
+    "the approval request sent out"
+  );
   const reply = {
     method: "POST",
     path: `/api/channels/fake/messages/${message.id}/reply`,
@@ -137,36 +141,32 @@ it("refuses every other entry to a request from elsewhere before reading it, and
   await attemptAll(
     sourcesElsewhere(t.baseUrl).map(({ from, source }) => async () => {
       const before = await readStored(owner, t);
-      for (const { path, ...request } of entries) {
-        const { status, text } = await requestFrom(
+      for (const { path: route, ...request } of entries) {
+        const refused = await requestFrom(
           owner,
           source,
-          t.baseUrl + path,
+          t.baseUrl + route,
           request
         );
-        expect([path, from, replyOf(status, text)]).toEqual([
-          path,
+        expect([route, from, replyOf(refused.status, refused.text)]).toEqual([
+          route,
           from,
           forbidden,
         ]);
       }
       for (const screen of screens) {
-        const { status, text } = await requestFrom(
-          owner,
-          source,
-          t.baseUrl + screen
-        );
-        expect([screen, from, status]).toEqual([screen, from, 403]);
-        expect(text).toContain("BABOJUBOT_PUBLIC_ORIGINS");
+        const refused = await requestFrom(owner, source, t.baseUrl + screen);
+        expect([screen, from, refused.status]).toEqual([screen, from, 403]);
+        expect(refused.text).toContain("BABOJUBOT_PUBLIC_ORIGINS");
       }
-      for (const path of upgrades)
+      for (const route of upgrades)
         expect([
-          path,
+          route,
           from,
-          await requestFrom(owner, source, t.baseUrl + path, {
+          await requestFrom(owner, source, t.baseUrl + route, {
             headers: upgrade,
           }),
-        ]).toEqual([path, from, { status: 403, text: "" }]);
+        ]).toEqual([route, from, { status: 403, text: "" }]);
       expectStored(from, before, await readStored(owner, t));
     }),
     "다른 곳에서 온 요청의 거부가 다르다"

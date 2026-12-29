@@ -14,7 +14,12 @@ import {
   organizationSchema,
 } from "@babojubot/contracts";
 import assert from "node:assert/strict";
-import { answered, type Reply } from "@babojubot/contracts/testing";
+import {
+  only,
+  present,
+  answered,
+  type Reply,
+} from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -156,7 +161,7 @@ describe("add_worker approval policy", () => {
     ]);
     for (const copy of mine.copies)
       expect(copy.content).toBe(library(copy.source));
-    const theirs = await instructions(s.org.id, before[0]!.id);
+    const theirs = await instructions(s.org.id, s.org.workers[0].id);
     expect(mine.bundleVersion).toBe(theirs.bundleVersion);
     const ids = new Set(theirs.copies.map((c) => c.id));
     expect(mine.copies.some((c) => ids.has(c.id))).toBe(false);
@@ -234,7 +239,10 @@ describe("add_worker approval policy", () => {
 
     const after = await workersOf(s.org.id);
     expect(after).toHaveLength(before.length + 1);
-    const added = after.find((w) => !before.some((b) => b.id === w.id))!;
+    const added = only(
+      after.filter((w) => !before.some((b) => b.id === w.id)),
+      "the added worker"
+    );
     expect(added.name).toBe("연구원 3");
     expect(
       (await instructions(s.org.id, added.id)).copies.map((c) => c.content)
@@ -263,9 +271,12 @@ describe("add_worker approval policy", () => {
       wokenAgentId: s.org.lead.id,
     });
     expect(await inbox()).toEqual([]);
-    const kept = (await fullInbox()).find(
-      (i) => i.kind === "approval" && i.approval.id === approvalId
-    )!;
+    const kept = present(
+      (await fullInbox()).find(
+        (i) => i.kind === "approval" && i.approval.id === approvalId
+      ),
+      "the decided request in the Inbox"
+    );
     expect(kept).toMatchObject({
       read: true,
       archived: false,

@@ -12,6 +12,7 @@ import {
 import { keepAppending } from "./appending-writer.ts";
 import { filesBase, linkNeed, remove, volumeFeatures } from "./files-volume.ts";
 import path from "node:path";
+import type { ArtifactFileRead } from "@babojubot/contracts";
 import { expect, it, vi } from "vitest";
 import {
   PinnedReaderFailure,
@@ -20,6 +21,7 @@ import {
 } from "../src/workspace.ts";
 import { readerExit } from "../src/workspace-reader-contract.ts";
 import { acquireTreeCall, allOwned } from "./support.ts";
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { unusedDatabase } from "@babojubot/db/testing";
 import {
   failureOf,
@@ -107,46 +109,45 @@ const read = (root: string, relative: string) =>
 /** 받은 거절은 정리가 다시 알리지 않는다. 읽는 프로세스가 상한에 닿는 길은 기대한 거절이 아니라 시험이 그 문구로 실패한다. */
 const refusedRead = (root: string, relative: string) =>
   folders.rejection(acquiredRead(root, relative), "SERVER_TREE_CALL");
+/** 읽기마다 요청한 경로와 그 결과를 짝지어 돌려준다. */
 const readWave = (root: string, requests: readonly string[]) =>
   folders.within(
     acquireTreeCall(
       folders,
       () =>
         allOwned(
-          requests.map((requested) =>
-            new Workspaces(root, unusedDatabase()).readArtifact(org, requested)
+          requests.map(
+            async (requested) =>
+              [
+                requested,
+                await new Workspaces(root, unusedDatabase()).readArtifact(
+                  org,
+                  requested
+                ),
+              ] as const
           )
         ),
       "the reads of the data folder"
     ),
     "SERVER_TREE_CALL"
   );
-const contentWave = (root: string, requests: readonly string[]) =>
-  folders.within(
-    acquireTreeCall(
-      folders,
-      () =>
-        allOwned(
-          requests.map(async (requested) => {
-            const result = await new Workspaces(
-              root,
-              unusedDatabase()
-            ).readArtifact(org, requested);
-            if (!result.ok)
-              throw new Error(`${requested} was refused: ${result.refusal}`);
-            return result.snapshot.content;
-          })
-        ),
-      "the reads of the data folder"
-    ),
-    "SERVER_TREE_CALL"
-  );
-const content = async (root: string, relative: string) => {
-  const result = await read(root, relative);
-  if (!result.ok) throw new Error(`${relative} was refused: ${result.refusal}`);
+const contentOf = (requested: string, result: ArtifactFileRead) => {
+  if (!result.ok)
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_KIND",
+      what: `the read of ${requested}`,
+      expected: "ok",
+      actual: result.refusal,
+    });
   return result.snapshot.content;
 };
-const refusal = (refusal: string) => ({ ok: false, refusal });
+const contentWave = async (root: string, requests: readonly string[]) =>
+  (await readWave(root, requests)).map(
+    ([requested, result]) => [requested, contentOf(requested, result)] as const
+  );
+const content = async (root: string, relative: string) =>
+  contentOf(relative, await read(root, relative));
+const refusal = (reason: string) => ({ ok: false, refusal: reason });
 
 it(
   "accepts a data folder reached through a symbolic link",
@@ -332,13 +333,13 @@ it.each([
   ["missing", null],
   ["unreadable", "{broken"],
   ["for another organization", JSON.stringify({ organizationId: "other" })],
-])("refuses a folder whose mark is %s", async (_name, content) => {
+])("refuses a folder whose mark is %s", async (_name, mark) => {
   const { root, shared } = await folder();
   const marker = path.join(shared, "..", "workspace-identity.json");
   await folders.step("WORKSPACE_PREPARE", async () => {
     await writeFile(path.join(shared, "a.md"), "내용");
-    if (content === null) await rm(marker);
-    else await writeFile(marker, content);
+    if (mark === null) await rm(marker);
+    else await writeFile(marker, mark);
   });
   expect(await refusedRead(root, "a.md")).toEqual(
     failureOf(WorkspaceIdentityError, {
@@ -404,8 +405,7 @@ it(
       await symlink(path.join(root, "outside.md"), path.join(shared, "out.md"));
     });
     const outside = ["out.md", "../../../outside.md"];
-    const results = await readWave(root, outside);
-    expect(results.map((result, index) => [outside[index], result])).toEqual(
+    expect(await readWave(root, outside)).toEqual(
       outside.map((requested) => [requested, refusal("path_outside_folder")])
     );
   }
@@ -437,7 +437,7 @@ it("takes what a file holds now even if it is still being written", async () => 
   // 쓰는 동안 다른 순간들의 파일을 열도록 읽기 스무 번을 네 차례에 나눠 읽는다. 한 차례의 다섯 읽기는 서로 기대지 않아 함께
   // 읽는다(한 단계).
   for (let wave = 0; wave < appendingReadWaves; wave++)
-    for (const text of await contentWave(
+    for (const [, text] of await contentWave(
       root,
       Array.from({ length: 5 }, () => "run.log")
     ))
@@ -468,7 +468,7 @@ it("tells why a path is refused", async () => {
     root,
     expected.map(([requested]) => requested)
   );
-  expect(results.map((result, index) => [expected[index]![0], result])).toEqual(
+  expect(results).toEqual(
     expected.map(([requested, reason]) => [requested, refusal(reason)])
   );
 });
@@ -482,10 +482,12 @@ it(
       await writeFile(path.join(shared, "a.md"), "내용");
       await writeFile(path.join(root, "outside.md"), "밖");
     });
-    const [inside, outside] = await readWave(root, [
-      path.join(shared, "a.md"),
-      path.join(root, "outside.md"),
-    ]);
+    const [inside, outside] = (
+      await readWave(root, [
+        path.join(shared, "a.md"),
+        path.join(root, "outside.md"),
+      ])
+    ).map(([, result]) => result);
     expect(inside).toMatchObject({ ok: true, snapshot: { content: "내용" } });
     expect(outside).toEqual(refusal("path_outside_folder"));
     // 데이터 폴더를 링크로 가리켜도 작업 폴더 경로는 그 링크 아래로 보인다.
@@ -542,8 +544,7 @@ it(
       expect(opened[index], requested).toBe(
         process.platform === "win32" ? "WRONG" : "INTENDED"
       );
-    const results = await contentWave(root, requests);
-    expect(results.map((content, index) => [requests[index], content])).toEqual(
+    expect(await contentWave(root, requests)).toEqual(
       requests.map((requested) => [
         requested,
         process.platform === "win32" ? "WRONG" : "INTENDED",
@@ -588,9 +589,13 @@ it(
     ];
     const results = await readWave(root, cases);
     const opened = await folders.step("WORKSPACE_READ_CHECK", async () => {
-      const values: (string | { refused: string | undefined })[] = [];
+      const values = new Map<
+        string,
+        string | { refused: string | undefined }
+      >();
       for (const requested of cases)
-        values.push(
+        values.set(
+          requested,
           await readFile(
             path.isAbsolute(requested)
               ? requested
@@ -603,9 +608,9 @@ it(
       return values;
     });
     const mismatches: string[] = [];
-    for (const [index, requested] of cases.entries()) {
-      const osOpened = opened[index]!;
-      const result = results[index]!;
+    for (const [requested, result] of results) {
+      const osOpened = present(opened.get(requested), "what the system opened");
+
       const ours = result.ok
         ? result.snapshot.content
         : { refused: result.refusal };
@@ -625,8 +630,7 @@ it(
         "alias.md",
         `${shared}${sep}report.md${sep}.`,
       ];
-      const results = await readWave(root, passed);
-      expect(results.map((result, index) => [passed[index], result])).toEqual(
+      expect(await readWave(root, passed)).toEqual(
         passed.map((requested) => [requested, refusal("file_not_found")])
       );
     }
@@ -679,9 +683,7 @@ it(
         root,
         expected.map(([requested]) => requested)
       );
-      expect(
-        results.map((result, index) => [expected[index]![0], result])
-      ).toEqual(
+      expect(results).toEqual(
         expected.map(([requested, reason]) => [requested, refusal(reason)])
       );
       expect(await content(root, "report.md")).toBe("CONTENT");
@@ -698,10 +700,7 @@ it(
         for (const name of names)
           await writeFile(path.join(shared, name), name);
       });
-      const results = await readWave(root, names);
-      expect(
-        results.map((result, index) => [names[index], result])
-      ).toMatchObject(
+      expect(await readWave(root, names)).toMatchObject(
         names.map((name) => [
           name,
           { ok: true, snapshot: { file: { name, size: name.length } } },
@@ -730,8 +729,7 @@ it(
       path.join(root, "missing-dir", "x.md"),
     ];
     const refusedAll = async (requests: string[]) => {
-      const results = await readWave(root, requests);
-      expect(results.map((result, index) => [requests[index], result])).toEqual(
+      expect(await readWave(root, requests)).toEqual(
         requests.map((requested) => [requested, refusal("path_outside_folder")])
       );
     };
@@ -772,7 +770,9 @@ it(
       await symlink("short/a.md", path.join(shared, "chain.md"));
       await symlink(path.join(shared, "chain.md"), path.join(shared, "abs.md"));
     });
-    const [viaShort, viaChain] = await readWave(root, ["short/a.md", "abs.md"]);
+    const [viaShort, viaChain] = (
+      await readWave(root, ["short/a.md", "abs.md"])
+    ).map(([, result]) => result);
     expect(viaShort).toMatchObject({ ok: true, snapshot: { content: "내용" } });
     // 남는 경로는 링크를 푼 실제 위치다.
     expect(viaChain).toMatchObject({

@@ -50,7 +50,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     "readFile",
     "access",
   ]);
-  const writeFile = async (...args: Parameters<typeof real.writeFile>) => {
+  const failingWrite = async (...args: Parameters<typeof real.writeFile>) => {
     // 결함은 불린 순간 잡고, 그 시험이 고른 폴더의 쓰기에만 건다.
     const failure = swap.failWrite;
     if (failure && path.dirname(String(args[0])) === failure.in) {
@@ -60,7 +60,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }
     return real.writeFile(...args);
   };
-  const watched = { ...swapped, writeFile };
+  const watched = { ...swapped, writeFile: failingWrite };
   return { ...real, ...watched, default: { ...real, ...watched } };
 });
 

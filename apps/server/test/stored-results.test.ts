@@ -5,6 +5,7 @@ import {
   organizationDetailSchema,
   type OrgToolName,
 } from "@babojubot/contracts";
+import { only, present, ofKind } from "@babojubot/contracts/testing";
 import {
   expectStored,
   insertSettledIntent,
@@ -48,7 +49,7 @@ async function heldLead() {
   agents.queue(org.lead.id, { steps: [{ do: "hold", until: gate.wait }] });
   await h.say(org.id, "기다려");
   await owner.wait(gate.arrived, "STORED_RESULTS_RUN_HELD");
-  const run = agents.of(org.lead.id).at(-1)!.request.identity;
+  const run = agents.latest(org.lead.id).request.identity;
   const authorization = `Bearer ${capture.tokenOf(org.lead.id)}`;
 
   const settled = async (
@@ -93,9 +94,16 @@ async function heldLead() {
   /** Lead가 올렸고 사용자가 승인한 초기 연구 승인 요청과, 그것을 올릴 때의 답. */
   const initialApproval = async () => {
     const base = `/api/organizations/${org.id}/approvals`;
-    const [summary] = await h.get(base, approvalSummaryListSchema);
-    const decided = await h.get(`${base}/${summary!.id}`, approvalSchema);
-    if (decided.kind !== "initial_research") throw new Error(decided.kind);
+    const summary = only(
+      await h.get(base, approvalSummaryListSchema),
+      "the initial approval request"
+    );
+    const decided = ofKind(
+      await h.get(`${base}/${summary.id}`, approvalSchema),
+      "initial_research",
+      "the initial approval request"
+    );
+
     const requested = {
       ...decided,
       status: "pending",
@@ -227,7 +235,7 @@ it("returns results stored before later fields existed exactly as they were stor
   }
 });
 
-const body = { body: "답장" };
+const replyBody = { body: "답장" };
 
 it("returns a stored refusal of that tool as it was first answered", async () => {
   const { settled } = await heldLead();
@@ -237,7 +245,7 @@ it("returns a stored refusal of that tool as it was first answered", async () =>
     ["not_found", 404, "not_found"],
     ["conversation_required", 422, "invalid_input"],
   ] as const) {
-    const call = await settled("send_message", body, {
+    const call = await settled("send_message", replyBody, {
       status: "refused",
       refusal,
     });
@@ -252,13 +260,17 @@ it("fails instead of answering with a stored result or refusal the tool could no
   const { org, settled, initialApproval } = await heldLead();
   const { decided, requested } = await initialApproval();
   const { proposal: initial } = decided;
-  const { role, label, files } = initial.team[0]!;
+  const { role, label, files } = present(initial.team[0], "a proposed worker");
   const createdAt = "2026-10-25T01:02:03.000Z";
   const made = { id: randomUUID(), organizationId: org.id, createdAt };
   const byOwner = { createdBy: { author: "owner" } };
   const nodeId = randomUUID();
   const watched = watchDiagnostics(owner, "info", "warn", "error");
-  const reply = { tool: "send_message", path: "/messages", body } as const;
+  const reply = {
+    tool: "send_message",
+    path: "/messages",
+    body: replyBody,
+  } as const;
   const propose = {
     tool: "request_initial_approval",
     path: "/initial-approval",
@@ -359,7 +371,7 @@ it("fails instead of answering with a stored result or refusal the tool could no
         tool: "comment_task",
         path: `/tasks/${made.id}/comments`,
         params: { taskId: made.id },
-        body,
+        body: replyBody,
       },
       result: {
         ...made,
