@@ -24,7 +24,8 @@ import {
   testFolders,
   needs,
 } from "@babojubot/process/testing";
-import { combinedFailure } from "@babojubot/contracts";
+import { combinedFailure, hasErrorCode } from "@babojubot/contracts";
+import { listenAttempt } from "@babojubot/process";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -76,11 +77,27 @@ it("binds a relay close plan to the servers made in its call across overlapping 
       failure: { code: "EBUSY" },
     },
     async () => ({
-      matched: await acquireListener(
-        folders,
-        () => net.createServer(),
-        { path: atFirst },
-        "the first relay server"
+      matched: await folders.within(
+        folders.acquire(
+          async () => {
+            const server = net.createServer();
+            await listenAttempt(server, () => server.listen(atFirst));
+            return server;
+          },
+          (server) =>
+            new Promise<void>((resolve, reject) =>
+              server.close((error) => (error ? reject(error) : resolve()))
+            ),
+          "the first relay server",
+          {
+            // 계획이 넣은 실패만 받는다: 그 서버는 실제로 닫혔다.
+            failedRelease: async (failure, server) => {
+              if (server.listening || !hasErrorCode("EBUSY")(failure))
+                throw failure;
+            },
+          }
+        ),
+        "CONNECT_FAILURE_LISTEN_READY"
       ),
       unmatched: await acquireListener(
         folders,
@@ -91,20 +108,11 @@ it("binds a relay close plan to the servers made in its call across overlapping 
     })
   );
   const { matched, unmatched } = await first.result;
-  const firstClosed = awaitedLater(
-    new Promise<Error | undefined>((resolve) =>
-      matched.close((error) => resolve(error))
-    )
-  );
+  const firstClosed = awaitedLater(folders.end(matched));
   // 같은 계획 안에서도 맞지 않는 서버는 정말 열려 있다가 실제로 닫힌다.
   expect(unmatched.listening).toBe(true);
   expect(first.failedAt).toEqual([]);
-  const otherClosed = new Promise<Error | undefined>((resolve) =>
-    unmatched.close((error) => resolve(error))
-  );
-  expect(
-    await folders.step("CLOSABLE_CLOSE", () => otherClosed)
-  ).toBeUndefined();
+  await folders.end(unmatched);
   expect(unmatched.listening).toBe(false);
   expect(first.failedAt).toEqual([]);
 
@@ -124,22 +132,13 @@ it("binds a relay close plan to the servers made in its call across overlapping 
   );
   const secondServer = await second.result;
   expect(secondServer.listening).toBe(true);
-  const secondClosed = new Promise<Error | undefined>((resolve) =>
-    secondServer.close((error) => resolve(error))
-  );
-  expect(
-    await folders.step("CLOSABLE_CLOSE", () => secondClosed)
-  ).toBeUndefined();
+  await folders.end(secondServer);
   expect(secondServer.listening).toBe(false);
   expect(second.failedAt).toEqual([]);
 
   // 첫 계획으로 만든 서버의 늦은 닫기는 두 번째 계획이 아닌 첫 계획에 남는다.
   hold.open();
-  expect(await folders.step("CLOSABLE_CLOSE", () => firstClosed)).toMatchObject(
-    {
-      code: "EBUSY",
-    }
-  );
+  await expect(firstClosed).rejects.toMatchObject({ code: "EBUSY" });
   expect(first.failedAt).toEqual([atFirst]);
   expect(second.failedAt).toEqual([]);
 });

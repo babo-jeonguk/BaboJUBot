@@ -132,6 +132,43 @@ class DeferredListen extends net.Server {
   }
 }
 
+class CountedClose extends net.Server {
+  closes = 0;
+  override close(callback?: (error?: Error) => void) {
+    this.closes++;
+    return super.close(callback);
+  }
+}
+
+it("lets the body end a listener early through its owner, and closes it once", async () => {
+  const rounds = opened(realMonotonicClock);
+  const server = await acquireListener(
+    rounds.owner,
+    () => new CountedClose(),
+    { port: 0, host: "127.0.0.1" },
+    "a server the body ends"
+  );
+  await rounds.owner.end(server);
+  expect(server.listening).toBe(false);
+  await rounds.finish("passed");
+  expect(server.closes).toBe(1);
+});
+
+// 소유자가 쥔 서버를 다른 곳이 닫으면, 그 닫힘이 끝났는지 소유자는 모른다.
+it("reports a listener that was closed outside its owner", async () => {
+  const rounds = opened(realMonotonicClock);
+  const server = await acquireListener(
+    rounds.owner,
+    () => net.createServer(),
+    { port: 0, host: "127.0.0.1" },
+    "a server closed elsewhere"
+  );
+  server.close();
+  await expect(rounds.finish("passed")).rejects.toMatchObject({
+    code: "ERR_SERVER_NOT_RUNNING",
+  });
+});
+
 it("fails a tiered listen that does not start with its stage code", async () => {
   const clock = manualClock();
   const rounds = opened(clock);
@@ -569,14 +606,6 @@ it("arms a call with a tiered owner and releases what it acquired with that owne
     released: ["armed"],
   });
 });
-
-class CountedClose extends net.Server {
-  closes = 0;
-  override close(callback?: (error?: Error) => void) {
-    this.closes++;
-    return super.close(callback);
-  }
-}
 
 it("rejects a tiered listen with the listen failure, releases nothing for it, and reports it at the cleanup", async () => {
   const rounds = opened(realMonotonicClock);
