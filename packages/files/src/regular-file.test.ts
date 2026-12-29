@@ -33,16 +33,15 @@ const swap = vi.hoisted(() => ({
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  const swapped = (await import("@babojubot/process/fs-swap")).swapAfter(real, [
-    "open",
-  ]);
+  const { swapAfter } = await import("@babojubot/process/fs-swap");
+  const swappedOpen = swapAfter(real, "open");
   const open: typeof real.open = async (file, ...rest) => {
     const { failing } = swap;
     if (failing && String(file) === failing.path) {
       failing.failedAt.push(String(file));
       throw failing.error;
     }
-    return swapped.open(file, ...rest);
+    return swappedOpen(file, ...rest);
   };
   const { beforeCall } = await import("@babojubot/contracts/testing");
   const lstat = beforeCall(real.lstat, ([file]) => {

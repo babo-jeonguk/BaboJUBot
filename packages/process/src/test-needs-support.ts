@@ -174,9 +174,9 @@ export const probedNeed = (need: ProbedNeed): ProbedDefinition => probed[need];
 export const requiredVariables = Object.values(probed).map(
   ({ variable }) => variable
 );
-export const osBehaviourNames = Object.keys(
-  osBehaviours
-) as (keyof typeof osBehaviours)[];
+export const osBehaviourNames = Object.keys(osBehaviours).filter(
+  (name): name is keyof typeof osBehaviours => Object.hasOwn(osBehaviours, name)
+);
 
 /** 건너뛴 시험이 보고서에 남기는 까닭: 무엇이 어느 OS에 없었는가. */
 export type SkipRecord = { need: Need; system: TestSystem; detail?: string };
@@ -231,8 +231,10 @@ declare const declared: unique symbol;
 /** 글만 받는 러너(node:test의 `skip`, Playwright의 까닭)에 넘기는 기록. 손으로 쓴 글은 이 형이 아니다. */
 export type SkipText = string & { readonly [declared]: true };
 
-export const skipText = (record: SkipRecord) =>
-  JSON.stringify(record) as SkipText;
+export function skipText(record: SkipRecord): SkipText;
+export function skipText(record: SkipRecord): string {
+  return JSON.stringify(record);
+}
 
 /** 러너가 넘겨준 글에서 기록을 읽는다. 기록이 아닌 글은 까닭이 없는 것이다. */
 export function readSkipText(text: unknown): unknown {
@@ -261,7 +263,8 @@ export type SkipProblem =
 
 const isRecord = (value: unknown): value is SkipRecord => {
   if (typeof value !== "object" || value === null) return false;
-  const { need, system, detail } = value as Record<string, unknown>;
+  const { need, system, detail }: Partial<Record<keyof SkipRecord, unknown>> =
+    value;
   return (
     typeof need === "string" &&
     Object.hasOwn(definitions, need) &&

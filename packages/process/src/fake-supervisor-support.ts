@@ -42,7 +42,7 @@ export type FakeSupervisor = {
 };
 
 /** 같은 약속 판이지만 첫 메시지에 시작 시각과 부팅의 칸이 없는 실행기. */
-export const unnamedStart: FakeSupervisor = {
+export const unnamedStart = {
   hello: `babojubot-supervisor ${supervisorProtocol}`,
   answers: [],
   ending: {
@@ -51,7 +51,7 @@ export const unnamedStart: FakeSupervisor = {
     exitCode: 0,
     lingerMs: 0,
   },
-};
+} satisfies FakeSupervisor;
 
 /** 아는 요청 밖의 메시지를 받았다: 시험은 이 끝을 약속 위반으로 본다. */
 export const protocolBreakExit = 86;

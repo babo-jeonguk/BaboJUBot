@@ -148,7 +148,7 @@ export function ciStepMs(
   suites: readonly SuiteStep[],
   usualMs: number
 ): number {
-  const runners = [...new Set(suites.map(({ runner }) => runner))];
+  const runners = [...new Set(suites.map((suite) => suite.runner))];
   const [runner] = runners;
   if (runner === undefined) throw new UnjudgedStep("NO_SUITES", []);
   if (runners.length > 1) throw new UnjudgedStep("MIXED_RUNNERS", runners);

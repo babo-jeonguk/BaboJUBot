@@ -592,18 +592,18 @@ export function ownerCore(
       );
     // 사슬들은 함께 정리하고, 사슬 밖의 것은 모든 사슬이 끝난 뒤에 정리한다. 한 사슬의 실패는 다른 사슬을 멈추지 않지만, 실패가 있으면
     // 사슬 밖의 폴더는 남긴다(사슬이 남긴 것이 그 안에 있을 수 있다).
-    const { chains, shared } = cleanupGroups(ending.entries.splice(0));
+    const groups = cleanupGroups(ending.entries.splice(0));
     const held = endFailures.length > 0 || nestedFailures.length > 0;
     // 사슬이 없으면 기다리지 않는다: 끝 확인의 기한이 정리를 시작한 그 차례에 선다.
     const apart =
-      chains.length === 0
+      groups.chains.length === 0
         ? []
         : (
             await Promise.all(
-              chains.map(([chain, entries]) =>
+              groups.chains.map(([chain, entries]) =>
                 cleanGroup(ending, entries, held, {
                   chain,
-                  others: chains.filter(([other]) => other !== chain),
+                  others: groups.chains.filter(([other]) => other !== chain),
                 })
               )
             )
@@ -612,7 +612,7 @@ export function ownerCore(
       ...endFailures,
       ...nestedFailures,
       ...apart,
-      ...(await cleanGroup(ending, shared, held || apart.length > 0)),
+      ...(await cleanGroup(ending, groups.shared, held || apart.length > 0)),
     ];
   }
   /** 획득 묶음 하나의 정리: 끝 확인, 놓기, 판정, 끝난 뒤 놓기, 폴더 지우기 차례다. `held`면 실패가 이미 있어 폴더를 남긴다. */
@@ -762,7 +762,7 @@ export function ownerCore(
     for (const removal of removals)
       unremoved.push(
         ...(await removal().then(
-          (failures) => failures,
+          (left) => left,
           (failure: unknown) => [failure]
         ))
       );
@@ -796,13 +796,12 @@ export function ownedGateParts(owning: OwnerRound) {
     async wait(signal: AbortSignal) {
       reached.resolve();
       signal.throwIfAborted();
-      let abort!: () => void;
+      const waited = Promise.withResolvers<void>();
+      const abort = () => waited.reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      opened.promise.then(waited.resolve, waited.reject);
       try {
-        await new Promise<void>((resolve, reject) => {
-          abort = () => reject(signal.reason);
-          signal.addEventListener("abort", abort, { once: true });
-          opened.promise.then(resolve, reject);
-        });
+        await waited.promise;
       } finally {
         signal.removeEventListener("abort", abort);
       }

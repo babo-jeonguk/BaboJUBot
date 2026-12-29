@@ -199,7 +199,7 @@ export function openStagedDeadline<F extends ExpiredFailure>(
   };
   const expired = new Promise<never>((_, reject) => {
     timer = clock.setTimeout(() => {
-      const running = stages.filter(({ waiting }) => waiting);
+      const running = stages.filter((stage) => stage.waiting);
       const waiting = running.map(({ named, progress }): WaitingCoded => {
         if (!progress) return named;
         // 진행을 읽지 못해도 기한은 선다(읽기의 실패는 그 단계의 설명에 남긴다).

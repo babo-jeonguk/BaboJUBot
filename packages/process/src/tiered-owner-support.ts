@@ -204,10 +204,10 @@ function groupChain(entries: readonly OwnerEntry[]) {
   const refusedJudgements = later
     .filter(eitherOf)
     .map((entry) => term(entry, "judgement", entry.judgementMs));
-  const besideThenJudged = (side: CleanupTerm, path: CleanupTerm[]) =>
-    side.ms + sum(refusedJudgements) > sum(path)
+  const besideThenJudged = (side: CleanupTerm, releases: CleanupTerm[]) =>
+    side.ms + sum(refusedJudgements) > sum(releases)
       ? [side, ...refusedJudgements]
-      : path;
+      : releases;
   const chain = [
     ...(confirmation ? [confirmation] : []),
     ...(beside !== undefined ? besideThenJudged(beside, ordered) : ordered),
@@ -842,10 +842,10 @@ export function tieredRoundsOn(
   }
   function eventOf(given: Emitted | Dispatched) {
     if (isDispatched(given)) {
-      const [target, event, { until } = {}] = given;
-      return heardOf<Event>(until, (send) => {
-        target.addEventListener(event, send);
-        return () => target.removeEventListener(event, send);
+      const [page, type, { until: accepts } = {}] = given;
+      return heardOf<Event>(accepts, (send) => {
+        page.addEventListener(type, send);
+        return () => page.removeEventListener(type, send);
       });
     }
     const [target, event, { until } = {}] = given;

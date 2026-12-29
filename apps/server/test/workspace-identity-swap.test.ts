@@ -43,13 +43,14 @@ const swap = vi.hoisted(() => ({
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  const swapped = (await import("@babojubot/process/fs-swap")).swapAfter(real, [
-    "lstat",
-    "stat",
-    "open",
-    "readFile",
-    "access",
-  ]);
+  const { swapAfter } = await import("@babojubot/process/fs-swap");
+  const swapped = {
+    lstat: swapAfter(real, "lstat"),
+    stat: swapAfter(real, "stat"),
+    open: swapAfter(real, "open"),
+    readFile: swapAfter(real, "readFile"),
+    access: swapAfter(real, "access"),
+  };
   const failingWrite = async (...args: Parameters<typeof real.writeFile>) => {
     // 결함은 불린 순간 잡고, 그 시험이 고른 폴더의 쓰기에만 건다.
     const failure = swap.failWrite;

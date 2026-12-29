@@ -12,7 +12,7 @@ import {
 } from "./json-read-support.ts";
 import type {
   FileOperation,
-  plannedActions,
+  plannedFileActions,
 } from "./swap-race-run/operations.ts";
 
 export type SwapRacePlan = {
@@ -64,7 +64,9 @@ export const swapRacePreload = new URL(
 ).href;
 
 /** 파일 작업 사이에 하는 일 하나와 그 인수. */
-export type PlannedAction = [(typeof plannedActions)[number], ...string[]];
+export type PlannedAction =
+  | ["exec", program: string, ...args: string[]]
+  | [(typeof plannedFileActions)[number], ...args: string[]];
 /** 정한 파일 작업 하나의 앞이나 뒤에서 하는 단계. */
 export type PlannedStep = {
   on: readonly FileOperation[];

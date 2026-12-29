@@ -1,9 +1,11 @@
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { prepareSupervisor } from "./supervisor.ts";
 
 export async function prepareSupervisorForTests(): Promise<void> {
   const supervisor = await prepareSupervisor();
   if (!supervisor.ok)
-    throw new Error(
-      `the supervisor could not be prepared for the tests: ${supervisor.reason}`
-    );
+    throw new TestEvidenceFailure({
+      code: "SETUP_FAILED",
+      what: `the supervisor for the tests (${supervisor.reason})`,
+    });
 }

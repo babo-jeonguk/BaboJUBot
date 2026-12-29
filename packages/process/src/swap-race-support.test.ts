@@ -164,19 +164,19 @@ const written = async (
 };
 
 it("fails a batch that never swapped, and a round that left no record", async () => {
-  const [never, swapped] = await written(
-    { swap: missed, restore: missed },
-    { swap: done, restore: missed }
-  );
+  const never = await written({ swap: missed, restore: missed });
+  const swapped = await written({ swap: done, restore: missed });
   await judged(() =>
-    expect(swapRaceRounds([never!])).rejects.toEqual(
+    expect(swapRaceRounds(never)).rejects.toEqual(
       failureOf(SwapRaceFailure, {
         detail: { code: "NEVER_SWAPPED", rounds: 1 },
       })
     )
   );
   await judged(() =>
-    expect(swapRaceRounds([swapped!, `${swapped!}-none`])).rejects.toEqual(
+    expect(
+      swapRaceRounds([...swapped, ...swapped.map((file) => `${file}-none`)])
+    ).rejects.toEqual(
       failureOf(SwapRaceFailure, { detail: { code: "NO_RECORD", round: 1 } })
     )
   );
