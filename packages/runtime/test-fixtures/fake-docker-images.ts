@@ -136,23 +136,25 @@ await answerFakeDocker(
     {
       kind: "image ls",
       read(args) {
-        const filter = args.at(-1);
         // Docker 29 lists an untagged image only with `-a`, and every image this fake builds is untagged.
-        const all = args[2] === "-a";
-        const flags = args.slice(all ? 3 : 2, -1);
+        const filter = args[6];
         if (
           args[0] !== "image" ||
           args[1] !== "ls" ||
-          flags.join(" ") !== "-q --no-trunc --filter" ||
+          args.length !== 7 ||
+          args[2] !== "-a" ||
+          args[3] !== "-q" ||
+          args[4] !== "--no-trunc" ||
+          args[5] !== "--filter" ||
           filter === undefined ||
           !filter.startsWith(invocationFilter) ||
           filter.length <= invocationFilter.length
         )
           return undefined;
-        return { filter, all };
+        return { filter };
       },
-      reply(request: { filter: string; all: boolean }) {
-        if (request.all && !state.unlisted)
+      reply(request: { filter: string }) {
+        if (!state.unlisted)
           for (const id of labelled(request.filter)) console.log(id);
         return 0;
       },

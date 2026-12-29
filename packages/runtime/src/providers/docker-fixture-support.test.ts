@@ -209,13 +209,14 @@ it("hands over nothing when the base moved during the build", async () => {
 // 회수는 같은 목록으로 지울 것을 찾는다. 여기서 보이지 않는 이미지는 "0개 지움"으로 남는다.
 it("hands over nothing when the engine does not list the image it built", async () => {
   const engine = await fakeEngine({ unlisted: true });
-  expect(await refusal(preparing(engine), "the fixture preparation")).toEqual(
+  const failure = await refusal(preparing(engine), "the fixture preparation");
+  const built = Object.keys((await engine.read()).images).filter(
+    (id) => id !== baseId
+  );
+  expect(built).toEqual([expect.any(String)]);
+  expect(failure).toEqual(
     failureOf(DockerFixtureFailure, {
-      detail: {
-        code: "IMAGE_UNLISTED",
-        invocation: "run-1",
-        id: expect.stringMatching(/^sha256:/),
-      },
+      detail: { code: "IMAGE_UNLISTED", invocation: "run-1", id: built[0]! },
     })
   );
   expect(await handedOver(engine)).toBe(false);
@@ -477,6 +478,7 @@ it("refuses an invocation filter with no value", async () => {
   const command = [
     "image",
     "ls",
+    "-a",
     "-q",
     "--no-trunc",
     "--filter",
