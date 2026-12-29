@@ -653,54 +653,54 @@ ownedTest(
 /** @typedef {import("./gh-post.mjs").Finding} Finding */
 
 // 글이 code에서 나오는지 보도록 code마다 같은 대상을 쓴다.
-const target = "docs/a.md";
+const shownTarget = "docs/a.md";
 const refAdvice = "(write it with a full commit SHA or an origin branch name)";
 
 /** @type {{ [C in Undecidable["code"]]: { undecidable: Extract<Undecidable, { code: C }>, text: string } }} */
 const undecidableLines = {
   URL_UNPARSEABLE: {
-    undecidable: { code: "URL_UNPARSEABLE", target },
-    text: `a link address the URL parser cannot read: ${target}`,
+    undecidable: { code: "URL_UNPARSEABLE", target: shownTarget },
+    text: `a link address the URL parser cannot read: ${shownTarget}`,
   },
   NO_GITHUB_ORIGIN: {
-    undecidable: { code: "NO_GITHUB_ORIGIN", target },
-    text: `a link to GitHub while this checkout has no GitHub origin: ${target}`,
+    undecidable: { code: "NO_GITHUB_ORIGIN", target: shownTarget },
+    text: `a link to GitHub while this checkout has no GitHub origin: ${shownTarget}`,
   },
   PATH_BAD_PERCENT_ENCODING: {
-    undecidable: { code: "PATH_BAD_PERCENT_ENCODING", target },
-    text: `a link path with invalid percent-encoding: ${target}`,
+    undecidable: { code: "PATH_BAD_PERCENT_ENCODING", target: shownTarget },
+    text: `a link path with invalid percent-encoding: ${shownTarget}`,
   },
   REF_UNKNOWN: {
-    undecidable: { code: "REF_UNKNOWN", target },
-    text: `a link to a GitHub branch or commit not known here ${refAdvice}: ${target}`,
+    undecidable: { code: "REF_UNKNOWN", target: shownTarget },
+    text: `a link to a GitHub branch or commit not known here ${refAdvice}: ${shownTarget}`,
   },
   REF_AMBIGUOUS: {
-    undecidable: { code: "REF_AMBIGUOUS", target },
-    text: `a link to a GitHub ref that splits the path more than one way ${refAdvice}: ${target}`,
+    undecidable: { code: "REF_AMBIGUOUS", target: shownTarget },
+    text: `a link to a GitHub ref that splits the path more than one way ${refAdvice}: ${shownTarget}`,
   },
   PATH_SPACE_AT_END: {
-    undecidable: { code: "PATH_SPACE_AT_END", target },
-    text: `a link path with space at either end: ${target}`,
+    undecidable: { code: "PATH_SPACE_AT_END", target: shownTarget },
+    text: `a link path with space at either end: ${shownTarget}`,
   },
   PATH_CONTROL_CHARACTER: {
-    undecidable: { code: "PATH_CONTROL_CHARACTER", target },
-    text: `a link path with a control character: ${target}`,
+    undecidable: { code: "PATH_CONTROL_CHARACTER", target: shownTarget },
+    text: `a link path with a control character: ${shownTarget}`,
   },
   PATH_BACKSLASH: {
-    undecidable: { code: "PATH_BACKSLASH", target },
-    text: `a link path with a backslash: ${target}`,
+    undecidable: { code: "PATH_BACKSLASH", target: shownTarget },
+    text: `a link path with a backslash: ${shownTarget}`,
   },
   PATH_DOUBLE_SLASH: {
-    undecidable: { code: "PATH_DOUBLE_SLASH", target },
-    text: `a link path that starts with //: ${target}`,
+    undecidable: { code: "PATH_DOUBLE_SLASH", target: shownTarget },
+    text: `a link path that starts with //: ${shownTarget}`,
   },
   PATH_PARENT_SEGMENT: {
-    undecidable: { code: "PATH_PARENT_SEGMENT", target },
-    text: `a link path with a .. segment: ${target}`,
+    undecidable: { code: "PATH_PARENT_SEGMENT", target: shownTarget },
+    text: `a link path with a .. segment: ${shownTarget}`,
   },
   PATH_COLON: {
-    undecidable: { code: "PATH_COLON", target },
-    text: `a link path with a colon: ${target}`,
+    undecidable: { code: "PATH_COLON", target: shownTarget },
+    text: `a link path with a colon: ${shownTarget}`,
   },
   RAW_HTML_HREF: {
     undecidable: { code: "RAW_HTML_HREF" },

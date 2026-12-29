@@ -688,7 +688,7 @@ test("a climb with its separator and other prefixes pass", async () => {
       );
 });
 
-const lines = (count, line) =>
+const linesOf = (count, line) =>
   Array.from({ length: count }, (_, index) => line(index + 1)).join("\n");
 const longComments = {
   ...asCommentRuns(
@@ -696,14 +696,14 @@ const longComments = {
       Object.entries(longRuns).map(([shape, run]) => [shape, run.lines])
     )
   ),
-  "a doc comment of four lines": `/**\n${lines(4, (n) => ` * 줄 ${n}`)}\n */\n`,
-  "a block comment of four lines": `/* 줄 1\n${lines(3, (n) => `   줄 ${n + 1}`)} */\n`,
-  "a line comment after code and three more": `const b = 1; // 줄 1\n${lines(3, (n) => `// 줄 ${n + 1}`)}\n`,
+  "a doc comment of four lines": `/**\n${linesOf(4, (n) => ` * 줄 ${n}`)}\n */\n`,
+  "a block comment of four lines": `/* 줄 1\n${linesOf(3, (n) => `   줄 ${n + 1}`)} */\n`,
+  "a line comment after code and three more": `const b = 1; // 줄 1\n${linesOf(3, (n) => `// 줄 ${n + 1}`)}\n`,
   "a doc comment of two lines, one of them 250 characters": `/**\n * 짧은 줄\n * ${"가".repeat(250)}\n */\n`,
 };
 const shortComments = {
   ...asCommentRuns(shortRuns),
-  "a doc comment of three lines": `/**\n${lines(3, (n) => ` * 줄 ${n}`)}\n */\n`,
+  "a doc comment of three lines": `/**\n${linesOf(3, (n) => ` * 줄 ${n}`)}\n */\n`,
   "a doc comment of three lines and a blank one": `/**\n * 줄 1\n *\n * 줄 2\n * 줄 3\n */\n`,
 };
 
@@ -1139,7 +1139,7 @@ test("a module double may not look up state the tests swap after an await or in 
     "an awaited hoisted value": `import { vi } from "vitest";\nconst state = await vi.hoisted(async () => ({ made: [] as string[] }));\n${fs}  const mkdtemp = async (prefix: string) => {\n    const folder = await real.mkdtemp(prefix);\n    state.made.push(folder);\n    return folder;\n  };\n  return { ...real, mkdtemp };\n});\n`,
   };
   for (const [shape, code] of Object.entries(wrapped))
-    for (const place of testPlaces.filter((place) => place.endsWith(".ts")))
+    for (const place of testPlaces.filter((each) => each.endsWith(".ts")))
       await reportedAs(
         code,
         place,

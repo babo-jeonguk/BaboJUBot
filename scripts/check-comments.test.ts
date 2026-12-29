@@ -26,9 +26,9 @@ const repository = "babo-jeonguk/BaboJUBot";
 const entries = (...files: [mode: string, path: string][]): IndexEntry[] =>
   files.map(([mode, path]) => ({ mode, path }));
 
-const failureOf = (scan: () => unknown) => {
+const failureOf = (act: () => unknown) => {
   try {
-    scan();
+    act();
   } catch (error) {
     if (error instanceof CommentScanFailure)
       return { code: error.code, path: error.path, line: error.line };

@@ -24,11 +24,11 @@ import { ownedTest } from "@babojubot/process/owned-test";
 /** @import { GateNote, Lookup, LookupFailureDetail, Refusal, RetryFailureDetail } from "./ci-job-failures.mjs" */
 /** @import { Row, RowCause, Unverified, Unwritten } from "./ci-job-failures.mjs" */
 
-const api = "https://api.github.test";
+const apiUrl = "https://api.github.test";
 const repository = "owner/repo";
 const runId = "43910774802";
 const context = (overrides = {}) => ({
-  apiUrl: api,
+  apiUrl,
   repository,
   runId,
   runAttempt: "1",
@@ -91,12 +91,12 @@ function fakeRoutes(routes) {
   const unrouted = [];
   const fetch = async (url, init) => {
     calls.push({ url: String(url), init });
-    const path = String(url).slice(api.length);
-    if (!Object.hasOwn(routes, path)) {
-      unrouted.push(path);
+    const requested = String(url).slice(apiUrl.length);
+    if (!Object.hasOwn(routes, requested)) {
+      unrouted.push(requested);
       return new Response("{}", { status: 404 });
     }
-    const answers = [routes[path]].flat();
+    const answers = [routes[requested]].flat();
     const nth = calls.filter((call) => call.url === String(url)).length;
     const route = answers[Math.min(nth, answers.length) - 1];
     if (route instanceof Error) throw route;
@@ -125,8 +125,8 @@ const githubHeaders = {
   "x-github-api-version": "2022-11-28",
 };
 /** 저장소 API `path`에 보낸 호출의 기대값. */
-const asked = (path, method = "GET") => ({
-  url: `${api}${path}`,
+const asked = (route, method = "GET") => ({
+  url: `${apiUrl}${route}`,
   init: { method, headers: githubHeaders },
 });
 
@@ -359,7 +359,10 @@ ownedTest(
     );
     const body = { total_count: 101, jobs: [...filler, unassignedJob] };
     const { fetch, calls } = ownedApi(owner, {
-      [jobsPath()]: { body, link: `<${api}${jobsPath()}&page=2>; rel="next"` },
+      [jobsPath()]: {
+        body,
+        link: `<${apiUrl}${jobsPath()}&page=2>; rel="next"`,
+      },
     });
     const each = failure(unassignedJob.name);
     assert.deepEqual(await classifyFailures([each], context({ fetch })), [
@@ -536,9 +539,9 @@ const unassignedRoutes = (
 });
 
 /** 직전 시도의 같은 job. 실제처럼 시도마다 job id가 다르다. */
-const earlier = (job) => ({ ...job, id: job.id + 1_000_000 });
+const earlierJob = (job) => ({ ...job, id: job.id + 1_000_000 });
 const unassignedTwiceRoutes = (attempt, jobs) => ({
-  ...unassignedRoutes(attempt - 1, jobs.map(earlier)),
+  ...unassignedRoutes(attempt - 1, jobs.map(earlierJob)),
   ...unassignedRoutes(attempt, jobs),
 });
 const macosRow = rowOf(
@@ -560,15 +563,15 @@ const unverifiedOf = (row, attempt) => ({
  */
 function writeFailure(file) {
   /** @type {unknown} */
-  let failure;
+  let thrown;
   assert.throws(
     () => appendFileSync(file, ""),
     (error) => {
-      failure = error;
+      thrown = error;
       return error instanceof Error;
     }
   );
-  return failure;
+  return thrown;
 }
 
 ownedTest(
@@ -637,7 +640,7 @@ ownedTest(
       asked(jobsPath(3)),
       asked(notesPath(unassignedJob.id)),
       asked(jobsPath(2)),
-      asked(notesPath(earlier(unassignedJob).id)),
+      asked(notesPath(earlierJob(unassignedJob).id)),
     ]);
   }
 );
@@ -767,9 +770,9 @@ const previousNotUnassigned = Object.freeze([
     {
       ...unassignedRoutes(2, [unassignedJob]),
       [jobsPath(1)]: {
-        body: { total_count: 1, jobs: [earlier(unassignedJob)] },
+        body: { total_count: 1, jobs: [earlierJob(unassignedJob)] },
       },
-      [notesPath(earlier(unassignedJob).id)]: { body: [] },
+      [notesPath(earlierJob(unassignedJob).id)]: { body: [] },
     },
     rowOf(failure(unassignedJob.name), "unknown", signs("none", 0, false)),
   ],
@@ -789,9 +792,9 @@ const previousNotUnassigned = Object.freeze([
     {
       ...unassignedRoutes(2, [unassignedJob]),
       [jobsPath(1)]: {
-        body: { total_count: 1, jobs: [earlier(unassignedJob)] },
+        body: { total_count: 1, jobs: [earlierJob(unassignedJob)] },
       },
-      [notesPath(earlier(unassignedJob).id)]: { status: 500, body: {} },
+      [notesPath(earlierJob(unassignedJob).id)]: { status: 500, body: {} },
     },
     rowOf(failure(unassignedJob.name), "unknown", {
       code: "NOTES_UNREAD",
@@ -840,12 +843,12 @@ ownedTest(
         body: {
           total_count: 2,
           jobs: [
-            earlier(unassignedJob),
+            earlierJob(unassignedJob),
             ranJob({ id: 32, name: filesMacosJob.name, conclusion: "failure" }),
           ],
         },
       },
-      [notesPath(earlier(unassignedJob).id)]: { body: [unassignedNote] },
+      [notesPath(earlierJob(unassignedJob).id)]: { body: [unassignedNote] },
     });
     const filesFailure = failure(filesMacosJob.name);
     const verdict = await judgeFailures(
@@ -1242,7 +1245,7 @@ function retryRoutes({
   };
 }
 const reruns = (calls) =>
-  calls.filter((call) => call.url === `${api}${rerunPath}`);
+  calls.filter((call) => call.url === `${apiUrl}${rerunPath}`);
 
 const otherRun = (offset) => ({
   id: Number(runId) + offset,
@@ -1353,7 +1356,10 @@ for (const [what, incomplete] of incompleteJobLists) {
     `does not skip an unassigned macOS job when the previous attempt's job list has ${what}`,
     "quick",
     async (owner) => {
-      const { body, cause } = incomplete([earlier(unassignedJob), passedJob]);
+      const { body, cause } = incomplete([
+        earlierJob(unassignedJob),
+        passedJob,
+      ]);
       const { fetch } = ownedApi(owner, {
         ...unassignedRoutes(2, [unassignedJob]),
         [jobsPath(1)]: { body },
@@ -1508,7 +1514,7 @@ for (const [what, routes, paths, changed] of changedBetweenChecks) {
       });
       assert.deepEqual(
         sent(calls),
-        paths.map((path) => asked(path))
+        paths.map((each) => asked(each))
       );
     }
   );
@@ -1875,7 +1881,7 @@ for (const [what, job, notes, cause] of notQuiteUnassigned) {
       const attempts = [
         [
           {
-            ...unassignedRoutes(1, [earlier(unassignedJob)]),
+            ...unassignedRoutes(1, [earlierJob(unassignedJob)]),
             ...unassignedRoutes(2, [job], notes),
           },
           unknownRow,

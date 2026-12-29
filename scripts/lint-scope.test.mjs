@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { entryState } from "@babojubot/process/test-support";
 import { ESLint } from "eslint";
@@ -402,7 +403,11 @@ function nearestConfig(relative) {
   for (let dir = path.dirname(relative); ; dir = path.dirname(dir)) {
     const config = path.join(dir, "tsconfig.json");
     if (entryState(path.join(repository, config)) === "present") return config;
-    if (dir === ".") throw new Error(`no tsconfig.json above ${relative}`);
+    if (dir === ".")
+      throw new TestEvidenceFailure({
+        code: "VALUE_MISSING",
+        what: `a tsconfig.json above ${relative}`,
+      });
   }
 }
 
@@ -450,7 +455,7 @@ async function mirrorOf(owner, samples) {
  */
 async function projectMembership(owner, samples) {
   const mirror = await mirrorOf(owner, samples);
-  const eslint = new ESLint({
+  const mirrorLint = new ESLint({
     cwd: mirror,
     overrideConfigFile: true,
     overrideConfig: [
@@ -463,7 +468,7 @@ async function projectMembership(owner, samples) {
       },
     ],
   });
-  const results = await eslint.lintFiles(samples);
+  const results = await mirrorLint.lintFiles(samples);
   return new Map(
     results.map(({ filePath, messages }) => {
       const sample = path.relative(mirror, filePath).replaceAll("\\", "/");
@@ -540,15 +545,15 @@ function filesOf(root, config) {
     {
       ...ts.sys,
       onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
-        throw new Error(
-          ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")
-        );
+        throw new TestEvidenceFailure({
+          code: "SETUP_FAILED",
+          what: `${config} (${ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n")})`,
+        });
       },
     }
   );
-  if (!parsed) throw new Error(`${config}: not read`);
   return new Set(
-    parsed.fileNames.map((file) =>
+    present(parsed, config).fileNames.map((file) =>
       path.relative(root, file).replaceAll("\\", "/")
     )
   );
@@ -565,11 +570,11 @@ function splitGaps(root, packages, files) {
   const gaps = [];
   const configs = ["tsconfig.json", "tsconfig.src.json", "tsconfig.test.json"];
   for (const folder of packages) {
-    const missing = configs.filter(
+    const absent = configs.filter(
       (config) => entryState(path.join(root, folder, config)) === "absent"
     );
-    if (missing.length > 0) {
-      gaps.push({ code: "CONFIG_MISSING", folder, configs: missing });
+    if (absent.length > 0) {
+      gaps.push({ code: "CONFIG_MISSING", folder, configs: absent });
       continue;
     }
     const project = filesOf(root, `${folder}/tsconfig.json`);
@@ -582,14 +587,14 @@ function splitGaps(root, packages, files) {
       ),
     ]);
     for (const file of candidates) {
-      const test = testSide(file);
-      if (test && !project.has(file))
+      const isTest = testSide(file);
+      if (isTest && !project.has(file))
         gaps.push({ code: "TEST_NOT_IN_PROJECT", file });
-      if (test && !tests.has(file))
+      if (isTest && !tests.has(file))
         gaps.push({ code: "TEST_NOT_IN_TEST_CONFIG", file });
-      if (test && product.has(file))
+      if (isTest && product.has(file))
         gaps.push({ code: "TEST_IN_PRODUCT_CONFIG", file });
-      if (!test && !product.has(file))
+      if (!isTest && !product.has(file))
         gaps.push({ code: "PRODUCT_NOT_IN_PRODUCT_CONFIG", file });
     }
   }

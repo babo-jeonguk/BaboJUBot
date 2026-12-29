@@ -333,7 +333,7 @@ test("long-running children are launched only through the shared launch", async 
     ...fakePlaces,
   ])
     for (const code of Object.values(directLaunches).filter(
-      (code) => !code.includes("getBuiltinModule")
+      (each) => !each.includes("getBuiltinModule")
     ))
       assert.deepEqual(
         await lint(code, place, launchRule),

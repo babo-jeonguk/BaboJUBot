@@ -190,11 +190,11 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
     async (launched, deadline) => {
       await deadline.within(launched.stop(), "BOOT_CHECK_TREE_STOP");
       // 끈 뒤에도 누가 출력을 쥐고 있으면 폴더를 쓰는 중일 수 있다: 놓기가 실패해 소유자가 폴더를 남긴다.
-      const { stdout, stderr } = launched;
-      assert.ok(stdout && stderr, "the boot check tree has no output pipes");
+      const { stdout: out, stderr: err } = launched;
+      assert.ok(out && err, "the boot check tree has no output pipes");
       const closes = await Promise.allSettled([
-        deadline.within(finished(stdout), "BOOT_CHECK_STDOUT_CLOSED"),
-        deadline.within(finished(stderr), "BOOT_CHECK_STDERR_CLOSED"),
+        deadline.within(finished(out), "BOOT_CHECK_STDOUT_CLOSED"),
+        deadline.within(finished(err), "BOOT_CHECK_STDERR_CLOSED"),
       ]);
       const failures = closes.flatMap((close) =>
         close.status === "rejected" ? [close.reason] : []
@@ -239,6 +239,19 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
   return { start, exit, ...outputs, left };
 }
 
+class BootCheckNotEnded extends Error {
+  name = "BootCheckNotEnded";
+  code = "BOOT_CHECK_NOT_ENDED";
+  /** @param {{ stdout: string, stderr: string }} outputs @param {ErrorOptions} options */
+  constructor({ stdout, stderr }, options) {
+    super(
+      `the boot check did not end within its stage; its stdout so far:\n${stdout}\nits stderr so far:\n${stderr}`,
+      options
+    );
+    this.outputs = { stdout, stderr };
+  }
+}
+
 /**
  * boot-check가 단계 상한 안에 끝나지 않으면 그 까닭은 그때까지의 출력에만 있다. 그 실패에만 출력을 실어 다시 던진다.
  * @type {(owner: TieredOwner, tree: import("@babojubot/process").LaunchedTree, outputs: { stdout: string, stderr: string }) => Promise<Exit>}
@@ -253,10 +266,7 @@ async function exitOf(owner, tree, outputs) {
   } catch (error) {
     if (!(error instanceof StageTimeout && error.stage === "BOOT_CHECK_EXIT"))
       throw error;
-    throw new Error(
-      `the boot check did not end within its stage; its stdout so far:\n${outputs.stdout}\nits stderr so far:\n${outputs.stderr}`,
-      { cause: error }
-    );
+    throw new BootCheckNotEnded(outputs, { cause: error });
   }
 }
 

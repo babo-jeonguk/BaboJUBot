@@ -8,6 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { failureCode } from "@babojubot/contracts";
+import { only } from "@babojubot/contracts/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -32,10 +33,9 @@ const windows = process.platform === "win32";
 function durationSecondsOf(stdout: string) {
   const lines = stdout
     .split("\n")
-    .filter((line) => line.startsWith("duration: "));
+    .filter((each) => each.startsWith("duration: "));
   assert.equal(lines.length, 1, stdout);
-  const [line] = lines;
-  assert.ok(line !== undefined, stdout);
+  const line = only(lines, "the duration line");
   const parsed = /^duration: (\d+)m(\d+)s$/.exec(line);
   assert.ok(parsed !== null, line);
   const seconds = Number(parsed[1]) * 60 + Number(parsed[2]);

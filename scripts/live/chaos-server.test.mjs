@@ -8,6 +8,7 @@ import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { inspect } from "node:util";
 import { combinedParts } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   awaitedLater,
@@ -221,8 +222,7 @@ ownedTest(
     const launched = [before, after];
     const { server } = await serverOn(owner, {
       launch: (harnessDir) => {
-        const fake = launched.shift();
-        if (fake === undefined) throw new Error("a third start");
+        const fake = present(launched.shift(), "a server for a third start");
         writeFileSync(path.join(harnessDir, "server-info.json"), "{}");
         fake.stdout.write("chaos server ready (pid 4321)\n");
         return fake.tree;

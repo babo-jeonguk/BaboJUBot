@@ -65,10 +65,10 @@ function report(tests, { errors = [], shard } = {}) {
   }
   return {
     config: shard ? { shard } : { shard: null },
-    suites: [...byFile].map(([file, specs]) => ({
+    suites: [...byFile].map(([file, fileSpecs]) => ({
       title: file,
       file,
-      specs,
+      specs: fileSpecs,
       suites: [],
     })),
     errors,

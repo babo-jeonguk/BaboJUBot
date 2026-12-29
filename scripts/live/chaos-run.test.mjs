@@ -146,15 +146,16 @@ async function cleanedUpWith(owner, dispose, options = {}) {
   return { cleanup, harnessDir };
 }
 
+const busy = Object.assign(new Error("could not stop"), { code: "EBUSY" });
+const unstopped = async () => {
+  throw busy;
+};
+
 ownedTest(
   "a scene whose server cleanup failed keeps its folders and counts the failure",
   "quick",
   async (owner) => {
-    const { cleanup, harnessDir } = await cleanedUpWith(owner, async () => {
-      throw Object.assign(new Error("server did not stop"), {
-        code: "EBUSY",
-      });
-    });
+    const { cleanup, harnessDir } = await cleanedUpWith(owner, unstopped);
     assert.equal(entryState(harnessDir), "present");
     assert.equal(cleanup.harness, "kept");
     assert.equal(cleanup.home, "kept");
@@ -194,11 +195,7 @@ ownedTest(
   "a scene whose server cleanup failed records its leftovers as unknown, not none",
   "quick",
   async (owner) => {
-    const { cleanup } = await cleanedUpWith(owner, async () => {
-      throw Object.assign(new Error("server did not stop"), {
-        code: "EBUSY",
-      });
-    });
+    const { cleanup } = await cleanedUpWith(owner, unstopped);
     assert.deepEqual(
       {
         postgresLeft: cleanup.postgresLeft,
@@ -337,9 +334,7 @@ ownedTest(
     const { cleanup } = await cleanedUpWith(owner, cleanServer, {
       commands: {
         end: async () => {
-          throw Object.assign(new Error("the listener failed"), {
-            code: "EBUSY",
-          });
+          throw busy;
         },
       },
     });

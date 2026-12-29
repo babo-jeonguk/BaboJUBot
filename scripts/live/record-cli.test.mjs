@@ -161,6 +161,17 @@ async function listen(owner, server) {
   return address.port;
 }
 
+/** 기록 명령이 첫 줄 없이 끝났다. 그 까닭은 그때까지의 표준 오류에 있다. */
+class NoOutputLine extends Error {
+  name = "NoOutputLine";
+  code = "NO_OUTPUT_LINE";
+  /** @param {string} stderr @param {ErrorOptions} options */
+  constructor(stderr, options) {
+    super(`no output line: ${stderr}`, options);
+    this.stderr = stderr;
+  }
+}
+
 /**
  * 첫 줄을 읽는 실행. 띄운 바로 그 차례에 관찰을 만들어 `firstLine()`을 부르기 전에 온 줄도 놓치지 않는다.
  * @param {TieredOwner} owner
@@ -177,7 +188,7 @@ function readRecordCli(owner, args, env = {}) {
         .wait(line, "RECORD_CLI_FIRST_LINE", { unless: outputEnded })
         .then(([text]) => text)
         .catch((error) => {
-          throw new Error(`no output line: ${run.stderr()}`, { cause: error });
+          throw new NoOutputLine(run.stderr(), { cause: error });
         }),
   };
 }

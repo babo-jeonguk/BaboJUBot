@@ -1477,22 +1477,22 @@ test("product code imports only the packages its package.json declares, as runti
   ];
   for (const code of kept)
     assert.deepEqual(await lint(code, place, importRule), [], code);
-  for (const test of testPlaces) {
+  for (const testPlace of testPlaces) {
     assert.deepEqual(
       await lint(
         `import { expect } from "vitest";\nexport const check = () => expect(1).toBe(1);\n`,
-        test,
+        testPlace,
         importRule
       ),
       [],
-      test
+      testPlace
     );
     await reportedAs(
       `import pad from "left-pad";\nexport const padded = pad("1", 3);\n`,
-      test,
+      testPlace,
       importRule,
       [diagnostic("product/no-undeclared-import", "undeclared")],
-      test
+      testPlace
     );
   }
 });

@@ -725,12 +725,12 @@ ownedTest(
     const { stdout, started, exited, server, stop, calls, kills } = harness(
       owner,
       {
-        fetchOverview: ({ signal, calls }) =>
+        fetchOverview: ({ signal, calls: recorder }) =>
           Promise.resolve({
             ok: true,
             status: 200,
             text: () => {
-              calls.record("text:1");
+              recorder.record("text:1");
               return new Promise<string>((_, reject) => {
                 signal.addEventListener("abort", () => reject(readFailure), {
                   once: true,
