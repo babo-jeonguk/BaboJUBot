@@ -73,11 +73,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       throw fault.error;
     }
     const arming = madeCalls.current();
-    const failed = arming?.failedAt.filter((at) => at === String(target));
     if (
       arming?.removeFails &&
       arming.made.flatMap(clusterFolders).includes(String(target)) &&
-      failed!.length < (arming.removeFailsFor ?? Infinity)
+      arming.failedAt.filter((at) => at === String(target)).length <
+        (arming.removeFailsFor ?? Infinity)
     ) {
       arming.failedAt.push(String(target));
       throw arming.removeFails;
@@ -86,7 +86,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
   // 무장의 문맥에서 만드는 폴더는 무장을 맡은 소유자에 등록한 뒤 만든다(끝난 무장이면 만들지 않고 던진다). 소유자의 정리가 그
   // 만들기의 끝을 확인한 뒤, 그 폴더를 쓰는 호출이 끝난 것을 확인하고 그 폴더와 주인 기록 폴더를 지운다.
-  const mkdtemp = (async (prefix: string) => {
+  const mkdtemp = async (prefix: string): Promise<string> => {
     const armed = madeCalls.current();
     if (armed?.stageFails && path.basename(prefix) === stagePrefix) {
       armed.failedAt.push(prefix);
@@ -103,7 +103,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         "a temporary cluster folder the armed call made"
       ) ?? real.mkdtemp(prefix)
     );
-  }) as typeof real.mkdtemp;
+  };
   return {
     ...real,
     rm,
@@ -113,7 +113,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
-  const mkdirSync = ((target, options) => {
+  const mkdirSync = (
+    ...[target, options]: Parameters<typeof real.mkdirSync>
+  ) => {
     const arming = madeCalls.current();
     if (
       arming?.ownerFolderFails &&
@@ -123,8 +125,8 @@ vi.mock("node:fs", async (importOriginal) => {
       throw arming.ownerFolderFails;
     }
     return real.mkdirSync(target, options);
-  }) as typeof real.mkdirSync;
-  const readFileSync = ((...args: Parameters<typeof real.readFileSync>) => {
+  };
+  const readFileSync = (...args: Parameters<typeof real.readFileSync>) => {
     const fault = inject.ownerReadFails;
     if (fault?.in === path.dirname(String(args[0]))) {
       fault.failedAt.push(String(args[0]));
@@ -138,7 +140,7 @@ vi.mock("node:fs", async (importOriginal) => {
       throw lock.error;
     }
     return real.readFileSync(...args);
-  }) as typeof real.readFileSync;
+  };
   return {
     ...real,
     mkdirSync,

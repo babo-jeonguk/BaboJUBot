@@ -6,6 +6,11 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { attemptAll, isDisconnect } from "@babojubot/contracts";
+import {
+  TestEvidenceFailure,
+  only,
+  present,
+} from "@babojubot/contracts/testing";
 import { callArming } from "@babojubot/process/call-arming";
 import {
   acquireListener,
@@ -101,12 +106,15 @@ vi.mock("node:net", async (importOriginal) => {
     listenedAt: string | undefined;
     override listen(...listenArgs: unknown[]) {
       const [handle, callback] = listenArgs;
-      if (typeof handle !== "string")
-        return (super.listen as (...args: unknown[]) => this)(...listenArgs);
+      if (typeof handle !== "string") {
+        Reflect.apply(super.listen, this, listenArgs);
+        return this;
+      }
       if (listenArgs.length !== 2 || typeof callback !== "function")
-        throw new Error(
-          `the owner connection was listened in an unexpected way: ${JSON.stringify(listenArgs)}`
-        );
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_CALL",
+          what: `listening on ${handle} with ${listenArgs.length} arguments instead of a path and a callback`,
+        });
       // 기록 칸은 불린 순간 잡는다. 듣기 콜백은 나중에 돌므로 그 안에서 칸을 다시 찾지 않는다(그 사이 beforeEach가 새 칸을 연다).
       const { listened } = inject;
       const failure =
@@ -119,7 +127,7 @@ vi.mock("node:net", async (importOriginal) => {
       this.listenedAt = handle;
       return super.listen(handle, () => {
         listened.push(handle);
-        (callback as () => void)();
+        Reflect.apply(callback, undefined, []);
       });
     }
     /** 경로에서 들은 서버의 닫기는 실제로 닫은 뒤, 부른 순간 그 경로의 폴더에 주입한 실패가 있으면 그 오류로 답한다. */
@@ -132,9 +140,14 @@ vi.mock("node:net", async (importOriginal) => {
       return super.close((error) => done?.(error ?? fault.error));
     }
   }
-  const createServer = ((...args: ConstructorParameters<typeof real.Server>) =>
-    new OwnerServer(...args)) as typeof real.createServer;
-  const connect = ((...args: Parameters<typeof real.connect>) => {
+  const createServer: typeof real.createServer = (
+    first?: net.ServerOpts | ((socket: net.Socket) => void),
+    listener?: (socket: net.Socket) => void
+  ) =>
+    typeof first === "function"
+      ? new OwnerServer(first)
+      : new OwnerServer(first, listener);
+  const connect = (...args: Parameters<typeof real.connect>) => {
     const [options]: unknown[] = args;
     const { connectHeld } = inject;
     if (
@@ -149,7 +162,7 @@ vi.mock("node:net", async (importOriginal) => {
     connectHeld.held.push(socket);
     connectHeld.arrived();
     return socket;
-  }) as typeof real.connect;
+  };
   const replaced = { Server: OwnerServer, createServer, connect };
   return { ...real, ...replaced, default: { ...real, ...replaced } };
 });
@@ -167,11 +180,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
-  const linkSync = ((existing, target) => {
+  const linkSync: typeof real.linkSync = (existing, target) => {
     const fault = inject.recordFails;
     if (fault?.in === path.dirname(String(target))) throw fault.error;
     return real.linkSync(existing, target);
-  }) as typeof real.linkSync;
+  };
   return { ...real, linkSync, default: { ...real, linkSync } };
 });
 
@@ -343,13 +356,16 @@ const ownedStates = () => listenedStates();
 async function ownerConnectionsClosed(deadline: StageDeadline) {
   const states = await listenedStatesUnder(deadline);
   if (states.some((state) => state !== "closed"))
-    throw new Error(
-      `an owner connection is still open: ${JSON.stringify(states)}`
-    );
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_KIND",
+      what: "the owner connections after the stop",
+      expected: "all closed",
+      actual: states.join(", "),
+    });
 }
 
 const privateFolder = (base: string) =>
-  path.join(base, `babojubot-${process.getuid!()}`);
+  path.join(base, `babojubot-${present(process.getuid?.(), "this user's id")}`);
 describe(
   "the owner connection of an embedded Postgres folder",
   needs("file-path-socket"),
@@ -486,8 +502,7 @@ describe(
       const { base } = await ownTemporaryFolder();
       const dataDir = await folderIn(base);
       const { stop } = await startOwned({ dataDir, persistent: true });
-      expect(inject.listened).toHaveLength(1);
-      const handle = inject.listened[0]!;
+      const handle = only(inject.listened, "the owner connection");
       // 상대 쪽은 끝을 받아도 스스로 닫지 않는다(allowHalfOpen). 상대가 끊어 생긴 오류(끊김)만 답으로 받고, 그 밖의 오류는 시험 실패다.
       // 연결은 소유자에 등록한 뒤 시작하고, 정리는 그것을 끊은 뒤 닫힘을 확인한다(cluster를 멈춘 뒤에: 늦게 얻은 것부터 놓는다).
       let peerFailure: unknown;
@@ -735,7 +750,7 @@ describe(
       });
       const outputEnded = owner.observe(lines, "end");
       const exited = owner.observe(holder, "exit");
-      const stdoutClosed = owner.observe(holder.stdout!, "close");
+      const stdoutClosed = owner.observe(holder.stdout, "close");
       await owner.wait(ready, "OWNER_HOLDER_READY", { unless: outputEnded });
       holder.kill("SIGKILL");
       await Promise.all([

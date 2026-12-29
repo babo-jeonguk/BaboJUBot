@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from "node:crypto";
+import { only } from "@babojubot/contracts/testing";
 import { planOrganizationCreation } from "@babojubot/core";
 import { eq, sql } from "drizzle-orm";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -43,7 +44,7 @@ async function heldLock(db: Database) {
         const { rows } = await tx.execute<{ pid: number }>(
           sql`select pg_backend_pid() as pid, pg_advisory_xact_lock(${key})`
         );
-        holder = rows[0]!.pid;
+        holder = only(rows, "the backend holding the lock").pid;
         await unlock.wait(neverAborted);
       }),
     "ends by itself",
@@ -159,7 +160,7 @@ async function storedOrganization(db: Database) {
   await owner.step("DATABASE_QUERY", () =>
     insertOrganizationCreation(db, creation)
   );
-  return creation.agents[0]!.organizationId;
+  return creation.organization.id;
 }
 
 const lockedName = (db: Database, organization: string) =>
@@ -291,19 +292,7 @@ it("names a work that does not end after the row is let go, and keeps the failur
   const organization = await storedOrganization(db);
   const refusal = new Error("refused after the lock");
   const stuck = owner.gate();
-  // 끝나지 않는 일만 짧게 기다린다. 그 일은 정리가 gate를 열면 끝난다.
-  const acquire = ((
-    start: () => Promise<unknown>,
-    release: "ends by itself",
-    what?: string
-  ) =>
-    owner.acquire(
-      start,
-      release,
-      what,
-      what?.startsWith("work 0") ? { cap: 1_000 } : {}
-    )) as typeof owner.acquire;
-  const queueing = queuedOn({ ...owner, acquire }, db, { organization }, [
+  const works = [
     async () => {
       await lockedName(db, organization);
       await stuck.wait(neverAborted);
@@ -312,7 +301,9 @@ it("names a work that does not end after the row is let go, and keeps the failur
       await lockedName(db, organization);
       throw refusal;
     },
-  ]);
+  ];
+  // 끝나지 않는 일만 짧게 기다린다. 그 일은 정리가 gate를 열면 끝난다.
+  const queueing = queuedOn(owner, db, { organization }, works, { 0: 1_000 });
   await expect(queueing).rejects.toMatchObject({
     errors: [
       {

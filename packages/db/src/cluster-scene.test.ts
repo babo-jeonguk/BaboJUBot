@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { present } from "@babojubot/contracts/testing";
 import { realClock } from "@babojubot/process";
 import {
   entryState,
@@ -47,27 +48,28 @@ const ran = vi.hoisted(() => ({
 }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
-  const readFile = ((...args: Parameters<typeof real.readFile>) => {
+  const { beforeCall } = await import("@babojubot/contracts/testing");
+  const readFile = beforeCall(real.readFile, ([file]) => {
     const { watchedRead } = ran;
-    if (args[0] === watchedRead?.file) watchedRead.read();
-    return real.readFile(...args);
-  }) as typeof real.readFile;
+    if (watchedRead && file === watchedRead.file) watchedRead.read();
+    return undefined;
+  });
   return { ...real, readFile, default: { ...real, readFile } };
 });
 vi.mock("./cluster-end.ts", async (original) => {
   const real = await original<typeof import("./cluster-end.ts")>();
-  const awaitClusterEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
+  const endWithin: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
     const { endLimitMs = limitMs } = ran;
     return real.awaitClusterEnd(dataDir, Math.min(limitMs, endLimitMs));
   };
-  return { ...real, awaitClusterEnd };
+  return { ...real, awaitClusterEnd: endWithin };
 });
 vi.mock("@babojubot/process", async (original) => {
   const real = await original<typeof import("@babojubot/process")>();
-  const runCommand = ((...args: Parameters<typeof real.runCommand>) => {
+  const runCommand: typeof real.runCommand = (...args) => {
     ran.commands.push(args[1]);
     return real.runCommand(...args);
-  }) as typeof real.runCommand;
+  };
   return { ...real, runCommand };
 });
 beforeEach(() => {
@@ -130,8 +132,10 @@ it("sends no stop to a folder whose Postgres it cannot see, and keeps the folder
 const holding = (dataDir: string) =>
   owner.within(
     owner.acquire(
-      async () => ({ held: await holdClusterEnd(dataDir) }),
-      async ({ held }) => fs.closeSync(held!),
+      async () => ({
+        held: present(await holdClusterEnd(dataDir), "the writing end"),
+      }),
+      async ({ held }) => fs.closeSync(held),
       "the held pipe"
     ),
     "CLUSTER_SCENE_FIXTURE"

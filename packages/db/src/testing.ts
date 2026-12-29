@@ -1284,14 +1284,22 @@ export class QueueFailure extends Error {
 /**
  * 일들을 겹친다: 행을 쥔 채 하나씩 시작해 줄에 선 것을 보고 다음을 시작하며, 모두 선 뒤 놓는다. 그 행을 기다릴 다른 일은 먼저 끝낸다.
  * 차례가 정해지는 것은 첫 일의 첫 잠금뿐이다. 앞선 일이 행을 고치면 뒤의 차례가 바뀔 수 있고, 한 일의 다음 잠금은 줄을 앞지를 수 있다.
- * 결과는 받은 차례로 돌려준다. 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다.
+ * 결과는 받은 차례로 돌려준다. 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다. `caps`는 그 번호의 일이 끝나기까지의 상한이다.
  */
 export async function queuedOn<T extends readonly unknown[]>(
   owner: Pick<TieredOwner, "acquire" | "gate" | "step" | "wait" | "within">,
   db: Database,
   row: QueueRow,
-  works: { readonly [K in keyof T]: () => Promise<T[K]> }
-): Promise<T> {
+  works: { readonly [K in keyof T]: () => Promise<T[K]> },
+  caps?: Readonly<Record<number, number>>
+): Promise<T>;
+export async function queuedOn(
+  owner: Pick<TieredOwner, "acquire" | "gate" | "step" | "wait" | "within">,
+  db: Database,
+  row: QueueRow,
+  works: readonly (() => Promise<unknown>)[],
+  caps: Readonly<Record<number, number>> = {}
+): Promise<readonly unknown[]> {
   const release = owner.gate();
   let holder: number | undefined;
   const holding = owner.acquire(
@@ -1348,7 +1356,8 @@ export async function queuedOn<T extends readonly unknown[]>(
             return end;
           },
           "ends by itself",
-          `work ${work} queued on the row`
+          `work ${work} queued on the row`,
+          { cap: caps[work] }
         )
       );
       await joined();
@@ -1373,7 +1382,7 @@ export async function queuedOn<T extends readonly unknown[]>(
     throw combinedFailure(failures, "works queued on one row failed");
   return outcomes.flatMap((end) =>
     end.status === "fulfilled" ? [end.value] : []
-  ) as readonly unknown[] as T;
+  );
 }
 
 /** 끊은 backend가 연결 목록에서 사라지기까지. 물을 때마다 그 DB에 새 연결을 연다: 풀의 연결은 끊긴 것일 수 있다. */
