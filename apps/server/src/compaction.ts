@@ -213,15 +213,15 @@ export class CompactionScheduler {
         );
       else
         diagnostic(
-          "warn",
+          "info",
           "compaction.session-elsewhere",
           "the session was made in the other execution environment; it is kept and not compacted",
           {
-            fields: { leaseId: lease.id, execution: placement.execution },
-            cause: new ServerOperationFailure(
-              "SESSION_HOME_MISMATCH",
-              `the session was made by a ${lease.session.execution} run`
-            ),
+            fields: {
+              leaseId: lease.id,
+              sessionExecution: lease.session.execution,
+              execution: placement.execution,
+            },
           }
         );
     } catch (error) {

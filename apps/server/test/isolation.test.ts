@@ -1445,15 +1445,18 @@ describe("an AI session and the execution that made it", () => {
     expect(await candidates()).toHaveLength(1);
     await s.isolate(true);
     now = new Date("2026-01-01T00:54:00Z");
-    const warned = watchDiagnostics(owner, "warn");
+    const told = watchDiagnostics(owner, "info");
     await s.t.tickCompactions();
     await s.t.tickCompactions();
     expect(s.compacted).toEqual([]);
-    expect(warned.seen()).toEqual([
+    expect(told.seen()).toEqual([
       {
         event: "compaction.session-elsewhere",
-        fields: { leaseId: expect.any(String), execution: "container" },
-        cause: "SESSION_HOME_MISMATCH",
+        fields: {
+          leaseId: expect.any(String),
+          sessionExecution: "host",
+          execution: "container",
+        },
       },
     ]);
     expect(await candidates()).toEqual([]);

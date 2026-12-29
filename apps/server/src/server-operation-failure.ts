@@ -4,7 +4,6 @@ export type ServerOperationFailureCode =
   | "ISOLATION_CHECK_TIMED_OUT"
   | "ISOLATION_GATE_CLOSED"
   | "ISOLATION_ADDRESS_NOT_HOST"
-  | "SESSION_HOME_MISMATCH"
   | "changed";
 
 export class ServerOperationFailure extends Error {
