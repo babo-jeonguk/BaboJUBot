@@ -112,6 +112,11 @@ export function scriptedAgents({
     };
   };
   const runtime = createScriptedRuntime({ select });
+  const of = (agentId: string) =>
+    runs.filter(
+      (r) =>
+        r.request.identity.agentId === agentId && !onlyCreationWake(r.request)
+    );
   return {
     runtime,
     /** 같은 시나리오 묶음을 쓰되 가짜 프로바이더 설정을 바꾼 adapter. 연결마다 설정이 다른 검사가 쓴다. */
@@ -120,11 +125,10 @@ export function scriptedAgents({
     queue(agentId: string, ...scripts: (Script | ScriptSelector)[]) {
       queued.set(agentId, [...(queued.get(agentId) ?? []), ...scripts]);
     },
-    of: (agentId: string) =>
-      runs.filter(
-        (r) =>
-          r.request.identity.agentId === agentId && !onlyCreationWake(r.request)
-      ),
+    of,
+    /** 그 에이전트가 가장 나중에 끝낸 실행 시도(`of` 가운데). */
+    latest: (agentId: string) =>
+      present(of(agentId).at(-1), "a finished run of the agent"),
     createdOf: (agentId: string) =>
       runs.filter(
         (r) =>
@@ -165,6 +169,17 @@ export const toolCallOutcome = (call: ScriptState["calls"][number]) =>
         status: call.status,
         code: call.code,
       };
+
+/** 조직의 하나뿐인 Lead. */
+export const leadOf = <A extends { role: string }>({
+  agents,
+}: {
+  agents: readonly A[];
+}) =>
+  only(
+    agents.filter((agent) => agent.role === "lead"),
+    "the Lead of the organization"
+  );
 
 export const goal = {
   goal: "음성 인식 오류율을 절반으로 줄인다",
@@ -311,10 +326,7 @@ export function serverHelpers(t: () => TestServerClient) {
     name: string
   ) {
     const created = await create(name);
-    const lead = only(
-      created.agents.filter((a) => a.role === "lead"),
-      "the Lead of the created organization"
-    );
+    const lead = leadOf(created);
     agents.queue(lead.id, leadReplyScript);
     const approval = only(
       await get(

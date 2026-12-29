@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, it } from "vitest";
+import { present } from "@babojubot/contracts/testing";
 import { runCommand } from "@babojubot/process";
 import { fakePrograms } from "@babojubot/process/fake-program";
 import { testFolders, needs } from "@babojubot/process/testing";
@@ -31,7 +32,12 @@ async function endOf(program: readonly string[]) {
     (stopped) =>
       runCommand(
         command,
-        [...wrapper, name!, "http://127.0.0.1:9/v1", ...args],
+        [
+          ...wrapper,
+          present(name, "the program"),
+          "http://127.0.0.1:9/v1",
+          ...args,
+        ],
         { limitMs: stageTierMs.step, signal: stopped }
       ),
     { cancel: { endMs: stageTierMs.step } }
@@ -50,7 +56,9 @@ it(
   "tells a signal that ended the program it started as a code",
   needs(python),
   async () => {
-    expect(await endOf(endsItselfBy(python.value!, "SIGTERM"))).toEqual({
+    expect(
+      await endOf(endsItselfBy(present(python.value, "python"), "SIGTERM"))
+    ).toEqual({
       code: 143,
       signal: null,
     });

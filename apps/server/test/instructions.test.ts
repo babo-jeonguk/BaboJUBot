@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -23,6 +23,7 @@ import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  leadOf,
   calls,
   idle,
   reasons,
@@ -41,9 +42,6 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-const leadOf = (org: { agents: { id: string; role: string }[] }) =>
-  org.agents.find((a) => a.role === "lead")!.id;
-
 const harnessDir = path.resolve(import.meta.dirname, "../../../harness");
 const library = (file: string) =>
   fs.readFileSync(path.join(harnessDir, file), "utf8");
@@ -56,9 +54,12 @@ function helpers(t: ServedTest) {
   const instructions = (orgId: string, agentId: string) =>
     served.get(base(orgId, agentId), agentInstructionsSchema);
   const copyAt = async (orgId: string, agentId: string, filePath: string) =>
-    (await instructions(orgId, agentId)).copies.find(
-      (c) => c.path === filePath
-    )!;
+    present(
+      (await instructions(orgId, agentId)).copies.find(
+        (c) => c.path === filePath
+      ),
+      `the copy of ${filePath}`
+    );
   const revisions = (orgId: string, agentId: string, copyId: string) =>
     served.get(
       `${base(orgId, agentId)}/${copyId}/revisions`,
@@ -102,7 +103,7 @@ const instructionEdits = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
       r.kind === "instruction_edit"
   );
 const filesOf = (copies: InstructionCopy[]) =>
-  copies.map(({ path, content }) => ({ path, content }));
+  copies.map((copy) => ({ path: copy.path, content: copy.content }));
 
 describe("Role·Soul·Skill copy editing", () => {
   it("saving a copy replaces its content, appends a revision by the owner, records an Event and wakes the Lead with the edit as the reason", async () => {
@@ -142,13 +143,14 @@ describe("Role·Soul·Skill copy editing", () => {
       [2, { author: "owner" }],
       [1, { author: "copy" }],
     ]);
-    expect(list[1]!.createdAt).toBe(before.createdAt);
+    const latest = present(list[0], "the saved revision");
+    expect(list[1]?.createdAt).toBe(before.createdAt);
     expect(await revisionAt(org.id, w1.id, before.id, 1)).toMatchObject({
       path: "AGENTS.md",
       content: before.content,
     });
     expect(await revisionAt(org.id, w1.id, before.id, 2)).toMatchObject({
-      id: list[0]!.id,
+      id: latest.id,
       content: edited,
       editor: { author: "owner" },
     });
@@ -165,7 +167,7 @@ describe("Role·Soul·Skill copy editing", () => {
       agentId: w1.id,
       copyId: before.id,
       path: "AGENTS.md",
-      revisionId: list[0]!.id,
+      revisionId: latest.id,
       revision: 2,
       wokenAgentId: org.lead.id,
     };
@@ -184,7 +186,7 @@ describe("Role·Soul·Skill copy editing", () => {
       {
         kind: "instruction_edit",
         wakeId: expect.any(String),
-        revisionId: list[0]!.id,
+        revisionId: latest.id,
         agentId: w1.id,
         copyId: before.id,
         path: "AGENTS.md",
@@ -199,16 +201,16 @@ describe("Role·Soul·Skill copy editing", () => {
     const t = await serveTest(owner, { harnessDir: dir });
     const { create, copyAt } = helpers(t);
     const before = await create("바뀌기 전 조직");
-    const original = await copyAt(before.id, leadOf(before), "AGENTS.md");
+    const original = await copyAt(before.id, leadOf(before).id, "AGENTS.md");
     fs.writeFileSync(
       path.join(dir, "roles/lead/AGENTS.md"),
       "# Research Lead\n\nRevised guidance.\n"
     );
     const after = await create("바뀐 뒤 조직");
-    expect((await copyAt(after.id, leadOf(after), "AGENTS.md")).content).toBe(
-      "# Research Lead\n\nRevised guidance.\n"
-    );
-    expect(await copyAt(before.id, leadOf(before), "AGENTS.md")).toEqual(
+    expect(
+      (await copyAt(after.id, leadOf(after).id, "AGENTS.md")).content
+    ).toBe("# Research Lead\n\nRevised guidance.\n");
+    expect(await copyAt(before.id, leadOf(before).id, "AGENTS.md")).toEqual(
       original
     );
     expect(original.content).toBe(library("roles/lead/AGENTS.md"));
@@ -232,7 +234,11 @@ describe("Role·Soul·Skill copy editing", () => {
 
     expect(await instructions(org.id, w2.id)).toEqual(otherBefore);
     expect(
-      await revisions(org.id, w2.id, otherBefore.copies[0]!.id)
+      await revisions(
+        org.id,
+        w2.id,
+        present(otherBefore.copies[0], "a copy").id
+      )
     ).toHaveLength(1);
     expect(library("roles/researcher/AGENTS.md")).toBe(libraryBefore);
     expect(await copyAt(org.id, w1.id, "AGENTS.md")).toMatchObject({
@@ -267,8 +273,11 @@ describe("Role·Soul·Skill copy editing", () => {
     await t.drain();
     const tasks = await tasksOf(org.id);
     const taskOf = (agentId: string) =>
-      tasks.find((x) => x.assigneeAgentId === agentId)!;
-    const lastRun = (agentId: string) => agents.of(agentId).at(-1)!.request;
+      present(
+        tasks.find((x) => x.assigneeAgentId === agentId),
+        "the task of the Worker"
+      );
+    const lastRun = (agentId: string) => agents.latest(agentId).request;
     const w2Before = lastRun(w2.id);
 
     // w1이 실행 중일 때 w1의 사본을 고친다. 진행 중 실행 시도는 시작할 때 받은 지침 그대로다.
@@ -287,7 +296,10 @@ describe("Role·Soul·Skill copy editing", () => {
     );
     await owner.wait(gate.arrived, "INSTRUCTIONS_WORKER_HELD");
     const before = await instructions(org.id, w1.id);
-    const soul = before.copies.find((c) => c.path === "SOUL.md")!;
+    const soul = present(
+      before.copies.find((c) => c.path === "SOUL.md"),
+      "the Soul"
+    );
     answered(
       await save(org.id, w1.id, soul.id, {
         content: "# 고친 Soul\n",
@@ -298,7 +310,7 @@ describe("Role·Soul·Skill copy editing", () => {
     );
     gate.open();
     await t.drain();
-    const heldRun = agents.of(w1.id).at(-1)!.request;
+    const heldRun = agents.latest(w1.id).request;
     expect(heldRun.instructionsBundleVersion).toBe(before.bundleVersion);
     expect(heldRun.instructions).toEqual(filesOf(before.copies));
 
@@ -465,28 +477,34 @@ describe("Role·Soul·Skill copy editing", () => {
     );
     await say(done.id, "작업을 맡겨 주세요");
     await t.drain();
-    const [task] = await tasksOf(done.id);
+    const task = only(await tasksOf(done.id), "the created task");
     const detail = await get(
-      `/api/organizations/${done.id}/tasks/${task!.id}`,
+      `/api/organizations/${done.id}/tasks/${task.id}`,
       taskDetailSchema
     );
     agents.queue(
       done.lead.id,
       calls({
         tool: "submit_result",
-        input: { summary: "정리", artifactIds: [detail.artifacts[0]!.id] },
+        input: {
+          summary: "정리",
+          artifactIds: [only(detail.artifacts, "the recorded artifact").id],
+        },
       })
     );
     await say(done.id, "결과를 정리해 주세요");
     await t.drain();
-    const [pending] = await get(
-      `/api/organizations/${done.id}/results`,
-      resultSubmissionSummaryListSchema
+    const pending = only(
+      await get(
+        `/api/organizations/${done.id}/results`,
+        resultSubmissionSummaryListSchema
+      ),
+      "the submitted result"
     );
     answered(
       await t.request(
         "POST",
-        `/api/organizations/${done.id}/results/${pending!.id}/decision`,
+        `/api/organizations/${done.id}/results/${pending.id}/decision`,
         { decision: "complete" }
       ),
       200,

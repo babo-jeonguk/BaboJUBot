@@ -11,6 +11,7 @@ import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 
 import {
+  leadOf,
   chatMessages,
   goal,
   idle,
@@ -57,7 +58,7 @@ function helpers(t: ServedTest) {
     });
     const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
+    return { ...org, lead: leadOf(org) };
   };
   const agent = async (orgId: string, agentId: string) =>
     answered(
@@ -341,10 +342,7 @@ describe("heartbeat", () => {
       await t.drain();
       expect(await seen()).toEqual(before);
       expect(
-        agents
-          .of(open.lead.id)
-          .at(-1)!
-          .request.wakeReasons.map((r) => r.kind)
+        agents.latest(open.lead.id).request.wakeReasons.map((r) => r.kind)
       ).toEqual(["heartbeat"]);
     }
   );

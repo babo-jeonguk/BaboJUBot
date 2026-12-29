@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { present, answered } from "@babojubot/contracts/testing";
 import {
   dashboardDays,
   organizationDashboardSchema,
@@ -17,7 +17,13 @@ import {
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { calls, goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import {
+  leadOf,
+  calls,
+  goal,
+  scriptedAgents,
+  serverHelpers,
+} from "./scenarios.ts";
 import {
   allOwned,
   neverAborted,
@@ -77,7 +83,7 @@ function helpers(t: ServedTest) {
       organizationDetailSchema
     );
     await t.drain();
-    return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
+    return { ...org, lead: leadOf(org) };
   }
   return {
     ...served,
@@ -92,7 +98,7 @@ function helpers(t: ServedTest) {
 const countBy = <K extends string>(keys: readonly K[], values: K[]) =>
   Object.fromEntries(
     keys.map((k) => [k, values.filter((v) => v === k).length])
-  ) as Record<K, number>;
+  );
 const nonZero = <D extends { date: string }>(
   days: D[],
   pick: (d: D) => number
@@ -176,7 +182,7 @@ describe("organization dashboard", () => {
         ...Array.from({ length: 13 }, (_, i) => `2026-10-${14 + i}`),
         "2026-10-27",
       ]);
-      const today = summary.days.at(-1)!;
+      const today = present(summary.days.at(-1), "today");
       expect(today).toEqual({
         date: "2026-10-27",
         runsStarted: summary.runs,
@@ -265,7 +271,7 @@ describe("organization dashboard", () => {
     const seoul = await dashboard(org.id, "Asia/Seoul");
     expect(seoul.asOf).toBe("2026-10-28T01:00:00.000Z");
     expect(seoul.days[0].date).toBe("2026-10-15");
-    expect(seoul.days.at(-1)!.date).toBe("2026-10-28");
+    expect(seoul.days.at(-1)?.date).toBe("2026-10-28");
     // 오늘은 서울 10/29 00:00에 끝난다. 화면은 이 시각까지 기다렸다 다시 불러온다.
     expect(seoul.nextDayAt).toBe("2026-10-28T15:00:00.000Z");
     // 서울 10/14 23:59에 시작한 실행 시도는 14일 밖이다.
@@ -288,7 +294,7 @@ describe("organization dashboard", () => {
 
     const utc = await dashboard(org.id, "UTC");
     expect(utc.days[0].date).toBe("2026-10-15");
-    expect(utc.days.at(-1)!.date).toBe("2026-10-28");
+    expect(utc.days.at(-1)?.date).toBe("2026-10-28");
     expect(utc.nextDayAt).toBe("2026-10-29T00:00:00.000Z");
     // UTC 10/14의 두 실행 시도는 14일 밖이다. 마지막 실행 시도는 10/27에 시작해 10/28에 끝났다.
     expect(nonZero(utc.days, (d) => d.runsStarted.completed)).toEqual({
@@ -516,9 +522,11 @@ describe("last activity on the home", () => {
         o.lastActivityAt,
       ])
     );
-    expect(Date.parse(at[quiet.id]!)).toBe(Date.parse(await latest(quiet.id)));
-    expect(Date.parse(at[busy.id]!)).toBe(Date.parse(await latest(busy.id)));
-    expect(Date.parse(at[busy.id]!)).toBeGreaterThan(Date.parse(at[quiet.id]!));
+    const activeAt = (id: string) =>
+      Date.parse(present(at[id], "the last activity of the organization"));
+    expect(activeAt(quiet.id)).toBe(Date.parse(await latest(quiet.id)));
+    expect(activeAt(busy.id)).toBe(Date.parse(await latest(busy.id)));
+    expect(activeAt(busy.id)).toBeGreaterThan(activeAt(quiet.id));
   });
 });
 
@@ -545,17 +553,20 @@ describe("rooms on the home", () => {
       organizationSchema
     );
     // 함께 들어온 작업자는 처음 받은 이름의 번호 순으로 앉는다.
-    const [first, second] = [...room.workers].sort((a, b) =>
-      a.name.localeCompare(b.name)
-    ) as [(typeof room.workers)[number], (typeof room.workers)[number]];
+    const [oneWorker, other] = room.workers;
+    const [first, second] =
+      oneWorker.name.localeCompare(other.name) <= 0
+        ? [oneWorker, other]
+        : [other, oneWorker];
 
     // 작업자 1은 맡은 작업에 착수한 채 붙잡히고, 작업자 2는 실패로 끝난다.
     const held = owner.gate();
     const heldComment = owner.gate();
     agents.queue(first.id, (request) => {
-      const assigned = request.wakeReasons.find(
-        (r) => r.kind === "task_assigned"
-      )!;
+      const assigned = present(
+        request.wakeReasons.find((r) => r.kind === "task_assigned"),
+        "the assigned task"
+      );
       return {
         steps: [
           {
@@ -627,8 +638,12 @@ describe("rooms on the home", () => {
     const ids = before.organizations.map((o) => o.organizationId);
     expect(ids.indexOf(awaiting.id)).toBeLessThan(ids.indexOf(room.id));
     expect(ids.indexOf(room.id)).toBeLessThan(ids.indexOf(closed.id));
-    const of = (id: string) =>
-      before.organizations.find((o) => o.organizationId === id)!;
+    const roomIn = (home: typeof before, id: string) =>
+      present(
+        home.organizations.find((o) => o.organizationId === id),
+        "the room of the organization"
+      );
+    const of = (id: string) => roomIn(before, id);
 
     expect(of(awaiting.id)).toMatchObject({
       name: "승인 기다리는 방",
@@ -695,9 +710,10 @@ describe("rooms on the home", () => {
     agents.queue(second.id, {
       steps: [{ do: "hold", until: heldComment.wait }],
     });
-    const failedTask = (await tasksOf(room.id)).find(
-      (task) => task.title === "실패할 분석"
-    )!;
+    const failedTask = present(
+      (await tasksOf(room.id)).find((task) => task.title === "실패할 분석"),
+      "the failed task"
+    );
     answered(
       await t.request(
         "POST",
@@ -708,9 +724,9 @@ describe("rooms on the home", () => {
       taskCommentSchema
     );
     await owner.wait(heldComment.arrived, "DASHBOARD_WORKER_RETRY_HELD");
-    const retried = (await overview()).organizations
-      .find((o) => o.organizationId === room.id)!
-      .agents.find((a) => a.id === second.id);
+    const retried = roomIn(await overview(), room.id).agents.find(
+      (a) => a.id === second.id
+    );
     expect(retried).toMatchObject({
       status: "running",
       lastRunFailed: false,
@@ -721,9 +737,7 @@ describe("rooms on the home", () => {
     heldComment.open();
 
     await t.drain();
-    const after = (await overview()).organizations.find(
-      (o) => o.organizationId === room.id
-    )!;
+    const after = roomIn(await overview(), room.id);
     expect(after.agents.every((a) => a.status === "idle")).toBe(true);
     expect(after.agents.every((a) => a.currentTask === null)).toBe(true);
   });

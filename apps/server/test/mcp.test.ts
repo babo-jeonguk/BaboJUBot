@@ -12,7 +12,7 @@ import {
   toolListReplySchema,
   toolReplySchema,
 } from "./mcp-replies.ts";
-import { answered } from "@babojubot/contracts/testing";
+import { only, answered } from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { readPublicOrigins } from "../src/request-source.ts";
@@ -183,8 +183,7 @@ it("authenticates MCP requests and exposes the same catalog and stage refusal as
     200,
     organizationListSchema
   );
-  expect(organizations).toHaveLength(1);
-  const orgId = organizations[0]!.id;
+  const orgId = only(organizations, "the organization").id;
   const replies = async () =>
     answered(
       await t.request("GET", `/api/organizations/${orgId}/messages`),
@@ -229,7 +228,7 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
   await say(org.id, "분담");
   // Lead의 tool 호출이 깨운 작업자 실행 시도가 붙잡기에 닿기까지.
   await owner.wait(workerGate.arrived, "MCP_WORKER_HELD");
-  const task = (await tasksOf(org.id))[0]!;
+  const task = only(await tasksOf(org.id), "the created task");
   const rpc = (token: string, name: string, args: unknown, key?: string) =>
     t.request(
       "POST",
@@ -380,7 +379,7 @@ it("lists record_artifact once research starts, with the NUL rule in the accepte
     { authorization: `Bearer ${token}` }
   );
   const tool = answered(list, 200, toolListReplySchema).result.tools.find(
-    (tool) => tool.name === "record_artifact"
+    (listed) => listed.name === "record_artifact"
   );
   assert(tool);
   expect(tool.inputSchema.properties.path).toMatchObject({

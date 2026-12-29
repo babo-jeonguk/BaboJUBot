@@ -1,3 +1,4 @@
+import { leadOf } from "./scenarios.ts";
 import {
   eventListSchema,
   eventStreamPath,
@@ -100,7 +101,7 @@ describe("creating an organization", () => {
     const all = await t.subscribe({ kind: "all" });
 
     const org = await create("조직 이벤트");
-    const lead = org.agents[0]!;
+    const lead = leadOf(org);
 
     const event = await all.next();
     expect(event).toMatchObject({
@@ -262,7 +263,7 @@ describe("Event stream scopes", () => {
         throw new EventStreamFailure({
           code: "CLOSED_BY_PEER",
           closeCode: 1006,
-          reason: text.split("\r\n", 1)[0]!,
+          reason: text.split("\r\n", 1).join(""),
         });
       })(),
       "the ready frame"
