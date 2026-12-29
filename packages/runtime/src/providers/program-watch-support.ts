@@ -216,18 +216,18 @@ function closed(stream: Readable | null): Promise<void> {
 /** adapter보다 먼저 `done`에 붙으므로, adapter가 `done`을 기다린 뒤 돌아오면 그 전에 상태가 정해진다. */
 export function watchPrograms<
   M extends { startProcess: (...args: never[]) => { done: Promise<unknown> } },
->(real: M): M {
+>(real: M) {
   if (!("startProcess" in real))
     throw new ProgramWatchFailure({ code: "NO_START_PROCESS" });
   watched.processModule = true;
-  const startProcess = ((...args: Parameters<M["startProcess"]>) => {
+  const startProcess = (...args: Parameters<M["startProcess"]>) => {
     // 귀속 자리는 불린 순간(띄우기 전) 잡는다(tests/hoisted-state-at-call).
     const { list } = unowned;
     const at: Attribution = { owner: owners.current(), unowned: list };
     const started = real.startProcess(...args);
     launched("run", started.done, { kind: "yes" }, at);
     return started;
-  }) as M["startProcess"];
+  };
   return { ...real, startProcess };
 }
 
@@ -249,22 +249,17 @@ export function watchProcessPackage<
       onLeft: (left: Left) => void
     ) => Promise<{ started: boolean }>;
   },
->(real: M): M {
+>(real: M) {
   watched.processPackage = true;
-  const launchTree = ((...args: Parameters<M["launchTree"]>) => {
+  const launchTree = (...args: Parameters<M["launchTree"]>) => {
     // 귀속 자리는 불린 순간(띄우기 전) 잡는다(tests/hoisted-state-at-call).
     const { list } = unowned;
     const at: Attribution = { owner: owners.current(), unowned: list };
     const tree = real.launchTree(...args);
-    let markStopped!: () => void;
-    let markStopFailed!: (error: unknown) => void;
-    const stopped = new Promise<void>((resolve, reject) => {
-      markStopped = resolve;
-      markStopFailed = reject;
-    });
+    const stopped = Promise.withResolvers<void>();
     const launch = launched(
       "tree",
-      Promise.all([stopped, closed(tree.stdout), closed(tree.stderr)]),
+      Promise.all([stopped.promise, closed(tree.stdout), closed(tree.stderr)]),
       { kind: "pending" },
       at
     );
@@ -289,13 +284,13 @@ export function watchProcessPackage<
     // 받은 트리는 고치지 않는다. 같은 트리에 끄기의 결과만 기록하는 `stop`을 붙인 사본을 돌려준다(원래 `stop`을 그대로 부른다).
     return {
       ...tree,
-      stop: ((...stopArgs: never[]) => {
+      stop: (...stopArgs: never[]) => {
         const stopping = tree.stop(...stopArgs);
-        stopping.then(markStopped, markStopFailed);
+        stopping.then(() => stopped.resolve(), stopped.reject);
         return stopping;
-      }) as Tree["stop"],
+      },
     };
-  }) as M["launchTree"];
+  };
   const watchedCommand = <R extends { started: boolean }>(
     run: Promise<R>,
     at: Attribution,
@@ -316,13 +311,13 @@ export function watchProcessPackage<
     );
     return run;
   };
-  const runTree = ((...args: Parameters<M["runTree"]>) => {
+  const runTree = (...args: Parameters<M["runTree"]>) => {
     // 귀속 자리는 불린 순간(띄우기 전) 잡는다(tests/hoisted-state-at-call).
     const { list } = unowned;
     const at: Attribution = { owner: owners.current(), unowned: list };
     return watchedCommand(real.runTree(...args), at);
-  }) as M["runTree"];
-  const runForAnswer = ((
+  };
+  const runForAnswer = (
     options: Parameters<M["runForAnswer"]>[0],
     onLeft: (left: Left) => void
   ) => {
@@ -335,7 +330,7 @@ export function watchProcessPackage<
       onLeft(found);
     });
     return watchedCommand(run, at, () => left);
-  }) as M["runForAnswer"];
+  };
   return { ...real, launchTree, runTree, runForAnswer };
 }
 

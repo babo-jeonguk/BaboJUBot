@@ -1,3 +1,4 @@
+import { z } from "zod";
 import path from "node:path";
 import { expect } from "vitest";
 import type * as processModule from "@babojubot/process";
@@ -23,6 +24,8 @@ export type PreparedSupervisor = Awaited<
   ReturnType<typeof processModule.prepareSupervisor>
 >;
 
+const frameFields = z.record(z.string(), z.unknown());
+
 type WindowsFolderStage =
   "PROCESS_WINDOWS_FOLDER" | "PROCESS_WINDOWS_START_FOLDER";
 
@@ -43,7 +46,7 @@ export function windowsSupervisorHelpers(
 
   const temp = (name: string) =>
     owner.within(owner.make(name), options.folderStage);
-  const record = (frame: unknown) => frame as Record<string, unknown>;
+  const record = (frame: unknown) => frameFields.parse(frame);
 
   const prepareSupervisorForTest = async () => {
     if (supervisorRestoreUnconfirmed) throw new SupervisorLockMisuse();

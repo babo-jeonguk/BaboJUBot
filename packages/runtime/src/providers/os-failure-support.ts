@@ -28,22 +28,25 @@ export function failingInterfacesDuring<T>(
   return { fault, result };
 }
 
+const interfacesUnread = (cause: string) =>
+  Object.assign(
+    new Error(
+      `A system error occurred: uv_interface_addresses returned ${cause}`
+    ),
+    {
+      code: "ERR_SYSTEM_ERROR",
+      info: { code: cause, syscall: "uv_interface_addresses" },
+    }
+  );
+
 export function failingOs(real: typeof osModule) {
   const passThrough = real.networkInterfaces;
-  const networkInterfaces = (() => {
+  const networkInterfaces: typeof real.networkInterfaces = () => {
     const fault = interfaceCalls.current();
     if (!fault?.failing) return passThrough();
     fault.failed += 1;
-    throw Object.assign(
-      new Error(
-        `A system error occurred: uv_interface_addresses returned ${fault.cause}`
-      ),
-      {
-        code: "ERR_SYSTEM_ERROR",
-        info: { code: fault.cause, syscall: "uv_interface_addresses" },
-      }
-    );
-  }) as typeof real.networkInterfaces;
+    throw interfacesUnread(fault.cause);
+  };
   return {
     ...real,
     networkInterfaces,

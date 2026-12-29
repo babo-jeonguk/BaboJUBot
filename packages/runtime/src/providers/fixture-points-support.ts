@@ -1,3 +1,5 @@
+import { listeningAddress } from "@babojubot/process";
+import { present } from "@babojubot/contracts/testing";
 import { randomUUID } from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -153,14 +155,10 @@ export function fixturePointsShare(): {
         { host: "127.0.0.1", port: 0 },
         "the fixture points listener"
       );
-      const address = server.address();
-      if (address === null || typeof address === "string")
-        throw new Error("the fixture points listener did not bind a TCP port");
-      port = address.port;
+      port = listeningAddress(server).port;
     },
     begin(owner) {
-      if (port === undefined)
-        throw new Error("the fixture points listener is not prepared");
+      const bound = present(port, "the prepared fixture points listener");
       const sceneId = randomUUID();
       const scene: Scene = {
         state: "open",
@@ -187,7 +185,7 @@ export function fixturePointsShare(): {
       owner.atClose(() => drain());
       owner.restore(() => end(), "the fixture points scene");
       return {
-        address: { port, scene: sceneId },
+        address: { port: bound, scene: sceneId },
         async reached(event, stage, { count = 1, endsWith } = {}) {
           const arrival = owner.signal();
           const waiter: Waiter = { count, fire: arrival.fire };
@@ -244,9 +242,7 @@ export function sharedFixturePoints(folders: SceneOwner): {
   });
   return {
     scene() {
-      if (current === undefined)
-        throw new Error("the fixture points scene is used outside a test");
-      return current;
+      return present(current, "the fixture points scene of a running test");
     },
   };
 }

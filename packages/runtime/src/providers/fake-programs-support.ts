@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -82,11 +83,12 @@ export function runtimeFakes(
     })
   );
   return launching(
-    fakePrograms(owner, () => {
-      if (records === undefined)
-        throw new TypeError("the fake programs are launched outside a test");
-      return records;
-    })
+    fakePrograms(owner, () =>
+      present(
+        records,
+        "the records of the fake programs (launch them in a test)"
+      )
+    )
   );
 }
 

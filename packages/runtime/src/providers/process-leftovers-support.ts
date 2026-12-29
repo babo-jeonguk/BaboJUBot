@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -33,6 +34,7 @@ const keep = "setInterval(() => {}, 1000)";
  */
 export function leftoverRuns(folders: TieredOwner) {
   const providers = providerOwnership(folders);
+  const leftPrograms = z.object({ child: z.number(), grandchild: z.number() });
   type OwnRun = (
     start: () => ReturnType<typeof startProcess>
   ) => ReturnType<typeof startProcess>;
@@ -92,8 +94,8 @@ ${keep};
               cwd: process.cwd(),
               env: { PATH: process.env.PATH },
               onFrame: async (frame) => {
-                const { child, grandchild } = frame as Record<string, number>;
-                pids.push(child!, grandchild!);
+                const pidsOf = leftPrograms.parse(frame);
+                pids.push(pidsOf.child, pidsOf.grandchild);
                 reported.fire();
               },
             })

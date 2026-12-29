@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
 // 이 파일을 부르는 경계 대역이 "@babojubot/process"를 갈음하므로 그 입구의 값은 대역이 받은 진짜 모듈에서 읽는다(여기서 읽으면 모듈 읽기가 서로를 기다린다).
 import type { LaunchedTree, TreeStopFailure } from "@babojubot/process";
@@ -48,16 +49,16 @@ export function owningLaunchTree<
     launchTree: (...args: never[]) => StoppableTree;
     TreeStopFailure: typeof TreeStopFailure;
   },
->(real: P): P {
+>(real: P) {
   boundary = true;
-  const launchTree = ((...args: Parameters<P["launchTree"]>) => {
+  const launchTree = (...args: Parameters<P["launchTree"]>) => {
     if (!treeOwner)
       throw new ProviderOwnershipFailure({ code: "NO_TREE_OWNER" });
     return treeOwner(() => real.launchTree(...args), {
       stopMs: reportAfter(treeStopMs),
       TreeStopFailure: real.TreeStopFailure,
     });
-  }) as P["launchTree"];
+  };
   return { ...real, launchTree };
 }
 
@@ -243,16 +244,16 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
   const sceneCalls = callArming<{ scene: TreeScene; calls: unknown[][] }>();
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
-    { stopMs, TreeStopFailure }: TreeStop,
+    treeStop: TreeStop,
     { expectStop, launched, failProductStop, stopFailure }: TreeScene,
     calls: unknown[][] = []
   ): T => {
     const tree = face.held(
       launch,
-      async (launched, wait) => {
+      async (held, wait) => {
         try {
           await wait(
-            launched.stop(),
+            held.stop(),
             "PROVIDER_TREE_STOP",
             "the launched tree to stop"
           );
@@ -264,7 +265,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
         }
       },
       "a launched tree, by its real stop",
-      stopMs
+      treeStop.stopMs
     );
     launched?.(tree);
     if (!failProductStop) return tree;
@@ -275,7 +276,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
         if (failProductStop === "after-stopping") await tree.stop(...received);
         if (stopFailure) throw stopFailure;
         // 실제 끄기가 남은 프로그램을 알릴 때와 같은 모양이다(@babojubot/process `supervised.ts`).
-        throw new TreeStopFailure(
+        throw new treeStop.TreeStopFailure(
           "TREE_LEFT",
           "programs of this tree did not end (left: 1 (the tree did not end))",
           {
@@ -476,10 +477,11 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       cap?: number;
     } = {}
   ) => {
-    let run!: T;
+    let started: T | undefined;
     const finished = face.call(
       async (stop) => {
-        run = start();
+        const run = start();
+        started = run;
         stop.addEventListener("abort", () => ending(run, clock), {
           once: true,
         });
@@ -489,7 +491,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       cap,
       "run attempt"
     );
-    return { run, finished };
+    return { run: present(started, "the started run attempt"), finished };
   };
   /** `done`은 끝의 증거가 아니므로 판정하지 않고, 트리의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(`treeScene`). 대역이 없는 파일에서는 던진다. */
   const ownBrokenRun = <

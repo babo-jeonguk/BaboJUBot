@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { beforeCall, present } from "@babojubot/contracts/testing";
 import { insideFolder, realPlace } from "@babojubot/process/fs-swap";
 import type * as fsModule from "node:fs/promises";
 import type * as processModule from "@babojubot/process";
@@ -47,13 +49,22 @@ export function resetDoubles(): undefined {
   return undefined;
 }
 
+const launchedCommand = z.object({
+  command: z.array(z.string()),
+  args: z.array(z.string()),
+});
+
 export function processDouble(real: typeof processModule) {
-  const launchTree = ((options: Parameters<typeof real.launchTree>[0]) => {
-    spawned.push([...options.command, ...options.args]);
-    return real.launchTree(options);
-  }) as typeof real.launchTree;
+  const launchTree = beforeCall(real.launchTree, ([options]) => {
+    const { command, args } = launchedCommand.parse(options);
+    spawned.push([...command, ...args]);
+    return undefined;
+  });
   return { ...real, launchTree };
 }
+
+const cannotLink = (code: string) =>
+  Object.assign(new Error(`${code}: cannot link`), { code });
 
 export function fsDouble(real: typeof fsModule) {
   return {
@@ -64,11 +75,7 @@ export function fsDouble(real: typeof fsModule) {
       if (refusal && insideFolder(refusal.in, String(args[1]))) {
         const link = String(args[1]);
         refusal.refused.push(realPlace(link));
-        return Promise.reject(
-          Object.assign(new Error(`${refusal.code}: cannot link`), {
-            code: refusal.code,
-          })
-        );
+        return Promise.reject(cannotLink(refusal.code));
       }
       const held = current?.claim("symlink", String(args[1]));
       return held
@@ -83,10 +90,10 @@ export function fsDouble(real: typeof fsModule) {
       await real.rename(...args);
       await afterRename?.(String(args[0]), String(args[1]));
     },
-    readFile: ((...args: Parameters<typeof real.readFile>) => {
-      race?.onRead?.(String(args[0]));
-      return real.readFile(...args);
-    }) as typeof real.readFile,
+    readFile: beforeCall(real.readFile, ([file]) => {
+      race?.onRead?.(String(file));
+      return undefined;
+    }),
     writeFile: (...args: Parameters<typeof real.writeFile>) => {
       const held = gate?.claim("writeFile", String(args[0]));
       return held
@@ -113,7 +120,7 @@ export function holdAt(
   };
   return {
     arrived: held.arrived,
-    entered: () => entered.file!,
+    entered: () => present(entered.file, `the ${operation} the gate holds`),
     release: () => held.open(),
   };
 }

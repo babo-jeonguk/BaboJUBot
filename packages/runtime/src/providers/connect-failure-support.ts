@@ -1,6 +1,8 @@
 // 이 파일은 `node:net`·`node:http`·`node:dns/promises` 대역의 factory가 불러오므로, 이 파일과 이것이 불러오는 모듈 전체는 그 builtin을 형으로만 불러온다.
 // 값으로 불러오면 대역이 만들어지기 전에 자기 자신을 기다려 시험이 불러오는 단계에서 멈춘다.
 // `node:os` 대역의 factory는 `os-failure-support.ts`만 불러온다: 이 파일이 불러오는 `test-support.ts`가 `node:os`를 값으로 불러온다.
+import { present } from "@babojubot/contracts/testing";
+import type { LookupAddress } from "node:dns";
 import type * as dnsModule from "node:dns/promises";
 import type * as httpModule from "node:http";
 import type * as netModule from "node:net";
@@ -328,9 +330,9 @@ function faultyServer(Base: typeof netModule.Server) {
         socket !== undefined &&
         this.closePlan.matches(socket);
       const watching = listenWatchCalls.current();
-      const listening = (super.listen as (...args: unknown[]) => this)(...args);
+      Reflect.apply(super.listen, this, args);
       watching?.watch(address, this);
-      return listening;
+      return this;
     }
     override close(callback?: (error?: Error) => void) {
       const plan = resolveClosePlans(this.closePlan, closePlans.current());
@@ -410,9 +412,8 @@ function creating(Server: typeof netModule.Server) {
     new Server(...args);
 }
 
-function connectTarget(
-  options: unknown
-): { host: unknown; port: number } | undefined {
+/** 연결을 청한 options와 그 대상. 포트로 붙는 연결이 아니면 없다. */
+function connectTarget(options: unknown) {
   if (typeof options !== "object" || options === null || !("port" in options))
     return undefined;
   const host =
@@ -421,18 +422,16 @@ function connectTarget(
       : "hostname" in options
         ? options.hostname
         : undefined;
-  return { host, port: Number(options.port) };
+  return { options, target: { host, port: Number(options.port) } };
 }
 
 /** 실패는 실제 연결에서 나오는 오류와 같은 모양(`code`·`syscall`)이다. */
-function refusal(
-  refuse: ConnectFault | undefined,
-  options: unknown
-): { target: { host: unknown; port: number }; error: Error } | undefined {
-  const target = connectTarget(options);
-  if (!refuse || target?.port !== refuse.port) return undefined;
+function refusal(refuse: ConnectFault | undefined, options: unknown) {
+  const asked = connectTarget(options);
+  if (!refuse || asked?.target.port !== refuse.port) return undefined;
+  const { target } = asked;
   return {
-    target,
+    ...asked,
     error: Object.assign(
       new Error(`connect ${refuse.code} ${String(target.host)}:${refuse.port}`),
       { code: refuse.code, syscall: "connect" }
@@ -475,8 +474,7 @@ async function releaseHeld(
 // 시험 파일에서: `vi.mock("node:net", async (importOriginal) => (await import("./connect-failure-support.ts")).failingNet(await importOriginal()))`.
 // `http.request`로 붙는 코드면 `node:http`와 `failingHttp`를 건다.
 export function failingNet(real: typeof netModule) {
-  const passThrough = real.connect as (...args: unknown[]) => netModule.Socket;
-  const connect = ((...args: unknown[]) => {
+  const connect = (...args: Parameters<typeof real.connect>) => {
     // 설정과 기록 칸은 불린 순간 잡는다(tests/hoisted-state-at-call).
     const hold = holdConnectCalls.current();
     const refuse = connectCalls.current();
@@ -484,7 +482,7 @@ export function failingNet(real: typeof netModule) {
     // 붙잡은 연결은 그 무장을 맡은 소유자가 얻는다: 등록한 뒤 만들고(끝난 무장·닫힌 소유자면 만들지 않고 던진다), 그 정리가 끊고
     // 닫힘을 확인한다.
     const held =
-      hold && connectTarget(args[0])?.port === hold.port
+      hold && connectTarget(args[0])?.target.port === hold.port
         ? holdConnectCalls.acquire(
             (fault) => heldSocket(real, fault),
             releaseHeld,
@@ -497,13 +495,13 @@ export function failingNet(real: typeof netModule) {
       refuse?.dialed.push(refused.target);
       return failedSocket(real, refused.error);
     }
-    const socket = passThrough(...args);
-    if (watching && connectTarget(args[0])?.port === watching.port)
+    const socket = real.connect(...args);
+    if (watching && connectTarget(args[0])?.target.port === watching.port)
       watching.dialed.push(socket);
     return socket;
-  }) as typeof real.connect;
+  };
   const Server = faultyServer(real.Server);
-  const createServer = creating(Server) as typeof real.createServer;
+  const createServer = creating(Server);
   const replaced = {
     connect,
     createConnection: connect,
@@ -515,52 +513,47 @@ export function failingNet(real: typeof netModule) {
 
 /** 요청은 진짜 ClientRequest가 소켓 오류를 알린다. */
 export function failingHttp(real: typeof httpModule, net: typeof netModule) {
-  const passThrough = real.request as (
-    ...args: unknown[]
-  ) => httpModule.ClientRequest;
-  const request = ((...args: unknown[]) => {
+  const request = (...args: unknown[]): unknown => {
     // 설정과 기록 칸은 불린 순간 잡는다(tests/hoisted-state-at-call).
     const refuse = connectCalls.current();
     const [options, ...rest] = args;
     const refused = refusal(refuse, options);
-    if (!refused) return passThrough(...args);
+    if (!refused) return Reflect.apply(real.request, real, args);
     refuse?.dialed.push(refused.target);
-    return passThrough(
-      {
-        ...(options as httpModule.RequestOptions),
-        createConnection: () => failedSocket(net, refused.error),
-      },
-      ...rest
-    );
-  }) as typeof real.request;
+    const refusing = {
+      ...refused.options,
+      createConnection: () => failedSocket(net, refused.error),
+    };
+    return Reflect.apply(real.request, real, [refusing, ...rest]);
+  };
   const Server = faultyServer(real.Server);
-  const createServer = creating(Server) as typeof real.createServer;
+  const createServer = creating(Server);
   const replaced = { request, Server, createServer };
   return { ...real, ...replaced, default: { ...real, ...replaced } };
 }
 
 /** 답의 모양은 진짜 `lookup`과 같다(`all`이면 `{ address, family }` 배열, 아니면 첫 것 하나). 그 밖의 이름은 진짜로 푼다. */
 export function failingDns(real: typeof dnsModule) {
-  const passThrough = real.lookup as (...args: unknown[]) => Promise<unknown>;
-  const lookup = ((host: string, options?: unknown) => {
+  const lookup = (host: string, options?: unknown): unknown => {
     // 결함은 불린 순간 잡는다(tests/hoisted-state-at-call).
     const fault = nameCalls.current();
-    if (!fault || host !== fault.host) return passThrough(host, options);
+    if (!fault || host !== fault.host)
+      return Reflect.apply(real.lookup, real, [host, options]);
     fault.looked.push([host, options]);
     fault.onLooked();
-    const answers = fault.addresses.map((address) => {
-      const parsed = parseIp(address);
-      if (!parsed)
-        throw new Error(`the double's address is not an IP: ${address}`);
-      return { address, family: parsed.family };
-    });
+    const answers = fault.addresses.map((address): LookupAddress => ({
+      address,
+      family: present(parseIp(address), `the IP address "${address}"`).family,
+    }));
     const all =
       typeof options === "object" &&
       options !== null &&
       "all" in options &&
       options.all === true;
-    return Promise.resolve(all ? answers : answers[0]);
-  }) as typeof real.lookup;
+    return Promise.resolve(
+      all ? answers : present(answers[0], `an address of ${host}`)
+    );
+  };
   return { ...real, lookup, default: { ...real, lookup } };
 }
 
