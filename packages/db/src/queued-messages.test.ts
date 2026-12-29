@@ -2,10 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
   maxQueuedMessages,
   type MessageDelivery,
-  type RunResult,
   type WakeReason,
 } from "@babojubot/contracts";
-import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+import {
+  planOrganizationCreation,
+  planOwnerMessage,
+  type FinishedRun,
+} from "@babojubot/core";
 import { testFolders } from "@babojubot/process/testing";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -61,7 +64,7 @@ beforeEach(async () => {
 });
 
 const source = { newId: randomUUID, now: () => new Date() };
-const completed: RunResult = {
+const completed: FinishedRun = {
   stopReason: "completed",
   error: null,
   summary: "끝",

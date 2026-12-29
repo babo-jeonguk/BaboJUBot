@@ -17,6 +17,7 @@ import {
   providerReadinessReasons,
   providerReadinessStatuses,
   discardedNodeStatuses,
+  executions,
   researchMapOperations,
   researchNodeStatuses,
   researchNodeWorkStatuses,
@@ -218,6 +219,9 @@ export const runs = pgTable(
     model: text("model"),
     instructionsBundleVersion: text("instructions_bundle_version"),
     sessionBefore: jsonb("session_before"),
+    sessionBeforeExecution: text("session_before_execution", {
+      enum: executions,
+    }),
     sessionAfter: jsonb("session_after"),
     toolCatalog: jsonb("tool_catalog"),
     /** 세션 자리(core `sessionTaskOf`)다. 작업 표가 실행 시도를 참조하므로 여기서는 FK를 두지 않는다. */
@@ -238,6 +242,11 @@ export const runs = pgTable(
       "runs_cancel_reason_check",
       sql`${t.cancelReason} in (${inList(runCancelReasons)})
         and (${t.cancelReason} is null or ${t.status} in ('running', 'cancelled'))`
+    ),
+    check(
+      "runs_session_before_check",
+      sql`${t.sessionBeforeExecution} in (${inList(executions)})
+        and (${t.sessionBefore} is null) = (${t.sessionBeforeExecution} is null)`
     ),
     check(
       "runs_finished_check",
@@ -1201,11 +1210,17 @@ export const agentSessions = pgTable(
     taskId: uuid("task_id"),
     provider: text("provider").notNull(),
     instructionsBundleVersion: text("instructions_bundle_version"),
+    /** 이 세션을 만든 실행 시도가 돈 곳. */
+    execution: text("execution", { enum: executions }).notNull(),
     state: jsonb("state").notNull(),
     maintenance: jsonb("maintenance"),
     runId: uuid("run_id").notNull(),
   },
   (t) => [
+    check(
+      "agent_sessions_execution_check",
+      sql`${t.execution} in (${inList(executions)})`
+    ),
     foreignKey({
       columns: [t.organizationId, t.agentId],
       foreignColumns: [agents.organizationId, agents.id],

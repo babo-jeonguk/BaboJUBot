@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { conversationMessageSchema, type Event } from "@babojubot/contracts";
 import {
-  conversationMessageSchema,
-  type Event,
-  type RunResult,
-} from "@babojubot/contracts";
-import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+  planOrganizationCreation,
+  planOwnerMessage,
+  type FinishedRun,
+} from "@babojubot/core";
 import { testFolders } from "@babojubot/process/testing";
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -59,7 +59,7 @@ beforeEach(async () => {
 });
 
 const source = { newId: randomUUID, now: () => new Date() };
-const completed: RunResult = {
+const completed: FinishedRun = {
   stopReason: "completed",
   error: null,
   summary: null,

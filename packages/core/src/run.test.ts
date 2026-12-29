@@ -1,10 +1,15 @@
-import { defaultAgentAppearance, type Agent } from "@babojubot/contracts";
+import {
+  defaultAgentAppearance,
+  type Agent,
+  type RunStopReason,
+} from "@babojubot/contracts";
 import { describe, expect, it } from "vitest";
 import {
   bundleWakes,
   chooseReplyConversation,
   conversationTitle,
   planOwnerMessage,
+  planRunFinish,
   planRunInterruption,
   planRunStart,
   planSessionWriteBack,
@@ -197,6 +202,7 @@ describe("planRunStart", () => {
           session: {
             provider: "fake",
             instructionsBundleVersion: previous,
+            execution: "container",
             state: { turn: 3 },
           },
           sessionGeneration: 0,
@@ -204,8 +210,9 @@ describe("planRunStart", () => {
         sequence("run-2")
       )?.run.sessionBefore;
 
-    expect(start("v1", "v1")).toEqual({ turn: 3 });
-    expect(start(null, null)).toEqual({ turn: 3 });
+    const stored = { execution: "container", state: { turn: 3 } };
+    expect(start("v1", "v1")).toEqual(stored);
+    expect(start(null, null)).toEqual(stored);
     expect(start("v2", "v1")).toBeNull();
     expect(start("v1", null)).toBeNull();
   });
@@ -223,6 +230,7 @@ describe("planRunStart", () => {
           session: {
             provider: sessionProvider,
             instructionsBundleVersion: "v1",
+            execution: "host",
             state: { turn: 3 },
           },
           sessionGeneration: 4,
@@ -233,14 +241,14 @@ describe("planRunStart", () => {
     expect(start({ provider: "fake-2", model: "m" }, "fake-2")).toMatchObject({
       provider: "fake-2",
       model: "m",
-      sessionBefore: { turn: 3 },
+      sessionBefore: { execution: "host", state: { turn: 3 } },
       sessionTaskId: null,
       sessionGeneration: 4,
     });
     // 모델만 바뀌면 세션을 이어 간다. 세션을 만든 프로바이더 연결이 다르면 새 세션이다.
     expect(
       start({ provider: "fake", model: "other" }, "fake")?.sessionBefore
-    ).toEqual({ turn: 3 });
+    ).toEqual({ execution: "host", state: { turn: 3 } });
     expect(
       start({ provider: "fake", model: null }, "fake-2")?.sessionBefore
     ).toBeNull();
@@ -297,13 +305,15 @@ describe("planSessionWriteBack", () => {
     sessionGeneration: 2,
   };
 
-  it("saves the next session where the run took it, with the provider and bundle that made it", () => {
-    expect(planSessionWriteBack(run, 2, { turn: 4 })).toEqual({
+  it("saves the next session where the run took it, with the provider, bundle and execution that made it", () => {
+    const next = { execution: "container" as const, state: { turn: 4 } };
+    expect(planSessionWriteBack(run, 2, next)).toEqual({
       kind: "save",
       taskId: "task-1",
       session: {
         provider: "fake",
         instructionsBundleVersion: "v1",
+        execution: "container",
         state: { turn: 4 },
       },
     });
@@ -314,10 +324,37 @@ describe("planSessionWriteBack", () => {
   });
 
   it("does not bring back sessions cleared by a provider change while the run was going", () => {
-    expect(planSessionWriteBack(run, 3, { turn: 4 })).toEqual({
-      kind: "stale",
-    });
+    const next = { execution: "host" as const, state: { turn: 4 } };
+    expect(planSessionWriteBack(run, 3, next)).toEqual({ kind: "stale" });
     expect(planSessionWriteBack(run, 3, null)).toEqual({ kind: "stale" });
+  });
+});
+
+describe("planRunFinish", () => {
+  const before = { execution: "host" as const, state: { turn: 1 } };
+  const after = { execution: "container" as const, state: { turn: 2 } };
+  const finish = (
+    stopReason: RunStopReason,
+    nextSession: typeof before | typeof after | null
+  ) =>
+    planRunFinish(
+      {
+        id: "run-1",
+        organizationId: "org-1",
+        agentId: "agent-1",
+        cancelReason: null,
+        sessionBefore: before,
+      },
+      { stopReason, error: null, summary: null, usage: null, nextSession },
+      { now: () => new Date(at) }
+    ).update.sessionAfter;
+
+  it("keeps the session with the execution that made it: the run's own, or the one it started with", () => {
+    for (const stopReason of ["completed", "failed", "cancelled"] as const)
+      expect(finish(stopReason, after)).toEqual(after);
+    for (const stopReason of ["failed", "cancelled"] as const)
+      expect(finish(stopReason, null)).toEqual(before);
+    expect(finish("completed", null)).toBeNull();
   });
 });
 
@@ -327,7 +364,7 @@ describe("planRunInterruption", () => {
     organizationId: "org-1",
     agentId: "agent-1",
     cancelReason: null,
-    sessionBefore: { turn: 1 },
+    sessionBefore: { execution: "container" as const, state: { turn: 1 } },
   };
   const now = () => new Date("2026-10-22T00:00:00.000Z");
 
@@ -345,7 +382,7 @@ describe("planRunInterruption", () => {
     );
     expect(plan.update).toMatchObject({
       status: "server_restart",
-      sessionAfter: { turn: 1 },
+      sessionAfter: { execution: "container", state: { turn: 1 } },
       finishedAt: "2026-10-22T00:00:00.000Z",
     });
     expect(plan.requeueWakeIds).toEqual(["wake-1", "wake-2"]);

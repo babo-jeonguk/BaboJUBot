@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { type Event, type Usage, type WakeReason } from "@babojubot/contracts";
 import {
-  type Event,
-  type RunResult,
-  type Usage,
-  type WakeReason,
-} from "@babojubot/contracts";
-import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+  planOrganizationCreation,
+  planOwnerMessage,
+  type FinishedRun,
+} from "@babojubot/core";
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { insertOwnerMessage } from "./conversations.ts";
@@ -109,7 +108,7 @@ const finishResultView = (result: Awaited<ReturnType<typeof finishRun>>) =>
     : result;
 
 const source = { newId: randomUUID, now: () => new Date() };
-const completed: RunResult = {
+const completed: FinishedRun = {
   stopReason: "completed",
   error: null,
   summary: "끝",
@@ -313,7 +312,10 @@ describe("provider connection admission", () => {
       finishRun(
         t.db,
         first!.run.id,
-        { ...completed, nextSession: { turn: 1 } },
+        {
+          ...completed,
+          nextSession: { execution: "host", state: { turn: 1 } },
+        },
         source
       )
     );
@@ -321,7 +323,10 @@ describe("provider connection admission", () => {
     // 실행 중에 바꿔도 그 실행 시도는 고정한 값으로 끝나고, 다음 실행 시도가 새 값이다.
     await send("둘");
     const second = await claim();
-    expect(second?.run.sessionBefore).toEqual({ turn: 1 });
+    expect(second?.run.sessionBefore).toEqual({
+      execution: "host",
+      state: { turn: 1 },
+    });
     const other = connection();
     expect(
       (
@@ -357,7 +362,10 @@ describe("provider connection admission", () => {
       finishRun(
         t.db,
         second!.run.id,
-        { ...completed, nextSession: { turn: 2 } },
+        {
+          ...completed,
+          nextSession: { execution: "host", state: { turn: 2 } },
+        },
         source
       )
     );
@@ -822,10 +830,10 @@ describe("run termination", () => {
     const { lead, send, claim } = await organization();
     await send("x");
     const runId = (await claim())!.run.id;
-    const ending: RunResult = {
+    const ending: FinishedRun = {
       ...completed,
       usage: usage(7),
-      nextSession: { at: "after" },
+      nextSession: { execution: "host", state: { at: "after" } },
     };
     const eventsBefore = await runEventCount(runId);
 

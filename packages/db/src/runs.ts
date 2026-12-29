@@ -11,11 +11,11 @@ import type {
   AgentRecoveryBlockReason,
   AgentRole,
   Event,
+  Execution,
   InstructionFile,
   PublicActivity,
   RunCancelReason,
   RunContextResponse,
-  RunResult,
   WakeReason,
 } from "@babojubot/contracts";
 import {
@@ -28,7 +28,9 @@ import {
   planRunInterruption,
   planRunStart,
   sessionTaskOfPending,
+  type FinishedRun,
   type NewRun,
+  type PlacedSession,
   type RunFinishPlan,
   runBlockingStages,
   type RecordSource,
@@ -134,6 +136,8 @@ export async function claimNextRun(
     await cancelSessionMaintenance(tx, agentId, sessionTaskId);
     await tx.insert(runs).values({
       ...plan.run,
+      sessionBefore: plan.run.sessionBefore?.state ?? null,
+      sessionBeforeExecution: plan.run.sessionBefore?.execution ?? null,
       status: "running",
       tokenDigest: options.tokenDigest,
       startedAt: new Date(plan.run.startedAt),
@@ -171,7 +175,7 @@ export type RunEnding = "ended" | "already_ended";
 export async function finishRun(
   db: Database,
   runId: string,
-  result: RunResult,
+  result: FinishedRun,
   source: Pick<RecordSource, "now">
 ): Promise<Stored<RunEnding, "not_found">> {
   return db.transaction(async (tx) => {
@@ -212,15 +216,20 @@ async function closeRun(
   plan: Pick<RunFinishPlan, "update">,
   maintenance: Parameters<typeof writeBackSession>[4] = null
 ) {
+  const { sessionAfter } = plan.update;
   await tx
     .update(runs)
-    .set({ ...plan.update, finishedAt: new Date(plan.update.finishedAt) })
+    .set({
+      ...plan.update,
+      sessionAfter: sessionAfter?.state ?? null,
+      finishedAt: new Date(plan.update.finishedAt),
+    })
     .where(eq(runs.id, run.id));
   await writeBackSession(
     tx,
     run,
     agent.sessionGeneration,
-    plan.update.sessionAfter,
+    sessionAfter,
     maintenance
   );
 }
@@ -241,7 +250,25 @@ async function lockEndingRun(tx: Executor, runId: string) {
     .where(eq(runs.id, runId))
     .for("update");
   if (!run) return "not_found" as const;
-  return { agent, run };
+  const { sessionBefore, sessionBeforeExecution, ...row } = run;
+  return {
+    agent,
+    run: {
+      ...row,
+      sessionBefore: placed(sessionBefore, sessionBeforeExecution),
+    },
+  };
+}
+
+/** 상태와 방식은 함께 있거나 함께 없다(`runs_session_before_check`). */
+function placed(
+  state: unknown,
+  execution: Execution | null
+): PlacedSession<unknown> | null {
+  if (execution !== null) return { execution, state };
+  return state === null
+    ? null
+    : invariantBroken("a run holds a session without its execution");
 }
 
 const finishingRunColumns = {
@@ -253,6 +280,7 @@ const finishingRunColumns = {
   provider: runs.provider,
   instructionsBundleVersion: runs.instructionsBundleVersion,
   sessionBefore: runs.sessionBefore,
+  sessionBeforeExecution: runs.sessionBeforeExecution,
   sessionTaskId: runs.sessionTaskId,
   sessionGeneration: runs.sessionGeneration,
 };

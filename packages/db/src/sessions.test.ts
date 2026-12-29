@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
-import type { RunResult, SessionState } from "@babojubot/contracts";
-import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+import type { Execution, SessionState } from "@babojubot/contracts";
+import {
+  planOrganizationCreation,
+  planOwnerMessage,
+  type FinishedRun,
+  type PlacedSession,
+} from "@babojubot/core";
 import { failureOf, testFolders } from "@babojubot/process/testing";
-import { eq } from "drizzle-orm";
+import { eq, sql, type SQL } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { insertOwnerMessage } from "./conversations.ts";
 import {
@@ -12,11 +17,19 @@ import {
 } from "./compaction.ts";
 import { insertOrganizationCreation } from "./organizations.ts";
 import { updateAgentProvider, updateProviderLimit } from "./providers.ts";
-import { claimNextRun, finishRun, recoverInterruptedRuns } from "./runs.ts";
+import {
+  claimNextRun,
+  endRunBeforeModel,
+  finishRun,
+  interruptRun,
+  recoverInterruptedRuns,
+} from "./runs.ts";
 import { agentSessions, taskComments, tasks, wakes } from "./schema.ts";
 import { StoredContractError } from "./stored-contract.ts";
 import {
   acquireTestDatabase,
+  databaseBefore,
+  databaseRefusal,
   setStoredJson,
   type OwnedTestDatabase,
 } from "./testing.ts";
@@ -40,7 +53,11 @@ async function database() {
 }
 
 const source = { newId: randomUUID, now: () => new Date() };
-const ended = (nextSession: SessionState | null): RunResult => ({
+const placed = (
+  state: SessionState,
+  execution: Execution = "host"
+): PlacedSession => ({ execution, state });
+const ended = (nextSession: PlacedSession | null): FinishedRun => ({
   stopReason: "completed",
   error: null,
   summary: null,
@@ -123,7 +140,7 @@ async function organization(t: OwnedTestDatabase) {
     );
   };
   /** 깨우기를 받아 실행 시도를 시작하고, 이어 받은 세션과 세션 자리를 본 뒤 `next`로 끝낸다. */
-  const turn = async (next: SessionState | null) => {
+  const turn = async (next: PlacedSession | null) => {
     const claimed = (await claim())!;
     await owner.step("DATABASE_QUERY", () =>
       finishRun(t.db, claimed.run.id, ended(next), source)
@@ -140,7 +157,7 @@ async function organization(t: OwnedTestDatabase) {
 const turnFields = (run: {
   provider: string;
   sessionTaskId: string | null;
-  sessionBefore: SessionState | null;
+  sessionBefore: PlacedSession | null;
 }) => ({
   provider: run.provider,
   sessionTaskId: run.sessionTaskId,
@@ -155,43 +172,43 @@ describe("sessions per agent and task", () => {
     const b = await org.task();
 
     await org.assign(a);
-    expect(turnFields(await org.turn({ at: "A" }))).toEqual({
+    expect(turnFields(await org.turn(placed({ at: "A" })))).toEqual({
       provider: "fake",
       sessionTaskId: a,
       sessionBefore: null,
     });
     await org.send("안녕");
-    expect(turnFields(await org.turn({ at: "agent" }))).toEqual({
+    expect(turnFields(await org.turn(placed({ at: "agent" })))).toEqual({
       provider: "fake",
       sessionTaskId: null,
       sessionBefore: null,
     });
     await org.assign(a);
-    expect(turnFields(await org.turn({ at: "A2" }))).toEqual({
+    expect(turnFields(await org.turn(placed({ at: "A2" })))).toEqual({
       provider: "fake",
       sessionTaskId: a,
-      sessionBefore: { at: "A" },
+      sessionBefore: placed({ at: "A" }),
     });
     // 다른 작업이나 작업 없는 깨우기가 섞이면 에이전트 세션이다.
     await org.assign(a);
     await org.assign(b);
-    expect(turnFields(await org.turn({ at: "agent2" }))).toEqual({
+    expect(turnFields(await org.turn(placed({ at: "agent2" })))).toEqual({
       provider: "fake",
       sessionTaskId: null,
-      sessionBefore: { at: "agent" },
+      sessionBefore: placed({ at: "agent" }),
     });
     await org.assign(b);
     await org.send("이것도");
     expect(turnFields(await org.turn(null))).toEqual({
       provider: "fake",
       sessionTaskId: null,
-      sessionBefore: { at: "agent2" },
+      sessionBefore: placed({ at: "agent2" }),
     });
     // 세션을 비운 자리는 새 세션이고, 다른 자리는 그대로다.
     await org.send("다시");
     expect((await org.turn(null)).sessionBefore).toBeNull();
     await org.assign(a);
-    expect((await org.turn(null)).sessionBefore).toEqual({ at: "A2" });
+    expect((await org.turn(null)).sessionBefore).toEqual(placed({ at: "A2" }));
   });
 
   it("clears every session of the agent on a provider change, keeps them on a model change, and a late finish from before the change brings none back", async () => {
@@ -199,28 +216,28 @@ describe("sessions per agent and task", () => {
     const org = await organization(t);
     const a = await org.task();
     await org.assign(a);
-    await org.turn({ at: "A" });
+    await org.turn(placed({ at: "A" }));
     await org.send("하나");
-    await org.turn({ at: "agent" });
+    await org.turn(placed({ at: "agent" }));
 
     expect((await org.changeProvider("fake", "fake-max")).kind).toBe("ok");
     await org.send("모델만 바꿈");
-    expect((await org.turn({ at: "agent-2" })).sessionBefore).toEqual({
-      at: "agent",
-    });
+    expect((await org.turn(placed({ at: "agent-2" }))).sessionBefore).toEqual(
+      placed({ at: "agent" })
+    );
 
     // 실행 중에 A→B→A로 바꾼다. 옛 실행 시도가 늦게 끝나도 세션을 되살리지 않는다.
     await org.send("길게");
     const late = (await org.claim())!;
-    expect(late.run.sessionBefore).toEqual({ at: "agent-2" });
+    expect(late.run.sessionBefore).toEqual(placed({ at: "agent-2" }));
     await org.changeProvider("fake-2", null);
     await org.changeProvider("fake", null);
     await owner.step("DATABASE_QUERY", () =>
-      finishRun(t.db, late.run.id, ended({ at: "stale" }), source)
+      finishRun(t.db, late.run.id, ended(placed({ at: "stale" })), source)
     );
 
     await org.send("새로");
-    expect(turnFields(await org.turn({ at: "fresh" }))).toEqual({
+    expect(turnFields(await org.turn(placed({ at: "fresh" })))).toEqual({
       provider: "fake",
       sessionTaskId: null,
       sessionBefore: null,
@@ -233,13 +250,15 @@ describe("sessions per agent and task", () => {
     const t = await database();
     const org = await organization(t);
     await org.send("하나");
-    await org.turn({ at: "before" });
+    await org.turn(placed({ at: "before" }));
     await org.send("멈출 실행");
     await org.claim();
     await owner.step("DATABASE_QUERY", () =>
       recoverInterruptedRuns(t.db, source)
     );
-    expect((await org.turn(null)).sessionBefore).toEqual({ at: "before" });
+    expect((await org.turn(null)).sessionBefore).toEqual(
+      placed({ at: "before" })
+    );
   });
 });
 
@@ -260,7 +279,7 @@ describe("session compaction is exclusive per agent", () => {
         t.db,
         claimed.run.id,
         {
-          ...ended({ at: taskId }),
+          ...ended(placed({ at: taskId })),
           sessionMaintenance: {
             tokens: 400000,
             lastRequestAt: lastRequestAt.toISOString(),
@@ -339,7 +358,7 @@ describe("a run that did not finish", () => {
       const t = await database();
       const org = await organization(t);
       await org.send("안녕");
-      await org.turn({ at: "kept" });
+      await org.turn(placed({ at: "kept" }));
       await org.send("다시");
       const claimed = (await org.claim())!;
       await owner.step("DATABASE_QUERY", () =>
@@ -351,7 +370,9 @@ describe("a run that did not finish", () => {
         )
       );
       await org.send("또");
-      expect((await org.claim())!.run.sessionBefore).toEqual({ at: "kept" });
+      expect((await org.claim())!.run.sessionBefore).toEqual(
+        placed({ at: "kept" })
+      );
     }
   );
 });
@@ -362,7 +383,7 @@ it("ends every interrupted run at start whatever session it had stored, and fail
   const other = await organization(t);
   for (const org of [broken, other]) {
     await org.send("안녕");
-    await org.turn({ at: "kept" });
+    await org.turn(placed({ at: "kept" }));
     await org.send("다시");
   }
   const interrupted = (await broken.claim())!.run;
@@ -405,5 +426,159 @@ it("ends every interrupted run at start whatever session it had stored, and fail
       site: { table: "agent_sessions", id: session!.id, reading: "state" },
     })
   );
-  expect((await other.claim())!.run.sessionBefore).toEqual({ at: "kept" });
+  expect((await other.claim())!.run.sessionBefore).toEqual(
+    placed({ at: "kept" })
+  );
+});
+
+describe("a session and where it was made", () => {
+  /** 이 컴퓨터에서 만든 세션이 있고, 그 세션을 받은 다음 실행 시도가 돌고 있다. */
+  const holding = async () => {
+    const t = await database();
+    const org = await organization(t);
+    await org.send("하나");
+    await org.turn(placed({ at: "kept" }));
+    await org.send("둘");
+    const run = (await org.claim())!.run;
+    return { t, org, run };
+  };
+
+  const endings = {
+    "a failure without a session": (t, runId) =>
+      finishRun(t.db, runId, { ...ended(null), stopReason: "failed" }, source),
+    "a server restart": (t, runId) => interruptRun(t.db, runId, source),
+    "an end before the model": (t, runId) =>
+      endRunBeforeModel(t.db, runId, "cancelled", source),
+  } satisfies Record<
+    string,
+    (t: OwnedTestDatabase, runId: string) => Promise<unknown>
+  >;
+  it.each(Object.entries(endings))(
+    "stays with the execution that made it after %s",
+    async (_name, end) => {
+      const { t, org, run } = await holding();
+      await owner.step("DATABASE_QUERY", () => end(t, run.id));
+      await org.send("셋");
+      expect((await org.claim())!.run.sessionBefore).toEqual(
+        placed({ at: "kept" })
+      );
+    }
+  );
+
+  it("moves to the execution of the run that made the next session, also when that run failed", async () => {
+    const { t, org, run } = await holding();
+    const next = placed({ at: "isolated" }, "container");
+    await owner.step("DATABASE_QUERY", () =>
+      finishRun(t.db, run.id, { ...ended(next), stopReason: "failed" }, source)
+    );
+    await org.send("셋");
+    expect((await org.turn(placed({ at: "back" }))).sessionBefore).toEqual(
+      next
+    );
+    await org.send("넷");
+    expect((await org.claim())!.run.sessionBefore).toEqual(
+      placed({ at: "back" })
+    );
+  });
+
+  it("is never stored without the execution that made it", async () => {
+    const { t, org, run } = await holding();
+    const refusalOf = (statement: SQL) =>
+      owner.step("DATABASE_QUERY", () =>
+        databaseRefusal(t.db.execute(statement))
+      );
+    const halves = [
+      sql`update runs set session_before_execution = null where id = ${run.id}`,
+      sql`update runs set session_before = null where id = ${run.id}`,
+      sql`update runs set session_before_execution = 'elsewhere' where id = ${run.id}`,
+    ];
+    for (const half of halves)
+      expect(await refusalOf(half)).toMatchObject({
+        code: "23514",
+        constraint: "runs_session_before_check",
+      });
+    expect(
+      await refusalOf(
+        sql`update agent_sessions set execution = 'elsewhere' where agent_id = ${org.lead.id}`
+      )
+    ).toMatchObject({
+      code: "23514",
+      constraint: "agent_sessions_execution_check",
+    });
+    expect(
+      await refusalOf(
+        sql`update agent_sessions set execution = null where agent_id = ${org.lead.id}`
+      )
+    ).toMatchObject({ code: "23502", column: "execution" });
+  });
+});
+
+it("migration 0036 ends every stored AI session once and leaves the organization's own records as they were", async () => {
+  const { pool, migrateAll } = await databaseBefore(
+    owner,
+    "0036_session_execution"
+  );
+  const query = (text: string, values?: unknown[]) =>
+    owner.step(
+      "DATABASE_QUERY",
+      async () => (await pool.query(text, values)).rows
+    );
+  const org = randomUUID();
+  const lead = randomUUID();
+  const conversation = randomUUID();
+  const finished = randomUUID();
+  const running = randomUUID();
+  await query(
+    `insert into organizations (id, name, goal, stage, created_at) values ($1, '조직', '목표', 'researching', now())`,
+    [org]
+  );
+  await query(
+    `insert into agents (id, organization_id, role, name, provider, created_at) values ($1, $2, 'lead', 'Research Lead', 'codex', now())`,
+    [lead, org]
+  );
+  await query(
+    `insert into conversations (id, organization_id, title, is_default, created_at) values ($1, $2, '기본 대화', true, now())`,
+    [conversation, org]
+  );
+  await query(
+    `insert into messages (id, organization_id, agent_id, conversation_id, author, body, delivery, created_at)
+    values ($1, $2, $3, $4, 'owner', '예전 메시지', 'next_run', now())`,
+    [randomUUID(), org, lead, conversation]
+  );
+  // 앞의 실행 시도는 끝났고, 뒤의 것은 서버가 갑자기 멈춰 실행 중으로 남았다.
+  await query(
+    `insert into runs (id, organization_id, agent_id, status, token_digest, provider, summary, session_before, session_after, started_at, finished_at)
+    values ($1, $3, $4, 'completed', 'digest-1', 'codex', '요약', '{"id":"old-1"}', '{"id":"old-2"}', now(), now()),
+      ($2, $3, $4, 'running', 'digest-2', 'codex', null, '{"id":"old-2"}', null, now(), null)`,
+    [finished, running, org, lead]
+  );
+  await query(
+    `insert into agent_sessions (organization_id, agent_id, provider, state, maintenance, run_id)
+    values ($1, $2, 'codex', '{"id":"old-2"}', '{"tokens":1}', $3)`,
+    [org, lead, finished]
+  );
+  const records = async () => ({
+    organizations: await query(`select * from organizations`),
+    agents: await query(`select * from agents`),
+    conversations: await query(`select * from conversations`),
+    messages: await query(`select * from messages`),
+    runs: await query(
+      `select id, status, provider, summary, session_after, started_at, finished_at from runs order by token_digest`
+    ),
+  });
+  const before = await records();
+
+  await migrateAll();
+
+  expect(await query(`select id from agent_sessions`)).toEqual([]);
+  // 실행 중으로 남은 실행 시도의 정산이 옛 세션을 되살리지 않는다.
+  expect(
+    await query(
+      `select session_before, session_before_execution from runs order by token_digest`
+    )
+  ).toEqual([
+    { session_before: null, session_before_execution: null },
+    { session_before: null, session_before_execution: null },
+  ]);
+  expect(await records()).toEqual(before);
 });

@@ -38,6 +38,7 @@ import {
   networkPolicySchema,
   organizationSchema,
 } from "@babojubot/contracts";
+import { agentSessions } from "@babojubot/db/testing";
 import {
   containerToolsOrigin,
   createCredentialRelay,
@@ -84,6 +85,8 @@ declare module "@babojubot/process/test-support" {
     ISOLATION_DIRECT_RELAY: Record<string, never>;
     /** 대역 실행이 거부된 CONNECT의 답을 받고 멈추기까지. */
     ISOLATION_REFUSAL_ANSWERED: Record<string, never>;
+    /** 저장된 세션의 출처를 읽기까지. */
+    ISOLATION_SESSIONS_READ: Record<string, never>;
   }
 }
 
@@ -956,6 +959,22 @@ describe("isolated runs", () => {
       )
     ).toEqual({ status: 404, code: "not_found" });
     expect((await runsOf(org.id))[0]!.status).toBe("completed");
+    const sessions = await owner.step("ISOLATION_SESSIONS_READ", () =>
+      t.db
+        .select({
+          organizationId: agentSessions.organizationId,
+          execution: agentSessions.execution,
+        })
+        .from(agentSessions)
+    );
+    expect(
+      new Map(sessions.map((s) => [s.organizationId, s.execution]))
+    ).toEqual(
+      new Map([
+        [before.id, "host"],
+        [org.id, "container"],
+      ])
+    );
 
     expect(fake.probes.length).toBeGreaterThan(0);
     // 가짜 Docker가 서버에 돌려준 확인 결과는 시험이 정한 값이라, 중계의 실제 답은 여기서 기대값과 직접 비교한다.
