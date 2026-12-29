@@ -6,8 +6,8 @@ import {
   type BoundedRun,
 } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
-import { failureOf, testFolders } from "@babojubot/process/testing";
-import { entryState } from "@babojubot/process/test-support";
+import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
+import { entryState, watchDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import { initdbLimitMs, initialiseDataDir, stagePrefix } from "./initdb.ts";
@@ -30,6 +30,8 @@ type TreeArming = {
   ran: string[];
   result?: () => Promise<BoundedRun>;
   afterRun?: () => void;
+  /** 옆 폴더를 `times`번 지우지 못한다. */
+  stageLocked?: { error: Error; times: number };
 };
 const treeCalls = callArming<TreeArming>();
 
@@ -46,6 +48,23 @@ vi.mock("@babojubot/process", async (importOriginal) => {
       return result;
     },
   };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const rm: typeof real.rm = async (target, options) => {
+    const locked = treeCalls.current()?.stageLocked;
+    if (
+      locked &&
+      locked.times > 0 &&
+      path.basename(String(target)).startsWith(stagePrefix)
+    ) {
+      locked.times--;
+      throw locked.error;
+    }
+    return real.rm(target, options);
+  };
+  return { ...real, rm, default: { ...real, rm } };
 });
 
 const owner = testFolders({ tier: "process" });
@@ -316,6 +335,88 @@ describe("creating a cluster beside its folder", () => {
       })
     );
     expect(await listing(parent)).toEqual([]);
+  });
+
+  // Windows는 검사 프로그램이 잠시 붙잡은 파일이 있는 폴더를 지우지 못한다.
+  describe("when its folder is locked", () => {
+    const locked = (times: number) => ({
+      error: Object.assign(new Error("injected: the folder is locked"), {
+        code: "EBUSY",
+      }),
+      times,
+    });
+    /** 실제 initdb 대신 빈 cluster 폴더를 만들고 성공으로 끝난다. */
+    const created = (parent: string, times: number): TreeArming => ({
+      ran: [],
+      result: async () => exited(0),
+      afterRun: () => {
+        for (const name of fs.readdirSync(parent))
+          if (name.startsWith(stagePrefix))
+            fs.mkdirSync(path.join(parent, name, "data"));
+      },
+      stageLocked: locked(times),
+    });
+
+    it("removes it after a failed initdb once the lock is gone", async () => {
+      const { parent, dataDir } = await place();
+      const arming: TreeArming = {
+        ran: [],
+        result: async () => exited(1),
+        stageLocked: locked(1),
+      };
+      expect(await refusal(arming, dataDir)).toEqual(
+        failureOf(EmbeddedPostgresFailure, {
+          detail: {
+            code: "EMBEDDED_CREATE_FAILED",
+            treeEnd: "confirmed",
+            stage: "removed",
+          },
+        })
+      );
+      expect(await listing(parent)).toEqual([]);
+    });
+
+    it("names it with the cause after a failed initdb when the lock stays", async () => {
+      const { parent, dataDir } = await place();
+      const stageLocked = locked(Infinity);
+      const refused = await refusal(
+        { ran: [], result: async () => exited(1), stageLocked },
+        dataDir
+      );
+      expect(refused).toEqual(
+        failureOf(EmbeddedPostgresFailure, {
+          detail: {
+            code: "EMBEDDED_CREATE_FAILED",
+            treeEnd: "confirmed",
+            stage: "removal-failed",
+            stagePath: await onlyStage(parent),
+          },
+          cause: sameAs(stageLocked.error),
+        })
+      );
+    });
+
+    it("removes it after the move once the lock is gone", async () => {
+      const { parent, dataDir } = await place();
+      const logs = watchDiagnostics(owner, "error", "warn");
+      await create(created(parent, 1), dataDir);
+      expect(await listing(parent)).toEqual(["data"]);
+      expect(logs.seen()).toEqual([]);
+    });
+
+    it("leaves it with a diagnostic after the move when the lock stays", async () => {
+      const { parent, dataDir } = await place();
+      const logs = watchDiagnostics(owner, "error", "warn");
+      await create(created(parent, Infinity), dataDir);
+      expect(await exists(dataDir)).toBe("present");
+      expect(logs.seen()).toEqual([
+        {
+          event: "db.stage-folder-kept",
+          fields: { stage: await onlyStage(parent) },
+          cause: "EBUSY",
+        },
+      ]);
+    });
   });
 
   it("refuses a second creation of the same folder while one runs", async () => {
