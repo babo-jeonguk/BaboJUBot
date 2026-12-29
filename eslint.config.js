@@ -113,6 +113,12 @@ const typedTestFiles = globSync(
     exclude: (entry) => /(^|[\\/])node_modules$/.test(entry),
   }
 ).filter((file) => codeFile.test(file));
+/** 형과 실패를 확인한 만큼만 말하게 하는 규칙을 모두 받는 시험의 폴더. */
+const checkedTestFolders = ["packages/contracts/**"];
+/** 안쪽 배열의 두 glob에 모두 드는 파일이다. */
+const checkedTestFiles = testFiles.flatMap((files) =>
+  checkedTestFolders.map((folder) => [files, folder])
+);
 /** 이름에 이 끝이 붙으면 지원 모듈·설정이 아니라 시험 그 자신이다. */
 const testSuffixes = ["test", "spec", "check", "bench"];
 const testProgram = new RegExp(
@@ -562,6 +568,11 @@ export default defineConfig([
       "apps/web/e2e/support/misbehaving-server.mjs",
     ],
     rules: { "tests/launch-through-own-child": "off" },
+  },
+  {
+    files: checkedTestFiles,
+    plugins: { tests: testRules },
+    rules: { "tests/no-bare-thrown-error": "error" },
   },
   {
     // 시험과 그 도움은 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다. 가짜 프로그램은 아래 블록이 형 정보와 함께 건다.

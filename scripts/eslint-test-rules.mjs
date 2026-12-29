@@ -4,6 +4,7 @@ import ts from "typescript";
 import {
   asyncLaunchers,
   bindingOf,
+  builtInErrors,
   combineVisitors,
   importSites,
   keyName,
@@ -5339,6 +5340,93 @@ const launchThroughOwnChild = {
   },
 };
 
+/** 식의 값이 될 수 있는 식들. 형 문법과 고르기, `Object.assign`의 대상을 벗긴다. */
+function resultsOf(sourceCode, node) {
+  const among = (...parts) =>
+    parts.flatMap((part) => resultsOf(sourceCode, part));
+  switch (node.type) {
+    case "TSAsExpression":
+    case "TSTypeAssertion":
+    case "TSNonNullExpression":
+    case "TSSatisfiesExpression":
+      return among(node.expression);
+    case "ConditionalExpression":
+      return among(node.consequent, node.alternate);
+    case "LogicalExpression":
+      return among(node.left, node.right);
+    case "CallExpression":
+      return node.arguments.length > 0 &&
+        originName(sourceCode, node.callee) === "global:Object.assign"
+        ? among(node.arguments[0])
+        : [node];
+    default:
+      return [node];
+  }
+}
+
+const functionAround = (node) => {
+  let at = node.parent;
+  while (at && !functionTypes.has(at.type)) at = at.parent;
+  return at;
+};
+
+/** 만들기만 한 오류는 대역에 넘겨 받은 것과 견주는 값이라 두고, 시험이 실패를 내는 자리만 본다. 다른 함수와 별칭은 따라가지 않는다. */
+const noBareThrownError = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "tests throw and reject with failures told apart by a class and a code, not by text",
+    },
+    schema: [],
+    messages: {
+      bare: "시험이 내장 오류를 그 자리에서 만들어 던지거나 거절합니다. 실패를 글로만 구별하게 됩니다. 시험이 이어 갈 수 없는 것이면 있어야 할 값은 present·only로 받고, 나머지는 TestEvidenceFailure(@babojubot/contracts/testing)로 던지세요. 제품에 넣는 실패면 시험 본문에서 이름 붙여 만들고, 제품이 낸 것이 바로 그 값인지 견주세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const found = new Set();
+    const results = (node) => resultsOf(sourceCode, node);
+    /** 같은 함수에서 이름만 붙인 값. 다른 함수가 만든 것은 받은 실패다. */
+    const namedHere = (node) =>
+      node.type === "Identifier"
+        ? (bindingOf(sourceCode, node)?.references ?? [])
+            .filter(
+              ({ identifier, writeExpr }) =>
+                writeExpr && functionAround(identifier) === functionAround(node)
+            )
+            .flatMap(({ writeExpr }) => results(writeExpr))
+        : [];
+    const take = (values) => {
+      for (const node of values)
+        if (
+          (node.type === "NewExpression" || node.type === "CallExpression") &&
+          builtInErrors.has(originName(sourceCode, node.callee) ?? "")
+        )
+          found.add(node);
+    };
+    return {
+      ThrowStatement({ argument }) {
+        const thrown = results(argument);
+        take([...thrown, ...thrown.flatMap(namedHere)]);
+      },
+      CallExpression({ callee, arguments: [reason] }) {
+        const called =
+          callee.type === "MemberExpression"
+            ? propertyName(callee)
+            : callee.type === "Identifier"
+              ? callee.name
+              : undefined;
+        if (called === "reject" && reason) take(results(reason));
+      },
+      "Program:exit"() {
+        for (const node of found) context.report({ node, messageId: "bare" });
+      },
+    };
+  },
+};
+
 const callContextModules = new Set(["async_hooks", "node:async_hooks"]);
 
 /** 문맥을 따로 만들면 무장을 잡는 때(불린 순간)와 문맥이 없거나 끝났을 때의 답(결함 없음)이 파일마다 달라진다. */
@@ -6273,5 +6361,6 @@ export default {
     "no-bare-playwright-test": noBarePlaywrightTest,
     "no-bare-organization-creation": noBareOrganizationCreation,
     "no-assertion-in-double": noAssertionInDouble,
+    "no-bare-thrown-error": noBareThrownError,
   },
 };

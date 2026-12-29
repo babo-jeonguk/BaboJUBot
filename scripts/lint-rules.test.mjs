@@ -5147,6 +5147,119 @@ test("the repository config refuses unowned child launches in script and agent t
     await reportedAs(code, place, ownedLaunchRule, [unowned], place);
 });
 
+// 시험이 내는 실패도 이름과 code로 가린다. 본문이 만들어 대역에 넘기고 받은 것과 견주는 실패는 값이라 두고, 내는 자리만 본다.
+const thrownErrorRule = ["tests/no-bare-thrown-error"];
+const thrownErrorPlace = "packages/contracts/src/testing.test.ts";
+const bareThrown = diagnostic("tests/no-bare-thrown-error", "bare");
+/** @satisfies {Record<string, [string, number]>} */
+const thrownErrors = {
+  "a built-in error thrown": [`throw new Error("x");\n`, 1],
+  "a built-in error made without new": [`throw TypeError("x");\n`, 1],
+  "a code put on a built-in error": [
+    `throw Object.assign(new Error("x"), { code: "EIO" });\n`,
+    1,
+  ],
+  "a type wrapper around the error": [
+    `throw (new Error("x") as unknown)!;\n`,
+    1,
+  ],
+  "both sides of a choice": [
+    `export const run = (late: boolean) => {\n  throw late ? new Error("a") : new RangeError("b");\n};\n`,
+    2,
+  ],
+  "the fallback of a received reason": [
+    `export const run = (reason?: unknown) => {\n  throw reason ?? new Error("x");\n};\n`,
+    1,
+  ],
+  "an error named first in the same function": [
+    `export const run = () => {\n  const failure = new Error("x");\n  throw failure;\n};\n`,
+    1,
+  ],
+  "an error put in a variable of the same function": [
+    `export const run = () => {\n  let failure: Error | undefined;\n  failure = new Error("x");\n  throw failure;\n};\n`,
+    1,
+  ],
+  "a named error on one side of a choice": [
+    `export const run = (received?: Error) => {\n  const failure = new Error("x");\n  throw received ?? failure;\n};\n`,
+    1,
+  ],
+  "an error named at the top and thrown there": [
+    `const failure = new Error("x");\nthrow failure;\n`,
+    1,
+  ],
+  "a rejection made in place": [`await Promise.reject(new Error("x"));\n`, 1],
+  "a rejection with a code put on it": [
+    `await Promise.reject(Object.assign(new Error("x"), { code: "EIO" }));\n`,
+    1,
+  ],
+  "a call of an executor's reject": [
+    `await new Promise((_resolve, reject) => reject(new Error("x")));\n`,
+    1,
+  ],
+  "a call of the reject made with its promise": [
+    `const gate = Promise.withResolvers();\ngate.reject(new Error("x"));\n`,
+    1,
+  ],
+  "a failure the body made, thrown by the double it is given to": [
+    `const failure = new Error("x");\nexport const double = () => {\n  throw failure;\n};\n`,
+    0,
+  ],
+  "a failure the body made, rejected by the double it is given to": [
+    `const failure = new Error("x");\nexport const double = () => Promise.reject(failure);\n`,
+    0,
+  ],
+  "a failure handed on as a value": [
+    `export const take = (use: (failure: Error) => void) => use(new Error("x"));\n`,
+    0,
+  ],
+  "an error in the condition of a choice": [
+    `export const run = (seen: unknown, failure: unknown) => {\n  throw seen === new Error("x") ? failure : seen;\n};\n`,
+    0,
+  ],
+  "an error that only gives fields to another target": [
+    `export const run = (failure: object) => {\n  throw Object.assign(failure, new Error("x"));\n};\n`,
+    0,
+  ],
+  "a received failure thrown again": [
+    `export const run = (work: () => void) => {\n  try {\n    work();\n  } catch (error) {\n    throw error;\n  }\n};\n`,
+    0,
+  ],
+  "a named failure and a gathering of failures": [
+    `class Refused extends Error {\n  override readonly name = "Refused";\n}\nexport const run = (failures: unknown[]) => {\n  if (failures.length > 0) throw new AggregateError(failures);\n  throw new Refused("x");\n};\n`,
+    0,
+  ],
+  "a class of the file named like a built-in one": [
+    `import { Error } from "./own-error.ts";\nthrow new Error("x");\n`,
+    0,
+  ],
+};
+
+for (const [shape, [code, count]] of Object.entries(thrownErrors))
+  test(`the rule for bare failures of tests judges ${shape}`, async () => {
+    await reportedAs(
+      code,
+      thrownErrorPlace,
+      thrownErrorRule,
+      times(count, bareThrown),
+      shape
+    );
+  });
+
+test("the rule for bare failures of tests knows every built-in error by whatever name it is reached", async () => {
+  for (const name of ["Error", "TypeError", "RangeError", "DOMException"])
+    for (const { shape, code, same } of accessShapes({
+      value: { global: name, path: [] },
+      use: (made) => `throw new ${made}("x");\n`,
+    }))
+      await reportedAs(
+        code,
+        thrownErrorPlace,
+        thrownErrorRule,
+        same ? [bareThrown] : [],
+        `${name} ${shape}`
+      );
+});
+
 // 소유자로 옮긴 시험: 획득의 시작은 실제 일을 바로 두고, 형 확인은 assert로 한다.
 const ownedShapeRule = ["tests/owned-test-shape"];
 const ownedShapePlace = "packages/runtime/src/providers/codex.test.ts";

@@ -7,6 +7,7 @@ import ts from "typescript";
 import {
   asyncLaunchers,
   bindingOf,
+  builtInErrors,
   combineVisitors,
   extend,
   importSites,
@@ -1246,19 +1247,6 @@ const noPgCtlRun = {
     };
   },
 };
-
-const builtInErrors = new Set(
-  [
-    "Error",
-    "TypeError",
-    "RangeError",
-    "SyntaxError",
-    "ReferenceError",
-    "URIError",
-    "EvalError",
-    "DOMException",
-  ].map((name) => `global:${name}`)
-);
 
 /** `extends Error`와 `super()`, 실패를 모으는 `AggregateError`는 만드는 것으로 세지 않는다. */
 const noBareError = {
