@@ -1,7 +1,4 @@
 import { z } from "zod";
-import type { DecideApprovalInput } from "./approval.ts";
-import type { SendOwnerMessageInput } from "./message.ts";
-import type { DecideResultInput } from "./result.ts";
 
 export const notificationKinds = [
   "lead_message",
@@ -51,9 +48,9 @@ export type ChannelReply = {
   answer: ChannelAnswer;
 };
 
+/** 내용은 adapter가 받은 그대로다. 받는 쪽이 알림의 종류에 맞는 계약으로 읽는다. */
 export type ChannelAnswer =
-  | { kind: "text"; input: SendOwnerMessageInput }
-  | { kind: "decision"; input: DecideApprovalInput | DecideResultInput };
+  { kind: "text"; input: unknown } | { kind: "decision"; input: unknown };
 
 export type ChannelReplyResult =
   | { kind: "ok"; value: unknown }

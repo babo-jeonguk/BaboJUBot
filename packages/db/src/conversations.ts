@@ -1,9 +1,12 @@
 import {
+  conversationOrderKeySchema,
   conversationPageSize,
+  invariantBroken,
   newMessageRefusal,
   type AgentRole,
   type Conversation,
   type ConversationMessage,
+  type ConversationOrderKey,
   type ConversationPage,
   type ConversationSummary,
   type RunContextResponse,
@@ -32,6 +35,7 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import {
   insertEvent,
   isUuid,
@@ -47,6 +51,7 @@ import {
   toolWrite,
   type ActiveRunRef,
   type ToolCall,
+  type ToolValue,
   type ToolWrite,
 } from "./tool-calls.ts";
 
@@ -242,8 +247,12 @@ export async function insertOwnerMessage(
     const { organizationId, agentId } = plan.message;
     const org = await lockOrganization(tx, organizationId);
     const agent = await lockAgent(tx, organizationId, agentId);
+    if (!org || !agent)
+      invariantBroken(
+        `agent ${agentId} vanished before its message was stored`
+      );
     const refusal = newMessageRefusal({
-      stage: org!.stage,
+      stage: org.stage,
       queuedCount: await countQueuedMessages(tx, agentId),
     });
     if (refusal) return refused(refusal);
@@ -259,7 +268,7 @@ export async function insertOwnerMessage(
         .where(and(eq(runs.agentId, agentId), eq(runs.status, "running")))
         .for("share");
       steerRunId = steerTarget(
-        { stage: org!.stage, leadPaused: agent!.paused, running },
+        { stage: org.stage, leadPaused: agent.paused, running },
         steerable
       );
       if (!steerRunId)
@@ -269,8 +278,8 @@ export async function insertOwnerMessage(
     if (plan.message.delivery === "interrupt") {
       const running = await lockRunningRunOfAgent(tx, agentId);
       const planned = planInterrupt(plan.message, {
-        stage: org!.stage,
-        leadPaused: agent!.paused,
+        stage: org.stage,
+        leadPaused: agent.paused,
         runningRunId: running,
       });
       if (planned === "organization_closed") return refused(planned);
@@ -370,8 +379,8 @@ export async function settleSteer(
         outcome: accepted ? "accepted" : "queued",
       },
     });
-    const found = await readMessage(tx, organizationId, messageId);
-    return stored(found!.message, {
+    const found = await readLockedMessage(tx, organizationId, messageId);
+    return stored(found.message, {
       events: [event],
       woken: accepted ? [] : [target.agentId],
     });
@@ -397,35 +406,50 @@ export async function insertAgentMessage(
   input: { body: string; conversationId?: string },
   options: ToolCall & { source: RecordSource }
 ): Promise<
-  ToolWrite<ConversationMessage, "not_found" | "conversation_required">
+  ToolWrite<ToolValue<"send_message">, "not_found" | "conversation_required">
 > {
-  return toolWrite(db, run, "send_message", options, async (tx, locked) => {
-    if (
-      input.conversationId &&
-      !(await findConversation(tx, locked.organizationId, input.conversationId))
-    )
-      return { kind: "invalid", problem: "not_found" };
-    const fallback = await findDefaultConversation(tx, locked.organizationId);
-    const conversationId = chooseReplyConversation(
-      input.conversationId,
-      await receivedConversationIds(tx, locked.id),
-      fallback!.id
-    );
-    if (conversationId === "conversation_required")
-      return { kind: "invalid", problem: conversationId };
-    const plan = planAgentMessage(
-      locked,
-      conversationId,
-      input.body,
-      options.source
-    );
-    await tx.insert(messages).values(messageRow(plan.message));
-    return {
-      kind: "ok",
-      value: plan.message,
-      events: [await insertEvent(tx, plan.event)],
-    };
-  });
+  return toolWrite(
+    db,
+    run,
+    "send_message",
+    ["not_found", "conversation_required"],
+    options,
+    async (tx, locked) => {
+      if (
+        input.conversationId &&
+        !(await findConversation(
+          tx,
+          locked.organizationId,
+          input.conversationId
+        ))
+      )
+        return { kind: "invalid", problem: "not_found" };
+      const fallback = await findDefaultConversation(tx, locked.organizationId);
+      if (!fallback)
+        invariantBroken(
+          `organization ${locked.organizationId} has no default conversation`
+        );
+      const conversationId = chooseReplyConversation(
+        input.conversationId,
+        await receivedConversationIds(tx, locked.id),
+        fallback.id
+      );
+      if (conversationId === "conversation_required")
+        return { kind: "invalid", problem: conversationId };
+      const plan = planAgentMessage(
+        locked,
+        conversationId,
+        input.body,
+        options.source
+      );
+      await tx.insert(messages).values(messageRow(plan.message));
+      return {
+        kind: "ok",
+        value: plan.message,
+        events: [await insertEvent(tx, plan.event)],
+      };
+    }
+  );
 }
 
 const messageRow = (m: ConversationMessage) => ({
@@ -448,15 +472,17 @@ export async function markDelivered(
 ) {
   const messageIds = await messagesOfWakes(tx, wakeIds);
   if (!messageIds.length) return;
-  const {
-    rows: [next],
-  } = await tx.execute<{ position: string }>(
+  const drawn = await tx.execute<{ position: string }>(
     sql`select nextval(pg_get_serial_sequence('messages', 'seq')) as position`
   );
+  const { position } = exactlyOne(drawn.rows, {
+    operation: "draw a delivery position",
+    entity: "position",
+  });
   await tx
     .update(messages)
     .set({
-      deliveredSeq: Number(next!.position),
+      deliveredSeq: Number(position),
       deliveredAt: new Date(run.startedAt),
     })
     .where(inArray(messages.id, messageIds));
@@ -496,7 +522,6 @@ const positionRank =
     Number
   );
 
-type OrderKey = [number, number, number];
 const orderKey = sql`(${messagePosition}, ${positionRank}, ${messages.seq})`;
 const oldestFirst = [
   asc(messagePosition),
@@ -509,23 +534,23 @@ const latestFirst = [
   desc(messages.seq),
 ];
 
-type OrderedMessage = ConversationMessage & { order: OrderKey };
+type OrderedMessage = ConversationMessage & { order: ConversationOrderKey };
 
 const byDeliveryOrder = (a: OrderedMessage, b: OrderedMessage) =>
   a.order[0] - b.order[0] || a.order[1] - b.order[1] || a.order[2] - b.order[2];
 
 /** 화면은 커서의 뜻을 해석하지 않고 그대로 돌려준다. */
-const encodeCursor = (key: OrderKey) =>
+const encodeCursor = (key: ConversationOrderKey) =>
   Buffer.from(key.join(".")).toString("base64url");
-function decodeCursor(cursor: string): OrderKey | null {
-  const parts = Buffer.from(cursor, "base64url").toString().split(".");
-  if (parts.length !== 3 || !parts.every((p) => /^\d{1,18}$/.test(p)))
-    return null;
-  return parts.map(Number) as OrderKey;
+function decodeCursor(cursor: string): ConversationOrderKey | null {
+  const key = conversationOrderKeySchema.safeParse(
+    Buffer.from(cursor, "base64url").toString().split(".")
+  );
+  return key.success ? key.data : null;
 }
 
 export async function countQueuedMessages(db: Executor, agentId: string) {
-  const [row] = await db
+  const counted = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(messages)
     .innerJoin(wakes, eq(wakes.messageId, messages.id))
@@ -537,7 +562,10 @@ export async function countQueuedMessages(db: Executor, agentId: string) {
         isNull(wakes.runId)
       )
     );
-  return row!.count;
+  return exactlyOne(counted, {
+    operation: "count queued messages",
+    entity: "count",
+  }).count;
 }
 
 export async function listConversationPage(
@@ -565,13 +593,14 @@ export async function listConversationPage(
     : afterKey
       ? rows.slice(0, limit)
       : rows.slice(1);
+  const oldest = page.at(0);
   const newest = page.at(-1);
   // `after` 쪽 앞에는 늘 커서의 메시지가 있으므로 비지 않았으면 더 오래된 쪽이 있다.
-  const hasOlder = afterKey ? page.length > 0 : hasMore;
+  const hasOlder = afterKey !== undefined || hasMore;
   return {
     messages: page.map(withoutOrder),
     hasMore,
-    before: hasOlder ? encodeCursor(page[0]!.order) : null,
+    before: oldest && hasOlder ? encodeCursor(oldest.order) : null,
     after: newest ? encodeCursor(newest.order) : (after ?? null),
   };
 }
@@ -602,20 +631,20 @@ export async function findMessage(
   return row && withoutOrder(toMessage(row));
 }
 
-export async function readMessage(
+/** 메시지는 지워지지 않으므로, 잠그기 전에 그 조직에서 본 메시지는 늘 있다. */
+export async function readLockedMessage(
   tx: Executor,
   organizationId: string,
   messageId: string
-): Promise<{ message: ConversationMessage; withdrawn: boolean } | undefined> {
+): Promise<{ message: ConversationMessage; withdrawn: boolean }> {
   const [row] = await conversationQuery(tx).where(
     and(eq(messages.organizationId, organizationId), eq(messages.id, messageId))
   );
-  return (
-    row && {
-      message: withoutOrder(toMessage(row)),
-      withdrawn: row.message.withdrawnAt !== null,
-    }
-  );
+  if (!row) invariantBroken(`message ${messageId} vanished under the lock`);
+  return {
+    message: withoutOrder(toMessage(row)),
+    withdrawn: row.message.withdrawnAt !== null,
+  };
 }
 
 export async function runConversations(
@@ -675,8 +704,8 @@ async function selectConversation(
   }: {
     agentId?: string;
     upToRunSeq?: number;
-    before?: OrderKey;
-    after?: OrderKey;
+    before?: ConversationOrderKey;
+    after?: ConversationOrderKey;
     limit: number;
   }
 ): Promise<OrderedMessage[]> {

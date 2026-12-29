@@ -2,7 +2,7 @@
 import { FakeFault } from "@babojubot/process/fake-end";
 import { answerFakeDocker } from "./fake-docker-requests.ts";
 
-const [owner, ...args] = process.argv.slice(2);
+const [owner, ...dockerArgs] = process.argv.slice(2);
 if (owner === undefined)
   throw new FakeFault({
     code: "BAD_USAGE",
@@ -12,7 +12,7 @@ if (owner === undefined)
 const ownerLabel = `label=babojubot.owner=${owner}`;
 const otherOwnerLabel = `label=babojubot.owner=${owner}-other`;
 
-await answerFakeDocker(args, [
+await answerFakeDocker(dockerArgs, [
   {
     kind: "ps",
     read(args) {

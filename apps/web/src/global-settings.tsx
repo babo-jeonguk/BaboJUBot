@@ -1,6 +1,7 @@
 import {
   continueAfterFailure,
   defaultCompactionSettings,
+  type CompactionSettings,
   type ProviderSettings,
   type ProviderSummary,
 } from "@babojubot/contracts";
@@ -83,10 +84,9 @@ function Providers() {
   );
 }
 
-type DefaultsValue = Pick<
-  ProviderSettings,
-  "leadDefault" | "workerDefault" | "compaction"
->;
+type DefaultsValue = Pick<ProviderSettings, "leadDefault" | "workerDefault"> & {
+  compaction: CompactionSettings;
+};
 
 function Defaults({ settings }: { settings: ProviderSettings }) {
   const update = useUpdateProviderDefaults();
@@ -97,11 +97,11 @@ function Defaults({ settings }: { settings: ProviderSettings }) {
   };
   const [draft, setDraft] = useState<DefaultsValue | null>(null);
   const value = draft ?? saved;
-  const compact = value.compaction ?? defaultCompactionSettings;
+  const compact = value.compaction;
   const changed =
     !sameDefaults(value, saved) ||
-    compact.thresholdTokens !== saved.compaction!.thresholdTokens ||
-    compact.ratio !== saved.compaction!.ratio;
+    compact.thresholdTokens !== saved.compaction.thresholdTokens ||
+    compact.ratio !== saved.compaction.ratio;
   const [showProblem, setShowProblem] = useState(false);
   const list = useProviderSettings();
   const fields = (v: DefaultsValue) => [

@@ -4,6 +4,7 @@ import {
   type Event,
   type MapActor,
   type OrgToolName,
+  type OrgToolOutput,
   type ResearchLink,
   type ResearchMap,
   type ResearchMapEdit,
@@ -25,6 +26,7 @@ import {
   type MapEditor,
   type MapEditPlan,
   type MapPlan,
+  mapRuleProblems,
   type MapRuleProblem,
   type MapSnapshot,
   type RecordSource,
@@ -35,6 +37,7 @@ import type { Database } from "./client.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 import {
   artifactSummaryColumns,
+  toArtifactSummary,
   insertEvent,
   isUuid,
   lockOrganization,
@@ -44,51 +47,52 @@ import {
 import {
   agents,
   artifacts,
-  flowTemplates,
   researchLinks,
   researchMapEdits,
   researchNodes,
   tasks,
   wakes,
 } from "./schema.ts";
+import { storedAuthor } from "./stored-author.ts";
+import { selectFlowKinds } from "./harness.ts";
 import {
   toolWrite,
   type ActiveRunRef,
   type ToolCall,
+  type ToolValue,
   type ToolWrite,
 } from "./tool-calls.ts";
 
 // 조직 행 잠금 아래에서 최신 지도를 따로 읽어 core 규칙을 적용하므로, 같은 조직의 동시 구조 편집이 순환을 남기지 않는다.
 
-export type MapCommand =
-  | {
-      op: "create_node";
-      input: Required<Omit<CreateResearchNodeInput, "parentNodeId">> &
-        Pick<CreateResearchNodeInput, "parentNodeId">;
-    }
-  | { op: "update_node"; nodeId: string; input: UpdateResearchNodeInput }
-  | { op: "assign_parent"; nodeId: string; parentNodeId: string }
-  | { op: "change_parent"; nodeId: string; parentNodeId: string | null }
-  | {
-      op: "add_link";
-      input: { sourceNodeId: string; targetNodeId: string; kind: string };
-    }
-  | { op: "discard_node" | "restore_node"; nodeId: string }
-  | { op: "link_task" | "relink_task"; taskId: string; researchNodeId: string }
-  | { op: "unlink_task"; taskId: string };
+type MapCommandFields = {
+  create_node: {
+    input: Required<Omit<CreateResearchNodeInput, "parentNodeId">> &
+      Pick<CreateResearchNodeInput, "parentNodeId">;
+  };
+  update_node: { nodeId: string; input: UpdateResearchNodeInput };
+  assign_parent: { nodeId: string; parentNodeId: string };
+  change_parent: { nodeId: string; parentNodeId: string | null };
+  add_link: {
+    input: { sourceNodeId: string; targetNodeId: string; kind: string };
+  };
+  discard_node: { nodeId: string };
+  restore_node: { nodeId: string };
+  link_task: { taskId: string; researchNodeId: string };
+  relink_task: { taskId: string; researchNodeId: string };
+  unlink_task: { taskId: string };
+};
+export type MapOp = keyof MapCommandFields;
+/** `Op`를 형 변수로 받는 코드에서도 명령과 그 결과가 짝지어진다. */
+export type MapCommand<Op extends MapOp = MapOp> = {
+  [O in Op]: { op: O } & MapCommandFields[O];
+}[Op];
+export type MapCommandTool<Op extends MapOp> = (typeof mapCommandTools)[Op];
+type MapCommandValue<Op extends MapOp> = OrgToolOutput<MapCommandTool<Op>>;
 
-export type MapCommandValue<C extends MapCommand> = C extends { op: "add_link" }
-  ? ResearchLink
-  : C extends { op: "link_task" | "relink_task" | "unlink_task" }
-    ? Task
-    : ResearchNode;
+type TaskLinkOp = "link_task" | "relink_task" | "unlink_task";
 
-function linkedResearchNodeId(
-  command: Extract<
-    MapCommand,
-    { op: "link_task" | "relink_task" | "unlink_task" }
-  >
-): string | null {
+function linkedResearchNodeId(command: MapCommand<TaskLinkOp>): string | null {
   switch (command.op) {
     case "link_task":
     case "relink_task":
@@ -109,18 +113,19 @@ export const mapCommandTools = {
   link_task: "link_task_research_node",
   relink_task: "relink_task_research_node",
   unlink_task: "unlink_task_research_node",
-} as const satisfies Record<MapCommand["op"], OrgToolName>;
+} as const satisfies Record<MapOp, OrgToolName>;
 
-export function writeResearchMap<C extends MapCommand>(
+export function writeResearchMap<Op extends MapOp>(
   db: Database,
   run: ActiveRunRef,
-  command: C,
+  command: MapCommand<Op>,
   { source, ...call }: ToolCall & { source: RecordSource }
-): Promise<ToolWrite<MapCommandValue<C>, MapRuleProblem>> {
+): Promise<ToolWrite<ToolValue<MapCommandTool<Op>>, MapRuleProblem>> {
   return toolWrite(
     db,
     run,
     mapCommandTools[command.op],
+    mapRuleProblems,
     call,
     async (tx, locked) => {
       const map = await loadMap(tx, locked.organizationId);
@@ -130,11 +135,17 @@ export function writeResearchMap<C extends MapCommand>(
           `organization ${locked.organizationId} has no template`
         );
       const result = await apply(
-        tx,
-        map,
-        { author: "agent", agentId: locked.agentId, runId: locked.id },
-        command,
-        source
+        {
+          tx,
+          map,
+          editor: {
+            author: "agent",
+            agentId: locked.agentId,
+            runId: locked.id,
+          },
+          source,
+        },
+        command
       );
       if (result.kind !== "ok") return result;
       return {
@@ -148,12 +159,12 @@ export function writeResearchMap<C extends MapCommand>(
 
 export type OwnerMapEditRefusal = MapRuleProblem | "stage_closed";
 
-export async function editResearchMap<C extends MapCommand>(
+export async function editResearchMap<Op extends MapOp>(
   db: Database,
   organizationId: string,
-  command: C,
+  command: MapCommand<Op>,
   source: RecordSource
-): Promise<Stored<MapCommandValue<C>, OwnerMapEditRefusal>> {
+): Promise<Stored<MapCommandValue<Op>, OwnerMapEditRefusal>> {
   if (!isUuid(organizationId)) return refused("not_found");
   return db.transaction(async (tx) => {
     const org = await lockOrganization(tx, organizationId);
@@ -168,11 +179,8 @@ export async function editResearchMap<C extends MapCommand>(
     );
     if (!lead) invariantBroken(`organization ${organizationId} has no Lead`);
     const applied = await apply(
-      tx,
-      map,
-      { author: "owner", leadAgentId: lead.id },
-      command,
-      source
+      { tx, map, editor: { author: "owner", leadAgentId: lead.id }, source },
+      command
     );
     if (applied.kind === "invalid") return refused(applied.problem);
     return stored(applied.value, {
@@ -269,10 +277,7 @@ export async function findResearchNodeDetail(
   return {
     ...toNode(row),
     tasks: linked,
-    artifacts: taskArtifacts.map(({ createdAt, ...a }) => ({
-      ...a,
-      createdAt: createdAt.toISOString(),
-    })),
+    artifacts: taskArtifacts.map(toArtifactSummary),
     edits: edits.map(toEdit),
   };
 }
@@ -282,21 +287,15 @@ async function loadMap(
   tx: Executor,
   organizationId: string
 ): Promise<MapSnapshot | undefined> {
-  const [template] = await tx
-    .select({
-      nodeKinds: flowTemplates.nodeKinds,
-      linkKinds: flowTemplates.linkKinds,
-    })
-    .from(flowTemplates)
-    .where(eq(flowTemplates.organizationId, organizationId));
-  if (!template) return undefined;
+  const kinds = await selectFlowKinds(tx, organizationId);
+  if (!kinds) return undefined;
   const rows = await tx
     .select()
     .from(researchNodes)
     .where(eq(researchNodes.organizationId, organizationId));
   return {
     organizationId,
-    ...template,
+    ...kinds,
     nodes: new Map(rows.map((r) => [r.id, toNode(r)])),
   };
 }
@@ -305,73 +304,111 @@ type Applied<T> =
   | { kind: "ok"; value: T; event: Event | undefined; wake: Wake | undefined }
   | { kind: "invalid"; problem: MapRuleProblem };
 
-async function apply<C extends MapCommand>(
-  tx: Executor,
-  map: MapSnapshot,
-  editor: MapEditor,
-  command: C,
-  source: RecordSource
-): Promise<Applied<MapCommandValue<C>>> {
-  const c = command as MapCommand;
-  let plan: MapPlan<unknown>;
-  switch (c.op) {
-    case "create_node":
-      plan = planNodeCreation(map, editor, c.input, source);
-      break;
-    case "update_node":
-      plan = planNodeUpdate(map, editor, c.nodeId, c.input, source);
-      break;
-    case "assign_parent":
-    case "change_parent":
-      plan = planParentChange(
-        map,
-        editor,
-        c.nodeId,
-        c.parentNodeId,
-        c.op,
-        source
-      );
-      break;
-    case "add_link":
-      plan = planLinkAddition(map, editor, c.input, source);
-      break;
-    case "discard_node":
-      plan = planDiscard(map, editor, c.nodeId, source);
-      break;
-    case "restore_node":
-      plan = planRestore(map, editor, c.nodeId, source);
-      break;
-    case "link_task":
-    case "relink_task":
-    case "unlink_task": {
-      const task = await selectTaskRow(tx, map.organizationId, c.taskId);
-      if (!task) return { kind: "invalid", problem: "not_found" };
-      plan = planTaskNodeLink(
-        map,
-        editor,
-        task,
-        linkedResearchNodeId(c),
-        c.op,
-        source
-      );
-      break;
-    }
-  }
+type MapScene = {
+  tx: Executor;
+  map: MapSnapshot;
+  editor: MapEditor;
+  source: RecordSource;
+};
+
+async function applyPlan<T>(
+  { tx }: MapScene,
+  plan: MapPlan<T>
+): Promise<Applied<T>> {
   if (typeof plan === "string") return { kind: "invalid", problem: plan };
   const edited = plan.kind === "edit" ? plan : undefined;
-  const event = edited && (await store(tx, edited));
-  // 작업 연결 명령은 저장 뒤의 작업 전체를 돌려준다.
-  const value =
-    "taskId" in c
-      ? toTask((await selectTaskRow(tx, map.organizationId, c.taskId))!)
-      : plan.value;
   return {
     kind: "ok",
-    value: value as MapCommandValue<C>,
-    event,
+    value: plan.value,
+    event: edited && (await store(tx, edited)),
     wake: edited?.wake,
   };
 }
+
+/** 저장 뒤의 작업 전체를 돌려준다. */
+async function applyTaskLink(
+  scene: MapScene,
+  command: MapCommand<TaskLinkOp>
+): Promise<Applied<Task>> {
+  const { tx, map, editor, source } = scene;
+  const task = await selectTaskRow(tx, map.organizationId, command.taskId);
+  if (!task) return { kind: "invalid", problem: "not_found" };
+  const result = await applyPlan(
+    scene,
+    planTaskNodeLink(
+      map,
+      editor,
+      task,
+      linkedResearchNodeId(command),
+      command.op,
+      source
+    )
+  );
+  if (result.kind === "invalid") return result;
+  const linked = await selectTaskRow(tx, map.organizationId, command.taskId);
+  if (!linked) invariantBroken(`task ${task.id} vanished under the lock`);
+  return { ...result, value: toTask(linked) };
+}
+
+const applyParentChange = (
+  scene: MapScene,
+  { op, nodeId, parentNodeId }: MapCommand<"assign_parent" | "change_parent">
+) =>
+  applyPlan(
+    scene,
+    planParentChange(
+      scene.map,
+      scene.editor,
+      nodeId,
+      parentNodeId,
+      op,
+      scene.source
+    )
+  );
+
+const applyMapCommand: {
+  [Op in MapOp]: (
+    scene: MapScene,
+    command: MapCommand<Op>
+  ) => Promise<Applied<MapCommandValue<Op>>>;
+} = {
+  create_node: (scene, { input }) =>
+    applyPlan(
+      scene,
+      planNodeCreation(scene.map, scene.editor, input, scene.source)
+    ),
+  update_node: (scene, { nodeId, input }) =>
+    applyPlan(
+      scene,
+      planNodeUpdate(scene.map, scene.editor, nodeId, input, scene.source)
+    ),
+  assign_parent: applyParentChange,
+  change_parent: applyParentChange,
+  add_link: (scene, { input }) =>
+    applyPlan(
+      scene,
+      planLinkAddition(scene.map, scene.editor, input, scene.source)
+    ),
+  discard_node: (scene, { nodeId }) =>
+    applyPlan(
+      scene,
+      planDiscard(scene.map, scene.editor, nodeId, scene.source)
+    ),
+  restore_node: (scene, { nodeId }) =>
+    applyPlan(
+      scene,
+      planRestore(scene.map, scene.editor, nodeId, scene.source)
+    ),
+  link_task: applyTaskLink,
+  relink_task: applyTaskLink,
+  unlink_task: applyTaskLink,
+};
+
+const apply = <Op extends MapOp>(
+  scene: MapScene,
+  command: MapCommand<Op>
+): Promise<Applied<MapCommandValue<Op>>> =>
+  applyMapCommand[command.op](scene, command);
 
 /** 노드가 같은 조직의 폐기되지 않은 노드인지는 작업을 쓰기 전에 확인해야 한다(여기서 거부되면 오류다). */
 export async function linkCreatedTask(
@@ -385,11 +422,13 @@ export async function linkCreatedTask(
   const result =
     map &&
     (await apply(
-      tx,
-      map,
-      { author: "agent", agentId: run.agentId, runId: run.id },
-      { op: "link_task", taskId, researchNodeId },
-      source
+      {
+        tx,
+        map,
+        editor: { author: "agent", agentId: run.agentId, runId: run.id },
+        source,
+      },
+      { op: "link_task", taskId, researchNodeId }
     ));
   if (result?.kind !== "ok")
     invariantBroken(`task ${taskId} could not be linked to ${researchNodeId}`);
@@ -485,15 +524,6 @@ const editorRow = (actor: MapActor) => ({
   editorRunId: actor.author === "agent" ? actor.runId : null,
 });
 
-const actorOf = (
-  author: MapActor["author"],
-  agentId: string | null,
-  runId: string | null
-): MapActor =>
-  author === "owner"
-    ? { author }
-    : { author, agentId: agentId!, runId: runId! };
-
 const nodeRow = ({ createdBy, ...node }: ResearchNode) => ({
   ...node,
   ...createdByRow(createdBy),
@@ -511,7 +541,14 @@ const toNode = ({
   ...row
 }: typeof researchNodes.$inferSelect): ResearchNode => ({
   ...row,
-  createdBy: actorOf(createdByAuthor, createdByAgentId, createdByRunId),
+  createdBy: storedAuthor(
+    {
+      author: createdByAuthor,
+      agentId: createdByAgentId,
+      runId: createdByRunId,
+    },
+    `research node ${row.id}`
+  ),
   createdAt: createdAt.toISOString(),
   updatedAt: updatedAt.toISOString(),
 });
@@ -525,7 +562,14 @@ const toLink = ({
   ...row
 }: typeof researchLinks.$inferSelect): ResearchLink => ({
   ...row,
-  createdBy: actorOf(createdByAuthor, createdByAgentId, createdByRunId),
+  createdBy: storedAuthor(
+    {
+      author: createdByAuthor,
+      agentId: createdByAgentId,
+      runId: createdByRunId,
+    },
+    `research link ${row.id}`
+  ),
   createdAt: createdAt.toISOString(),
 });
 
@@ -538,6 +582,9 @@ const toEdit = ({
   ...row
 }: typeof researchMapEdits.$inferSelect): ResearchMapEdit => ({
   ...row,
-  editor: actorOf(editorAuthor, editorAgentId, editorRunId),
+  editor: storedAuthor(
+    { author: editorAuthor, agentId: editorAgentId, runId: editorRunId },
+    `research map edit ${row.id}`
+  ),
   createdAt: createdAt.toISOString(),
 });

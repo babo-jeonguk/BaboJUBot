@@ -743,6 +743,27 @@ export const workspaceEntryResolutions = workspacePackages.reduce(
 export const repositoryPath = (filename) =>
   path.relative(repositoryRoot, filename).replaceAll("\\", "/");
 
+function relativeTarget(filename, source) {
+  const file = withoutExtension(
+    path.posix.normalize(
+      path.posix.join(path.posix.dirname(repositoryPath(filename)), source)
+    )
+  );
+  const pkg = workspacePackages.find((each) =>
+    file.startsWith(`${each.folder}/`)
+  );
+  const entry = pkg
+    ? Object.keys(pkg.files).find((key) => pkg.files[key] === file)
+    : undefined;
+  return {
+    package: pkg,
+    entry,
+    exported: entry !== undefined,
+    file,
+    relative: true,
+  };
+}
+
 /**
  * 같은 대상을 상대 경로·자기 패키지 이름·확장자 없는 철자로 적어도 같은 답이다. workspace 패키지가 아닌 이름은 `undefined`다.
  * `package`가 없으면 저장소 밖, `entry`는 상대 경로면 그 파일을 내보내는 입구(없으면 `undefined`), `file`은 확장자를 뗀 저장소 기준 경로이고
@@ -750,26 +771,7 @@ export const repositoryPath = (filename) =>
  */
 export function targetOf(filename, source) {
   if (typeof source !== "string") return undefined;
-  if (source.startsWith(".")) {
-    const file = withoutExtension(
-      path.posix.normalize(
-        path.posix.join(path.posix.dirname(repositoryPath(filename)), source)
-      )
-    );
-    const pkg = workspacePackages.find((each) =>
-      file.startsWith(`${each.folder}/`)
-    );
-    const entry = pkg
-      ? Object.keys(pkg.files).find((key) => pkg.files[key] === file)
-      : undefined;
-    return {
-      package: pkg,
-      entry,
-      exported: entry !== undefined,
-      file,
-      relative: true,
-    };
-  }
+  if (source.startsWith(".")) return relativeTarget(filename, source);
   const pkg = workspacePackages.find(
     (each) => source === each.name || source.startsWith(`${each.name}/`)
   );

@@ -23,6 +23,7 @@ import {
   supervisorStopLimitMs,
   trialLimitMs,
   type TreeLaunch,
+  type TreeSignal,
 } from "./supervised.ts";
 import { reportAfter } from "./test-tiers.ts";
 
@@ -345,7 +346,7 @@ type TreeRunLaunch = Omit<TreeLaunch, "stdio"> & {
 };
 type TreeRunResult = {
   code: number | null;
-  signal: NodeJS.Signals | null;
+  signal: TreeSignal | null;
   stdout: string;
   stderr: string;
 };

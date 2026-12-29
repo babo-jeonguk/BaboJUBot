@@ -102,6 +102,7 @@ function Toast({
   const held = hovered || focused;
   useEffect(() => onHold(toast.id, held), [held, onHold, toast.id]);
   const close = () => onDismiss(toast.id);
+  const { action } = toast;
   return (
     <div
       data-testid="toast"
@@ -117,16 +118,16 @@ function Toast({
       }}
     >
       <span className="min-w-0 py-1 pr-2">{toast.message}</span>
-      {toast.action && (
+      {action && (
         <button
           type="button"
           className="shrink-0 rounded-xl px-3 py-1.5 font-semibold text-brand-200 transition hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-brand-200"
           onClick={() => {
-            toast.action!.onAction();
+            action.onAction();
             close();
           }}
         >
-          {toast.action.label}
+          {action.label}
         </button>
       )}
       <Tip content="닫기">

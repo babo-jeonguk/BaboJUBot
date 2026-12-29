@@ -25,17 +25,8 @@ import {
   runStatuses,
   submissionStatusesAwaitingDecision,
   taskStatuses,
-  type AgentAppearance,
-  type ApprovalProposal,
-  type DecidedWorker,
-  type Destination,
-  type FlowKind,
-  type NewEvent,
-  type SessionState,
-  type SessionMaintenance,
-  type OrgToolName,
+  wakeKinds,
   type ResearchNodeWorkStatus,
-  type Usage,
   type WakeKind,
 } from "@babojubot/contracts";
 import { sql } from "drizzle-orm";
@@ -78,10 +69,7 @@ export const organizations = pgTable(
     publishToGitHubApproval: boolean("publish_to_github_approval")
       .notNull()
       .default(false),
-    networkDestinations: jsonb("network_destinations")
-      .$type<Destination[]>()
-      .notNull()
-      .default([]),
+    networkDestinations: jsonb("network_destinations").notNull().default([]),
     pausedFrom: text("paused_from", { enum: lifecycleStages }),
     workspaceIdentityAt: timestamp("workspace_identity_at", {
       withTimezone: true,
@@ -130,7 +118,7 @@ export const agents = pgTable(
       withTimezone: true,
       mode: "date",
     }),
-    appearance: jsonb("appearance").$type<AgentAppearance>(),
+    appearance: jsonb("appearance"),
     provider: text("provider").notNull(),
     model: text("model"),
     sessionGeneration: integer("session_generation").notNull().default(0),
@@ -229,15 +217,15 @@ export const runs = pgTable(
     provider: text("provider").notNull(),
     model: text("model"),
     instructionsBundleVersion: text("instructions_bundle_version"),
-    sessionBefore: jsonb("session_before").$type<SessionState>(),
-    sessionAfter: jsonb("session_after").$type<SessionState>(),
-    toolCatalog: jsonb("tool_catalog").$type<OrgToolName[]>(),
+    sessionBefore: jsonb("session_before"),
+    sessionAfter: jsonb("session_after"),
+    toolCatalog: jsonb("tool_catalog"),
     /** 세션 자리(core `sessionTaskOf`)다. 작업 표가 실행 시도를 참조하므로 여기서는 FK를 두지 않는다. */
     sessionTaskId: uuid("session_task_id"),
     sessionGeneration: integer("session_generation").notNull().default(0),
     summary: text("summary"),
     error: text("error"),
-    usage: jsonb("usage").$type<Usage>(),
+    usage: jsonb("usage"),
     startedAt: timestamp("started_at", {
       withTimezone: true,
       mode: "date",
@@ -378,9 +366,9 @@ export const approvals = pgTable(
     requestedByAgentId: uuid("requested_by_agent_id").notNull(),
     requestedByRunId: uuid("requested_by_run_id").notNull(),
     previousApprovalId: uuid("previous_approval_id"),
-    proposal: jsonb("proposal").$type<ApprovalProposal>().notNull(),
+    proposal: jsonb("proposal").notNull(),
     decisionNote: text("decision_note"),
-    decidedWorkers: jsonb("decided_workers").$type<DecidedWorker[]>(),
+    decidedWorkers: jsonb("decided_workers"),
     decidedAt: timestamp("decided_at", { withTimezone: true, mode: "date" }),
     createdAt: createdAt(),
   },
@@ -428,8 +416,8 @@ export const flowTemplates = pgTable(
     name: text("name").notNull(),
     label: text("label").notNull(),
     description: text("description").notNull(),
-    nodeKinds: jsonb("node_kinds").$type<FlowKind[]>().notNull(),
-    linkKinds: jsonb("link_kinds").$type<FlowKind[]>().notNull(),
+    nodeKinds: jsonb("node_kinds").notNull(),
+    linkKinds: jsonb("link_kinds").notNull(),
     source: text("source").notNull(),
     sourceDigest: text("source_digest").notNull(),
     createdAt: createdAt(),
@@ -753,7 +741,7 @@ export const artifacts = pgTable(
     title: text("title").notNull(),
     format: text("format", { enum: artifactFormats }).notNull(),
     content: text("content").notNull(),
-    file: jsonb("file").$type<import("@babojubot/contracts").ArtifactFile>(),
+    file: jsonb("file"),
     fileBytes: text("file_bytes"),
     createdByAgentId: uuid("created_by_agent_id").notNull(),
     createdByRunId: uuid("created_by_run_id").notNull(),
@@ -967,11 +955,6 @@ const wakeSourceColumns = {
   result_changes_requested: "result_submission_id",
   intent_recovery: "interrupted_run_id",
 } as const satisfies Record<Exclude<WakeKind, SourcelessWakeKind>, string>;
-const wakeKinds = [
-  ...Object.keys(wakeSourceColumns),
-  ...sourcelessWakeKinds,
-] as WakeKind[];
-
 export const wakes = pgTable(
   "wakes",
   {
@@ -982,7 +965,7 @@ export const wakes = pgTable(
       .references(() => organizations.id),
     agentId: uuid("agent_id").notNull(),
     kind: text("kind", {
-      enum: wakeKinds as [WakeKind, ...WakeKind[]],
+      enum: wakeKinds,
     }).notNull(),
     messageId: uuid("message_id"),
     approvalId: uuid("approval_id"),
@@ -1218,10 +1201,8 @@ export const agentSessions = pgTable(
     taskId: uuid("task_id"),
     provider: text("provider").notNull(),
     instructionsBundleVersion: text("instructions_bundle_version"),
-    state: jsonb("state").$type<SessionState>().notNull(),
-    maintenance: jsonb("maintenance").$type<
-      SessionMaintenance & { tools?: OrgToolName[] }
-    >(),
+    state: jsonb("state").notNull(),
+    maintenance: jsonb("maintenance"),
     runId: uuid("run_id").notNull(),
   },
   (t) => [
@@ -1307,8 +1288,8 @@ export const events = pgTable(
       .references(() => organizations.id),
     agentId: uuid("agent_id"),
     runId: uuid("run_id"),
-    type: text("type").$type<NewEvent["type"]>().notNull(),
-    payload: jsonb("payload").$type<NewEvent["payload"]>().notNull(),
+    type: text("type").notNull(),
+    payload: jsonb("payload").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),

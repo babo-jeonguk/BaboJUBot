@@ -1,13 +1,19 @@
 import type {
   AgentInstructions,
   EditInstructionCopyInput,
+  FlowKinds,
   FlowTemplateCopy,
   InstructionCopy,
   InstructionEditor,
   InstructionRevision,
   InstructionRevisionSummary,
 } from "@babojubot/contracts";
-import { invariantBroken } from "@babojubot/contracts";
+import {
+  flowKindsSchema,
+  flowTemplateCopySchema,
+  instructionRevisionNumberSchema,
+  invariantBroken,
+} from "@babojubot/contracts";
 import {
   findLead,
   instructionsBundleVersion,
@@ -34,6 +40,8 @@ import {
   instructionRevisions,
   wakes,
 } from "./schema.ts";
+import { storedAuthor } from "./stored-author.ts";
+import { readStored } from "./stored-contract.ts";
 
 export type InstructionCopyRef = {
   organizationId: string;
@@ -181,7 +189,8 @@ export async function findInstructionRevision(
   number: number
 ): Promise<InstructionRevision | undefined> {
   if (!isCopyRef(ref)) return undefined;
-  if (!Number.isSafeInteger(number) || number < 1) return undefined;
+  if (!instructionRevisionNumberSchema.safeParse(number).success)
+    return undefined;
   const [row] = await db
     .select({
       ...revisionSummaryColumns,
@@ -208,7 +217,35 @@ export async function findFlowTemplate(
     .select()
     .from(flowTemplates)
     .where(eq(flowTemplates.organizationId, organizationId));
-  return row && withIsoTime(row);
+  return (
+    row &&
+    readStored(
+      { table: "flow_templates", id: row.id, reading: "copy" },
+      flowTemplateCopySchema,
+      withIsoTime(row)
+    )
+  );
+}
+
+export async function selectFlowKinds(
+  db: Executor,
+  organizationId: string
+): Promise<FlowKinds | undefined> {
+  const [row] = await db
+    .select({
+      id: flowTemplates.id,
+      nodeKinds: flowTemplates.nodeKinds,
+      linkKinds: flowTemplates.linkKinds,
+    })
+    .from(flowTemplates)
+    .where(eq(flowTemplates.organizationId, organizationId));
+  if (!row) return undefined;
+  const { id, ...kinds } = row;
+  return readStored(
+    { table: "flow_templates", id, reading: "kinds" },
+    flowKindsSchema,
+    kinds
+  );
 }
 
 const copyWhere = (ref: InstructionCopyRef) =>
@@ -243,25 +280,6 @@ const editorRow = (editor: InstructionEditor) => ({
   editorRunId: editor.author === "agent" ? editor.runId : null,
 });
 
-function editorOf(
-  editorAuthor: InstructionEditor["author"],
-  editorAgentId: string | null,
-  editorRunId: string | null
-): InstructionEditor {
-  switch (editorAuthor) {
-    case "agent":
-      return {
-        author: editorAuthor,
-        agentId: editorAgentId!,
-        runId: editorRunId!,
-      };
-    case "owner":
-      return { author: "owner" };
-    case "copy":
-      return { author: "copy" };
-  }
-}
-
 const toRevisionSummary = ({
   editorAuthor,
   editorAgentId,
@@ -273,6 +291,9 @@ const toRevisionSummary = ({
   "content"
 >): InstructionRevisionSummary => ({
   ...row,
-  editor: editorOf(editorAuthor, editorAgentId, editorRunId),
+  editor: storedAuthor(
+    { author: editorAuthor, agentId: editorAgentId, runId: editorRunId },
+    `instruction revision ${row.id}`
+  ),
   createdAt: createdAt.toISOString(),
 });

@@ -648,7 +648,7 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
   ) {
     const gate = owner.gate();
     agents.queue(leadId, (request) =>
-      holdAfter(defaultScriptSelector(request)!, writes(stopAfter), gate.wait)
+      holdAfter(defaultScriptSelector(request), writes(stopAfter), gate.wait)
     );
     await trigger();
     await heldRun(gate);

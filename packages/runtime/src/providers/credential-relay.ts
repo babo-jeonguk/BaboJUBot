@@ -116,7 +116,7 @@ const droppedResponseHeaders = new Set([
 
 const redirects = new Set([301, 302, 303, 307, 308]);
 
-function keep(
+function withoutHeaders(
   headers: http.IncomingHttpHeaders,
   dropped: ReadonlySet<string>
 ): http.OutgoingHttpHeaders {
@@ -179,8 +179,8 @@ function presentedTokens(req: http.IncomingMessage): string[] {
   const found: string[] = [];
   const authorization = req.headers.authorization;
   if (typeof authorization === "string") {
-    const match = /^Bearer\s+(\S+)$/i.exec(authorization.trim());
-    if (match) found.push(match[1]!);
+    const [, bearer] = /^Bearer\s+(\S+)$/i.exec(authorization.trim()) ?? [];
+    if (bearer !== undefined) found.push(bearer);
   }
   const key = req.headers["x-api-key"];
   if (typeof key === "string" && key) found.push(key);
@@ -287,8 +287,8 @@ export function createCredentialRelay(options: {
           "credential relay is not available"
         );
       // 거두지 못하고 만료된 권한을 정리한다.
-      for (const [token, state] of grants)
-        if (state.expiresAt <= now()) revoke(token, false);
+      for (const [granted, state] of grants)
+        if (state.expiresAt <= now()) revoke(granted, false);
       const token = randomBytes(32).toString("base64url");
       const failure = new AbortController();
       const stop = () => revoke(token, false);
@@ -313,12 +313,15 @@ export function createCredentialRelay(options: {
     handle(req, res) {
       void (async () => {
         // 이 중계가 발급한 권한인 값만 본다. 서로 다른 권한 둘을 실은 요청은 어느 실행인지 정할 수 없어 거부한다.
-        const known = [
-          ...new Set(presentedTokens(req).filter((value) => grants.has(value))),
-        ];
-        if (known.length !== 1) return deny(res, 401, "relay_grant_invalid");
-        const token = known[0]!;
-        const state = grants.get(token)!;
+        const [known, ...others] = [...new Set(presentedTokens(req))].flatMap(
+          (value) => {
+            const granted = grants.get(value);
+            return granted ? [{ token: value, state: granted }] : [];
+          }
+        );
+        if (!known || others.length > 0)
+          return deny(res, 401, "relay_grant_invalid");
+        const { token, state } = known;
         if (state.expiresAt <= now()) {
           revoke(token, false);
           return deny(res, 401, "relay_grant_invalid");
@@ -345,11 +348,14 @@ export function createCredentialRelay(options: {
         res.once("close", () => {
           gone = true;
         });
-        let credential: string | undefined;
-        if (!route.fixed) {
+        let source:
+          | { fixed: http.OutgoingHttpHeaders }
+          | { fixed?: undefined; credential: string };
+        if (route.fixed) source = { fixed: route.fixed };
+        else {
           const pending = { destroy: () => res.destroy() };
           state.inflight.add(pending);
-          credential = await read();
+          const credential = await read();
           state.inflight.delete(pending);
           if (gone) return;
           if (grants.get(token) !== state)
@@ -358,20 +364,21 @@ export function createCredentialRelay(options: {
             fail("unreadable");
             return deny(res, 503, "relay_unavailable");
           }
+          source = { credential };
         }
         let secrets: readonly string[] = [];
         let outgoing: http.ClientRequest;
         try {
           let headers: http.OutgoingHttpHeaders;
-          if (route.fixed) {
+          if (source.fixed) {
             headers = {
-              ...keep(req.headers, dropped),
-              ...route.fixed,
+              ...withoutHeaders(req.headers, dropped),
+              ...source.fixed,
               "accept-encoding": "identity",
             };
           } else {
             const injection = (route.authorize ?? profile.authorize)(
-              credential!
+              source.credential
             );
             secrets = injection.secrets.filter((secret) => secret.length > 0);
             if (secrets.length === 0)
@@ -380,7 +387,7 @@ export function createCredentialRelay(options: {
                 "no secret to inject"
               );
             headers = {
-              ...keep(req.headers, dropped),
+              ...withoutHeaders(req.headers, dropped),
               ...injection.headers,
               // 프로그램의 값이 상류에 닿지 않게 한다. 압축 응답은 원본을 확인할 수 없어 거부한다.
               "accept-encoding": "identity",
@@ -402,7 +409,7 @@ export function createCredentialRelay(options: {
             "the relay could not send a request upstream",
             { cause: error }
           );
-          if (!route.fixed) fail("unusable", credential);
+          if (!source.fixed) fail("unusable", source.credential);
           return deny(res, 503, "relay_unavailable");
         }
         // 중계가 끊은 것(떠남·취소)이 먼저 알려지므로 뒤따르는 상류 오류를 상류 장애로 남기지 않는다.
@@ -459,9 +466,9 @@ export function createCredentialRelay(options: {
           }
           // 권한을 확인한 요청이 거부됐으면 원본 로그인이 거부된 것이다. 연결을 실패로 두고 모든 권한을 거둬, 프로그램의 재시도가 상류에 닿지 않게 한다.
           // 고정 값 경로의 거부는 연결의 로그인과 상관없으므로 그대로 넘긴다.
-          if (status === 401 && !route.fixed) {
+          if (status === 401 && !source.fixed) {
             answer.refuse();
-            fail("rejected", credential);
+            fail("rejected", source.credential);
             return deny(res, 503, "relay_login_rejected");
           }
           // 압축 응답은 안에서 원본을 확인할 수 없다. 상류에 압축하지 않은 응답을 요청했으므로, 그래도 압축해 오면 거부한다.
@@ -488,7 +495,10 @@ export function createCredentialRelay(options: {
             answer.refuse();
             return deny(res, 502, "relay_response_refused");
           }
-          res.writeHead(status, keep(incoming.headers, droppedResponseHeaders));
+          res.writeHead(
+            status,
+            withoutHeaders(incoming.headers, droppedResponseHeaders)
+          );
           // 본문을 막아 끊어도 프로그램이 상태와 header를 읽도록 먼저 보낸다.
           res.flushHeaders();
           // 고정 값 경로에는 넣은 비밀이 없어 거르개를 두지 않는다.

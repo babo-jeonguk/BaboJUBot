@@ -40,6 +40,25 @@ export type ArtifactFormat = z.infer<typeof artifactFormatSchema>;
 // 도구 정의의 pattern으로 그대로 나가므로 같은 뜻의 `\0` 표기를 쓰지 않는다: 일부 모델 서비스가 그 표기를 담은 요청 전체를 거부했다.
 const nulFreePattern = String.raw`^[^\x00]*$`;
 
+/** 산출물의 내용이 오는 곳: 조직 폴더의 파일이나 글. 둘을 섞었거나 어느 쪽도 다 적지 않았으면 `null`이다. */
+export function artifactOrigin(input: {
+  path?: string;
+  format?: ArtifactFormat;
+  content?: string;
+}):
+  | { from: "file"; path: string }
+  | { from: "text"; format: ArtifactFormat; content: string }
+  | null {
+  const { path, format, content } = input;
+  if (path !== undefined)
+    return format === undefined && content === undefined
+      ? { from: "file", path }
+      : null;
+  return format !== undefined && content !== undefined
+    ? { from: "text", format, content }
+    : null;
+}
+
 export const recordArtifactInputSchema = z
   .strictObject({
     taskId: z.uuid(),
@@ -63,10 +82,7 @@ export const recordArtifactInputSchema = z
       .optional(),
   })
   .refine(
-    (input) =>
-      input.path !== undefined
-        ? input.format === undefined && input.content === undefined
-        : input.format !== undefined && input.content !== undefined,
+    (input) => artifactOrigin(input) !== null,
     "Provide either path or format and content"
   );
 export const artifactFileMaxBytes = 10 * 1024 * 1024;
@@ -82,9 +98,6 @@ export const artifactFileRefusals = [
   "file_unreadable",
 ] as const;
 export type ArtifactFileRefusal = (typeof artifactFileRefusals)[number];
-export type ArtifactFileRead =
-  | { ok: true; snapshot: ArtifactSnapshot }
-  | { ok: false; refusal: ArtifactFileRefusal };
 export const artifactFileSchema = z.object({
   name: z.string(),
   path: z.string(),
@@ -92,12 +105,20 @@ export const artifactFileSchema = z.object({
   size: z.number().int().nonnegative(),
 });
 export type ArtifactFile = z.infer<typeof artifactFileSchema>;
-export type ArtifactSnapshot = {
-  format: ArtifactFormat;
-  content: string;
-  file: ArtifactFile;
-  bytes: string;
-};
+/** `bytes`는 base64다. */
+export const artifactSnapshotSchema = z.object({
+  format: artifactFormatSchema,
+  content: z.string(),
+  file: artifactFileSchema,
+  bytes: z.string(),
+});
+export type ArtifactSnapshot = z.infer<typeof artifactSnapshotSchema>;
+/** 파일 경로 산출물의 읽기 결과. 거부도 고정할 수 있는 결과다. */
+export const artifactFileReadSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), snapshot: artifactSnapshotSchema }),
+  z.object({ ok: z.literal(false), refusal: z.enum(artifactFileRefusals) }),
+]);
+export type ArtifactFileRead = z.infer<typeof artifactFileReadSchema>;
 export type RecordArtifactInput = z.infer<typeof recordArtifactInputSchema>;
 
 export const sendAgentToAgentMessageInputSchema = z.strictObject({
@@ -148,6 +169,11 @@ export const taskCommentSchema = z.object({
   createdAt: time,
 });
 export type TaskComment = z.infer<typeof taskCommentSchema>;
+/** 에이전트가 도구로 남긴 댓글. */
+export const agentTaskCommentSchema = taskCommentSchema.extend({
+  author: z.literal("agent"),
+});
+export type AgentTaskComment = z.infer<typeof agentTaskCommentSchema>;
 
 export const artifactSchema = z.object({
   id: z.uuid(),

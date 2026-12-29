@@ -222,7 +222,30 @@ export const approvalSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type Approval = z.infer<typeof approvalSchema>;
-export type ApprovalProposal = Approval["proposal"];
+
+/** Lead가 올릴 때의 초기 연구 승인 요청. 아직 아무도 결정하지 않았다. */
+export const requestedInitialApprovalSchema = approvalSchema.options[0].extend({
+  status: z.literal("pending"),
+});
+
+type ProposedMember =
+  InitialResearchProposal["team"][number] | AddWorkerProposal;
+
+/** 승인하면 들어올 작업자마다 한 칸. 화면이 보이는 차례, 결정의 `choices`, 들어오는 차례가 모두 이것이다. */
+export function proposedMembers(
+  subject:
+    | { kind: "initial_research"; proposal: InitialResearchProposal }
+    | { kind: "add_worker"; proposal: AddWorkerProposal }
+): { member: ProposedMember; ordinal: number }[] {
+  if (subject.kind === "add_worker")
+    return [{ member: subject.proposal, ordinal: 1 }];
+  return subject.proposal.team.flatMap((member) =>
+    Array.from({ length: member.count }, (_, i) => ({
+      member,
+      ordinal: i + 1,
+    }))
+  );
+}
 
 /** `ordinal`은 그 Role 안의 순번(1부터)이다. */
 export type ProposedWorker = {
@@ -233,30 +256,26 @@ export type ProposedWorker = {
 };
 
 /** 결정의 `choices`와 `decidedWorkers`가 이 순서를 따른다. */
-export function proposedWorkers(
-  subject:
-    | { kind: "initial_research"; proposal: InitialResearchProposal }
-    | { kind: "add_worker"; proposal: AddWorkerProposal }
-): ProposedWorker[] {
-  if (subject.kind === "add_worker") {
-    const { role, label, choice } = subject.proposal;
-    return [{ role, label, ordinal: 1, choice }];
-  }
-  return subject.proposal.team.flatMap(({ role, label, count, choice }) =>
-    Array.from({ length: count }, (_, i) => ({
-      role,
-      label,
-      ordinal: i + 1,
-      choice,
-    }))
-  );
-}
+export const proposedWorkers = (
+  subject: Parameters<typeof proposedMembers>[0]
+): ProposedWorker[] =>
+  proposedMembers(subject).map(({ member, ordinal }) => ({
+    role: member.role,
+    label: member.label,
+    ordinal,
+    choice: member.choice,
+  }));
 
 export const addWorkerResultSchema = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("added"), agent: agentSchema }),
+  z.object({
+    status: z.literal("added"),
+    agent: agentSchema.extend({ role: z.literal("worker") }),
+  }),
   z.object({
     status: z.literal("pending_approval"),
-    approval: approvalSummarySchema,
+    approval: approvalSummarySchema.extend({
+      kind: z.literal("add_worker"),
+      status: z.literal("pending"),
+    }),
   }),
 ]);
-export type AddWorkerResult = z.infer<typeof addWorkerResultSchema>;

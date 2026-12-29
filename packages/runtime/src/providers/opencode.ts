@@ -23,6 +23,8 @@ import {
   orIfUnreadable,
   subtractUsage,
   usageAmount,
+  fieldsOf,
+  isRecord,
 } from "@babojubot/contracts";
 import {
   openRegularFile,
@@ -65,7 +67,6 @@ import {
 } from "./credential-relay.ts";
 import { providerDestinations } from "./destinations.ts";
 import { connectionFolders } from "./folders.ts";
-import { record } from "./record.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 import { AskAgain, EventFeed, EventStreamEnded } from "./opencode-events.ts";
 import { makeFolder } from "./owned-folder.ts";
@@ -126,7 +127,7 @@ const httpFailure = (status: number) =>
   );
 /** 원문 `message`·`response.body`는 모델 서비스의 응답·연구 내용·비밀값을 담을 수 있어 옮기지 않는다. */
 function failedExecution(error: unknown): RunResult {
-  const { type, status } = record(error);
+  const { type, status } = fieldsOf(error);
   const http = httpNote(status);
   if (typeof type !== "string")
     return failedWith(
@@ -196,6 +197,15 @@ class RequestTimedOut extends Error {
     super(`OpenCode did not answer ${route} in time`);
   }
 }
+/** 시도를 연 쪽(`exchange`)이 그 시도가 끝날 때(성공·실패·끊김 모두) `clear`로 푼다. */
+function requestLimit(clock: Clock, route: string, timeoutMs: number) {
+  const limit = new AbortController();
+  const timer = clock.setTimeout(
+    () => limit.abort(new RequestTimedOut(route)),
+    timeoutMs
+  );
+  return { signal: limit.signal, clear: () => clock.clearTimeout(timer) };
+}
 class ConnectionLost extends Error {
   override readonly name = "ConnectionLost";
   readonly code = "connection_lost";
@@ -243,8 +253,6 @@ function failureFor(error: unknown): RunResult {
   return failure();
 }
 // OpenCode 답은 종류마다 아래 판독 하나로만 읽고, 제품이 아는 모양이 아니면 빈 값·기본값으로 접지 않고 `UnreadableAnswer`로 실패한다.
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 /** 목록이 아니면 빈 목록으로 치지 않는다. */
 function listIn(answer: Record<string, unknown>, what: string): unknown[] {
   if (!Array.isArray(answer.data)) throw new UnreadableAnswer(what);
@@ -255,7 +263,7 @@ function objectsIn(
   what: string
 ): Record<string, unknown>[] {
   return listIn(answer, what).map((item) => {
-    if (!isObject(item)) throw new UnreadableAnswer(what);
+    if (!isRecord(item)) throw new UnreadableAnswer(what);
     return item;
   });
 }
@@ -264,11 +272,11 @@ function pluginsIn(answer: Record<string, unknown>): Record<string, unknown>[] {
   return objectsIn(answer, "the plugin list").map((item) => {
     const { source, state, features } = item;
     if (
-      !isObject(source) ||
+      !isRecord(source) ||
       typeof source.type !== "string" ||
-      !isObject(state) ||
+      !isRecord(state) ||
       typeof state.status !== "string" ||
-      !isObject(features)
+      !isRecord(features)
     )
       throw new UnreadableAnswer("the plugin list");
     return item;
@@ -283,7 +291,7 @@ function sessionIn(
 ): ListedSession {
   const { data } = answer;
   if (
-    !isObject(data) ||
+    !isRecord(data) ||
     typeof data.id !== "string" ||
     (expected !== undefined && data.id !== expected)
   )
@@ -305,7 +313,7 @@ function modelsIn(answer: Record<string, unknown>): ListedModel[] {
  * 이 모양만 "준비 중"으로 보고, 그 밖의 실패 답은 실패다.
  */
 const pluginsActivating = (body: unknown) => {
-  const answer = record(body);
+  const answer = fieldsOf(body);
   return (
     answer._tag === "ServiceUnavailableError" && answer.service === "plugin"
   );
@@ -387,7 +395,7 @@ function goKey(dataHome: string): string | undefined {
       .get() as { value?: unknown } | undefined;
     if (typeof row?.value !== "string") return undefined;
     const stored = row.value;
-    const value = orIfUnreadable(() => record(JSON.parse(stored)), undefined);
+    const value = orIfUnreadable(() => fieldsOf(JSON.parse(stored)), undefined);
     return value?.type === "key" && typeof value.key === "string" && value.key
       ? value.key
       : undefined;
@@ -752,10 +760,7 @@ export function createOpenCodeProvider(options: {
   ) => {
     const ahead = startups.get(folder);
     const previous = ahead ?? Promise.resolve();
-    let release!: () => void;
-    const done = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: done, resolve: release } = Promise.withResolvers<void>();
     const turn = previous.then(() => done);
     startups.set(folder, turn);
     void turn.then(() => {
@@ -851,10 +856,8 @@ export function createOpenCodeProvider(options: {
       signal.addEventListener("abort", abort, { once: true });
       listening = true;
       if (signal.aborted) abort();
-      let resolveUrl!: (url: string) => void;
-      const ready = new Promise<string>((resolve) => {
-        resolveUrl = resolve;
-      });
+      const { promise: ready, resolve: resolveUrl } =
+        Promise.withResolvers<string>();
       const started = attempt.usedBy(() =>
         startProcess({
           record: { home, folders: [attempt.recorded] },
@@ -873,7 +876,7 @@ export function createOpenCodeProvider(options: {
           // 이벤트의 처리도 실행이 받은 것이라, 끝나기 전에는 서버를 다 쓴 것이 아니다.
           alsoHandling: () => feed,
           onFrame: async (raw) => {
-            const url = record(raw).url;
+            const url = fieldsOf(raw).url;
             if (typeof url === "string") {
               if (container) {
                 const parsed = orIfUnreadable(() => new URL(url), undefined);
@@ -918,7 +921,7 @@ export function createOpenCodeProvider(options: {
         new Promise<never>((_, reject) =>
           lifetime.signal.addEventListener(
             "abort",
-            () => reject(lifetime.signal.reason as Error),
+            () => reject(lifetime.signal.reason),
             { once: true }
           )
         ),
@@ -962,18 +965,6 @@ export function createOpenCodeProvider(options: {
         activation.signal.addEventListener("abort", cut, { once: true });
         return () => activation.signal.removeEventListener("abort", cut);
       };
-      /** 시도를 연 쪽(`exchange`)이 그 시도가 끝날 때(성공·실패·끊김 모두) `clear`로 푼다. */
-      const limitOf = (route: string, timeout: number) => {
-        const limit = new AbortController();
-        const timer = clock.setTimeout(
-          () => limit.abort(new RequestTimedOut(route)),
-          timeout
-        );
-        return {
-          signal: limit.signal,
-          clear: () => clock.clearTimeout(timer),
-        };
-      };
       type RequestOptions = {
         method?: string;
         body?: unknown;
@@ -998,24 +989,24 @@ export function createOpenCodeProvider(options: {
           let release = waiting
             ? untilActivationEnds(step, () => new HttpFailure(503, true))
             : () => {};
-          let limit: ReturnType<typeof limitOf> | undefined;
-          const signal = AbortSignal.any(
+          let limit: ReturnType<typeof requestLimit> | undefined;
+          const stopped = AbortSignal.any(
             cut
               ? [lifetime.signal, step.signal, cut]
               : [lifetime.signal, step.signal]
           );
           try {
             if (waiting) {
-              await pauseOn(clock, activationPauseMs, signal);
-              signal.throwIfAborted();
+              await pauseOn(clock, activationPauseMs, stopped);
+              stopped.throwIfAborted();
             }
             // 요청 상한은 쉼 뒤에 건다(쉼은 활성화 시한에만 묶인다).
-            limit = limitOf(route, timeout);
+            limit = requestLimit(clock, route, timeout);
             const response = await fetch(base + route, {
               method,
               headers,
               body: body === undefined ? undefined : JSON.stringify(body),
-              signal: AbortSignal.any([signal, limit.signal]),
+              signal: AbortSignal.any([stopped, limit.signal]),
             }).catch((error: unknown) => {
               throw lostConnectionOr(error, route);
             });
@@ -1051,16 +1042,16 @@ export function createOpenCodeProvider(options: {
         }
       };
       /** 답 본문은 같은 시도 안에서 버린다. */
-      const request = (route: string, options: RequestOptions = {}) =>
-        exchange(route, options, async (response) => {
+      const request = (route: string, call: RequestOptions = {}) =>
+        exchange(route, call, async (response) => {
           await response.body?.cancel();
         });
       /** 해석할 수 없거나 객체가 아닌 본문은 빈 값으로 치지 않고 `UnreadableAnswer`다. */
-      const json = (route: string, options: RequestOptions = {}) =>
-        exchange(route, options, async (response) => {
+      const json = (route: string, call: RequestOptions = {}) =>
+        exchange(route, call, async (response) => {
           const value = await parsedBody(response, route);
-          if (!isObject(value))
-            throw new UnreadableAnswer(`${options.method ?? "GET"} ${route}`);
+          if (!isRecord(value))
+            throw new UnreadableAnswer(`${call.method ?? "GET"} ${route}`);
           return value;
         });
       /** 머리를 받을 때까지만 요청 상한에 묶인다. 흐름은 서버의 끝(lifetime)에 묶여 `close`가 서버를 닫으면 끝난다. */
@@ -1084,13 +1075,13 @@ export function createOpenCodeProvider(options: {
           let release = first ? () => {} : untilActivationEnds(step, reason);
           try {
             const seen = askAgain.count;
-            const signal = AbortSignal.any([step.signal, events.failed]);
-            const value = read(await json(route, { signal }));
+            const stopped = AbortSignal.any([step.signal, events.failed]);
+            const value = read(await json(route, { signal: stopped }));
             if (value !== undefined) return value;
             if (first) release = untilActivationEnds(step, reason);
             await askAgain.after(
               seen,
-              AbortSignal.any([lifetime.signal, signal])
+              AbortSignal.any([lifetime.signal, stopped])
             );
           } finally {
             release();
@@ -1499,12 +1490,9 @@ export function createOpenCodeProvider(options: {
         finished = false,
         success = false,
         failedError: unknown;
-      let end!: () => void;
-      const ended = new Promise<void>((resolve) => {
-        end = resolve;
-      });
+      const { promise: ended, resolve: end } = Promise.withResolvers<void>();
       const events = feed.follow(async (event) => {
-        const payload = record(event.data);
+        const payload = fieldsOf(event.data);
         if (payload.sessionID !== id) return "more";
         if (event.type === "session.execution.started") {
           began = true;
@@ -1657,10 +1645,12 @@ function isFree(model: Record<string, unknown>) {
     Array.isArray(model.cost) &&
     model.cost.length > 0 &&
     model.cost.every(
-      (item) => record(item).input === 0 && record(item).output === 0
+      (item) => fieldsOf(item).input === 0 && fieldsOf(item).output === 0
     )
   );
 }
+const usageSince = (unit: UsageUnit, after: unknown, before: unknown) =>
+  subtractUsage(unit, usageAmount(unit, after), usageAmount(unit, before) ?? 0);
 /**
  * 실행 전·후 세션 누계의 차이. 실행 후 값이 없으면 보고 안 됨이고, 실행 전 값이 보고 안 됐으면 0으로 본다(새 세션).
  * 잘못된 값과 줄어든 누계는 그 항목만 비운다.
@@ -1670,17 +1660,15 @@ function sessionUsage(
   before: Record<string, unknown>,
   after: Record<string, unknown>
 ): Usage {
-  const b = record(before.tokens),
-    a = record(after.tokens),
-    bc = record(b.cache),
-    ac = record(a.cache);
-  const delta = (unit: UsageUnit, a: unknown, b: unknown) =>
-    subtractUsage(unit, usageAmount(unit, a), usageAmount(unit, b) ?? 0);
+  const b = fieldsOf(before.tokens),
+    a = fieldsOf(after.tokens),
+    bc = fieldsOf(b.cache),
+    ac = fieldsOf(a.cache);
   return providerUsage(provider, {
-    inputTokens: delta("tokens", a.input, b.input),
-    outputTokens: delta("tokens", a.output, b.output),
-    cacheReadTokens: delta("tokens", ac.read, bc.read),
-    cacheWriteTokens: delta("tokens", ac.write, bc.write),
-    costUsd: delta("usd", after.cost, before.cost),
+    inputTokens: usageSince("tokens", a.input, b.input),
+    outputTokens: usageSince("tokens", a.output, b.output),
+    cacheReadTokens: usageSince("tokens", ac.read, bc.read),
+    cacheWriteTokens: usageSince("tokens", ac.write, bc.write),
+    costUsd: usageSince("usd", after.cost, before.cost),
   });
 }

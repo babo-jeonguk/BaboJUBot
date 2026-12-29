@@ -228,8 +228,11 @@ async function classifyJob(failure, job, context) {
       `${base(context)}/repos/${context.repository}/check-runs/${job.id}/annotations`,
       context
     );
-  } catch (failure) {
-    return { kind: "unknown", cause: { code: "NOTES_UNREAD", failure } };
+  } catch (error) {
+    return {
+      kind: "unknown",
+      cause: { code: "NOTES_UNREAD", failure: error },
+    };
   }
   if (!notes.every((each) => typeof each?.message === "string"))
     return { kind: "unknown", cause: { code: "NOTES_MALFORMED" } };

@@ -420,6 +420,7 @@ function WorkerChoiceTable({
       >
         {workers.map((w, i) => {
           const value = shown[i];
+          const unchanged = base[i];
           const changed = draft?.[i] !== undefined;
           const name = `${w.label} ${w.ordinal}번`;
           return (
@@ -459,7 +460,7 @@ function WorkerChoiceTable({
                   onChange={(next) =>
                     onChange(
                       i,
-                      base[i] && sameProviderChoice(next, base[i]!)
+                      unchanged && sameProviderChoice(next, unchanged)
                         ? undefined
                         : next
                     )

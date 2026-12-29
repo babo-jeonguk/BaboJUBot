@@ -142,11 +142,11 @@ if (server)
   );
 
 async function start() {
-  const { handle, label } = await openConfiguredDatabase();
-  if (stopping) return { handle, label, server: undefined };
+  const database = await openConfiguredDatabase();
+  if (stopping) return { ...database, server: undefined };
   try {
-    const server = await startServer({
-      db: handle.db,
+    const running = await startServer({
+      db: database.handle.db,
       work: createServerWork(),
       lateWork,
       server: http.createServer(),
@@ -157,7 +157,7 @@ async function start() {
       // 컨테이너에서 이 컴퓨터의 DB 포트에 닿지 않는지도 안전 확인에서 본다.
       isolation: {
         docker: createDockerEnvironment(containerSettings),
-        protectedPorts: [Number(new URL(handle.url).port) || 5432],
+        protectedPorts: [Number(new URL(database.handle.url).port) || 5432],
       },
       providers: [
         ...createFakeProviders(
@@ -168,9 +168,9 @@ async function start() {
       ],
       webDistDir: path.join(repoRoot, "apps/web/dist"),
     });
-    return { handle, label, server };
+    return { ...database, server: running };
   } catch (error) {
-    await handle
+    await database.handle
       .close()
       .catch((closeError: unknown) =>
         diagnostic(

@@ -9,7 +9,6 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  resolvedCommand,
   superviseTree,
   endLimitMs,
   stopGraceMs,
@@ -26,6 +25,7 @@ import {
   type TreeExit,
   type TreeStopProblem,
 } from "./supervised.ts";
+import { windowsCommand } from "./windows-command.ts";
 
 export { supervisorProtocol } from "./supervised.ts";
 
@@ -105,7 +105,7 @@ let supervisor: Supervisor | undefined;
 export type SupervisorLaunch =
   | { kind: "launch"; launch: SupervisorCommand }
   | ({ kind: "unavailable" } & SupervisorUnavailable)
-  /** Windows에서 프로그램을 찾지 못했다(cross-spawn처럼 ENOENT 시작 실패로 알린다). */
+  /** Windows에서 프로그램을 찾지 못했다(ENOENT 시작 실패로 알린다). */
   | { kind: "not-found" };
 
 function unavailableOf(
@@ -172,9 +172,9 @@ export function supervisorLaunch(
   args: readonly string[],
   options: { env: NodeJS.ProcessEnv; cwd: string }
 ): SupervisorLaunch {
-  // Windows에서 찾지 못한 프로그램은 준비와 상관없이 먼저 가려 둔다(cross-spawn과 같은 시작 오류로 알린다).
+  // Windows에서 찾지 못한 프로그램은 준비와 상관없이 먼저 가려 둔다(ENOENT 시작 실패로 알린다).
   const resolved = windows()
-    ? resolvedCommand(command[0], [...command.slice(1), ...args], options)
+    ? windowsCommand(command[0], [...command.slice(1), ...args], options)
     : undefined;
   if (windows() && !resolved) return { kind: "not-found" };
   if (!supervisor?.ok)

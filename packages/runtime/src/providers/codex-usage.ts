@@ -3,8 +3,8 @@ import {
   isUsageAnomaly,
   subtractUsage,
   usageAmount,
+  fieldsOf,
 } from "@babojubot/contracts";
-import { record } from "./record.ts";
 
 export const failed = (): RunResult => ({
   stopReason: "failed",
@@ -22,7 +22,7 @@ export const readTotals = (
   value: unknown,
   keys: Record<keyof CodexTotals, string>
 ): CodexTotals => {
-  const saved = record(value);
+  const saved = fieldsOf(value);
   return {
     input: usageAmount("tokens", saved[keys.input]),
     cachedInput: usageAmount("tokens", saved[keys.cachedInput]),
@@ -35,13 +35,16 @@ const invalidSavedTotal = "invalid";
 export const savedTotals = (
   totals: CodexTotals,
   keys: Record<keyof CodexTotals, string>
-) =>
-  Object.fromEntries(
-    (Object.keys(keys) as (keyof CodexTotals)[]).map((key) => {
-      const amount = totals[key];
-      return [keys[key], isUsageAnomaly(amount) ? invalidSavedTotal : amount];
-    })
-  );
+) => {
+  const saved = (amount: UsageAmount) =>
+    isUsageAnomaly(amount) ? invalidSavedTotal : amount;
+  return {
+    [keys.input]: saved(totals.input),
+    [keys.cachedInput]: saved(totals.cachedInput),
+    [keys.cacheWrite]: saved(totals.cacheWrite),
+    [keys.output]: saved(totals.output),
+  };
+};
 /**
  * 재개한 세션의 누계에서 이 실행 시도의 몫만 남긴다. 보고 안 된 baseline은 0으로 본다(새 세션·그 값을 받지 못한 세션).
  * Codex의 입력은 캐시 읽기를 포함하므로 캐시 읽기를 뺀 값을 입력으로 보고한다.

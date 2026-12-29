@@ -53,15 +53,18 @@ function readArguments(args: string[]) {
     if (options.has(name)) throw new BadArgument(`${name} given twice`);
     options.set(name, value);
   }
-  const portText = options.get("--port") ?? "8787";
-  const port = Number(portText);
-  if (!/^\d+$/.test(portText) || port > 65_535)
-    throw new BadArgument(`--port ${portText} is not a port (0-65535)`);
   return {
-    port,
+    port: portOf(options.get("--port") ?? "8787"),
     rulesPath: options.get("--rules"),
     logPath: options.get("--log"),
   };
+}
+
+function portOf(text: string) {
+  const number = Number(text);
+  if (!/^\d+$/.test(text) || number > 65_535)
+    throw new BadArgument(`--port ${text} is not a port (0-65535)`);
+  return number;
 }
 
 /** The arguments the server runs with, or the exit code of a call that only prints. */

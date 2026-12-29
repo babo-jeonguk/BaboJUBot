@@ -12,6 +12,20 @@ export class LoginInputCancelled extends Error {
   readonly code = "LOGIN_INPUT_CANCELLED";
 }
 
+/** raw mode를 바꿀 수 있는 터미널이면 그 길을 준다. */
+function rawModeOf(input: Readable) {
+  if (!("isTTY" in input) || input.isTTY !== true) return undefined;
+  if (!("setRawMode" in input)) return undefined;
+  const { setRawMode } = input;
+  if (typeof setRawMode !== "function") return undefined;
+  return {
+    was: "isRaw" in input && input.isRaw === true,
+    set(mode: boolean) {
+      Reflect.apply(setRawMode, input, [mode]);
+    },
+  };
+}
+
 /**
  * 프롬프트를 쓰기 전에 raw mode로 바꿔야 프롬프트가 보이는 순간 붙여 넣은 토큰도 echo되지 않는다.
  * readline에 출력 스트림을 주지 않는 것도 echo할 곳을 없애려는 것이다.
@@ -21,10 +35,7 @@ async function readHiddenLine(
   output: Writable,
   prompt: string
 ): Promise<string> {
-  const tty =
-    (input as { isTTY?: boolean }).isTTY === true &&
-    typeof (input as { setRawMode?: unknown }).setRawMode === "function";
-  const wasRaw = (input as { isRaw?: boolean }).isRaw === true;
+  const rawMode = rawModeOf(input);
   return new Promise<string>((resolve, reject) => {
     let settled = false;
     let rl: Interface | undefined;
@@ -36,11 +47,7 @@ async function readHiddenLine(
       rl?.off("error", onError);
       input.off("error", onError);
       rl?.close();
-      if (tty) {
-        (input as unknown as { setRawMode(mode: boolean): unknown }).setRawMode(
-          wasRaw
-        );
-      }
+      rawMode?.set(rawMode.was);
       output.write("\n");
     };
 
@@ -60,12 +67,8 @@ async function readHiddenLine(
     const onError = (error: Error) => finish(() => reject(error));
 
     try {
-      if (tty) {
-        (input as unknown as { setRawMode(mode: boolean): unknown }).setRawMode(
-          true
-        );
-      }
-      rl = tty
+      rawMode?.set(true);
+      rl = rawMode
         ? createInterface({ input, terminal: true, historySize: 0 })
         : createInterface({ input, terminal: false });
       rl.on("line", onLine);

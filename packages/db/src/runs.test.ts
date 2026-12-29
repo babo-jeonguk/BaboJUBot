@@ -621,6 +621,7 @@ describe("control commands", () => {
           t.db,
           { id: runId, agentRole: "lead" },
           "record_goal",
+          ["not_found"],
           {
             activity: {
               source: "control_plane",
@@ -633,7 +634,7 @@ describe("control commands", () => {
           },
           async () => {
             wrote = true;
-            return { kind: "ok", value: null, events: [] };
+            return { kind: "invalid", problem: "not_found" };
           }
         )
       )

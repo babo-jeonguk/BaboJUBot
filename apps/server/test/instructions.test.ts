@@ -152,9 +152,13 @@ describe("Role·Soul·Skill copy editing", () => {
       content: edited,
       editor: { author: "owner" },
     });
-    expect(
-      await t.request("GET", `${base(org.id, w1!.id)}/${before.id}/revisions/3`)
-    ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
+    for (const number of ["3", "0", "2147483648", "9007199254740993"])
+      expect(
+        await t.request(
+          "GET",
+          `${base(org.id, w1!.id)}/${before.id}/revisions/${number}`
+        )
+      ).toEqual({ status: 404, body: { error: { code: "not_found" } } });
 
     const payload = {
       by: "owner",

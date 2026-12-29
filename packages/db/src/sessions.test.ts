@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { RunResult, SessionState } from "@babojubot/contracts";
 import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
-import { testFolders } from "@babojubot/process/testing";
+import { failureOf, testFolders } from "@babojubot/process/testing";
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { insertOwnerMessage } from "./conversations.ts";
 import {
@@ -12,8 +13,13 @@ import {
 import { insertOrganizationCreation } from "./organizations.ts";
 import { updateAgentProvider, updateProviderLimit } from "./providers.ts";
 import { claimNextRun, finishRun, recoverInterruptedRuns } from "./runs.ts";
-import { taskComments, tasks, wakes } from "./schema.ts";
-import { acquireTestDatabase, type OwnedTestDatabase } from "./testing.ts";
+import { agentSessions, taskComments, tasks, wakes } from "./schema.ts";
+import { StoredContractError } from "./stored-contract.ts";
+import {
+  acquireTestDatabase,
+  setStoredJson,
+  type OwnedTestDatabase,
+} from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -348,4 +354,56 @@ describe("a run that did not finish", () => {
       expect((await org.claim())!.run.sessionBefore).toEqual({ at: "kept" });
     }
   );
+});
+
+it("ends every interrupted run at start whatever session it had stored, and fails only the next run of the agent whose session is broken", async () => {
+  const t = await database();
+  const broken = await organization(t);
+  const other = await organization(t);
+  for (const org of [broken, other]) {
+    await org.send("안녕");
+    await org.turn({ at: "kept" });
+    await org.send("다시");
+  }
+  const interrupted = (await broken.claim())!.run;
+  const also = (await other.claim())!.run;
+  await owner.step("DATABASE_QUERY", () =>
+    setStoredJson(
+      t.db,
+      { table: "runs", id: interrupted.id, column: "session_before" },
+      ["세션이 아닌 값"]
+    )
+  );
+
+  const recovered = await owner.step("DATABASE_QUERY", () =>
+    recoverInterruptedRuns(t.db, source)
+  );
+  expect(
+    recovered.events.flatMap((e) =>
+      e.type === "run.finished" ? [e.payload.runId] : []
+    )
+  ).toEqual([interrupted.id, also.id]);
+
+  const [session] = await owner.step("DATABASE_QUERY", () =>
+    t.db
+      .select({ id: agentSessions.id })
+      .from(agentSessions)
+      .where(eq(agentSessions.agentId, broken.lead.id))
+  );
+  const refused = owner.acquire(
+    () =>
+      claimNextRun(t.db, broken.lead.id, {
+        tokenDigest: randomUUID(),
+        source,
+      }),
+    "ends by itself",
+    "a claim over a broken session"
+  );
+  expect(await owner.rejection(refused, "DATABASE_QUERY")).toEqual(
+    failureOf(StoredContractError, {
+      code: "STORED_CONTRACT_BROKEN",
+      site: { table: "agent_sessions", id: session!.id, reading: "state" },
+    })
+  );
+  expect((await other.claim())!.run.sessionBefore).toEqual({ at: "kept" });
 });

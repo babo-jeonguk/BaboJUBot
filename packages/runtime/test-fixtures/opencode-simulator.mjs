@@ -395,10 +395,10 @@ async function respond(req, res) {
               ]
             : []),
           ...(config.providers?.["opencode-go"]
-            ? ["glm-5.3", "qwen3.8-flash", "gemini-4-argon"].map((id) => ({
-                id,
+            ? ["glm-5.3", "qwen3.8-flash", "gemini-4-argon"].map((name) => ({
+                id: name,
                 providerID: "opencode-go",
-                name: id,
+                name,
                 cost: [{ input: 1, output: 1 }],
               }))
             : []),
@@ -471,7 +471,7 @@ async function respond(req, res) {
       return;
     }
     if (req.method === "POST") {
-      if (stored.some((entry) => entry.id === input.id)) {
+      if (stored.some((each) => each.id === input.id)) {
         res.writeHead(409).end("{}");
         return;
       }

@@ -58,8 +58,7 @@ export async function organizationState<T>(
     readOnEvent(at, remembered, (value) => value !== undefined, signal)
   );
   try {
-    // 끝난 조건이 `undefined`가 아님을 본다.
-    return (await Promise.race([reading, left.promise])) as T;
+    return await Promise.race([reading, left.promise]);
   } finally {
     signal.removeEventListener("abort", stopped);
     timers.clearTimeout(timer);

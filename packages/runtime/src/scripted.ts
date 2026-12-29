@@ -3,13 +3,13 @@ import {
   approves,
   isOrgToolRead,
   resultArtifactsMax,
-  type AddWorkerResult,
   type ApprovalDecision,
   resultSummaryMaxLength,
   type ConversationMessage,
   type LifecycleStage,
   type OrgToolInput,
   type OrgToolName,
+  type OrgToolOutput,
   type RequestInitialApprovalInput,
   type RunContextResponse,
   type ProviderCapabilities,
@@ -20,7 +20,6 @@ import {
   type SteerMessage,
   type SteerOutcome,
   type Usage,
-  type Task,
   type TaskDetail,
   type WakeKind,
   type WakeReason,
@@ -31,9 +30,11 @@ import { createOrgToolClient, OrgToolError } from "./tools-client.ts";
 // 각 단계는 실행 시도별 토큰으로 실제 조직 도구 HTTP 경로를 부르며 DB를 직접 쓰지 않는다.
 
 /** 거부를 허용한 단계는 거부도 결과로 남긴다. */
-export type ToolCallRecord =
-  | { tool: OrgToolName; ok: true; output: unknown }
-  | { tool: OrgToolName; ok: false; status: number; code: string | undefined };
+export type ToolCallRecord<T extends OrgToolName = OrgToolName> = {
+  [N in T]:
+    | { tool: N; ok: true; output: OrgToolOutput<N> }
+    | { tool: N; ok: false; status: number; code: string | undefined };
+}[T];
 
 export type ScriptState = {
   request: RunRequest;
@@ -46,6 +47,16 @@ export type ScriptState = {
   notes: string[];
 };
 
+export type CallStep<T extends OrgToolName = OrgToolName> = {
+  [N in T]: {
+    do: "call";
+    tool: N;
+    input?: (state: ScriptState) => OrgToolInput<N>;
+    allowRefusal?: boolean;
+    when?: (state: ScriptState) => boolean;
+  };
+}[T];
+
 export type ScriptStep =
   | { do: "read_context" }
   /** Control Plane이 허용하지 않는 값은 버려진다. */
@@ -57,13 +68,7 @@ export type ScriptStep =
     }
   | { do: "read_message"; messageId: (state: ScriptState) => string }
   /** `allowRefusal`이면 거부돼도 결과로 남기고 다음 단계로 간다. `when`이 거짓이면 부르지 않고 건너뛴다. */
-  | {
-      do: "call";
-      tool: OrgToolName;
-      input?: (state: ScriptState) => Record<string, unknown>;
-      allowRefusal?: boolean;
-      when?: (state: ScriptState) => boolean;
-    }
+  | CallStep
   /** 정한 단계는 바로 다음에 실행한다. */
   | { do: "then"; steps: (state: ScriptState) => ScriptStep[] }
   /** 취소되면 reject해야 한다. */
@@ -385,14 +390,14 @@ export function demoLeadScript(request: RunRequest): Script {
       steps: [
         {
           do: "send_message",
-          body: ({ notes }) =>
-            notes.length
-              ? `(가짜 프로바이더) 세션 메모: ${notes.map(quote).join(", ")}`
+          body: (memory) =>
+            memory.notes.length
+              ? `(가짜 프로바이더) 세션 메모: ${memory.notes.map(quote).join(", ")}`
               : "(가짜 프로바이더) 세션 메모가 없습니다.",
           conversationId: conversationOfMessage(recall),
         },
       ],
-      summary: ({ notes }) => `세션 메모 ${notes.length}개를 알렸습니다.`,
+      summary: (memory) => `세션 메모 ${memory.notes.length}개를 알렸습니다.`,
     };
 
   const created = request.wakeReasons.some(
@@ -601,9 +606,10 @@ const workerRequestPattern = requestMessage(
 function addWorkerScript(role: string, conversationId?: string): Script {
   // 거부를 허용하지 않은 호출이므로 다음 단계에 닿았다면 호출은 성공했다.
   const added = ({ calls }: ScriptState) => {
-    const output = calls.findLast((c) => c.tool === "add_worker");
-    const result = output?.ok ? (output.output as AddWorkerResult) : undefined;
-    return result?.status === "added" ? result.agent : undefined;
+    const call = calls.findLast((c) => c.tool === "add_worker");
+    return call?.ok && call.output.status === "added"
+      ? call.output.agent
+      : undefined;
   };
   return {
     steps: [
@@ -658,16 +664,15 @@ function submitResultScript(
 ): Script {
   const { stage } = request.context.organization;
   const goal = request.context.organization.goal ?? "연구 목표";
-  const outputs = <T>({ calls }: ScriptState, tool: OrgToolName) =>
-    calls.flatMap((c) => (c.tool === tool && c.ok ? [c.output as T] : []));
   return {
     steps: [
       { do: "read_context" },
       { do: "call", tool: "list_tasks" },
       {
         do: "then",
-        steps: (state) =>
-          outputs<Task[]>(state, "list_tasks")[0]!
+        steps: ({ calls }) =>
+          calls
+            .flatMap((c) => (c.tool === "list_tasks" && c.ok ? c.output : []))
             .filter((task) => task.status === "completed")
             .map((task) => ({
               do: "call",
@@ -677,8 +682,10 @@ function submitResultScript(
       },
       {
         do: "then",
-        steps: (state) => {
-          const done = outputs<TaskDetail>(state, "get_task");
+        steps: ({ calls }) => {
+          const done = calls.flatMap((c) =>
+            c.tool === "get_task" && c.ok ? [c.output] : []
+          );
           const evidence = done.flatMap((t) => t.artifacts.map((a) => a.id));
           if (!evidence.length)
             return [
@@ -741,13 +748,13 @@ function resultSummary(
     `(가짜 프로바이더가 만든 예시 요약입니다. 완료 기준 충족을 판단하지 않았습니다.)`,
   ];
   const reports = done.map((t) => `- ${t.title}: ${t.report?.summary ?? ""}`);
-  const lines = (n: number) => [
+  const lines = (shown: number) => [
     ...head,
     `완료한 작업 ${done.length}개의 자기 보고:`,
-    ...reports.slice(0, n),
-    ...(n < reports.length
+    ...reports.slice(0, shown),
+    ...(shown < reports.length
       ? [
-          `- 작업 ${reports.length - n}개의 자기 보고는 길이 제한으로 생략했습니다.`,
+          `- 작업 ${reports.length - shown}개의 자기 보고는 길이 제한으로 생략했습니다.`,
         ]
       : []),
     ...tail,
@@ -782,21 +789,16 @@ export function demoWorkerScript(request: RunRequest): Script {
       case "task_assigned": {
         const taskId = { taskId: reason.taskId };
         const recordedNode = ({ calls }: ScriptState) =>
-          (
-            calls.findLast(
-              (c) =>
-                c.tool === "create_research_node" &&
-                c.ok &&
-                (c.output as { title: string }).title === reason.title
-            ) as { output: { id: string } } | undefined
-          )?.output.id;
+          calls
+            .flatMap((c) =>
+              c.tool === "create_research_node" && c.ok ? [c.output] : []
+            )
+            .findLast((node) => node.title === reason.title)?.id;
         // 착수가 거부되면(Lead가 먼저 완료한 작업 등) 거부만 남기고 이 작업의 산출물·완료는 건너뛴다.
         const started = ({ calls }: ScriptState) =>
           calls.some(
             (c) =>
-              c.tool === "start_task" &&
-              c.ok &&
-              (c.output as { id: string }).id === reason.taskId
+              c.tool === "start_task" && c.ok && c.output.id === reason.taskId
           );
         steps.push(
           { do: "call", tool: "get_task", input: () => taskId },
@@ -824,24 +826,34 @@ export function demoWorkerScript(request: RunRequest): Script {
               ].join("\n"),
             }),
           },
+          ...(firstNodeKind === undefined
+            ? []
+            : [
+                {
+                  do: "call",
+                  tool: "create_research_node",
+                  when: started,
+                  input: () => ({
+                    kind: firstNodeKind,
+                    title: reason.title,
+                    body: `작업 ${quote(reason.title)}에서 정리한 연구 문제 후보. 근거는 이 작업의 산출물에 있습니다. (가짜 프로바이더가 만든 예시입니다.)`,
+                  }),
+                } satisfies ScriptStep,
+              ]),
           {
-            do: "call",
-            tool: "create_research_node",
-            when: (state) => started(state) && firstNodeKind !== undefined,
-            input: () => ({
-              kind: firstNodeKind,
-              title: reason.title,
-              body: `작업 ${quote(reason.title)}에서 정리한 연구 문제 후보. 근거는 이 작업의 산출물에 있습니다. (가짜 프로바이더가 만든 예시입니다.)`,
-            }),
-          },
-          {
-            do: "call",
-            tool: "link_task_research_node",
-            when: (state) => recordedNode(state) !== undefined,
-            input: (state) => ({
-              ...taskId,
-              researchNodeId: recordedNode(state),
-            }),
+            do: "then",
+            steps: (state) => {
+              const researchNodeId = recordedNode(state);
+              return researchNodeId === undefined
+                ? []
+                : [
+                    {
+                      do: "call",
+                      tool: "link_task_research_node",
+                      input: () => ({ ...taskId, researchNodeId }),
+                    },
+                  ];
+            },
           },
           {
             do: "call",
@@ -894,7 +906,7 @@ export function demoWorkerScript(request: RunRequest): Script {
   };
 }
 
-export const defaultScriptSelector: ScriptSelector = (request) =>
+export const defaultScriptSelector = (request: RunRequest): Script =>
   request.context.agent.role === "lead"
     ? demoLeadScript(request)
     : demoWorkerScript(request);
@@ -1057,8 +1069,10 @@ export function createScriptedRuntime({
     // 받았다는 공개 활동은 steer가 아니라 실행 흐름이 다른 활동과 순서대로 남긴다.
     let announced = 0;
     const announceSteered = async () => {
-      while (announced < inbox.steered.length) {
-        const message = inbox.steered[announced++]!;
+      for (;;) {
+        const message = inbox.steered[announced];
+        if (!message) return;
+        announced += 1;
         await emit({
           type: "progress",
           text: `끼워 넣은 메시지를 받았습니다: ${quote(message.body)}`,
@@ -1081,6 +1095,24 @@ export function createScriptedRuntime({
       const n = effects.get(tool) ?? 0;
       effects.set(tool, n + 1);
       return { idempotencyKey: `${bundle}-${tool}-${n}` };
+    };
+    /** 성공과 허용된 거절은 기록으로 돌려주고, 그 밖의 실패는 그대로 던진다. */
+    const callTool = async <T extends OrgToolName>({
+      tool,
+      input,
+      allowRefusal,
+    }: CallStep<T>): Promise<ToolCallRecord<T>> => {
+      try {
+        const output = await tools.call(
+          tool,
+          input?.(state),
+          isOrgToolRead(tool) ? {} : once(tool)
+        );
+        return { tool, ok: true, output };
+      } catch (error) {
+        if (!(error instanceof OrgToolError) || !allowRefusal) throw error;
+        return { tool, ok: false, status: error.status, code: error.code };
+      }
     };
     try {
       const queue = [...script.steps];
@@ -1112,28 +1144,7 @@ export function createScriptedRuntime({
             break;
           case "call":
             if (step.when && !step.when(state)) break;
-            // 호출 기록은 성공과 허용된 거절을 같은 값으로 만들어 한 곳에서 남긴다. 그 밖의 실패는 그대로 던진다.
-            state.calls.push(
-              await tools
-                .call(
-                  step.tool,
-                  step.input?.(state) as OrgToolInput<typeof step.tool>,
-                  isOrgToolRead(step.tool) ? {} : once(step.tool)
-                )
-                .then(
-                  (output) => ({ tool: step.tool, ok: true as const, output }),
-                  (error: unknown) => {
-                    if (!(error instanceof OrgToolError) || !step.allowRefusal)
-                      throw error;
-                    return {
-                      tool: step.tool,
-                      ok: false as const,
-                      status: error.status,
-                      code: error.code,
-                    };
-                  }
-                )
-            );
+            state.calls.push(await callTool(step));
             break;
           case "then":
             queue.unshift(...step.steps(state));

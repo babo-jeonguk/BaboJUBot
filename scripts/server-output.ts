@@ -83,7 +83,7 @@ export function failuresOf(
 
 export function exitFields(exit: ExitFact): {
   exitCode: number | null;
-  signal: NodeJS.Signals | null;
+  signal: TreeExit["signal"];
   output: ExitOutput;
 } {
   return {

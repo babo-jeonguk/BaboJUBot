@@ -135,17 +135,16 @@ export function trimTranscript(
 ): TranscriptData {
   let total = data.pages.reduce((n, p) => n + p.messages.length, 0);
   if (total <= max) return data;
-  let end = data.pages.length;
-  while (end > 1) {
-    const dropped = data.pages[end - 1]!.messages.length;
-    if (total - dropped < keep || data.pages[end - 2]!.before === null) break;
-    total -= dropped;
-    end--;
+  let { pages } = data;
+  for (;;) {
+    const [oldest, next] = [pages.at(-1), pages.at(-2)];
+    if (!oldest || !next || next.before === null) break;
+    if (total - oldest.messages.length < keep) break;
+    total -= oldest.messages.length;
+    pages = [...pages.slice(0, -2), { ...next, hasMore: true }];
   }
-  if (end === data.pages.length) return data;
-  const pages = data.pages.slice(0, end);
-  pages[end - 1] = { ...pages[end - 1]!, hasMore: true };
-  return { pages, pageParams: data.pageParams.slice(0, end) };
+  if (pages === data.pages) return data;
+  return { pages, pageParams: data.pageParams.slice(0, pages.length) };
 }
 
 export function trimConversation(
@@ -172,36 +171,37 @@ export const listShape = (messages: readonly { id: string }[]): ListShape => ({
   count: messages.length,
 });
 
+/** 위에 오래된 쪽을 붙이기 직전 보던 맨 위 메시지와 그 위치. */
+export type ScrollAnchor = { id: string; offset: number };
+
 export type ScrollSituation = {
-  /** 위에 오래된 쪽을 붙이기 직전 보던 맨 위 메시지를 기억해 두었다. */
-  anchored: boolean;
+  anchor: ScrollAnchor | null;
   following: boolean;
   /** `맨 아래로`를 눌러 내려가는 중이다. */
   jumping: boolean;
 };
 
 export type ScrollAction =
-  "restore_anchor" | "pin_bottom" | "glide_bottom" | "stay";
+  | { scroll: "restore_anchor"; anchor: ScrollAnchor }
+  | { scroll: "pin_bottom" | "glide_bottom" | "stay" };
 
 export function afterListChange(
   before: ListShape,
   after: readonly { id: string }[],
   situation: ScrollSituation
-): { scroll: ScrollAction; arrivals: number } {
+): ScrollAction & { arrivals: number } {
   if (before.count === 0) return { scroll: "pin_bottom", arrivals: 0 };
   const now = listShape(after);
-  const scroll: ScrollAction =
-    now.first !== before.first && situation.anchored
-      ? "restore_anchor"
+  const action: ScrollAction =
+    now.first !== before.first && situation.anchor
+      ? { scroll: "restore_anchor", anchor: situation.anchor }
       : !situation.following
-        ? "stay"
-        : situation.jumping
-          ? "glide_bottom"
-          : "pin_bottom";
-  if (now.last === before.last) return { scroll, arrivals: 0 };
+        ? { scroll: "stay" }
+        : { scroll: situation.jumping ? "glide_bottom" : "pin_bottom" };
+  if (now.last === before.last) return { ...action, arrivals: 0 };
   const index = after.findIndex((m) => m.id === before.last);
   return {
-    scroll,
+    ...action,
     arrivals: Math.max(0, index === -1 ? 1 : after.length - 1 - index),
   };
 }

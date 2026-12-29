@@ -2,7 +2,7 @@
 import { METHODS } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import path from "node:path";
+import { dirname, join, relative } from "node:path";
 import ts from "typescript";
 import {
   asyncLaunchers,
@@ -146,6 +146,25 @@ const noAssertionOnParsedData = {
       },
     };
   },
+};
+
+const noDefiniteAssignment = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "Disallow declaring a value as assigned when it is not",
+    },
+    schema: [],
+    messages: {
+      definite:
+        "`let x!: T`는 아직 넣지 않은 값을 넣은 것으로 읽게 합니다. Promise의 resolve를 밖으로 꺼내는 자리면 `Promise.withResolvers()`를 쓰고, 그 밖에는 값을 얻은 뒤에 선언하세요.",
+    },
+  },
+  create: (context) => ({
+    ":matches(VariableDeclarator, PropertyDefinition, AccessorProperty)[definite=true]":
+      (node) => context.report({ node, messageId: "definite" }),
+  }),
 };
 
 /** `Reflect.has`는 저장소에 쓰는 곳이 없어 보지 않는다. */
@@ -792,6 +811,7 @@ export const processNonLaunchers = [
   "BoundChildFailure",
   "boundChild",
   "listenAttempt",
+  "listeningAddress",
   "fakePrograms",
   "shellLauncher",
   "FakeProgramBroken",
@@ -1022,19 +1042,19 @@ function signalsInText(sourceCode, node, seen = new Set()) {
 
 /** 구조 분해(선언, 대입, 기본값)로 꺼내는 자리마다 그 값의 출처를 넘긴다. `found`가 참을 돌려준 자리의 안쪽은 보지 않는다. */
 const takenByPattern = (sourceCode, found) => {
-  const walk = (pattern, origin) => {
-    if (pattern.type === "AssignmentPattern") walk(pattern.left, origin);
+  const descend = (pattern, origin) => {
+    if (pattern.type === "AssignmentPattern") descend(pattern.left, origin);
     if (pattern.type !== "ObjectPattern" || !origin) return;
     for (const property of pattern.properties) {
       if (property.type !== "Property") continue;
       const name = keyName(property);
       if (name === undefined) continue;
       const from = extend(origin, name);
-      if (!found(property, from)) walk(property.value, from);
+      if (!found(property, from)) descend(property.value, from);
     }
   };
   const take = (pattern, value) => {
-    if (value) walk(pattern, originOf(sourceCode.getScope(value), value));
+    if (value) descend(pattern, originOf(sourceCode.getScope(value), value));
   };
   return {
     VariableDeclarator: ({ id, init }) => take(id, init),
@@ -1722,7 +1742,7 @@ function mentions(node, names) {
   walk(node, (inner) => {
     if (found || inner.type !== "Identifier" || !names.has(inner.name)) return;
     const parent = inner.parent;
-    const propertyName =
+    const namesProperty =
       (parent?.type === "MemberExpression" &&
         parent.property === inner &&
         !parent.computed) ||
@@ -1730,7 +1750,7 @@ function mentions(node, names) {
         parent.key === inner &&
         !parent.computed &&
         !parent.shorthand);
-    if (!propertyName) found = true;
+    if (!namesProperty) found = true;
   });
   return found;
 }
@@ -1988,9 +2008,9 @@ function packageOf(specifier) {
 
 const manifests = new Map();
 function manifestFor(file) {
-  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
     if (manifests.has(dir)) return manifests.get(dir);
-    const at = path.join(dir, "package.json");
+    const at = join(dir, "package.json");
     if (existsSync(at)) {
       const json = JSON.parse(readFileSync(at, "utf8"));
       const found = {
@@ -2006,7 +2026,7 @@ function manifestFor(file) {
       manifests.set(dir, found);
       return found;
     }
-    if (path.dirname(dir) === dir) return undefined;
+    if (dirname(dir) === dir) return undefined;
   }
 }
 
@@ -2036,7 +2056,7 @@ const noUndeclaredImport = {
     const allowDev = context.options[0]?.allowDev ?? false;
     const manifest = manifestFor(context.filename);
     if (!manifest) return {};
-    const where = path.relative(context.cwd, manifest.file) || "package.json";
+    const where = relative(context.cwd, manifest.file) || "package.json";
     const check = (source, typeOnly) => {
       if (source?.type !== "Literal" || typeof source.value !== "string")
         return;
@@ -2088,7 +2108,7 @@ const pathUses = new Set([
 ]);
 /** 있는지만 본 뒤 읽기는 그 사이 사라져도 읽기가 실패할 뿐이라 짚지 않는다(CodeQL js/file-system-race와 같다). */
 const existenceChecks = new Set(["exists", "existsSync"]);
-const reads = new Set(["readFile", "readFileSync", "createReadStream"]);
+const readCalls = new Set(["readFile", "readFileSync", "createReadStream"]);
 
 function fsFunction(context, callee) {
   const origin = originOf(context.sourceCode.getScope(callee), callee);
@@ -2179,7 +2199,7 @@ const noCheckThenReopen = {
             (each.within === undefined ||
               (each.within.range[0] <= node.range[0] &&
                 node.range[1] <= each.within.range[1])) &&
-            !(existenceChecks.has(each.name) && reads.has(name)) &&
+            !(existenceChecks.has(each.name) && readCalls.has(name)) &&
             samePath(context, each.path, target)
         );
         if (check)
@@ -2833,27 +2853,34 @@ const noFoldedUnionBranch = {
         side && unitName(side === test.left ? test.right : test.left);
       return name ? [name] : undefined;
     };
+    /** 한쪽이 갈래로 나뉘는 값이고 다른 쪽이 그 갈래의 이름인 비교. */
+    const eitherSideNamed = (left, right, { positive, test }) => {
+      for (const [subject, member] of [
+        [left, right],
+        [right, left],
+      ]) {
+        const units = subjectUnits(subject);
+        const name = units && unitName(member);
+        if (name && units.includes(name))
+          return {
+            subject,
+            units: units.length,
+            named: new Set([name]),
+            positive,
+            test,
+          };
+      }
+      return undefined;
+    };
     /** `positive`는 이름 붙인 갈래일 때 판정이 참인지다. 판정이 아니면 undefined. */
     const membership = (node) => {
       const test = sourceCode.getText(node);
       if (transparent.has(node.type)) return membership(node.expression);
       if (node.type === "BinaryExpression" && equalities.has(node.operator)) {
-        for (const [subject, member] of [
-          [node.left, node.right],
-          [node.right, node.left],
-        ]) {
-          const units = subjectUnits(subject);
-          const name = units && unitName(member);
-          if (!name || !units.includes(name)) continue;
-          return {
-            subject,
-            units: units.length,
-            named: new Set([name]),
-            positive: node.operator.startsWith("="),
-            test,
-          };
-        }
-        return undefined;
+        return eitherSideNamed(node.left, node.right, {
+          positive: node.operator.startsWith("="),
+          test,
+        });
       }
       if (node.type === "UnaryExpression" && node.operator === "!") {
         const inner = membership(node.argument);
@@ -2880,23 +2907,10 @@ const noFoldedUnionBranch = {
       if (node.type !== "CallExpression") return undefined;
       const callee = node.callee;
       if (originName(sourceCode, callee) === "global:Object.is") {
-        const [a, b] = node.arguments;
-        for (const [subject, member] of [
-          [a, b],
-          [b, a],
-        ]) {
-          const units = subject && subjectUnits(subject);
-          const name = units && member && unitName(member);
-          if (name && units.includes(name))
-            return {
-              subject,
-              units: units.length,
-              named: new Set([name]),
-              positive: true,
-              test,
-            };
-        }
-        return undefined;
+        const [left, right] = node.arguments;
+        return left && right
+          ? eitherSideNamed(left, right, { positive: true, test })
+          : undefined;
       }
       const method =
         callee.type === "MemberExpression" ? propertyName(callee) : undefined;
@@ -3187,9 +3201,10 @@ const noFoldedUnionBranch = {
      */
     const others = (node, found) => {
       let at = node;
+      let parent;
       let values = new Set([!found.positive]);
       for (;;) {
-        const parent = at.parent;
+        parent = at.parent;
         if (transparent.has(parent.type)) {
           at = parent;
           continue;
@@ -3235,7 +3250,6 @@ const noFoldedUnionBranch = {
         }
         break;
       }
-      const parent = at.parent;
       const leaves = (statement) =>
         skipsOrFails(
           statement,
@@ -3795,6 +3809,7 @@ export default {
     "no-separator-comment": noSeparatorComment,
     "max-comment-lines": maxCommentLinesRule,
     "no-assertion-on-parsed-data": noAssertionOnParsedData,
+    "no-definite-assignment": noDefiniteAssignment,
     "no-computed-in": noComputedIn,
     "no-file-url-pathname": noFileUrlPathname,
     "sync-command-timeout": syncCommandTimeout,

@@ -26,7 +26,7 @@ export async function removeFolder(
   {
     retries = defaultRetries,
     retryDelayMs = defaultRetryDelayMs,
-    rm = fsRm as Remove,
+    rm = fsRm,
     wait = (ms: number) =>
       new Promise<void>((resolve) => setTimeout(resolve, ms)),
   }: {

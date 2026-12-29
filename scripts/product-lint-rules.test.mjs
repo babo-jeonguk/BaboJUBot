@@ -807,6 +807,89 @@ test("code does not assert a type on data it has just read", async () => {
     assert.deepEqual(await lint(code, productPlaces[0], parsedRule), [], shape);
 });
 
+const assertedTypeRules = [
+  "@typescript-eslint/no-unsafe-type-assertion",
+  "@typescript-eslint/no-unnecessary-type-assertion",
+  "@typescript-eslint/no-non-null-assertion",
+  "@typescript-eslint/no-shadow",
+  "product/no-definite-assignment",
+];
+
+test("product code and tools claim no type, value or name they have not shown", async () => {
+  const unsafe = (messageId) =>
+    diagnostic("@typescript-eslint/no-unsafe-type-assertion", messageId);
+  const shadowed = diagnostic("@typescript-eslint/no-shadow", "noShadow");
+  const definite = diagnostic("product/no-definite-assignment", "definite");
+  const claims = {
+    "a narrower type": [
+      `export const read = (value: unknown) => value as string;\n`,
+      unsafe("unsafeTypeAssertion"),
+    ],
+    "a type through unknown": [
+      `export const read = (value: { id: number }) => value as unknown as string;\n`,
+      unsafe("unsafeTypeAssertion"),
+    ],
+    "a type on any": [
+      `export const read = (value: any) => value as string;\n`,
+      unsafe("unsafeOfAnyTypeAssertion"),
+    ],
+    "a type it already has": [
+      `export const read = (value: string) => value as string;\n`,
+      diagnostic(
+        "@typescript-eslint/no-unnecessary-type-assertion",
+        "unnecessaryAssertion"
+      ),
+    ],
+    "a value that may be missing": [
+      `export const read = (list: string[]) => list[0]!;\n`,
+      diagnostic("@typescript-eslint/no-non-null-assertion", "noNonNull"),
+    ],
+    "a variable as assigned": [
+      `let kept!: string;\nexport const read = () => kept;\n`,
+      definite,
+    ],
+    "a field as assigned": [
+      `export class Kept {\n  value!: string;\n}\n`,
+      definite,
+    ],
+    "a name of an outer value": [
+      `const row = 1;\nexport const read = (row: number) => row;\nexport { row };\n`,
+      shadowed,
+    ],
+    "a name declared outside later": [
+      `export const read = (row: number) => row;\nexport const row = 1;\n`,
+      shadowed,
+    ],
+    "a name of an outer type": [
+      `type Row = number;\nexport const read = (Row: Row) => Row;\n`,
+      shadowed,
+    ],
+  };
+  // 모든 코드 파일이 이 규칙들을 받는지는 lint-scope.test.mjs가 본다.
+  for (const place of [productPlaces[0], toolPlaces[0]])
+    for (const [shape, [code, expected]] of Object.entries(claims))
+      await reportedAs(
+        code,
+        place,
+        assertedTypeRules,
+        [expected],
+        `${place}: ${shape}`
+      );
+  const shown = {
+    "a wider type": `export const read = (value: string) => value as string | undefined;\n`,
+    "a constant": `export const kinds = ["a", "b"] as const;\n`,
+    "a checked literal": `export const row = { id: 1 } satisfies { id: number };\n`,
+    "a value assigned later": `let kept: string | undefined;\nexport const read = () => (kept ??= "a");\n`,
+    "the same name side by side": `export const a = (row: number) => row;\nexport const b = (row: number) => row;\n`,
+  };
+  for (const [shape, code] of Object.entries(shown))
+    assert.deepEqual(
+      await lint(code, productPlaces[0], assertedTypeRules),
+      [],
+      shape
+    );
+});
+
 const commitRule = ["product/after-commit-only"];
 const commitHead = `import type { AfterCommitDeps } from "./after-commit.ts";\nimport type { RunDispatcher } from "./dispatcher.ts";\nimport type { EventHub } from "./event-hub.ts";\n`;
 

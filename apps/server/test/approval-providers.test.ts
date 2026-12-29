@@ -5,6 +5,7 @@ import {
   orgTools,
   providerCatalogSchema,
   type Approval,
+  type RequestInitialApprovalInput,
   approvalSummaryListSchema,
   organizationSchema,
   providerSettingsSchema,
@@ -146,7 +147,7 @@ async function leadProposes(created: Script) {
     },
   });
 }
-const proposing = (team: object[]): Script => ({
+const proposing = (team: RequestInitialApprovalInput["team"]): Script => ({
   steps: [
     { do: "call", tool: "list_providers" },
     {

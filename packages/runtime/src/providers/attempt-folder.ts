@@ -66,12 +66,7 @@ export function attemptFolder(place: Place, about: About) {
         })
       )
     ).map(failureCode);
-  function usedBy<T extends Program>(start: () => T): T;
-  function usedBy<T>(start: () => T, program: (started: T) => Program): T;
-  function usedBy<T>(
-    start: () => T,
-    program: (started: T) => Program = (started) => started as Program
-  ): T {
+  function usedThrough<T>(start: () => T, program: (started: T) => Program): T {
     if (removing) throw refused();
     const started = start();
     programs.push(program(started));
@@ -95,7 +90,10 @@ export function attemptFolder(place: Place, about: About) {
       if (removing) throw refused();
       return at;
     },
-    usedBy,
+    usedBy: <T extends Program>(start: () => T) =>
+      usedThrough(start, (started) => started),
+    /** 시작이 돌려준 것이 프로그램이 아니라 프로그램을 쥔 것일 때 쓴다. */
+    usedThrough,
     remove(): Promise<void> {
       if (!removal) {
         removing = true;
@@ -137,7 +135,7 @@ export function startIn<T>(
   start: () => T,
   program: (started: T) => Program
 ): T {
-  return folder ? folder.usedBy(start, program) : start();
+  return folder ? folder.usedThrough(start, program) : start();
 }
 export type AttemptFolder = ReturnType<typeof attemptFolder>;
 

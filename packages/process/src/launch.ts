@@ -7,9 +7,12 @@ import {
   SpawnStartFailure,
   superviseTree,
   TreeStopFailure,
-  type LaunchedTree,
   type RecordedSupervisor,
+  type SupervisedTree,
   type TreeLaunch,
+  type TreeSignal,
+  type TreeStdio,
+  type TreeStreams,
 } from "./supervised.ts";
 import { collectOutput } from "./collect-output.ts";
 import { ForeignMarker } from "./lease.ts";
@@ -25,11 +28,11 @@ import {
 
 export { prepareSupervisor };
 export type {
-  LaunchedTree,
   TreeExit,
   TreeIdentity,
   TreeLaunch,
   TreeRecord,
+  TreeSignal,
   TreeStart,
   TreeStdio,
 } from "./supervised.ts";
@@ -78,21 +81,41 @@ const refusedFor = ({ reason, problem, ...thrown }: SupervisorUnavailable) =>
     thrown
   );
 
-function missingProgram(options: TreeLaunch, lease: string): LaunchedTree {
+/** `pipe`로 청한 자리에는 늘 있고, 그 밖의 자리는 `null`이다. */
+type TreePipes = {
+  stdin: Writable | null;
+  stdout: Readable | null;
+  stderr: Readable | null;
+};
+export type AllPiped = { stdin: Writable; stdout: Readable; stderr: Readable };
+export type OutputPiped = { stdin: null; stdout: Readable; stderr: Readable };
+type OutputStdio = readonly ["ignore", "pipe", "pipe"];
+
+export type LaunchedTree<Pipes extends TreePipes = TreePipes> = SupervisedTree &
+  Pipes;
+
+/** 띄우지 못한 프로그램의 자리에는 쓰면 버리고 읽으면 바로 끝나는 통로를 준다. 까닭은 `started`가 알린다. */
+function pipesOf(stdio: TreeStdio, streams: TreeStreams): TreePipes {
+  const [stdin, stdout, stderr] =
+    stdio === "pipe" ? ["pipe", "pipe", "pipe"] : stdio;
+  const output = (port: unknown, stream: Readable | undefined) =>
+    port === "pipe" ? (stream ?? Readable.from([])) : null;
+  return {
+    stdin:
+      stdin === "pipe"
+        ? (streams.stdin ??
+          new Writable({ write: (_chunk, _encoding, done) => done() }))
+        : null,
+    stdout: output(stdout, streams.stdout),
+    stderr: output(stderr, streams.stderr),
+  };
+}
+
+function missingProgram(options: TreeLaunch, lease: string): SupervisedTree {
   const error = new SpawnStartFailure(options, "ENOENT");
-  const stdio =
-    options.stdio === "pipe" ? ["pipe", "pipe", "pipe"] : options.stdio;
-  const closedOutput = (kind: unknown) =>
-    kind === "pipe" ? Readable.from([]) : null;
   return {
     pid: undefined,
     lease,
-    stdin:
-      stdio[0] === "pipe"
-        ? new Writable({ write: (_chunk, _encoding, done) => done() })
-        : null,
-    stdout: closedOutput(stdio[1]),
-    stderr: closedOutput(stdio[2]),
     started: Promise.resolve({
       kind: "not-started",
       reason: error.message,
@@ -107,20 +130,20 @@ function missingProgram(options: TreeLaunch, lease: string): LaunchedTree {
   };
 }
 
-export function launchTree(
-  options: TreeLaunch & { stdio: "pipe" }
-): LaunchedTree<Writable, Readable>;
-export function launchTree(options: TreeLaunch): LaunchedTree;
-export function launchTree(options: TreeLaunch): LaunchedTree {
+function supervised(options: TreeLaunch): {
+  tree: SupervisedTree;
+  streams: TreeStreams;
+} {
   const lease = randomUUID();
-  const supervised = supervisorLaunch(options.command, options.args, {
+  const found = supervisorLaunch(options.command, options.args, {
     env: options.env,
     cwd: options.cwd,
   });
-  if (supervised.kind === "not-found") return missingProgram(options, lease);
-  if (supervised.kind === "unavailable") throw refusedFor(supervised);
+  if (found.kind === "not-found")
+    return { tree: missingProgram(options, lease), streams: {} };
+  if (found.kind === "unavailable") throw refusedFor(found);
   try {
-    return superviseTree(supervised.launch, options, lease).tree;
+    return superviseTree(found.launch, options, lease);
   } catch (error) {
     if (error instanceof ForeignMarker)
       throw new TreeLaunchRefused(
@@ -133,6 +156,18 @@ export function launchTree(options: TreeLaunch): LaunchedTree {
       );
     throw error;
   }
+}
+
+export function launchTree(
+  options: TreeLaunch & { stdio: "pipe" }
+): LaunchedTree<AllPiped>;
+export function launchTree(
+  options: TreeLaunch & { stdio: OutputStdio }
+): LaunchedTree<OutputPiped>;
+export function launchTree(options: TreeLaunch): LaunchedTree;
+export function launchTree(options: TreeLaunch): LaunchedTree {
+  const { tree, streams } = supervised(options);
+  return { ...tree, ...pipesOf(options.stdio, streams) };
 }
 
 /** 트리가 끝났는데 출력이 닫히지 않았다(트리 밖의 누군가가 쥠). */
@@ -148,7 +183,7 @@ export type TreeRun =
   | {
       started: true;
       code: number | null;
-      signal: NodeJS.Signals | null;
+      signal: TreeSignal | null;
       stdout: Buffer;
       stderr: Buffer;
       /** 상한을 넘어 뒤를 버린 스트림. 정확히 상한이면 넘은 것이 아니다. */
@@ -221,7 +256,7 @@ export async function runForAnswer(
 
 /** 트리를 끈다. 끝을 확인했으면 `undefined`다. */
 export async function unconfirmedEnd(
-  tree: Pick<LaunchedTree, "lease" | "pid" | "supervisorStart" | "stop">
+  tree: Pick<SupervisedTree, "lease" | "pid" | "supervisorStart" | "stop">
 ): Promise<LeftRun | undefined> {
   try {
     await tree.stop();
@@ -246,10 +281,8 @@ async function collectRun(options: TreeRunOptions): Promise<TreeOutcome> {
   const { clock = realClock, ...launch } = options;
   const tree = launchTree({ ...launch, stdio: ["ignore", "pipe", "pipe"] });
   let stopped: "limit" | "aborted" | "output" | undefined;
-  let requestStop!: () => void;
-  const stopRequested = new Promise<void>((resolve) => {
-    requestStop = resolve;
-  });
+  const { promise: stopRequested, resolve: requestStop } =
+    Promise.withResolvers<void>();
   const stopFor = (reason: "limit" | "aborted" | "output") => {
     if (stopped) return;
     stopped = reason;
@@ -260,8 +293,8 @@ async function collectRun(options: TreeRunOptions): Promise<TreeOutcome> {
   const onExcess = () => {
     if (options.overflow === "stop") stopFor("output");
   };
-  const stdout = collectOutput(tree.stdout!, options.maxOutputBytes, onExcess);
-  const stderr = collectOutput(tree.stderr!, options.maxOutputBytes, onExcess);
+  const stdout = collectOutput(tree.stdout, options.maxOutputBytes, onExcess);
+  const stderr = collectOutput(tree.stderr, options.maxOutputBytes, onExcess);
   const timer = clock.setTimeout(() => stopFor("limit"), options.limitMs);
   const abort = () => stopFor("aborted");
   options.signal?.addEventListener("abort", abort, { once: true });
@@ -297,8 +330,8 @@ async function collectRun(options: TreeRunOptions): Promise<TreeOutcome> {
         () => new OutputOpenAfterEnd(endLimitMs)
       );
     } catch (error) {
-      tree.stdout!.destroy();
-      tree.stderr!.destroy();
+      tree.stdout.destroy();
+      tree.stderr.destroy();
       // 그룹 밖에 남은 것이 쥐었다. 트리의 끝을 확인한 것이 아니다.
       if (left) return { cleanup: "unconfirmed", left };
       throw error;

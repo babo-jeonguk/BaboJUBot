@@ -425,8 +425,15 @@ describe("Lead conversations", () => {
     expect(newer.messages).toHaveLength(2);
     expect(newer.hasMore).toBe(false);
 
+    const cursor = (text: string) => Buffer.from(text).toString("base64url");
     for (const query of [
       "?before=nope",
+      `?before=${cursor("1.2147483648.1")}`,
+      `?after=${cursor("1.2147483648.1")}`,
+      `?before=${cursor("1.3.1")}`,
+      `?before=${cursor("9007199254740993.0.1")}`,
+      `?after=${cursor("1.0.9007199254740993")}`,
+      `?after=${cursor("0.0.1")}`,
       `?before=${first.after}&after=${first.after}`,
       "?cursor=1",
     ]) {

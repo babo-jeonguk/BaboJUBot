@@ -6,6 +6,7 @@ import type {
   RecordArtifactInput,
   SendAgentToAgentMessageInput,
   Task,
+  AgentTaskComment,
   TaskComment,
   TaskReport,
   TaskStatus,
@@ -18,8 +19,12 @@ import type { Wake } from "./run.ts";
 type RunRef = { id: string; organizationId: string; agentId: string };
 type Actor = RunRef & { role: AgentRole };
 
-export type TaskRuleProblem =
-  "not_assignee" | "already_completed" | "invalid_transition";
+export const taskRuleProblems = [
+  "not_assignee",
+  "already_completed",
+  "invalid_transition",
+] as const;
+export type TaskRuleProblem = (typeof taskRuleProblems)[number];
 
 export type TaskState = {
   id: string;
@@ -189,8 +194,8 @@ export function planAgentTaskComment(
   taskId: string,
   body: string,
   { newId, now }: RecordSource
-): { comment: TaskComment; event: NewEvent } {
-  const comment: TaskComment = {
+): { comment: AgentTaskComment; event: NewEvent } {
+  const comment: AgentTaskComment = {
     id: newId(),
     organizationId: run.organizationId,
     taskId,

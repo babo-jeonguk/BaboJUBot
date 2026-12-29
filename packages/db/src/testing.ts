@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import type {
   Acquiring,
   StageDeadline,
@@ -1021,6 +1022,18 @@ export async function failArtifactRecord(db: Database): Promise<{
   };
 }
 
+/** 저장된 JSON 칸 하나를 계약을 거치지 않고 바꾼다. 손상된 기록이나 지난 판이 남긴 모양의 기록을 만드는 테스트 전용 조작이다. */
+export async function setStoredJson(
+  db: Database,
+  { table, id, column }: { table: string; id: string | number; column: string },
+  value: unknown
+) {
+  const { rowCount } = await db.execute(
+    sql`update ${sql.identifier(table)} set ${sql.identifier(column)} = ${JSON.stringify(value)}::jsonb where id = ${id}`
+  );
+  assert.equal(rowCount, 1, `${table} has no row to change`);
+}
+
 /**
  * 실행 의도의 고정한 원본 자료를 바꾼다. 원본 자료가 사라진 기록(`null`)이나 되찾은 기록을 만드는 테스트 전용 조작이다.
  */
@@ -1033,6 +1046,29 @@ export async function setIntentSource(
     .update(toolOperations)
     .set({ source })
     .where(eq(toolOperations.id, intentId));
+}
+
+/** 이미 정산한 실행 의도를 넣는다. 지난 판이 남긴 모양이나 깨진 결과·거부의 기록을 만드는 테스트 전용 조작이다. */
+export async function insertSettledIntent(
+  db: Database,
+  intent: {
+    organizationId: string;
+    agentId: string;
+    runId: string;
+    key: string;
+    tool: string;
+    requestDigest: string;
+  } & (
+    | { status: "completed"; result: unknown }
+    | { status: "refused"; refusal: string }
+  )
+): Promise<{ id: string }> {
+  const [row] = await db
+    .insert(toolOperations)
+    .values(intent)
+    .returning({ id: toolOperations.id });
+  assert(row, "the settled intent was not stored");
+  return row;
 }
 
 /** 에이전트의 같은 호출 키 실행 의도가 고정한 입력 표기를 바꾼다. 입력이 없는 기록(`null`)이나 읽을 수 없게 손상된 기록을 만드는 테스트 전용 조작이다. */

@@ -9,6 +9,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
+import { InvariantBroken } from "@babojubot/contracts";
 import { fakeClock, neverAborted, outcomeAfterDrain } from "../test/support.ts";
 import {
   createServerWork,
@@ -97,6 +98,20 @@ describe("trackHandlers", () => {
     await owner.step("SERVER_WORK_IDLE", () => work.idle());
     expect(work.pending()).toEqual([]);
   });
+
+  // 모르는 모양을 처리기 하나로 세면 그 안의 요청이 하나씩 세어지지 않는다.
+  it.each(["before", "after"])(
+    "refuses a router mounted %s tracking that keeps its handlers in another shape",
+    (when) => {
+      const app = express();
+      const mounted = Object.assign(express.Router(), { stack: new Map() });
+      if (when === "after") trackHandlers(app, createServerWork());
+      expect(() => {
+        app.use("/mounted", mounted);
+        if (when === "before") trackHandlers(app, createServerWork());
+      }).toThrow(InvariantBroken);
+    }
+  );
 
   it("keeps error handlers registered before and after tracking as error handlers", async () => {
     const work = createServerWork();

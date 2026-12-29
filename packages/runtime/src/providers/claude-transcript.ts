@@ -12,6 +12,7 @@ import {
   type SessionMaintenance,
   type UsageAmount,
   unreachable,
+  fieldsOf,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
@@ -19,7 +20,6 @@ import {
   openRegularFile,
   type OpenedRegularFile,
 } from "@babojubot/files";
-import { record } from "./record.ts";
 
 const unreadable = Symbol("unreadable");
 
@@ -174,17 +174,17 @@ export async function claudeSessionFacts(
     await file.read(buffer, 0, limit, size - limit);
     const lines = buffer.toString("utf8").split("\n");
     let facts: SessionMaintenance | undefined;
-    for (let index = lines.length - 1; index >= 0; index--) {
+    for (const line of lines.toReversed()) {
       const parsed = orIfUnreadable(
-        (): unknown => JSON.parse(lines[index]!),
+        (): unknown => JSON.parse(line),
         unreadable
       );
       if (parsed === unreadable) continue;
-      const row = record(parsed);
+      const row = fieldsOf(parsed);
       if (row.isSidechain || row.sessionId !== id) continue;
       if (row.subtype === "compact_boundary" || row.isCompactSummary) break;
       if (row.type !== "assistant") continue;
-      const usage = record(record(row.message).usage);
+      const usage = fieldsOf(fieldsOf(row.message).usage);
       if (typeof row.timestamp !== "string") continue;
       const at = Date.parse(row.timestamp);
       if (!Number.isFinite(at)) continue;
@@ -201,7 +201,7 @@ export async function claudeSessionFacts(
         lastRequestAt: new Date(at).toISOString(),
         ttlMs: 3600000,
       };
-      const creation = record(usage.cache_creation);
+      const creation = fieldsOf(usage.cache_creation);
       const ephemeral5m = creation.ephemeral_5m_input_tokens;
       if (typeof ephemeral5m === "number" && ephemeral5m > 0) {
         facts.ttlMs = 300000;
@@ -231,22 +231,18 @@ export async function claudeSessionCost(
         unreadable
       );
       if (parsed === unreadable) continue;
-      const row = record(parsed);
+      const row = fieldsOf(parsed);
       if (row.type !== "cost-state" || row.sessionId !== id) continue;
-      const total = row.totalCostUSD;
       const modelUsage = row.modelUsage;
       /** A model without the count leaves the session total unknown; a bad count makes it an anomaly. */
       const modelsTotal = (key: string): UsageAmount => {
         if (!modelUsage || typeof modelUsage !== "object") return null;
-        const entries = Object.values(modelUsage as Record<string, unknown>);
+        const entries: unknown[] = Object.values(modelUsage);
         if (entries.length === 0) return null;
         let total: UsageAmount = 0,
           missing = false;
         for (const usage of entries) {
-          const value = usageAmount(
-            "tokens",
-            (usage as Record<string, unknown> | null)?.[key]
-          );
+          const value = usageAmount("tokens", fieldsOf(usage)[key]);
           if (value === null) missing = true;
           else total = addUsage("tokens", total, value);
         }
@@ -254,7 +250,7 @@ export async function claudeSessionCost(
       };
       found = {
         line,
-        costUsd: usageAmount("usd", total),
+        costUsd: usageAmount("usd", row.totalCostUSD),
         inputTokens: modelsTotal("inputTokens"),
         outputTokens: modelsTotal("outputTokens"),
         cacheReadTokens: modelsTotal("cacheReadInputTokens"),

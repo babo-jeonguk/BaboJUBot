@@ -174,6 +174,20 @@ const unionRules = {
   ],
 };
 
+// 확인하지 않은 것을 확인한 것처럼 읽게 하는 길(형 단언·`!`·확정 할당)과, 한 이름이 자리마다 다른 것을 뜻하는 일을 막는다.
+/** @satisfies {import("eslint").Linter.RulesRecord} */
+const assertedTypeRules = {
+  "@typescript-eslint/no-unsafe-type-assertion": "error",
+  "@typescript-eslint/no-unnecessary-type-assertion": "error",
+  "@typescript-eslint/no-non-null-assertion": "error",
+  "product/no-definite-assignment": "error",
+  // 기본 설정은 바깥 이름을 뒤에서 선언하거나 하나가 형이면 놓친다.
+  "@typescript-eslint/no-shadow": [
+    "error",
+    { hoist: "all", ignoreTypeValueShadow: false },
+  ],
+};
+
 const processOwners = [
   "container.ts", // docker 클라이언트 호출과 격리 확인
   "recovery.ts", // 서버 재시작 뒤 남은 프로그램 조회·정리
@@ -692,7 +706,7 @@ export default defineConfig([
         tsconfigRootDir: import.meta.dirname,
       },
     },
-    rules: unionRules,
+    rules: { ...unionRules, ...assertedTypeRules },
   },
   {
     // 시험 코드는 디스크에 있는 파일만 타입 정보를 받아(typedTestFiles) 무시 목록이 제품 블록과 달라 블록을 따로 둔다.

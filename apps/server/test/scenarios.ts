@@ -11,6 +11,8 @@ import {
   resultSubmissionSummaryListSchema,
   taskDetailSchema,
   taskListSchema,
+  type OrgToolInput,
+  type OrgToolName,
   type RunRequest,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
@@ -20,6 +22,7 @@ import {
   createScriptedRuntime,
   defaultScriptSelector,
   leadReplyScript,
+  type CallStep,
   type FakeProviderSettings,
   type Script,
   type ScriptSelector,
@@ -84,7 +87,7 @@ export function quietCreation(
  * 그래서 조직을 만든 응답보다 그 실행 시도가 먼저 시작해도 쌓은 순서가 어긋나지 않는다.
  */
 export function scriptedAgents({
-  created = (request) => defaultScriptSelector(request)!,
+  created = (request) => defaultScriptSelector(request),
 }: { created?: Script | ScriptSelector } = {}) {
   const runs: { request: RunRequest; state: ScriptState }[] = [];
   const queued = new Map<string, (Script | ScriptSelector)[]>();
@@ -94,7 +97,7 @@ export function scriptedAgents({
       : queued.get(request.identity.agentId)?.shift();
     const script =
       (typeof next === "function" ? next(request) : next) ??
-      defaultScriptSelector(request)!;
+      defaultScriptSelector(request);
     return {
       ...script,
       summary: (state) => {
@@ -177,18 +180,20 @@ export const proposeScript: Script = {
     },
   ],
 };
-export const calls = (
-  ...steps: {
-    tool: Extract<Script["steps"][number], { do: "call" }>["tool"];
-    input?: Record<string, unknown>;
-  }[]
-): Script => ({
-  steps: steps.map((s) => ({
-    do: "call",
-    tool: s.tool,
-    input: s.input === undefined ? undefined : () => s.input!,
-    allowRefusal: true,
-  })),
+type ToolInput<T extends OrgToolName = OrgToolName> = {
+  [N in T]: { tool: N; input?: OrgToolInput<N> };
+}[T];
+const callStep = <T extends OrgToolName>({
+  tool,
+  input,
+}: ToolInput<T>): CallStep<T> => ({
+  do: "call",
+  tool,
+  input: input && (() => input),
+  allowRefusal: true,
+});
+export const calls = (...steps: ToolInput[]): Script => ({
+  steps: steps.map((step) => callStep(step)),
 });
 /** 맥락만 읽고 끝나는 단계. 바뀌지 않는 값이라 스크립트를 만들 때마다 새 목록으로 담는다. */
 const idleSteps = [{ do: "read_context" }] as const;

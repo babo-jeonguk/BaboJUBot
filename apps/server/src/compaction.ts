@@ -8,14 +8,16 @@ import {
   compactionLeaseActive,
   finishCompaction,
   listCompactionCandidates,
+  StoredContractError,
   recoverCompactions,
   type Database,
 } from "@babojubot/db";
 import type { Placement } from "./isolation.ts";
 import { RerunLoop } from "./rerun-loop.ts";
+import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { issueRunToken, digestRunToken } from "./run-token.ts";
 import { track, type ServerWork, type WorkName } from "./server-work.ts";
-import { mcpRoutes } from "./mcp.ts";
+import { mcpRoutes, requestCallers } from "./mcp.ts";
 
 /** 압축은 화면에서 취소할 수 없고 끝날 때까지 그 에이전트의 실행 시도를 막으므로 서버 시계로 시간을 제한한다. */
 export const compactionTimeLimitMs = 15 * 60 * 1000;
@@ -67,6 +69,7 @@ export class CompactionScheduler {
   }
   router() {
     const router = express.Router();
+    const leases = requestCallers<{ tools: OrgToolName[] }>();
     router.use(async (req, res, next) => {
       const token = /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1];
       const entry = token && this.tokens.get(digestRunToken(token));
@@ -88,16 +91,14 @@ export class CompactionScheduler {
         res.status(403).json({ error: { code: "forbidden" } });
         return;
       }
-      // Only mcpRoutes consumes this identity; dispatch below always refuses.
-      res.locals.run = { id: entry.id };
+      leases.admit(req, entry);
       next();
     });
     mcpRoutes(
       router,
+      leases.of,
       async () => ({ status: 403, value: { error: { code: "forbidden" } } }),
-      async (run) =>
-        [...this.tokens.values()].find((entry) => entry.id === run.id)?.tools ??
-        []
+      async (lease) => lease.tools
     );
     return router;
   }
@@ -110,7 +111,7 @@ export class CompactionScheduler {
     );
   }
   private async sweep() {
-    const { db, providers, now } = this.options;
+    const { db, providers } = this.options;
     const supported = [...providers]
       .filter(
         ([, adapter]) => adapter.capabilities.precompact && adapter.precompact
@@ -120,7 +121,7 @@ export class CompactionScheduler {
     await this.settle();
     for (const candidate of await listCompactionCandidates(db)) {
       if (this.closed) return;
-      const lease = await claimCompaction(db, candidate, now(), supported);
+      const lease = await this.claim(candidate, supported);
       if (!lease) continue;
       if (this.closed) {
         this.settlements.set(lease.id, { ok: false, nextSession: null });
@@ -132,6 +133,19 @@ export class CompactionScheduler {
         { kind: "compaction", leaseId: lease.id },
         () => this.execute(lease)
       );
+    }
+  }
+  /** 깨진 기록 하나는 그 세션의 압축만 막는다(진단은 읽는 쪽이 남긴다). 다른 세션의 차례는 이어진다. */
+  private async claim(
+    candidate: Parameters<typeof claimCompaction>[1],
+    supported: readonly string[]
+  ) {
+    const { db, now } = this.options;
+    try {
+      return await claimCompaction(db, candidate, now(), supported);
+    } catch (error) {
+      if (!(error instanceof StoredContractError)) throw error;
+      return undefined;
     }
   }
   private async execute(
@@ -175,8 +189,14 @@ export class CompactionScheduler {
     };
     try {
       // 중단 신호 뒤의 성공 보고도 버리지 않는다. 압축은 이미 끝났고, 저장할 세션의 누적 비용을 버리면 압축 비용이 다음 실행 시도에 잡힌다.
+      const adapter = providers.get(lease.provider);
+      if (!adapter?.precompact)
+        throw new ServerOperationFailure(
+          "PROVIDER_CONNECTION_MISSING",
+          "the provider connection of the claimed compaction is missing"
+        );
       const placement = await place(lease.provider);
-      result = await providers.get(lease.provider)!.precompact!(
+      result = await adapter.precompact(
         {
           session: lease.session,
           access: { toolsBaseUrl: placement.toolsBaseUrl, token },

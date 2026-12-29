@@ -2,11 +2,14 @@ import type {
   Approval,
   ApprovalSummary,
   DecideApprovalInput,
-  Organization,
   RecordGoalInput,
   RequestInitialApprovalInput,
 } from "@babojubot/contracts";
-import { approvalAwaitsDecision, invariantBroken } from "@babojubot/contracts";
+import {
+  approvalAwaitsDecision,
+  approvalSchema,
+  invariantBroken,
+} from "@babojubot/contracts";
 import {
   buildInitialResearchProposal,
   planApprovalDecision,
@@ -14,7 +17,7 @@ import {
   planGoalRecord,
   planInitialApprovalRequest,
   type HarnessLibraryContents,
-  type PendingApproval,
+  proposalProblems,
   type ProposalProblem,
   type ProviderChoiceProblem,
   type ProviderModels,
@@ -23,7 +26,9 @@ import {
 import { and, desc, eq } from "drizzle-orm";
 import type { Database } from "./client.ts";
 import { readProviderDefaults } from "./providers.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { refused, stored, type Stored } from "./stored.ts";
+import { readStored } from "./stored-contract.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import {
   agentRow,
@@ -44,6 +49,7 @@ import {
   toolWrite,
   type ActiveRunRef,
   type ToolCall,
+  type ToolValue,
   type ToolWrite,
 } from "./tool-calls.ts";
 
@@ -52,16 +58,23 @@ export function recordGoal(
   run: ActiveRunRef,
   input: RecordGoalInput,
   call: ToolCall
-): Promise<ToolWrite<Organization, ProposalProblem>> {
-  return toolWrite(db, run, "record_goal", call, async (tx, locked) => {
+): Promise<ToolWrite<ToolValue<"record_goal">, never>> {
+  return toolWrite(db, run, "record_goal", [], call, async (tx, locked) => {
     const plan = planGoalRecord(locked, input);
-    const [row] = await tx
-      .update(organizations)
-      .set({ ...input, stage: plan.stage })
-      .where(eq(organizations.id, locked.organizationId))
-      .returning();
+    const recorded = exactlyOne(
+      await tx
+        .update(organizations)
+        .set({ ...input, stage: plan.stage })
+        .where(eq(organizations.id, locked.organizationId))
+        .returning(),
+      {
+        operation: "record_goal",
+        entity: "organization",
+        id: locked.organizationId,
+      }
+    );
     const event = await insertEvent(tx, plan.event);
-    return { kind: "ok", value: toOrganization(row!), events: [event] };
+    return { kind: "ok", value: toOrganization(recorded), events: [event] };
   });
 }
 
@@ -75,11 +88,12 @@ export function insertInitialApprovalRequest(
     connections: ProviderModels;
     source: RecordSource;
   }
-): Promise<ToolWrite<Approval, ProposalProblem>> {
+): Promise<ToolWrite<ToolValue<"request_initial_approval">, ProposalProblem>> {
   return toolWrite(
     db,
     run,
     "request_initial_approval",
+    proposalProblems,
     options,
     async (tx, locked, org) => {
       const proposal = buildInitialResearchProposal(
@@ -110,20 +124,38 @@ export function insertInitialApprovalRequest(
         previous?.id ?? null,
         options.source
       );
-      const [row] = await tx
-        .insert(approvals)
-        .values({
-          ...plan.approval,
-          status: "pending",
-          createdAt: new Date(plan.approval.createdAt),
-        })
-        .returning();
+      const requested = exactlyOne(
+        await tx
+          .insert(approvals)
+          .values({
+            ...plan.approval,
+            createdAt: new Date(plan.approval.createdAt),
+          })
+          .returning(approvalSummaryColumns),
+        {
+          operation: "request_initial_approval",
+          entity: "approval",
+          id: plan.approval.id,
+        }
+      );
       await tx
         .update(organizations)
         .set({ stage: plan.stage })
         .where(eq(organizations.id, locked.organizationId));
       const event = await insertEvent(tx, plan.event);
-      return { kind: "ok", value: toApproval(row!), events: [event] };
+      const { kind, status, proposal: submitted } = plan.approval;
+      return {
+        kind: "ok",
+        value: {
+          ...toApprovalSummary(requested),
+          kind,
+          status,
+          proposal: submitted,
+          decisionNote: null,
+          decidedWorkers: null,
+        },
+        events: [event],
+      };
     }
   );
 }
@@ -173,9 +205,8 @@ export async function decideApproval(
       );
     const resumed = decisionStage.resumed;
 
-    // 저장할 때 `kind`에 맞는 내용만 넣으므로 행의 kind·proposal 짝이 PendingApproval의 짝이다(toApproval과 같음).
     const plan = planApprovalDecision(
-      current as typeof current & PendingApproval,
+      toApproval(current),
       input,
       {
         stage: resumed ? "awaiting_approval" : org.stage,
@@ -244,7 +275,7 @@ export async function listApprovals(
 ): Promise<ApprovalSummary[]> {
   if (!isUuid(organizationId)) return [];
   const rows = await db
-    .select()
+    .select(approvalSummaryColumns)
     .from(approvals)
     .where(eq(approvals.organizationId, organizationId))
     .orderBy(desc(approvals.seq));
@@ -269,46 +300,39 @@ export async function findApproval(
   return row && toApproval(row);
 }
 
-/** 승인 요청 행 → 계약. 저장할 때 `kind`에 맞는 내용만 넣으므로 둘의 짝은 행이 보장한다. */
-const toApproval = ({
-  seq: _seq,
-  requestedByRunId: _run,
-  createdAt,
-  decidedAt,
-  ...row
-}: typeof approvals.$inferSelect): Approval => {
-  const shared = {
-    ...row,
-    createdAt: createdAt.toISOString(),
-    decidedAt: decidedAt?.toISOString() ?? null,
-  };
-  return row.kind === "initial_research"
-    ? {
-        ...shared,
-        kind: row.kind,
-        proposal: row.proposal as Extract<
-          Approval,
-          { kind: "initial_research" }
-        >["proposal"],
-      }
-    : {
-        ...shared,
-        kind: row.kind,
-        proposal: row.proposal as Extract<
-          Approval,
-          { kind: "add_worker" }
-        >["proposal"],
-      };
+/** 목록은 승인 요청의 내용을 싣지 않으므로 읽지 않는다: 내용이 깨진 요청도 목록에는 그대로 있다. */
+export const approvalSummaryColumns = {
+  id: approvals.id,
+  organizationId: approvals.organizationId,
+  kind: approvals.kind,
+  status: approvals.status,
+  requestedByAgentId: approvals.requestedByAgentId,
+  previousApprovalId: approvals.previousApprovalId,
+  createdAt: approvals.createdAt,
+  decidedAt: approvals.decidedAt,
 };
 
 export const toApprovalSummary = (
-  row: typeof approvals.$inferSelect
-): ApprovalSummary => {
-  const {
-    proposal: _proposal,
-    decisionNote: _note,
-    decidedWorkers: _workers,
-    ...summary
-  } = toApproval(row);
-  return summary;
-};
+  row: Pick<typeof approvals.$inferSelect, keyof typeof approvalSummaryColumns>
+): ApprovalSummary => ({
+  id: row.id,
+  organizationId: row.organizationId,
+  kind: row.kind,
+  status: row.status,
+  requestedByAgentId: row.requestedByAgentId,
+  previousApprovalId: row.previousApprovalId,
+  createdAt: row.createdAt.toISOString(),
+  decidedAt: row.decidedAt?.toISOString() ?? null,
+});
+
+const toApproval = (row: typeof approvals.$inferSelect): Approval =>
+  readStored(
+    { table: "approvals", id: row.id, reading: "approval" },
+    approvalSchema,
+    {
+      ...toApprovalSummary(row),
+      proposal: row.proposal,
+      decisionNote: row.decisionNote,
+      decidedWorkers: row.decidedWorkers,
+    }
+  );

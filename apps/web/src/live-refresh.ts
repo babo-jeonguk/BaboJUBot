@@ -7,6 +7,13 @@ import type {
   QueryFilters,
 } from "@tanstack/react-query";
 
+declare module "@tanstack/react-query" {
+  interface Register {
+    /** `liveRefresh`가 있는 조회는 다시 불러오기 대신 이것으로 새 상태를 받는다. */
+    queryMeta: { liveRefresh?: () => unknown };
+  }
+}
+
 function fetching(status: FetchStatus): boolean {
   switch (status) {
     case "fetching":
@@ -56,9 +63,9 @@ export function createLiveRefresh(queryClient: QueryClient) {
         }
         dirty.delete(query);
         const custom = query.meta?.liveRefresh;
-        if (typeof custom === "function") {
+        if (custom) {
           await continueAfterFailure(
-            () => Promise.resolve().then(custom as () => Promise<unknown>),
+            () => Promise.resolve().then(custom),
             (error) =>
               diagnostic(
                 "warn",

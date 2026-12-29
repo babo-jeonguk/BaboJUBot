@@ -9,10 +9,11 @@ import {
   memoryRecallLimitDefault,
   orgToolErrorMessages,
   orgToolNames,
+  orgToolNameSchema,
   orgTools,
-  type AddWorkerResult,
   type OrgToolErrorCode,
   type OrgToolName,
+  type OrgToolOutput,
   type OrgToolParsedInput,
   type AgentRecoveryBlockReason,
   type ArtifactFileRead,
@@ -53,6 +54,8 @@ import {
   type AddWorkerProblem,
   type Database,
   type MapCommand,
+  type MapCommandTool,
+  type MapOp,
   acceptIntent,
   decodeIntentRequest,
   findIntent,
@@ -61,10 +64,12 @@ import {
   findActiveRun,
   type StoredIntent,
   type ToolCall,
+  type ToolValue,
   type ToolWrite,
+  artifactSourceOf,
 } from "@babojubot/db";
 import express from "express";
-import { mcpRoutes } from "./mcp.ts";
+import { mcpRoutes, requestCallers } from "./mcp.ts";
 import { applyAfterCommit } from "./after-commit.ts";
 import type { RunDispatcher } from "./dispatcher.ts";
 import type { EventHub } from "./event-hub.ts";
@@ -81,9 +86,9 @@ export type ToolRequest = {
   key: unknown;
 };
 export type ToolResponse = { status: number; value: unknown };
-export type ToolDispatch = (
+export type ToolDispatch<Caller> = (
   name: OrgToolName,
-  run: ActiveRun,
+  caller: Caller,
   request: ToolRequest
 ) => Promise<ToolResponse>;
 
@@ -97,16 +102,16 @@ const chars = (text: string) => [...text].length;
 const quote = (text: string) =>
   `“${chars(text) > 60 ? `${[...text].slice(0, 60).join("")}…` : text}”`;
 
-type ToolReply = {
+type ToolReply<T extends OrgToolName> = {
   run: ActiveRun;
-  /** 쓰기 도구가 실행 의도를 수락할 때 고정한 원본 자료(`record_artifact`의 파일 읽기 결과). 없으면 `undefined`. */
-  source: unknown;
+  /** 쓰기 도구가 수락한 실행 의도. 읽기 도구에는 없다. */
+  intent: StoredIntent | undefined;
   refuse: (status: number, code: OrgToolErrorCode) => void;
   /** 공개 요약을 남기는 사이 실행 시도가 끝났으면 401. */
-  read: (summary: string, value: unknown) => Promise<void>;
+  read: (summary: string, value: OrgToolOutput<T>) => Promise<void>;
   call: (summary: string) => ToolCall;
-  write: <T, P extends ToolProblem>(
-    result: ToolWrite<T, P>,
+  write: (
+    result: ToolWrite<ToolValue<T>, ToolProblem>,
     status?: number
   ) => Promise<void>;
 };
@@ -115,12 +120,12 @@ type ToolReply = {
 type ToolHandlers = {
   [T in OrgToolName]: (
     input: OrgToolParsedInput<T>,
-    reply: ToolReply
+    reply: ToolReply<T>
   ) => Promise<void>;
 };
 
 function addWorkerHttpStatus(
-  result: ToolWrite<AddWorkerResult, AddWorkerProblem>
+  result: ToolWrite<ToolValue<"add_worker">, AddWorkerProblem>
 ): number {
   switch (result.kind) {
     case "ok":
@@ -132,47 +137,21 @@ function addWorkerHttpStatus(
   }
 }
 
-function artifactInput(
-  name: OrgToolName,
-  input: unknown
-): OrgToolParsedInput<"record_artifact"> | undefined {
-  switch (name) {
-    case "record_artifact":
-      return input as OrgToolParsedInput<"record_artifact">;
-    case "get_run_context":
-    case "send_message":
-    case "get_message":
-    case "get_harness_library":
-    case "list_providers":
-    case "record_goal":
-    case "request_initial_approval":
-    case "create_task":
-    case "list_tasks":
-    case "get_task":
-    case "start_task":
-    case "complete_task":
-    case "comment_task":
-    case "get_artifact":
-    case "message_agent":
-    case "add_worker":
-    case "get_research_map":
-    case "get_research_node":
-    case "create_research_node":
-    case "update_research_node":
-    case "assign_research_node_parent":
-    case "change_research_node_parent":
-    case "add_research_link":
-    case "discard_research_node":
-    case "restore_research_node":
-    case "link_task_research_node":
-    case "relink_task_research_node":
-    case "unlink_task_research_node":
-    case "submit_result":
-    case "write_memory":
-    case "recall_memory":
-      return undefined;
-  }
-}
+type Prepared =
+  | { kind: "ready"; source: ArtifactFileRead | null }
+  | { kind: "refused"; response: ToolResponse };
+
+/** 수락하기 전에 원본 자료를 고정하는 도구. 여기 없는 도구에는 원본 자료가 없다. */
+type SourcePreparation = {
+  readonly [T in OrgToolName]?: {
+    needsSource: (input: OrgToolParsedInput<T>) => boolean;
+    /** DB 잠금 밖에서 돈다. 읽기의 거부는 고정할 수 있는 결과라 원본 자료가 되고, 정산이 효과 없는 확정 거절로 남긴다. */
+    prepare: (
+      run: ActiveRun,
+      input: OrgToolParsedInput<T>
+    ) => Promise<Prepared>;
+  };
+};
 
 /** 조직·에이전트·실행 시도는 토큰에서만 정한다. 실행 중이 아닌 실행 시도의 토큰은 읽기까지 모두 거부한다. */
 export function orgToolsRouter({
@@ -193,7 +172,8 @@ export function orgToolsRouter({
   workspaces: Workspaces;
 }): { router: express.Router; settle: IntentSettler } {
   const router = express.Router();
-  const refuse = (
+  const runs = requestCallers<ActiveRun>();
+  const refuseRequest = (
     res: express.Response,
     status: number,
     code: OrgToolErrorCode
@@ -224,7 +204,7 @@ export function orgToolsRouter({
     const header = req.headers.authorization ?? "";
     const token = /^Bearer (\S+)$/.exec(header)?.[1];
     const run = token && (await authenticateRun(db, digestRunToken(token)));
-    if (!run) return refuse(res, 401, "invalid_token");
+    if (!run) return refuseRequest(res, 401, "invalid_token");
     // 격리 실행의 중계는 요청에 그 실행 시도의 신원을 덮어써 넣으므로 다른 실행 시도·조직의 토큰은 그 중계로 쓰지 못한다.
     const relayOrganization = req.headers[relayIdentityHeaders.organization];
     if (
@@ -232,8 +212,8 @@ export function orgToolsRouter({
       (relayOrganization !== run.organizationId ||
         req.headers[relayIdentityHeaders.run] !== run.id)
     )
-      return refuse(res, 401, "invalid_token");
-    res.locals.run = run;
+      return refuseRequest(res, 401, "invalid_token");
+    runs.admit(req, run);
     next();
   });
 
@@ -275,8 +255,8 @@ export function orgToolsRouter({
     return { ...rest, ...req.params };
   };
   /** 저장 때 단계가 바뀌어 거부됐어도 그 거부의 Event를 같은 commit 뒤 할 일로 알린다. */
-  const respondWrite = async <T, P extends ToolProblem>(
-    result: ToolWrite<T, P>,
+  const respondWrite = async (
+    result: ToolWrite<unknown, ToolProblem>,
     status = 201
   ): Promise<ToolResponse> => {
     switch (result.kind) {
@@ -302,9 +282,9 @@ export function orgToolsRouter({
   };
   const source = { newId: randomUUID, now };
 
-  const mapWrite = async (
-    { run, call, write }: ToolReply,
-    command: MapCommand,
+  const mapWrite = async <Op extends MapOp>(
+    { run, call, write }: ToolReply<MapCommandTool<Op>>,
+    command: MapCommand<Op>,
     summary: string,
     status = 200
   ) =>
@@ -412,13 +392,13 @@ export function orgToolsRouter({
       );
     },
     // 파일 경로 산출물은 실행 의도를 수락하기 전에 읽어 고정한 내용으로 기록한다(`prepare`). 그 뒤 경로의 파일이 바뀌거나 사라져도 다시 읽지 않는다.
-    async record_artifact(input, { run, call, write, source: fixed }) {
+    async record_artifact(input, { run, call, write, intent }) {
       await write(
         await recordArtifact(db, run, input, {
           source,
-          file: (fixed ?? null) as ArtifactFileRead | null,
+          file: intent ? artifactSourceOf(intent) : null,
           ...call(
-            `산출물 기록: ${quote(input.title)} (${input.path ? "파일" : `${input.format}, ${chars(input.content!)}자`})`
+            `산출물 기록: ${quote(input.title)} (${input.content === undefined ? "파일" : `${input.format}, ${chars(input.content)}자`})`
           ),
         })
       );
@@ -546,20 +526,39 @@ export function orgToolsRouter({
     },
   };
 
-  const handle = async (
-    name: OrgToolName,
+  const sourcePreparation: SourcePreparation = {
+    record_artifact: {
+      needsSource: (input) => input.path !== undefined,
+      async prepare(run, { taskId, path }) {
+        if (!(await taskInOrganization(db, run.organizationId, taskId)))
+          return {
+            kind: "refused",
+            response: await respondWrite({
+              kind: "invalid",
+              problem: "not_found",
+            }),
+          };
+        return {
+          kind: "ready",
+          source:
+            path === undefined
+              ? null
+              : await workspaces.readArtifact(run.organizationId, path),
+        };
+      },
+    },
+  };
+
+  const handle = async <T extends OrgToolName>(
+    name: T,
     run: ActiveRun,
-    input: unknown,
-    intent?: { id: string; source: unknown }
+    input: OrgToolParsedInput<T>,
+    intent?: StoredIntent
   ): Promise<ToolResponse> => {
-    const handler = handlers[name] as (
-      input: unknown,
-      reply: ToolReply
-    ) => Promise<void>;
     let response: ToolResponse | undefined;
-    await handler(input, {
+    await handlers[name](input, {
       run,
-      source: intent?.source ?? undefined,
+      intent,
       refuse: (status, code) => {
         response = failure(status, code);
       },
@@ -581,7 +580,10 @@ export function orgToolsRouter({
   };
 
   /** 계약 밖이면 `undefined`. */
-  const intentInput = (name: OrgToolName, request: IntentRequest) => {
+  const intentInput = <T extends OrgToolName>(
+    name: T,
+    request: IntentRequest
+  ): OrgToolParsedInput<T> | undefined => {
     const { params, body } = request;
     const input = orgTools[name].input.safeParse(
       inputOf(name, { params, body, query: body, key: undefined })
@@ -589,8 +591,12 @@ export function orgToolsRouter({
     return input.success ? input.data : undefined;
   };
 
-  const dispatch: ToolDispatch = async (name, run, req) => {
-    if (!isOrgToolRead(name)) return write(name, run, req);
+  const dispatch = async <T extends OrgToolName>(
+    name: T,
+    run: ActiveRun,
+    req: ToolRequest
+  ): Promise<ToolResponse> => {
+    if (!isOrgToolRead(name)) return dispatchWrite(name, run, req);
     const gate = await gateToolCall(db, run, name);
     if (!gate) return failure(401, "invalid_token");
     if (!gate.ok) {
@@ -606,8 +612,8 @@ export function orgToolsRouter({
    * 순서는 이 함수만 정하며 전송(HTTP·MCP)은 조립하지 않는다. 원본 자료는 DB 잠금 없이 준비해, 준비가 오래 걸려도 사용자 제어가 기다리지 않게 한다.
    * 키 없이 온 쓰기도 의도로 남기지만, 키가 없으니 같은 호출의 재전송은 가리지 못한다.
    */
-  const write = async (
-    name: OrgToolName,
+  const dispatchWrite = async <T extends OrgToolName>(
+    name: T,
     run: ActiveRun,
     req: ToolRequest
   ): Promise<ToolResponse> => {
@@ -639,11 +645,17 @@ export function orgToolsRouter({
       await applyAfterCommit({ hub, dispatcher }, gate.after);
       return refuseByRule(gate.reason);
     }
-    const input = orgTools[name].input.safeParse(inputOf(name, req));
-    if (!input.success) return failure(422, "invalid_input");
+    const received = orgTools[name].input.safeParse(inputOf(name, req));
+    if (!received.success) return failure(422, "invalid_input");
     let prepared: Prepared;
     try {
-      prepared = await prepare(name, run, input.data);
+      prepared = (await sourcePreparation[name]?.prepare(
+        run,
+        received.data
+      )) ?? {
+        kind: "ready",
+        source: null,
+      };
     } catch (error) {
       if (key === null || error instanceof WorkspaceIdentityError) throw error;
       const winner = await findIntentByKey(db, run.agentId, key);
@@ -667,42 +679,36 @@ export function orgToolsRouter({
     }
   };
 
-  type Prepared =
-    | { kind: "ready"; source: unknown }
-    | { kind: "refused"; response: ToolResponse };
-
-  /** DB 잠금 밖에서 돈다. 읽기의 거부는 고정할 수 있는 결과라 원본 자료가 되고, 정산이 효과 없는 확정 거절로 남긴다. */
-  const prepare = async (
-    name: OrgToolName,
+  /** 저장된 의도로 정산할 수 없으면 그 까닭을 돌려준다. */
+  const settleAs = async <T extends OrgToolName>(
+    name: T,
     run: ActiveRun,
-    input: unknown
-  ): Promise<Prepared> => {
-    const artifact = artifactInput(name, input);
-    if (artifact === undefined) return { kind: "ready", source: null };
-    if (!(await taskInOrganization(db, run.organizationId, artifact.taskId))) {
-      return {
-        kind: "refused",
-        response: await respondWrite({ kind: "invalid", problem: "not_found" }),
-      };
+    intent: StoredIntent,
+    request: IntentRequest
+  ): Promise<AgentRecoveryBlockReason | undefined> => {
+    const input = intentInput(name, request);
+    if (input === undefined) return "inconsistent_record";
+    const needsSource = sourcePreparation[name]?.needsSource(input) ?? false;
+    if (needsSource && intent.source === null) return "missing_source";
+    if (!needsSource && intent.source !== null) return "inconsistent_record";
+    try {
+      await handle(name, run, input, intent);
+      return undefined;
+    } catch (error) {
+      if (error instanceof IntentMismatchError) return "inconsistent_record";
+      throw error;
     }
-    return {
-      kind: "ready",
-      source:
-        artifact.path === undefined
-          ? null
-          : await workspaces.readArtifact(run.organizationId, artifact.path),
-    };
   };
 
   /**
    * 정산 뒤 다시 읽은 의도 기록이 없거나 아직 수락 상태인데 실행 시도가 진행 중이면 `inconsistent_record`이며 정산의 효과가 이미 남았을 수 있다.
-   * 일시적 오류는 던지고 호출자가 다시 시도한다.
+   * 그 밖의 오류는 던진다. 깨진 기록은 호출자가 바로 막고 나머지는 다시 시도한다.
    */
   const settle: IntentSettler = async (intent, run) => {
-    const name = intent.tool as OrgToolName;
+    const tool = orgToolNameSchema.safeParse(intent.tool);
     if (
-      !orgToolNames.includes(name) ||
-      isOrgToolRead(name) ||
+      !tool.success ||
+      isOrgToolRead(tool.data) ||
       intent.organizationId !== run.organizationId ||
       intent.agentId !== run.agentId
     )
@@ -710,21 +716,8 @@ export function orgToolsRouter({
     const fixed = decodeIntentRequest(intent.request);
     if (fixed === null)
       return { kind: "blocked", reason: "inconsistent_record" };
-    const input = intentInput(name, fixed);
-    if (input === undefined)
-      return { kind: "blocked", reason: "inconsistent_record" };
-    if (
-      artifactInput(name, input)?.path !== undefined &&
-      (intent.source === null || intent.source === undefined)
-    )
-      return { kind: "blocked", reason: "missing_source" };
-    try {
-      await handle(name, run, input, intent);
-    } catch (error) {
-      if (error instanceof IntentMismatchError)
-        return { kind: "blocked", reason: "inconsistent_record" };
-      throw error;
-    }
+    const blocked = await settleAs(tool.data, run, intent, fixed);
+    if (blocked) return { kind: "blocked", reason: blocked };
     const after = await findIntent(db, intent.id);
     if (after === undefined)
       return { kind: "blocked", reason: "inconsistent_record" };
@@ -741,7 +734,7 @@ export function orgToolsRouter({
       : { kind: "run_finished" };
   };
 
-  mcpRoutes(router, dispatch, async (run) => {
+  mcpRoutes(router, runs.of, dispatch, async (run) => {
     const org = await loadRunContext(db, run.id);
     const tools = org
       ? availableOrgTools({
@@ -755,21 +748,29 @@ export function orgToolsRouter({
 
   for (const name of orgToolNames) {
     const { method, path } = orgTools[name];
-    router[method.toLowerCase() as Lowercase<typeof method>](
-      path,
-      async (req, res) => {
-        const result = await dispatch(name, res.locals.run as ActiveRun, {
-          params: req.params,
-          body: req.body,
-          query: req.query,
-          key: req.headers[idempotencyKeyHeader],
-        });
-        res.status(result.status).json(result.value);
-      }
-    );
+    const serve: express.RequestHandler = async (req, res) => {
+      const result = await dispatch(name, runs.of(req), {
+        params: req.params,
+        body: req.body,
+        query: req.query,
+        key: req.headers[idempotencyKeyHeader],
+      });
+      res.status(result.status).json(result.value);
+    };
+    switch (method) {
+      case "GET":
+        router.get(path, serve);
+        break;
+      case "POST":
+        router.post(path, serve);
+        break;
+      case "PATCH":
+        router.patch(path, serve);
+        break;
+    }
   }
 
-  router.use((_req, res) => refuse(res, 404, "not_found"));
+  router.use((_req, res) => refuseRequest(res, 404, "not_found"));
   return { router, settle };
 }
 

@@ -67,6 +67,7 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   mutationOptions,
   queryOptions,
+  skipToken,
   useMutation,
   type QueryClient,
   type QueryKey,
@@ -492,12 +493,14 @@ export function useRunningRuns(orgId: string) {
 export function useRun(orgId: string, runId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.run(orgId, runId ?? ""),
-    queryFn: () =>
-      request(
-        runDetailSchema,
-        orgPath(orgId, `/runs/${encodeURIComponent(runId!)}`)
-      ),
-    enabled: runId !== undefined,
+    queryFn:
+      runId === undefined
+        ? skipToken
+        : () =>
+            request(
+              runDetailSchema,
+              orgPath(orgId, `/runs/${encodeURIComponent(runId)}`)
+            ),
     retry: notFoundIsFinal,
   });
 }
@@ -505,12 +508,14 @@ export function useRun(orgId: string, runId: string | undefined) {
 export function useAgent(orgId: string, agentId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.agent(orgId, agentId ?? ""),
-    queryFn: () =>
-      request(
-        agentDetailSchema,
-        orgPath(orgId, `/agents/${encodeURIComponent(agentId!)}`)
-      ),
-    enabled: agentId !== undefined,
+    queryFn:
+      agentId === undefined
+        ? skipToken
+        : () =>
+            request(
+              agentDetailSchema,
+              orgPath(orgId, `/agents/${encodeURIComponent(agentId)}`)
+            ),
     retry: notFoundIsFinal,
   });
 }
@@ -563,12 +568,14 @@ export function useInstructionRevision(
       copyId,
       number ?? 0
     ),
-    queryFn: () =>
-      request(
-        instructionRevisionSchema,
-        copyPath(orgId, agentId, copyId, `/revisions/${number}`)
-      ),
-    enabled: number !== undefined,
+    queryFn:
+      number === undefined
+        ? skipToken
+        : () =>
+            request(
+              instructionRevisionSchema,
+              copyPath(orgId, agentId, copyId, `/revisions/${number}`)
+            ),
     staleTime: Infinity,
     retry: notFoundIsFinal,
   });
@@ -1043,12 +1050,14 @@ export function useTasks(orgId: string) {
 export function useTask(orgId: string, taskId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.task(orgId, taskId ?? ""),
-    queryFn: () =>
-      request(
-        taskDetailSchema,
-        orgPath(orgId, `/tasks/${encodeURIComponent(taskId!)}`)
-      ),
-    enabled: taskId !== undefined,
+    queryFn:
+      taskId === undefined
+        ? skipToken
+        : () =>
+            request(
+              taskDetailSchema,
+              orgPath(orgId, `/tasks/${encodeURIComponent(taskId)}`)
+            ),
     retry: notFoundIsFinal,
   });
 }
@@ -1056,12 +1065,14 @@ export function useTask(orgId: string, taskId: string | undefined) {
 export function useArtifact(orgId: string, artifactId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.artifact(orgId, artifactId ?? ""),
-    queryFn: () =>
-      request(
-        artifactSchema,
-        orgPath(orgId, `/artifacts/${encodeURIComponent(artifactId!)}`)
-      ),
-    enabled: artifactId !== undefined,
+    queryFn:
+      artifactId === undefined
+        ? skipToken
+        : () =>
+            request(
+              artifactSchema,
+              orgPath(orgId, `/artifacts/${encodeURIComponent(artifactId)}`)
+            ),
     retry: notFoundIsFinal,
   });
 }
@@ -1096,12 +1107,14 @@ export function useResearchMap(orgId: string) {
 export function useResearchNode(orgId: string, nodeId: string | undefined) {
   return useQuery({
     queryKey: queryKeys.researchNode(orgId, nodeId ?? ""),
-    queryFn: () =>
-      request(
-        researchNodeDetailSchema,
-        orgPath(orgId, `/research-nodes/${encodeURIComponent(nodeId!)}`)
-      ),
-    enabled: nodeId !== undefined,
+    queryFn:
+      nodeId === undefined
+        ? skipToken
+        : () =>
+            request(
+              researchNodeDetailSchema,
+              orgPath(orgId, `/research-nodes/${encodeURIComponent(nodeId)}`)
+            ),
     retry: notFoundIsFinal,
   });
 }

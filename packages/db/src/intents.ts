@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import {
+  artifactFileReadSchema,
   intentRequestSchema,
+  invariantBroken,
   orIfUnreadable,
   type AgentRecoveryBlockReason,
+  type ArtifactFileRead,
   type IntentOutcome,
   type IntentRequest,
   type OrgToolName,
@@ -10,6 +13,7 @@ import {
 } from "@babojubot/contracts";
 import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import {
   insertEvent,
   lockOrganization,
@@ -25,6 +29,7 @@ import {
   wakes,
 } from "./schema.ts";
 import type { AfterCommit } from "./stored.ts";
+import { readStored } from "./stored-contract.ts";
 
 /** `request`는 수락 때 고정한 입력의 JSON 표기 그대로다. */
 export type StoredIntent = {
@@ -41,6 +46,18 @@ export type StoredIntent = {
   refusal: string | null;
   runId: string;
 };
+
+/** 수락할 때 고정한 파일 읽기 결과. 파일 경로 산출물이 아니거나 이미 정산했으면 `null`이다. */
+export const artifactSourceOf = (
+  intent: Pick<StoredIntent, "id" | "source">
+): ArtifactFileRead | null =>
+  intent.source === null
+    ? null
+    : readStored(
+        { table: "tool_operations", id: intent.id, reading: "source" },
+        artifactFileReadSchema,
+        intent.source
+      );
 
 const intentColumns = {
   id: toolOperations.id,
@@ -114,7 +131,7 @@ export async function acceptIntent(
         const existing = await findIntentByKey(tx, locked.agentId, draft.key);
         if (existing) return { kind: "existing" as const, intent: existing };
       }
-      const [row] = await tx
+      const accepted = await tx
         .insert(toolOperations)
         .values({
           organizationId: locked.organizationId,
@@ -128,7 +145,14 @@ export async function acceptIntent(
           runId: locked.id,
         })
         .returning(intentColumns);
-      return { kind: "accepted" as const, intent: row! };
+      return {
+        kind: "accepted" as const,
+        intent: exactlyOne(accepted, {
+          operation: `accept ${draft.tool}`,
+          entity: "intent",
+          organizationId: locked.organizationId,
+        }),
+      };
     });
   } catch (error) {
     // 같은 키를 다른 요청이 먼저 남겼다. 그 의도를 쓴다.
@@ -186,18 +210,38 @@ export async function lockIntent(
   return row;
 }
 
-export const intentOutcomeOf = (intent: {
-  status: StoredIntent["status"];
-  result: unknown;
-  refusal: string | null;
-}): IntentOutcome => {
-  switch (intent.status) {
+type IntentRow = Pick<StoredIntent, "id" | "status" | "result" | "refusal">;
+
+/** 정산 상태마다 있는 칸만 준다. 상태와 칸의 짝은 `tool_operations`의 제약이 지킨다. */
+export function intentStateOf(
+  intent: IntentRow
+):
+  | { status: "accepted" | "abandoned" }
+  | { status: "completed"; result: unknown }
+  | { status: "refused"; refusal: string } {
+  const { status, result, refusal } = intent;
+  switch (status) {
+    case "accepted":
+    case "abandoned":
+      return { status };
+    case "completed":
+      return { status, result };
+    case "refused":
+      if (refusal === null)
+        return invariantBroken(`intent ${intent.id} was refused for no reason`);
+      return { status, refusal };
+  }
+}
+
+const intentOutcomeOf = (intent: IntentRow): IntentOutcome => {
+  const state = intentStateOf(intent);
+  switch (state.status) {
     case "accepted":
       return { status: "pending" };
     case "completed":
-      return { status: "completed", result: intent.result };
+      return { status: "completed", result: state.result };
     case "refused":
-      return { status: "refused", reason: intent.refusal! };
+      return { status: "refused", reason: state.refusal };
     case "abandoned":
       return { status: "cancelled" };
   }

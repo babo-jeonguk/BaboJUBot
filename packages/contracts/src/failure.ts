@@ -40,7 +40,10 @@ export function unreachable(_value: never, what: string): never {
 /** 화면도 쓰므로 다른 realm의 promise도 받게 `then`으로 가른다. */
 export function isThenable<T>(value: T | Promise<T>): value is Promise<T> {
   return (
-    typeof (value as { then?: unknown } | null | undefined)?.then === "function"
+    (typeof value === "object" || typeof value === "function") &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
   );
 }
 

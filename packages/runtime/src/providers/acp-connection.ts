@@ -5,7 +5,7 @@ import {
   type AnswerLimit,
   type JsonRpcLaunch,
 } from "./json-rpc-connection.ts";
-import { record } from "./record.ts";
+import { fieldsOf } from "@babojubot/contracts";
 
 /** 취소를 알린 뒤 프로그램이 스스로 마칠 때까지 연결을 열어 두는 시간. */
 export const cancelGraceMs = 3_000;
@@ -13,7 +13,7 @@ export const cancelGraceMs = 3_000;
 /** 한 번만 허락하는 선택지를 먼저 고른다. */
 function permissionAnswer(listed: unknown) {
   const options = (Array.isArray(listed) ? listed : [])
-    .map(record)
+    .map(fieldsOf)
     .filter(
       (option) => typeof option.optionId === "string" && option.optionId !== ""
     );

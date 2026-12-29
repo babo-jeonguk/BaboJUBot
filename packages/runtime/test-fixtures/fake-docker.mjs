@@ -14,7 +14,7 @@ import { hasErrorCode, isDisconnect } from "@babojubot/contracts/failure";
 import { FakeFault } from "@babojubot/process/fake-end";
 import { answerFakeDocker, stateUnreadable } from "./fake-docker-requests.ts";
 
-const [stateDir, programsJson, ...args] = process.argv.slice(2);
+const [stateDir, programsJson, ...dockerArgs] = process.argv.slice(2);
 if (stateDir === undefined || programsJson === undefined)
   throw new FakeFault({
     code: "BAD_USAGE",
@@ -126,7 +126,7 @@ const runCase = {
   reply: async (request) => {
     const { options, variables, program, programArgs } = request;
     const env = Object.fromEntries(variables);
-    record({ args, env });
+    record({ args: dockerArgs, env });
     const mounts = (options.get("--mount") ?? []).map((spec) =>
       Object.fromEntries(spec.split(",").map((part) => part.split("=")))
     );
@@ -249,7 +249,7 @@ const rmCase = {
     const relayOpen =
       relay !== undefined &&
       (await present(path.join(relay, "egress.sock"), "egress.sock"));
-    record({ args, relayOpen });
+    record({ args: dockerArgs, relayOpen });
     if (failing) {
       process.stderr.write("Error response from daemon: cannot remove\n");
       return 1;
@@ -272,7 +272,7 @@ const containerInspectCase = {
   },
   reply: async (request) => {
     const failing = await present(path.join(stateDir, "rm-fails"), "rm-fails");
-    record({ args });
+    record({ args: dockerArgs });
     if (failing) {
       process.stdout.write("[{}]\n");
       return 0;
@@ -298,7 +298,7 @@ const contextInspectCase = {
     return undefined;
   },
   reply: async () => {
-    record({ args });
+    record({ args: dockerArgs });
     process.stdout.write(
       (await stored("context-host", "unix:///var/run/docker.sock")) + "\n"
     );
@@ -321,7 +321,7 @@ const infoCase = {
     return undefined;
   },
   reply: async () => {
-    record({ args });
+    record({ args: dockerArgs });
     // With <stateDir>/info-fails, `info` fails with that file as its error output.
     const infoFailure = await stored("info-fails", undefined);
     if (infoFailure !== undefined) {
@@ -359,7 +359,7 @@ const imageInspectCase = {
     return undefined;
   },
   reply: async () => {
-    record({ args });
+    record({ args: dockerArgs });
     process.stdout.write((await stored("runner-version", "2")) + "\n");
     return 0;
   },
@@ -382,12 +382,12 @@ const psCase = {
     return undefined;
   },
   reply: () => {
-    record({ args });
+    record({ args: dockerArgs });
     return 0;
   },
 };
 
-await answerFakeDocker(args, [
+await answerFakeDocker(dockerArgs, [
   runCase,
   rmCase,
   containerInspectCase,

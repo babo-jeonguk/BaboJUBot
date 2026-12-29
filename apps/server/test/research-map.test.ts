@@ -4,9 +4,10 @@ import {
   researchNodeDetailSchema,
   researchNodeSchema,
   type Event,
+  type OrgToolName,
   type WakeReason,
 } from "@babojubot/contracts";
-import type { Script, ScriptState } from "@babojubot/runtime";
+import type { CallStep, ScriptState, ScriptStep } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
@@ -93,10 +94,10 @@ describe("research map", () => {
           (r) => r.kind === "task_assigned"
         ) as Extract<WakeReason, { kind: "task_assigned" }>
       ).taskId;
-    const step = (
-      tool: Extract<Script["steps"][number], { do: "call" }>["tool"],
-      input?: (state: ScriptState) => Record<string, unknown>
-    ): Script["steps"][number] => ({ do: "call", tool, input });
+    const step = <T extends OrgToolName>(
+      tool: T,
+      input?: CallStep<T>["input"]
+    ): CallStep<T> => ({ do: "call", tool, input });
     agents.queue(w1!.id, {
       steps: [
         { do: "read_context" },
@@ -120,13 +121,13 @@ describe("research map", () => {
         })),
         // 같은 두 노드 사이 같은 종류의 연결도, 보조 연결의 순환도 따로 남는다.
         ...[
-          ["3", "0", "supports"],
-          ["3", "0", "supports"],
-          ["0", "3", "relates"],
-        ].map(([from, to, kind]) =>
+          { from: 3, to: 0, kind: "supports" },
+          { from: 3, to: 0, kind: "supports" },
+          { from: 0, to: 3, kind: "relates" },
+        ].map(({ from, to, kind }) =>
           step("add_research_link", (s) => ({
-            sourceNodeId: id(Number(from))(s),
-            targetNodeId: id(Number(to))(s),
+            sourceNodeId: id(from)(s),
+            targetNodeId: id(to)(s),
             kind,
           }))
         ),
@@ -248,88 +249,87 @@ describe("research map", () => {
         ) as Extract<WakeReason, { kind: "task_assigned" }>
       ).taskId,
     });
-    const tries: {
-      tool: Extract<Script["steps"][number], { do: "call" }>["tool"];
-      input:
-        Record<string, unknown> | ((s: ScriptState) => Record<string, unknown>);
-    }[] = [
+    const attempt = <T extends OrgToolName>(
+      tool: T,
+      input: CallStep<T>["input"]
+    ): CallStep<T> => ({ do: "call", tool, input, allowRefusal: true });
+    const tries: ScriptStep[] = [
       // 주 부모 두 개: 지정은 주 부모가 없는 노드에만.
-      {
-        tool: "assign_research_node_parent",
-        input: () => ({ nodeId: H, parentNodeId: E }),
-      },
+      attempt("assign_research_node_parent", () => ({
+        nodeId: H,
+        parentNodeId: E,
+      })),
       // 주 연결 순환: 자기 자신·후손(폐기된 노드를 거쳐도)을 주 부모로.
-      {
-        tool: "change_research_node_parent",
-        input: () => ({ nodeId: P, parentNodeId: E }),
-      },
-      {
-        tool: "change_research_node_parent",
-        input: () => ({ nodeId: P, parentNodeId: P }),
-      },
+      attempt("change_research_node_parent", () => ({
+        nodeId: P,
+        parentNodeId: E,
+      })),
+      attempt("change_research_node_parent", () => ({
+        nodeId: P,
+        parentNodeId: P,
+      })),
       // 템플릿에 없는 노드·연결 종류.
-      { tool: "create_research_node", input: { kind: "theory", title: "x" } },
-      {
-        tool: "add_research_link",
-        input: { sourceNodeId: E, targetNodeId: P, kind: "causes" },
-      },
+      attempt("create_research_node", () => ({ kind: "theory", title: "x" })),
+      attempt("add_research_link", () => ({
+        sourceNodeId: E,
+        targetNodeId: P,
+        kind: "causes",
+      })),
       // 자기 자신과의 보조 연결.
-      {
-        tool: "add_research_link",
-        input: { sourceNodeId: P, targetNodeId: P, kind: "relates" },
-      },
+      attempt("add_research_link", () => ({
+        sourceNodeId: P,
+        targetNodeId: P,
+        kind: "relates",
+      })),
       // 작업의 두 번째 노드 연결은 거부하고, 재연결·해제는 명시해야 한다.
-      {
-        tool: "link_task_research_node",
-        input: (s) => ({ ...taskParams(s), researchNodeId: H }),
-      },
-      {
-        tool: "link_task_research_node",
-        input: (s) => ({ ...taskParams(s), researchNodeId: H }),
-      },
-      {
-        tool: "link_task_research_node",
-        input: (s) => ({ ...taskParams(s), researchNodeId: E }),
-      },
-      {
-        tool: "relink_task_research_node",
-        input: (s) => ({ ...taskParams(s), researchNodeId: E }),
-      },
-      { tool: "unlink_task_research_node", input: taskParams },
+      attempt("link_task_research_node", (s) => ({
+        ...taskParams(s),
+        researchNodeId: H,
+      })),
+      attempt("link_task_research_node", (s) => ({
+        ...taskParams(s),
+        researchNodeId: H,
+      })),
+      attempt("link_task_research_node", (s) => ({
+        ...taskParams(s),
+        researchNodeId: E,
+      })),
+      attempt("relink_task_research_node", (s) => ({
+        ...taskParams(s),
+        researchNodeId: E,
+      })),
+      attempt("unlink_task_research_node", taskParams),
       // 폐기된 노드는 폐기 취소만 받고 새 연결의 대상이 되지 않는다.
-      {
-        tool: "link_task_research_node",
-        input: (s) => ({ ...taskParams(s), researchNodeId: D }),
-      },
-      {
-        tool: "update_research_node",
-        input: () => ({ nodeId: D, title: "다시 쓰기" }),
-      },
-      {
-        tool: "create_research_node",
-        input: { kind: "method", title: "x", parentNodeId: D },
-      },
-      {
-        tool: "add_research_link",
-        input: { sourceNodeId: E, targetNodeId: D, kind: "refutes" },
-      },
-      {
-        tool: "change_research_node_parent",
-        input: () => ({ nodeId: E, parentNodeId: D }),
-      },
-      {
-        tool: "create_task",
-        input: { title: "x", assigneeAgentId: w1!.id, researchNodeId: D },
-      },
+      attempt("link_task_research_node", (s) => ({
+        ...taskParams(s),
+        researchNodeId: D,
+      })),
+      attempt("update_research_node", () => ({
+        nodeId: D,
+        title: "다시 쓰기",
+      })),
+      attempt("create_research_node", () => ({
+        kind: "method",
+        title: "x",
+        parentNodeId: D,
+      })),
+      attempt("add_research_link", () => ({
+        sourceNodeId: E,
+        targetNodeId: D,
+        kind: "refutes",
+      })),
+      attempt("change_research_node_parent", () => ({
+        nodeId: E,
+        parentNodeId: D,
+      })),
+      attempt("create_task", () => ({
+        title: "x",
+        assigneeAgentId: w1!.id,
+        researchNodeId: D,
+      })),
     ];
     agents.queue(w1!.id, {
-      steps: tries.map((x) => ({
-        do: "call",
-        tool: x.tool,
-        input: (s: ScriptState) =>
-          typeof x.input === "function" ? x.input(s) : x.input,
-        allowRefusal: true,
-      })),
+      steps: tries,
     });
     agents.queue(
       org.lead.id,

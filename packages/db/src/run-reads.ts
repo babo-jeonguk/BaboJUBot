@@ -1,4 +1,8 @@
-import type { InstructionFile, WakeReason } from "@babojubot/contracts";
+import {
+  invariantBroken,
+  type InstructionFile,
+  type WakeReason,
+} from "@babojubot/contracts";
 import { decisionOfStatus, type PendingWake } from "@babojubot/core";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { selectRecoveredIntents } from "./intents.ts";
@@ -64,34 +68,51 @@ export async function selectWakes(
   const rows = await db
     .select({
       wake: wakes,
-      body: messages.body,
-      delivery: messages.delivery,
-      conversationId: messages.conversationId,
-      approvalKind: approvals.kind,
-      decision: approvals.status,
-      note: approvals.decisionNote,
+      message: {
+        id: messages.id,
+        conversationId: messages.conversationId,
+        body: messages.body,
+        delivery: messages.delivery,
+      },
+      approval: {
+        id: approvals.id,
+        kind: approvals.kind,
+        status: approvals.status,
+        note: approvals.decisionNote,
+      },
       task: {
+        id: tasks.id,
         title: tasks.title,
         summary: tasks.reportSummary,
         completedBy: tasks.completedByAgentId,
       },
-      comment: { taskId: taskComments.taskId, body: taskComments.body },
+      comment: {
+        id: taskComments.id,
+        taskId: taskComments.taskId,
+        body: taskComments.body,
+      },
       agentToAgent: {
+        id: agentToAgentMessages.id,
         sender: agentToAgentMessages.senderAgentId,
         body: agentToAgentMessages.body,
       },
       mapEdit: {
+        id: researchMapEdits.id,
         operation: researchMapEdits.operation,
         nodeId: researchMapEdits.nodeId,
         summary: researchMapEdits.summary,
       },
-      instructionEdit: {
+      revision: {
+        id: instructionRevisions.id,
         agentId: instructionRevisions.agentId,
         copyId: instructionRevisions.copyId,
         number: instructionRevisions.number,
-        path: instructionCopies.path,
       },
-      resultNote: resultSubmissions.decisionNote,
+      copy: { path: instructionCopies.path },
+      submission: {
+        id: resultSubmissions.id,
+        note: resultSubmissions.decisionNote,
+      },
     })
     .from(wakes)
     .leftJoin(messages, eq(messages.id, wakes.messageId))
@@ -125,123 +146,175 @@ export async function selectWakes(
         : []
     )
   );
-  return rows.map(
-    ({
-      wake,
-      body,
-      delivery,
-      conversationId,
-      approvalKind,
-      decision,
-      note,
-      task,
-      comment,
-      agentToAgent,
-      mapEdit,
-      instructionEdit,
-      resultNote,
-    }) => {
-      const wakeId = wake.id;
-      const reason = ((): WakeReason => {
-        switch (wake.kind) {
-          case "owner_message":
-            return {
-              kind: wake.kind,
-              wakeId,
-              messageId: wake.messageId!,
-              conversationId: conversationId!,
-              body: body!,
-            };
-          case "approval_decision":
-            return {
-              kind: wake.kind,
-              wakeId,
-              approvalId: wake.approvalId!,
-              approvalKind: approvalKind!,
-              decision: decisionOfStatus(decision!),
-              note,
-            };
-          case "task_assigned":
-            return {
-              kind: wake.kind,
-              wakeId,
-              taskId: wake.taskId!,
-              title: task!.title,
-            };
-          case "task_completed":
-            return {
-              kind: wake.kind,
-              wakeId,
-              taskId: wake.taskId!,
-              title: task!.title,
-              summary: task!.summary!,
-              completedByAgentId: task!.completedBy!,
-            };
-          case "task_comment":
-            return {
-              kind: wake.kind,
-              wakeId,
-              taskId: comment!.taskId,
-              commentId: wake.commentId!,
-              body: comment!.body,
-            };
-          case "agent_to_agent_message":
-            return {
-              kind: wake.kind,
-              wakeId,
-              messageId: wake.agentToAgentMessageId!,
-              senderAgentId: agentToAgent!.sender,
-              body: agentToAgent!.body,
-            };
-          case "research_map_edit":
-            return {
-              kind: wake.kind,
-              wakeId,
-              editId: wake.mapEditId!,
-              operation: mapEdit!.operation,
-              nodeId: mapEdit!.nodeId,
-              summary: mapEdit!.summary,
-            };
-          case "instruction_edit":
-            return {
-              kind: wake.kind,
-              wakeId,
-              revisionId: wake.instructionRevisionId!,
-              agentId: instructionEdit!.agentId!,
-              copyId: instructionEdit!.copyId!,
-              path: instructionEdit!.path!,
-              revision: instructionEdit!.number!,
-            };
-          case "result_changes_requested":
-            return {
-              kind: wake.kind,
-              wakeId,
-              submissionId: wake.resultSubmissionId!,
-              note: resultNote!,
-            };
-          case "organization_created":
-          case "heartbeat":
-            return { kind: wake.kind, wakeId };
-          case "intent_recovery": {
-            const recovered = recoveries.get(wake.interruptedRunId!);
-            return {
-              kind: wake.kind,
-              wakeId,
-              interruptedRunId: wake.interruptedRunId!,
-              taskId: recovered?.taskId ?? null,
-              intents: recovered?.intents ?? [],
-            };
-          }
-        }
-      })();
+  return rows.map(({ wake, ...from }) => ({
+    id: wake.id,
+    organizationId: wake.organizationId,
+    agentId: wake.agentId,
+    createdAt: wake.createdAt.toISOString(),
+    reason: reasonOf(wake, from, recoveries),
+    delivery: from.message?.delivery ?? null,
+  }));
+}
+
+/** 깨우기와 함께 읽은 원본. 그 종류의 원본만 있다. */
+type WakeSources = {
+  message: Pick<Row<typeof messages>, "id" | "conversationId" | "body"> | null;
+  approval:
+    | ({ note: string | null } & Pick<
+        Row<typeof approvals>,
+        "id" | "kind" | "status"
+      >)
+    | null;
+  task: {
+    id: string;
+    title: string;
+    summary: string | null;
+    completedBy: string | null;
+  } | null;
+  comment: Pick<Row<typeof taskComments>, "id" | "taskId" | "body"> | null;
+  agentToAgent: { id: string; sender: string; body: string } | null;
+  mapEdit: Pick<
+    Row<typeof researchMapEdits>,
+    "id" | "operation" | "nodeId" | "summary"
+  > | null;
+  revision: Pick<
+    Row<typeof instructionRevisions>,
+    "id" | "agentId" | "copyId" | "number"
+  > | null;
+  copy: { path: string } | null;
+  submission: { id: string; note: string | null } | null;
+};
+type Row<T extends { $inferSelect: unknown }> = T["$inferSelect"];
+
+/** 원본이 있는지는 외래 키와 `wakes_source_check`가, 채워졌는지는 그 원본을 쓰는 결정·완료가 지킨다. */
+function reasonOf(
+  wake: Row<typeof wakes>,
+  from: WakeSources,
+  recoveries: Awaited<ReturnType<typeof selectRecoveredIntents>>
+): WakeReason {
+  const wakeId = wake.id;
+  const missing = (part: string): never =>
+    invariantBroken(`wake ${wakeId} (${wake.kind}) has no ${part}`);
+  switch (wake.kind) {
+    case "owner_message": {
+      const { message } = from;
+      if (!message) return missing("message");
       return {
-        id: wake.id,
-        organizationId: wake.organizationId,
-        agentId: wake.agentId,
-        createdAt: wake.createdAt.toISOString(),
-        reason,
-        delivery: wake.kind === "owner_message" ? delivery : null,
+        kind: wake.kind,
+        wakeId,
+        messageId: message.id,
+        conversationId: message.conversationId,
+        body: message.body,
       };
     }
-  );
+    case "approval_decision": {
+      const { approval } = from;
+      if (!approval) return missing("approval");
+      return {
+        kind: wake.kind,
+        wakeId,
+        approvalId: approval.id,
+        approvalKind: approval.kind,
+        decision: decisionOfStatus(approval.status),
+        note: approval.note,
+      };
+    }
+    case "task_assigned": {
+      const { task } = from;
+      if (!task) return missing("task");
+      return { kind: wake.kind, wakeId, taskId: task.id, title: task.title };
+    }
+    case "task_completed": {
+      const { task } = from;
+      if (!task) return missing("task");
+      const { summary, completedBy } = task;
+      if (summary === null || completedBy === null)
+        return missing("task report");
+      return {
+        kind: wake.kind,
+        wakeId,
+        taskId: task.id,
+        title: task.title,
+        summary,
+        completedByAgentId: completedBy,
+      };
+    }
+    case "task_comment": {
+      const { comment } = from;
+      if (!comment) return missing("comment");
+      return {
+        kind: wake.kind,
+        wakeId,
+        taskId: comment.taskId,
+        commentId: comment.id,
+        body: comment.body,
+      };
+    }
+    case "agent_to_agent_message": {
+      const { agentToAgent } = from;
+      if (!agentToAgent) return missing("agent message");
+      return {
+        kind: wake.kind,
+        wakeId,
+        messageId: agentToAgent.id,
+        senderAgentId: agentToAgent.sender,
+        body: agentToAgent.body,
+      };
+    }
+    case "research_map_edit": {
+      const { mapEdit } = from;
+      if (!mapEdit) return missing("research map edit");
+      return {
+        kind: wake.kind,
+        wakeId,
+        editId: mapEdit.id,
+        operation: mapEdit.operation,
+        nodeId: mapEdit.nodeId,
+        summary: mapEdit.summary,
+      };
+    }
+    case "instruction_edit": {
+      const { revision, copy } = from;
+      if (!revision || !copy) return missing("instruction revision");
+      return {
+        kind: wake.kind,
+        wakeId,
+        revisionId: revision.id,
+        agentId: revision.agentId,
+        copyId: revision.copyId,
+        path: copy.path,
+        revision: revision.number,
+      };
+    }
+    case "result_changes_requested": {
+      const { submission } = from;
+      if (!submission) return missing("result submission");
+      if (submission.note === null) return missing("decision note");
+      return {
+        kind: wake.kind,
+        wakeId,
+        submissionId: submission.id,
+        note: submission.note,
+      };
+    }
+    case "organization_created":
+    case "heartbeat":
+      return { kind: wake.kind, wakeId };
+    case "intent_recovery": {
+      const { interruptedRunId } = wake;
+      const recovered =
+        interruptedRunId === null
+          ? undefined
+          : recoveries.get(interruptedRunId);
+      if (interruptedRunId === null || !recovered)
+        return missing("interrupted run");
+      return {
+        kind: wake.kind,
+        wakeId,
+        interruptedRunId,
+        taskId: recovered.taskId,
+        intents: recovered.intents,
+      };
+    }
+  }
 }

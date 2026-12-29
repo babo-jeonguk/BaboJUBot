@@ -11,7 +11,6 @@ import { Workspaces } from "./workspace.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import {
@@ -127,7 +126,7 @@ import {
 import { findLead, planOrganizationCreation } from "@babojubot/core";
 import { createFakeChannel, createFakeProvider } from "@babojubot/runtime";
 import express, { type ErrorRequestHandler } from "express";
-import type { LateWork } from "@babojubot/process";
+import { listeningAddress, type LateWork } from "@babojubot/process";
 import type { z } from "zod";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -148,7 +147,11 @@ import { HeartbeatScheduler } from "./heartbeat.ts";
 import { IsolationGate, relayResearch } from "./isolation.ts";
 import { NotificationRelay } from "./notifications.ts";
 import { registerOwnerRoutes } from "./owner-routes.ts";
-import { ownerRefusalResponses, type OwnerRefusal } from "./problems.ts";
+import {
+  ownerRefusalResponses,
+  responseOfRefusal,
+  type OwnerRefusal,
+} from "./problems.ts";
 import { createProviderRegistry } from "./providers.ts";
 import { ServerStartRefused } from "./server-start-refused.ts";
 import {
@@ -267,12 +270,12 @@ export async function startServer({
   ],
   isolation,
 }: ServerOptions): Promise<RunningServer> {
-  if (notificationChannels.length !== 1)
+  const [channel, ...otherChannels] = notificationChannels;
+  if (!channel || otherChannels.length > 0)
     throw new ServerStartRefused({
       code: "NOTIFICATION_CHANNEL_COUNT",
       count: notificationChannels.length,
     });
-  const channel = notificationChannels[0]!;
   if (providers && runtime)
     throw new ServerStartRefused({ code: "PROVIDERS_AND_RUNTIME" });
   if (server.listening || accepted.has(server))
@@ -387,15 +390,15 @@ export async function startServer({
   app.use(orgToolsBasePath, organizationTools);
   // 인증 중계는 요청 본문을 그대로 상류로 흘려보내므로 JSON 해석 앞에 둔다.
   for (const connection of connections) {
-    const relay = connection.credentialRelay;
-    if (!relay) continue;
+    const { credentialRelay } = connection;
+    if (!credentialRelay) continue;
     toolsApp.use(
       `/api/relay/${encodeURIComponent(connection.id)}`,
-      (req, res) => relay.handle(req, res)
+      (req, res) => credentialRelay.handle(req, res)
     );
     // 중계가 실패하면 준비 상태를 다시 확인해 준비안됨으로 보이고 새 실행을 막는다.
     stopRelayWatch.push(
-      relay.onFailure(() => void readiness.check(connection.id))
+      credentialRelay.onFailure(() => void readiness.check(connection.id))
     );
   }
   // 인증 중계는 이 확인 앞에 있다: 프로바이더 CLI가 거기로 어떤 `Host`를 보내는지 확인하지 못했다.
@@ -451,8 +454,8 @@ export async function startServer({
     ),
     tools: toolsApp,
     protectedPorts,
-    refused: (identity, { host, port, reason }) => {
-      const target = `${host.slice(0, 253)}:${port}`;
+    refused: (identity, { reason, ...destination }) => {
+      const target = `${destination.host.slice(0, 253)}:${destination.port}`;
       diagnostic(
         "warn",
         "isolation.destination-refused",
@@ -846,13 +849,13 @@ export async function startServer({
     sendChatMessage(req, res)
   );
 
-  for (const path of ["edit", "withdraw", "send-now"] as const)
+  for (const command of ["edit", "withdraw", "send-now"] as const)
     owner.on(
-      `POST /api/organizations/:id/messages/:messageId/${path}`,
+      `POST /api/organizations/:id/messages/:messageId/${command}`,
       async (req, res) => {
         const { id, messageId } = req.params;
         let result;
-        switch (path) {
+        switch (command) {
           case "edit": {
             const input = parseInput(
               res,
@@ -1321,7 +1324,7 @@ export async function startServer({
       server.once("error", reject);
       server.listen(port, host, resolve);
     });
-    const { address, port: heardPort } = server.address() as net.AddressInfo;
+    const { address, port: heardPort } = listeningAddress(server);
     listening = {
       url: `http://${authority({ host: reachable(address), port: heardPort })}`,
       port: heardPort,
@@ -1386,7 +1389,7 @@ function fakeChannelResponse(
     case "invalid_input":
       return { status: 422, body: invalidInputBody(result.issues) };
     case "refused": {
-      const response = ownerRefusalResponses[result.reason as OwnerRefusal];
+      const response = responseOfRefusal(result.reason);
       if (!response)
         invariantBroken(
           `no response code for channel refusal ${result.reason}`

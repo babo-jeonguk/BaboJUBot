@@ -2,6 +2,8 @@ import { lstatSync, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  fieldsOf,
+  isRecord,
   attemptAll,
   failureCode,
   hasErrorCode,
@@ -20,6 +22,7 @@ import {
   type Clock,
   type LateWork,
   type TreeRun,
+  type TreeSignal,
 } from "@babojubot/process";
 import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
 import { isNamed } from "./owned-folder.ts";
@@ -308,12 +311,12 @@ function containerLaunch(
       writable: false,
     });
   // 서로 겹치는 폴더는 받지 않는다(한 권한이 다른 권한을 덮거나, 넣은 폴더가 다른 폴더의 부모가 되지 않게).
-  for (let i = 0; i < mounts.length; i++)
-    for (let j = i + 1; j < mounts.length; j++)
+  for (const [index, mount] of mounts.entries())
+    for (const other of mounts.slice(index + 1))
       if (
-        folderHolds(mounts[i]!.source, mounts[j]!.source) ||
-        folderHolds(mounts[j]!.source, mounts[i]!.source) ||
-        mounts[i]!.path === mounts[j]!.path
+        folderHolds(mount.source, other.source) ||
+        folderHolds(other.source, mount.source) ||
+        mount.path === other.path
       )
         throw new ContainerRefusal("mount_overlap");
   const folders = [...mounts];
@@ -462,7 +465,7 @@ type DockerResult = {
   stdout: string;
   stderr: string;
   stopped?: Extract<TreeRun, { started: true }>["stopped"];
-  signal?: NodeJS.Signals;
+  signal?: TreeSignal;
   failure?: "not-started" | "not-confirmed-stopped" | "output-open";
   /** `failure`가 있을 때 받은 원래 오류. 로그에는 code만 남긴다. */
   cause?: unknown;
@@ -955,6 +958,10 @@ const tools = () =>
 
 export const runnerVersion = "2";
 
+const isListOf = <T>(
+  value: unknown,
+  each: (item: unknown) => item is T
+): value is T[] => Array.isArray(value) && value.every(each);
 const isTarget = (value: unknown): value is { host: string; port: number } =>
   typeof value === "object" &&
   value !== null &&
@@ -1060,28 +1067,27 @@ export function createDockerEnvironment(
           { cause: unreadable }
         );
       }
-      if (typeof value !== "object" || value === null || Array.isArray(value))
+      if (!isRecord(value))
         throw new DockerEngineRefusal(
           "INFO_UNREADABLE",
           "docker info could not be read"
         );
-      const parsed = value as Record<string, unknown>;
-      if (parsed.OSType !== "linux")
+      if (value.OSType !== "linux")
         throw new DockerEngineRefusal(
           "NOT_LINUX",
           "docker daemon is not a Linux engine"
         );
       if (
-        typeof parsed.OperatingSystem === "string" &&
-        /docker desktop/i.test(parsed.OperatingSystem)
+        typeof value.OperatingSystem === "string" &&
+        /docker desktop/i.test(value.OperatingSystem)
       )
         throw new DockerEngineRefusal(
           "DOCKER_DESKTOP",
           "Docker Desktop is not supported for isolated runs"
         );
       if (
-        Array.isArray(parsed.SecurityOptions) &&
-        parsed.SecurityOptions.some(
+        Array.isArray(value.SecurityOptions) &&
+        value.SecurityOptions.some(
           (option) => typeof option === "string" && /rootless/.test(option)
         )
       )
@@ -1231,7 +1237,7 @@ async function probeIsolation(
     invariantBroken("the isolation probe container did not run");
   const line = output
     .split("\n")
-    .map((value) => value.trim())
+    .map((text) => text.trim())
     .filter(Boolean)
     .at(-1);
   let parsed: unknown;
@@ -1240,24 +1246,18 @@ async function probeIsolation(
   } catch (unreadable) {
     throw new IsolationProbeUnreadable("json", { cause: unreadable });
   }
-  const value = (
-    typeof parsed === "object" && parsed !== null ? parsed : {}
-  ) as Record<string, unknown>;
+  const { interfaces, reached, proxied, toolsReached, failures, proxyEnv } =
+    fieldsOf(parsed);
   if (
-    !Array.isArray(value.interfaces) ||
-    !value.interfaces.every((entry) => typeof entry === "string") ||
-    !Array.isArray(value.reached) ||
-    !value.reached.every(isTarget) ||
-    !Array.isArray(value.proxied) ||
-    !value.proxied.every(isTarget) ||
-    typeof value.toolsReached !== "boolean" ||
-    !Array.isArray(value.failures) ||
-    !value.failures.every(isProbeFailure) ||
-    typeof value.proxyEnv !== "boolean"
+    !isListOf(interfaces, (entry) => typeof entry === "string") ||
+    !isListOf(reached, isTarget) ||
+    !isListOf(proxied, isTarget) ||
+    typeof toolsReached !== "boolean" ||
+    !isListOf(failures, isProbeFailure) ||
+    typeof proxyEnv !== "boolean"
   )
     throw new IsolationProbeUnreadable("shape");
   // 컨테이너가 적어 보낸 실패다. 이 프로세스가 쥔 오류가 아니라 원인으로 넘기지 않고, 갈래마다의 code·상태·닫힘·기다린 시간을 필드로 적는다.
-  const failures = value.failures as ProbeFailure[];
   for (const failure of failures)
     diagnostic(
       "warn",
@@ -1266,10 +1266,10 @@ async function probeIsolation(
       { fields: probeFailureFields(failure) }
     );
   return {
-    interfaces: value.interfaces as string[],
-    reached: value.reached as { host: string; port: number }[],
-    proxied: value.proxied as { host: string; port: number }[],
-    toolsReached: value.toolsReached && value.proxyEnv,
+    interfaces,
+    reached,
+    proxied,
+    toolsReached: toolsReached && proxyEnv,
     unverified: [...new Set(failures.map((failure) => failure.probe))],
   };
 }

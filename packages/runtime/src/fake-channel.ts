@@ -1,12 +1,11 @@
+import { invariantBroken, isRecord } from "@babojubot/contracts";
 import type {
   ChannelAnswer,
   ChannelReplyResult,
   ChannelResponse,
-  DecideApprovalInput,
   FakeChannelMessage,
   Notification,
   NotificationChannel,
-  SendOwnerMessageInput,
 } from "@babojubot/contracts";
 
 export const createFakeChannel = ({
@@ -29,9 +28,12 @@ export const createFakeChannel = ({
     /** 받은 순서다. */
     routes.get("/messages", async () => ({ status: 200, body: await list() }));
     routes.post("/messages/:messageId/reply", async ({ params, body }) => {
+      const { messageId } = params;
+      if (messageId === undefined)
+        invariantBroken("the reply route has no message id");
       const answer = answerOf(body);
       return respond(
-        await inlet({ to: { appMessageId: params.messageId! }, answer }),
+        await inlet({ to: { appMessageId: messageId }, answer }),
         answer
       );
     });
@@ -41,6 +43,6 @@ export const createFakeChannel = ({
 });
 
 const answerOf = (body: unknown): ChannelAnswer =>
-  typeof body === "object" && body !== null && "decision" in body
-    ? { kind: "decision", input: body as DecideApprovalInput }
-    : { kind: "text", input: body as SendOwnerMessageInput };
+  isRecord(body) && "decision" in body
+    ? { kind: "decision", input: body }
+    : { kind: "text", input: body };

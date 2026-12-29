@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  isRecord,
   type AgentRecoveryBlockReason,
   isolateUsageNumbers,
   runResultSchema,
@@ -25,6 +26,7 @@ import {
   listIntentsToSettle,
   loadRunWakeReasons,
   resolveAgentRecovery,
+  StoredContractError,
   findRunCancelReason,
   finishRun,
   interruptRun,
@@ -46,7 +48,18 @@ import type { IntentSettler } from "./tools.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { WorkspaceIdentityError } from "./workspace.ts";
 
-const failed = (error: string): RunResult => ({
+/** `signal`이 기다림을 끝냈으면 `false`다. */
+async function waited(ms: number, signal: AbortSignal): Promise<boolean> {
+  try {
+    await delay(ms, undefined, { signal });
+    return true;
+  } catch (error) {
+    if (signal.aborted) return false;
+    throw error;
+  }
+}
+
+const failedResult = (error: string): RunResult => ({
   stopReason: "failed",
   error,
   summary: null,
@@ -54,7 +67,7 @@ const failed = (error: string): RunResult => ({
   nextSession: null,
 });
 /** 서버를 다른 연결 목록으로 다시 띄운 경우다. 다른 연결로 대신 돌리지 않는다. */
-const missingProvider = failed(
+const missingProvider = failedResult(
   "이 실행 시도의 프로바이더 연결이 서버에 없습니다."
 );
 const shutdown: RunCancel = { type: "cancel", reason: "server_shutdown" };
@@ -65,11 +78,12 @@ type Ending =
   | RunResult
   | "server_restart"
   | { beforeModel: { blocked: AgentRecoveryBlockReason } | "cancelled" };
-const isShutdown = (signal: AbortSignal) =>
-  signal.aborted &&
-  (signal.reason as RunCancel | undefined)?.reason === "server_shutdown";
+const isShutdown = (signal: AbortSignal) => {
+  const reason: unknown = signal.reason;
+  return isRecord(reason) && reason.reason === "server_shutdown";
+};
 const cancelled: RunResult = {
-  ...failed(""),
+  ...failedResult(""),
   stopReason: "cancelled",
   error: null,
 };
@@ -158,10 +172,11 @@ export class RunDispatcher {
 
   /** admission과 프로바이더 등록 사이의 실행 시도는 등록 직후 DB의 취소 요청을 다시 읽어 받는다(`#execute`). */
   cancel(cancellation: RunCancellation | null): void {
-    for (const runId of cancellation?.runIds ?? [])
+    if (!cancellation) return;
+    for (const runId of cancellation.runIds)
       this.#active.get(runId)?.controller.abort({
         type: "cancel",
-        reason: cancellation!.reason,
+        reason: cancellation.reason,
       } satisfies RunCancel);
   }
 
@@ -259,12 +274,7 @@ export class RunDispatcher {
       } catch (error) {
         failed(error);
         if (this.#closed) return;
-        try {
-          await delay(backoffMs, undefined, { signal: this.#recovery.signal });
-        } catch (error) {
-          if (this.#recovery.signal.aborted) return;
-          throw error;
-        }
+        if (!(await waited(backoffMs, this.#recovery.signal))) return;
         backoffMs = Math.min(backoffMs * 2, 5_000);
       }
     }
@@ -362,7 +372,9 @@ export class RunDispatcher {
           "the runtime returned an invalid result",
           { fields: { runId: run.id }, cause: parsed.error }
         );
-        result = failed("프로바이더가 계약 밖의 종료 결과를 돌려주었습니다.");
+        result = failedResult(
+          "프로바이더가 계약 밖의 종료 결과를 돌려주었습니다."
+        );
       }
     } catch (error) {
       // 프로바이더 오류 내용은 공개 기록에 그대로 옮기지 않는다. 조직 폴더 확인 실패, 격리 실행 거절, 감독 실행기를 쓸 수 없어
@@ -378,8 +390,8 @@ export class RunDispatcher {
         : error instanceof WorkspaceIdentityError ||
             error instanceof IsolationError ||
             error instanceof TreeLaunchRefused
-          ? failed(error.message)
-          : failed("프로바이더가 오류로 끝났습니다.");
+          ? failedResult(error.message)
+          : failedResult("프로바이더가 오류로 끝났습니다.");
     } finally {
       this.#active.delete(run.id);
     }
@@ -424,19 +436,20 @@ export class RunDispatcher {
         if (!(await countSettleAttempt(this.#db, listed.recovered)))
           return { kind: "blocked", reason: "retry_exhausted" };
         if (listed.intents.length) {
-          if (!this.#settleIntent)
+          const settleIntent = this.#settleIntent;
+          if (!settleIntent)
             return { kind: "blocked", reason: "inconsistent_record" };
           void this.#emit(run.id, {
             type: "progress",
             text: `서버 재시작으로 남은 실행 의도 ${listed.intents.length}개를 모델보다 먼저 정산합니다.`,
           });
-        }
-        for (const intent of listed.intents) {
-          const active =
-            !signal.aborted && (await findActiveRun(this.#db, run.id));
-          if (!active) return { kind: "run_finished" };
-          const settled = await this.#settleIntent!(intent, active);
-          if (settled.kind !== "settled") return settled;
+          for (const intent of listed.intents) {
+            const active =
+              !signal.aborted && (await findActiveRun(this.#db, run.id));
+            if (!active) return { kind: "run_finished" };
+            const settled = await settleIntent(intent, active);
+            if (settled.kind !== "settled") return settled;
+          }
         }
         const current = new Map(
           (await loadRunWakeReasons(this.#db, run.id)).map((r) => [r.wakeId, r])
@@ -462,6 +475,9 @@ export class RunDispatcher {
         if (signal.aborted) return { kind: "run_finished" };
         return { kind: "ok", request };
       } catch (error) {
+        // 깨진 기록은 다시 읽어도 깨져 있다. 어느 행인지는 읽은 곳이 이미 남겼다.
+        if (error instanceof StoredContractError)
+          return { kind: "blocked", reason: "inconsistent_record" };
         diagnostic(
           "error",
           "runs.intent-recovery-failed",
@@ -470,12 +486,8 @@ export class RunDispatcher {
         );
         if (attempt >= recoveryAttempts)
           return { kind: "blocked", reason: "retry_exhausted" };
-        try {
-          await delay(100 * 2 ** attempt, undefined, { signal });
-        } catch (error) {
-          if (signal.aborted) return { kind: "run_finished" };
-          throw error;
-        }
+        if (!(await waited(100 * 2 ** attempt, signal)))
+          return { kind: "run_finished" };
       }
     }
   }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cyclic } from "./cyclic.ts";
 
 /** 조직 그래프 카드·대화 머리에 한 줄로 들어가는 길이다. */
 export const agentNameMaxLength = 40;
@@ -52,8 +53,8 @@ export function defaultAgentAppearance(id: string): AgentAppearance {
     hash ^= char.charCodeAt(0);
     hash = Math.imul(hash, 16777619) >>> 0;
   }
-  const pick = <T>(options: readonly T[], shift: number) =>
-    options[(hash >>> shift) % options.length]!;
+  const pick = <T>(options: readonly [T, ...T[]], shift: number) =>
+    cyclic(options, hash >>> shift);
   return {
     color: pick(faceColors, 0),
     eyes: pick(faceEyes, 6),

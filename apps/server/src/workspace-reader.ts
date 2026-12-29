@@ -34,10 +34,13 @@ function stop(exitCode: number, cause?: unknown): never {
   throw new ReaderStop(exitCode, { cause });
 }
 
+function requestedValues(): readonly unknown[] {
+  const given: unknown = JSON.parse(process.argv[2] ?? "");
+  return Array.isArray(given) ? given : [];
+}
+
 const bigint = { bigint: true } as const;
-const given: unknown = JSON.parse(process.argv[2] ?? "");
-const values: readonly unknown[] = Array.isArray(given) ? given : [];
-const [maxBytes, organizationId, requested, working, real] = values;
+const [maxBytes, organizationId, requested, working, real] = requestedValues();
 if (
   typeof maxBytes !== "number" ||
   typeof organizationId !== "string" ||
@@ -178,9 +181,9 @@ async function readAll(handle: FileHandle, size: bigint) {
   return buffer.subarray(0, length);
 }
 
-try {
-  await server(organizationId);
-  const claimed = await orIfProbeFailed(
+/** 폴더 표식에 적힌 조직. 읽지 못하면 `undefined`. */
+function claimedOrganization(): Promise<unknown> {
+  return orIfProbeFailed(
     async () => {
       const opened = await openRegularFile(identityFile);
       if (typeof opened === "string") return undefined;
@@ -218,7 +221,12 @@ try {
         { cause: error }
       )
   );
-  if (claimed !== organizationId) stop(readerExit.identity);
+}
+
+try {
+  await server(organizationId);
+  if ((await claimedOrganization()) !== organizationId)
+    stop(readerExit.identity);
   await server("shared");
   const dirs: BigIntStats[] = [await stat(".", bigint)];
   const done: string[] = [];

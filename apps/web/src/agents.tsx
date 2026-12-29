@@ -559,15 +559,16 @@ function moveTabFocus(e: KeyboardEvent<HTMLElement>) {
   ];
   const at = tabs.findIndex((tab) => tab === e.target);
   if (at < 0) return;
+  // 끝에서는 반대쪽 끝으로 돈다.
   const next = new Map([
-    ["ArrowRight", (at + 1) % tabs.length],
-    ["ArrowLeft", (at - 1 + tabs.length) % tabs.length],
-    ["Home", 0],
-    ["End", tabs.length - 1],
+    ["ArrowRight", tabs[at + 1] ?? tabs[0]],
+    ["ArrowLeft", tabs.at(at - 1)],
+    ["Home", tabs[0]],
+    ["End", tabs.at(-1)],
   ]).get(e.key);
-  if (next === undefined) return;
+  if (!next) return;
   e.preventDefault();
-  tabs[next]!.focus();
+  next.focus();
 }
 
 function InstructionCopies({
@@ -625,11 +626,12 @@ function InstructionCopies({
         />
       );
     const { copies, bundleVersion } = found.data;
-    if (!copies.length)
+    const [firstCopy] = copies;
+    if (!firstCopy)
       return (
         <div className="card p-6 text-sm text-slate-500">사본이 없습니다.</div>
       );
-    const copy = copies.find((c) => c.path === selectedPath) ?? copies[0]!;
+    const copy = copies.find((c) => c.path === selectedPath) ?? firstCopy;
     const editing = draft?.copyId === copy.id ? draft : null;
     const select = (path: string) => {
       if (path === copy.path) return;

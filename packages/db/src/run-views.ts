@@ -1,8 +1,11 @@
 import {
+  invariantBroken,
+  recordedUsageSchema,
   unreportedUsage,
   type AgentDetail,
   type RunDetail,
   type RunSummary,
+  type Usage,
 } from "@babojubot/contracts";
 import { instructionsBundleVersion } from "@babojubot/core";
 import { and, asc, desc, eq, sql } from "drizzle-orm";
@@ -21,6 +24,7 @@ import {
   type Executor,
 } from "./rows.ts";
 import { agents, events, runs } from "./schema.ts";
+import { readStored } from "./stored-contract.ts";
 
 export async function listRuns(
   db: Executor,
@@ -83,12 +87,31 @@ export async function findRunDetail(
     ...toRunSummary(summary),
     wakeReasons,
     // 캐시 항목 전에 저장한 사용량은 그 항목을 보고하지 않은 것이다. 0으로 채우지 않는다.
-    usage: usage && { ...unreportedUsage, ...usage },
+    usage: usage === null ? null : toUsage(runId, usage),
     transcript: transcript.map(toEvent),
   };
 }
 
-/** 사용자 명령이 바꾼 뒤의 상세는 그 transaction 안에서 읽는다. */
+const toUsage = (runId: string, stored: unknown): Usage => ({
+  ...unreportedUsage,
+  ...readStored(
+    { table: "runs", id: runId, reading: "usage" },
+    recordedUsageSchema,
+    stored
+  ),
+});
+
+/** 사용자 명령이 에이전트 행을 잠그고 바꾼 뒤, 그 transaction 안에서 읽는 상세. */
+export async function lockedAgentDetail(
+  tx: Executor,
+  organizationId: string,
+  agentId: string
+): Promise<AgentDetail> {
+  const detail = await findAgentDetail(tx, organizationId, agentId);
+  if (!detail) invariantBroken(`agent ${agentId} vanished under the lock`);
+  return detail;
+}
+
 export async function findAgentDetail(
   db: Executor,
   organizationId: string,

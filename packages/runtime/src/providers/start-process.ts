@@ -18,6 +18,7 @@ import {
   withinOn,
   type Clock,
   type StartFailure,
+  type TreeSignal,
 } from "@babojubot/process";
 import type { ContainerLaunch, ContainerLease } from "./container.ts";
 import {
@@ -100,19 +101,21 @@ export function startProcess(options: {
       args: options.args,
       relay: relay.directory,
     });
-    const tree = lease.launch(
-      () =>
-        launchTree({
-          command: container.settings.docker,
-          args,
-          env: dockerClientEnv({ ...options.env, ...container.env }),
-          cwd: options.cwd,
-          stdio: "pipe",
-          record,
-        }),
-      () => creationClosed.promise
-    );
-    return { record, tree };
+    return {
+      record,
+      tree: lease.launch(
+        () =>
+          launchTree({
+            command: container.settings.docker,
+            args,
+            env: dockerClientEnv({ ...options.env, ...container.env }),
+            cwd: options.cwd,
+            stdio: "pipe",
+            record,
+          }),
+        () => creationClosed.promise
+      ),
+    };
   };
   let launched: ReturnType<typeof launch>;
   try {
@@ -124,7 +127,7 @@ export function startProcess(options: {
       );
     throw error;
   }
-  const { record, tree } = launched;
+  const { tree } = launched;
   let finishWithoutLeader = () => {};
   /** 대표가 SIGKILL 뒤에도 끝나지 않아 끄기가 실패하면 대표의 끝을 기다리지 않고 그 실패로 정리한다. */
   const stopTree = () =>
@@ -256,10 +259,8 @@ export function startProcess(options: {
   };
   const outputEnd = (stream: NodeJS.ReadableStream) =>
     new Promise<void>((resolve) => stream.once("close", () => resolve()));
-  let reportExit!: () => void;
-  const exited = new Promise<void>((resolve) => {
-    reportExit = resolve;
-  });
+  const { promise: exited, resolve: reportExit } =
+    Promise.withResolvers<void>();
   const outputsClosed = Promise.all([
     outputEnd(tree.stdout),
     outputEnd(tree.stderr),
@@ -267,7 +268,7 @@ export function startProcess(options: {
   const done = new Promise<{
     code: number | null;
     /** 종료 코드로 끝났거나 끄기가 대표의 끝 없이 실패했으면 `null`이다. */
-    signal: NodeJS.Signals | null;
+    signal: TreeSignal | null;
     broken: boolean;
     /** 이 실행의 폴더를 더 쓰는 것이 없음을 확인했다. 끝을 확인한 뒤의 `broken`(시작 실패·입력 실패)과 다르다. */
     ended: boolean;
@@ -279,7 +280,7 @@ export function startProcess(options: {
     stderr: string;
   }>((resolve, reject) => {
     /** 남긴 자식이 출력을 쥐고 있어도 출력이 닫히기를 시간으로 기다리지 않는다: 중계를 닫고 트리를 끈 뒤 닫힌 출력을 끝까지 읽는다. */
-    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+    const finish = (code: number | null, signal: TreeSignal | null) => {
       if (closed) return;
       closed = true;
       clock.clearTimeout(term);
@@ -434,7 +435,7 @@ export function startProcess(options: {
           // 대기하던 요청이 끝난 뒤에 `done`이 끝난다. 기록이 남아야 다음 시작이 그 폴더를 둘지 정한다.
           async () => {
             await exited;
-            if (unused()) record?.forget();
+            if (unused()) launched.record?.forget();
           },
         ]);
         if (failures.length > 0) broken = true;

@@ -36,7 +36,7 @@ describe("planWithdrawal", () => {
     });
   });
 
-  it("refuses a delivered message and hides missing, withdrawn and Lead messages", () => {
+  it("refuses a delivered message and hides withdrawn and Lead messages", () => {
     expect(planWithdrawal(queued({ deliveredToRunId: "run-1" }))).toBe(
       "message_delivered"
     );
@@ -44,7 +44,6 @@ describe("planWithdrawal", () => {
     expect(planWithdrawal(queued({ delivery: "steer" }))).toBe(
       "message_delivered"
     );
-    expect(planWithdrawal(undefined)).toBe("not_found");
     expect(planWithdrawal(queued({ withdrawn: true }))).toBe("not_found");
     expect(planWithdrawal(queued({ author: "agent", delivery: null }))).toBe(
       "not_found"
@@ -74,12 +73,11 @@ describe("planEdit", () => {
       });
   });
 
-  it("refuses delivered messages and closed organizations, and hides missing or withdrawn ones", () => {
+  it("refuses delivered messages and closed organizations, and hides withdrawn ones", () => {
     expect(
       planEdit(editable({ deliveredToRunId: "run-1" }), "researching", "x")
     ).toBe("message_delivered");
     expect(planEdit(editable(), "stopped", "x")).toBe("organization_closed");
-    expect(planEdit(undefined, "researching", "x")).toBe("not_found");
     expect(planEdit(editable({ withdrawn: true }), "researching", "x")).toBe(
       "not_found"
     );
@@ -166,7 +164,6 @@ describe("planSendNow", () => {
     expect(planSendNow(queued({ deliveredToRunId: "run-1" }), running)).toBe(
       "message_delivered"
     );
-    expect(planSendNow(undefined, running)).toBe("not_found");
     for (const stage of ["completed", "stopped"] as const)
       expect(planSendNow(queued(), { ...running, stage })).toBe(
         "organization_closed"

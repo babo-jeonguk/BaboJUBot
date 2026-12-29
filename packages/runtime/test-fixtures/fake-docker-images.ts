@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { isRecord } from "@babojubot/contracts";
 import { FakeFault } from "@babojubot/process/fake-end";
 import { answerFakeDocker, stateUnreadable } from "./fake-docker-requests.ts";
 
@@ -22,8 +23,6 @@ type State = {
   keepOnRemove?: boolean;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const isRecordOf = <T>(
   value: unknown,
   each: (item: unknown) => item is T
@@ -64,7 +63,7 @@ function readState(file: string): State {
   return value;
 }
 
-const [stateFile, ...args] = process.argv.slice(2);
+const [stateFile, ...dockerArgs] = process.argv.slice(2);
 if (stateFile === undefined)
   throw new FakeFault({
     code: "BAD_USAGE",
@@ -72,7 +71,7 @@ if (stateFile === undefined)
   });
 const state = readState(stateFile);
 const save = () => writeFileSync(stateFile, JSON.stringify(state, null, 2));
-state.calls.push(args);
+state.calls.push(dockerArgs);
 save();
 const labelled = (filter: string) => {
   const [key = "", value] = filter.slice("label=".length).split(/=(.*)/s);
@@ -89,7 +88,7 @@ const invocationLabel = "babojubot.fixture.invocation=";
 const invocationFilter = `label=${invocationLabel}`;
 
 await answerFakeDocker(
-  args,
+  dockerArgs,
   [
     {
       kind: "info",
@@ -158,19 +157,15 @@ await answerFakeDocker(
       kind: "pull",
       read(args) {
         const name = args[1];
-        if (
-          args[0] !== "pull" ||
-          args.length !== 2 ||
-          name === undefined ||
-          !Object.hasOwn(state.pull, name) ||
-          typeof state.pull[name] !== "string"
-        )
+        if (args[0] !== "pull" || args.length !== 2 || name === undefined)
           return undefined;
-        return { name };
+        const id = Object.hasOwn(state.pull, name)
+          ? state.pull[name]
+          : undefined;
+        return id === undefined ? undefined : { name, id };
       },
-      reply(request: { name: string }) {
-        const id = state.pull[request.name]!;
-        state.tags[request.name] = id;
+      reply({ name, id }: { name: string; id: string }) {
+        state.tags[name] = id;
         state.images[id] ??= { labels: {} };
         save();
         return 0;
@@ -246,12 +241,19 @@ await answerFakeDocker(
           dockerfile !== state.dockerfile
         )
           return undefined;
-        return { recipe, invocation, dockerfile };
+        const [, base] = /^FROM (.+)$/m.exec(dockerfile) ?? [];
+        if (base === undefined)
+          throw new FakeFault({
+            code: "SCENE_INVALID",
+            scene: "the Dockerfile has no FROM line",
+          });
+        return { recipe, invocation, dockerfile, base };
       },
       reply(request: {
         recipe: string;
         invocation: string;
         dockerfile: string;
+        base: string;
       }) {
         const labels: Labels = {};
         for (const flag of [request.recipe, request.invocation]) {
@@ -261,14 +263,13 @@ await answerFakeDocker(
         for (const [, key, value] of request.dockerfile.matchAll(
           /^LABEL ([^=]+)="([^"]*)"$/gm
         ))
-          labels[key!] = value!;
+          if (key !== undefined && value !== undefined) labels[key] = value;
         const id = `sha256:${createHash("sha256")
           .update(request.dockerfile + JSON.stringify(labels))
           .digest("hex")}`;
         state.images[id] = { labels };
-        const base = /^FROM (.+)$/m.exec(request.dockerfile)![1]!;
         if (state.moveBaseOnBuild !== undefined) {
-          state.tags[base] = state.moveBaseOnBuild;
+          state.tags[request.base] = state.moveBaseOnBuild;
           state.images[state.moveBaseOnBuild] ??= { labels: {} };
         }
         console.log(id);

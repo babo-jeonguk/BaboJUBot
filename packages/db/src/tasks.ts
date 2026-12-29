@@ -1,8 +1,11 @@
 import type {
   AgentToAgentMessage,
   Artifact,
+  ArtifactFile,
   ArtifactFileRead,
   ArtifactFileRefusal,
+  ArtifactSnapshot,
+  AgentTaskComment,
   ArtifactSummary,
   CreateTaskInput,
   RecordArtifactInput,
@@ -11,7 +14,11 @@ import type {
   TaskComment,
   TaskDetail,
 } from "@babojubot/contracts";
-import { invariantBroken } from "@babojubot/contracts";
+import {
+  artifactFileRefusals,
+  artifactOrigin,
+  invariantBroken,
+} from "@babojubot/contracts";
 import {
   planAgentTaskComment,
   planAgentToAgentMessage,
@@ -23,6 +30,7 @@ import {
   taskNodeProblem,
   type RecordSource,
   type Wake,
+  taskRuleProblems,
   type TaskRuleProblem,
   type TaskState,
 } from "@babojubot/core";
@@ -32,6 +40,8 @@ import type { Database } from "./client.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 import {
   artifactSummaryColumns,
+  toArtifactFile,
+  toArtifactSummary,
   insertEvent,
   isUuid,
   toTask,
@@ -63,51 +73,58 @@ export function createTask(
     Pick<CreateTaskInput, "parentTaskId" | "researchNodeId">,
   { source, ...call }: WriteOptions
 ): Promise<ToolWrite<Task, "not_found" | "node_discarded">> {
-  return toolWrite(db, run, "create_task", call, async (tx, locked) => {
-    const orgId = locked.organizationId;
-    if (!(await agentInOrganization(tx, orgId, input.assigneeAgentId)))
-      return { kind: "invalid", problem: "not_found" };
-    if (
-      input.parentTaskId &&
-      !(await selectTask(tx, orgId, input.parentTaskId))
-    )
-      return { kind: "invalid", problem: "not_found" };
-    if (input.researchNodeId) {
-      const [node] = await tx
-        .select({ status: researchNodes.status })
-        .from(researchNodes)
-        .where(
-          and(
-            eq(researchNodes.organizationId, orgId),
-            eq(researchNodes.id, input.researchNodeId)
-          )
-        );
-      const problem = taskNodeProblem(node);
-      if (problem) return { kind: "invalid", problem };
+  return toolWrite(
+    db,
+    run,
+    "create_task",
+    ["not_found", "node_discarded"],
+    call,
+    async (tx, locked) => {
+      const orgId = locked.organizationId;
+      if (!(await agentInOrganization(tx, orgId, input.assigneeAgentId)))
+        return { kind: "invalid", problem: "not_found" };
+      if (
+        input.parentTaskId &&
+        !(await selectTask(tx, orgId, input.parentTaskId))
+      )
+        return { kind: "invalid", problem: "not_found" };
+      if (input.researchNodeId) {
+        const [node] = await tx
+          .select({ status: researchNodes.status })
+          .from(researchNodes)
+          .where(
+            and(
+              eq(researchNodes.organizationId, orgId),
+              eq(researchNodes.id, input.researchNodeId)
+            )
+          );
+        const problem = taskNodeProblem(node);
+        if (problem) return { kind: "invalid", problem };
+      }
+      const plan = planTaskCreation(locked, input, source);
+      // 연구 노드 연결은 작업을 쓴 뒤 연결 편집으로 남긴다.
+      await tx
+        .insert(tasks)
+        .values({ ...taskRow(plan.task), researchNodeId: null });
+      if (plan.wake) await insertWake(tx, plan.wake);
+      const event = await insertEvent(tx, plan.event);
+      const linked =
+        input.researchNodeId &&
+        (await linkCreatedTask(
+          tx,
+          locked,
+          plan.task.id,
+          input.researchNodeId,
+          source
+        ));
+      return {
+        kind: "ok",
+        value: plan.task,
+        events: linked ? [event, linked] : [event],
+        woken: wokenBy(plan.wake),
+      };
     }
-    const plan = planTaskCreation(locked, input, source);
-    // 연구 노드 연결은 작업을 쓴 뒤 연결 편집으로 남긴다.
-    await tx
-      .insert(tasks)
-      .values({ ...taskRow(plan.task), researchNodeId: null });
-    if (plan.wake) await insertWake(tx, plan.wake);
-    const event = await insertEvent(tx, plan.event);
-    const linked =
-      input.researchNodeId &&
-      (await linkCreatedTask(
-        tx,
-        locked,
-        plan.task.id,
-        input.researchNodeId,
-        source
-      ));
-    return {
-      kind: "ok",
-      value: plan.task,
-      events: linked ? [event, linked] : [event],
-      woken: wokenBy(plan.wake),
-    };
-  });
+  );
 }
 
 export function startTask(
@@ -116,20 +133,27 @@ export function startTask(
   taskId: string,
   { source, ...call }: WriteOptions
 ): Promise<ToolWrite<Task, "not_found" | TaskRuleProblem>> {
-  return toolWrite(db, run, "start_task", call, async (tx, locked) => {
-    const state = await selectTaskState(tx, locked.organizationId, taskId);
-    if (!state) return { kind: "invalid", problem: "not_found" };
-    const plan = planTaskStart(locked, state, source);
-    if (typeof plan === "string") return { kind: "invalid", problem: plan };
-    const [row] = await tx
-      .update(tasks)
-      .set({ status: "in_progress", startedAt: new Date(plan.startedAt) })
-      .where(and(eq(tasks.id, taskId), eq(tasks.status, "open")))
-      .returning();
-    if (!row) invariantBroken(`task ${taskId} changed under the lock`);
-    const event = await insertEvent(tx, plan.event);
-    return { kind: "ok", value: toTask(row), events: [event] };
-  });
+  return toolWrite(
+    db,
+    run,
+    "start_task",
+    ["not_found", ...taskRuleProblems],
+    call,
+    async (tx, locked) => {
+      const state = await selectTaskState(tx, locked.organizationId, taskId);
+      if (!state) return { kind: "invalid", problem: "not_found" };
+      const plan = planTaskStart(locked, state, source);
+      if (typeof plan === "string") return { kind: "invalid", problem: plan };
+      const [row] = await tx
+        .update(tasks)
+        .set({ status: "in_progress", startedAt: new Date(plan.startedAt) })
+        .where(and(eq(tasks.id, taskId), eq(tasks.status, "open")))
+        .returning();
+      if (!row) invariantBroken(`task ${taskId} changed under the lock`);
+      const event = await insertEvent(tx, plan.event);
+      return { kind: "ok", value: toTask(row), events: [event] };
+    }
+  );
 }
 
 export function completeTask(
@@ -139,32 +163,39 @@ export function completeTask(
   summary: string,
   { source, ...call }: WriteOptions
 ): Promise<ToolWrite<Task, "not_found" | TaskRuleProblem>> {
-  return toolWrite(db, run, "complete_task", call, async (tx, locked) => {
-    const state = await selectTaskState(tx, locked.organizationId, taskId);
-    if (!state) return { kind: "invalid", problem: "not_found" };
-    const plan = planTaskCompletion(locked, state, summary, source);
-    if (typeof plan === "string") return { kind: "invalid", problem: plan };
-    const [row] = await tx
-      .update(tasks)
-      .set({
-        status: "completed",
-        reportSummary: plan.report.summary,
-        completedByAgentId: plan.report.agentId,
-        completedByRunId: plan.report.runId,
-        completedAt: new Date(plan.report.completedAt),
-      })
-      .where(and(eq(tasks.id, taskId), ne(tasks.status, "completed")))
-      .returning();
-    if (!row) invariantBroken(`task ${taskId} changed under the lock`);
-    if (plan.wake) await insertWake(tx, plan.wake);
-    const event = await insertEvent(tx, plan.event);
-    return {
-      kind: "ok",
-      value: toTask(row),
-      events: [event],
-      woken: wokenBy(plan.wake),
-    };
-  });
+  return toolWrite(
+    db,
+    run,
+    "complete_task",
+    ["not_found", ...taskRuleProblems],
+    call,
+    async (tx, locked) => {
+      const state = await selectTaskState(tx, locked.organizationId, taskId);
+      if (!state) return { kind: "invalid", problem: "not_found" };
+      const plan = planTaskCompletion(locked, state, summary, source);
+      if (typeof plan === "string") return { kind: "invalid", problem: plan };
+      const [row] = await tx
+        .update(tasks)
+        .set({
+          status: "completed",
+          reportSummary: plan.report.summary,
+          completedByAgentId: plan.report.agentId,
+          completedByRunId: plan.report.runId,
+          completedAt: new Date(plan.report.completedAt),
+        })
+        .where(and(eq(tasks.id, taskId), ne(tasks.status, "completed")))
+        .returning();
+      if (!row) invariantBroken(`task ${taskId} changed under the lock`);
+      if (plan.wake) await insertWake(tx, plan.wake);
+      const event = await insertEvent(tx, plan.event);
+      return {
+        kind: "ok",
+        value: toTask(row),
+        events: [event],
+        woken: wokenBy(plan.wake),
+      };
+    }
+  );
 }
 
 export function commentTask(
@@ -173,15 +204,47 @@ export function commentTask(
   taskId: string,
   body: string,
   { source, ...call }: WriteOptions
-): Promise<ToolWrite<TaskComment, "not_found">> {
-  return toolWrite(db, run, "comment_task", call, async (tx, locked) => {
-    if (!(await selectTask(tx, locked.organizationId, taskId)))
-      return { kind: "invalid", problem: "not_found" };
-    const plan = planAgentTaskComment(locked, taskId, body, source);
-    await tx.insert(taskComments).values(commentRow(plan.comment));
-    const event = await insertEvent(tx, plan.event);
-    return { kind: "ok", value: plan.comment, events: [event] };
-  });
+): Promise<ToolWrite<AgentTaskComment, "not_found">> {
+  return toolWrite(
+    db,
+    run,
+    "comment_task",
+    ["not_found"],
+    call,
+    async (tx, locked) => {
+      if (!(await selectTask(tx, locked.organizationId, taskId)))
+        return { kind: "invalid", problem: "not_found" };
+      const plan = planAgentTaskComment(locked, taskId, body, source);
+      await tx.insert(taskComments).values(commentRow(plan.comment));
+      const event = await insertEvent(tx, plan.event);
+      return { kind: "ok", value: plan.comment, events: [event] };
+    }
+  );
+}
+
+/** 정산한 의도는 원본 자료를 비우므로 효과를 낼 때만 부른다(최초 결과 조회는 여기 오지 않는다). */
+function artifactBody(
+  input: RecordArtifactInput,
+  file: ArtifactFileRead | null
+):
+  | (Pick<ArtifactSnapshot, "format" | "content"> & {
+      file: ArtifactFile | null;
+      bytes: string | null;
+    })
+  | ArtifactFileRefusal {
+  const origin = artifactOrigin(input);
+  if (origin?.from === "file" && file)
+    return file.ok ? file.snapshot : file.refusal;
+  if (origin?.from === "text" && !file)
+    return {
+      format: origin.format,
+      content: origin.content,
+      file: null,
+      bytes: null,
+    };
+  return invariantBroken(
+    "record_artifact needs a prepared file read exactly when the input has a path"
+  );
 }
 
 export function recordArtifact(
@@ -196,35 +259,37 @@ export function recordArtifact(
     file: ArtifactFileRead | null;
   }
 ): Promise<ToolWrite<Artifact, "not_found" | ArtifactFileRefusal>> {
-  return toolWrite(db, run, "record_artifact", call, async (tx, locked) => {
-    // 정산한 의도는 원본 자료를 비우므로 이 검사는 효과를 낼 때만 한다(최초 결과 조회는 여기 오지 않는다).
-    if ((input.path !== undefined) !== (file !== null))
-      invariantBroken(
-        "record_artifact needs a prepared file read exactly when the input has a path"
+  return toolWrite(
+    db,
+    run,
+    "record_artifact",
+    ["not_found", ...artifactFileRefusals],
+    call,
+    async (tx, locked) => {
+      const body = artifactBody(input, file);
+      if (!(await selectTask(tx, locked.organizationId, input.taskId)))
+        return { kind: "invalid", problem: "not_found" };
+      if (typeof body === "string") return { kind: "invalid", problem: body };
+      const plan = planArtifactRecord(
+        locked,
+        {
+          taskId: input.taskId,
+          title: input.title,
+          format: body.format,
+          content: body.content,
+          file: body.file,
+        },
+        source
       );
-    if (!(await selectTask(tx, locked.organizationId, input.taskId)))
-      return { kind: "invalid", problem: "not_found" };
-    if (file && !file.ok) return { kind: "invalid", problem: file.refusal };
-    const snapshot = file?.ok ? file.snapshot : undefined;
-    const plan = planArtifactRecord(
-      locked,
-      {
-        taskId: input.taskId,
-        title: input.title,
-        format: snapshot?.format ?? input.format!,
-        content: snapshot?.content ?? input.content!,
-        file: snapshot?.file ?? null,
-      },
-      source
-    );
-    await tx.insert(artifacts).values({
-      ...plan.artifact,
-      fileBytes: snapshot?.bytes ?? null,
-      createdAt: new Date(plan.artifact.createdAt),
-    });
-    const event = await insertEvent(tx, plan.event);
-    return { kind: "ok", value: plan.artifact, events: [event] };
-  });
+      await tx.insert(artifacts).values({
+        ...plan.artifact,
+        fileBytes: body.bytes,
+        createdAt: new Date(plan.artifact.createdAt),
+      });
+      const event = await insertEvent(tx, plan.event);
+      return { kind: "ok", value: plan.artifact, events: [event] };
+    }
+  );
 }
 
 /** 잠금 없이 보는 사전 확인이며, 정산은 잠금 아래에서 다시 본다. */
@@ -242,29 +307,37 @@ export function sendAgentToAgentMessage(
   input: SendAgentToAgentMessageInput,
   { source, ...call }: WriteOptions
 ): Promise<ToolWrite<AgentToAgentMessage, "not_found" | "self_message">> {
-  return toolWrite(db, run, "message_agent", call, async (tx, locked) => {
-    if (
-      !(await agentInOrganization(
-        tx,
-        locked.organizationId,
-        input.recipientAgentId
-      ))
-    )
-      return { kind: "invalid", problem: "not_found" };
-    const plan = planAgentToAgentMessage(locked, input, source);
-    if (typeof plan === "string") return { kind: "invalid", problem: plan };
-    await tx
-      .insert(agentToAgentMessages)
-      .values({ ...plan.message, createdAt: new Date(plan.message.createdAt) });
-    await insertWake(tx, plan.wake);
-    const event = await insertEvent(tx, plan.event);
-    return {
-      kind: "ok",
-      value: plan.message,
-      events: [event],
-      woken: wokenBy(plan.wake),
-    };
-  });
+  return toolWrite(
+    db,
+    run,
+    "message_agent",
+    ["not_found", "self_message"],
+    call,
+    async (tx, locked) => {
+      if (
+        !(await agentInOrganization(
+          tx,
+          locked.organizationId,
+          input.recipientAgentId
+        ))
+      )
+        return { kind: "invalid", problem: "not_found" };
+      const plan = planAgentToAgentMessage(locked, input, source);
+      if (typeof plan === "string") return { kind: "invalid", problem: plan };
+      await tx.insert(agentToAgentMessages).values({
+        ...plan.message,
+        createdAt: new Date(plan.message.createdAt),
+      });
+      await insertWake(tx, plan.wake);
+      const event = await insertEvent(tx, plan.event);
+      return {
+        kind: "ok",
+        value: plan.message,
+        events: [event],
+        woken: wokenBy(plan.wake),
+      };
+    }
+  );
 }
 
 export async function insertOwnerTaskComment(
@@ -342,10 +415,7 @@ export async function findTaskDetail(
         createdAt: createdAt.toISOString(),
       })
     ),
-    artifacts: linked.map(({ createdAt, ...a }): ArtifactSummary => ({
-      ...a,
-      createdAt: createdAt.toISOString(),
-    })),
+    artifacts: linked.map(toArtifactSummary),
   };
 }
 
@@ -366,7 +436,11 @@ export async function findArtifact(
     );
   if (!row) return undefined;
   const { seq: _seq, fileBytes: _fileBytes, createdAt, ...artifact } = row;
-  return { ...artifact, createdAt: createdAt.toISOString() };
+  return {
+    ...artifact,
+    file: toArtifactFile(row.id, row.file),
+    createdAt: createdAt.toISOString(),
+  };
 }
 
 async function agentInOrganization(
@@ -460,8 +534,5 @@ export async function listArtifacts(
     .from(artifacts)
     .where(eq(artifacts.organizationId, organizationId))
     .orderBy(asc(artifacts.seq));
-  return rows.map(({ createdAt, ...row }) => ({
-    ...row,
-    createdAt: createdAt.toISOString(),
-  }));
+  return rows.map(toArtifactSummary);
 }

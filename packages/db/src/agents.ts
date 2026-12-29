@@ -13,7 +13,7 @@ import {
   toAgent,
   violatesUnique,
 } from "./rows.ts";
-import { findAgentDetail } from "./run-views.ts";
+import { lockedAgentDetail } from "./run-views.ts";
 import { agents } from "./schema.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 
@@ -61,8 +61,7 @@ function changeAgentProfile(
       input,
       others.map((o) => o.name)
     );
-    const detail = async () =>
-      (await findAgentDetail(tx, organizationId, agentId))!;
+    const detail = () => lockedAgentDetail(tx, organizationId, agentId);
     if (plan === "name_taken") return refused(plan);
     if (plan === "unchanged") return stored(await detail());
     await tx.update(agents).set(plan.update).where(eq(agents.id, agentId));

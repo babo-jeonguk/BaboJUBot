@@ -12,6 +12,7 @@ import {
 import { planAgentProviderChange } from "@babojubot/core";
 import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import {
   insertEvent,
   isUuid,
@@ -20,7 +21,7 @@ import {
   toAgent,
   type Executor,
 } from "./rows.ts";
-import { findAgentDetail } from "./run-views.ts";
+import { lockedAgentDetail } from "./run-views.ts";
 import {
   agents,
   providerDefaults,
@@ -133,15 +134,13 @@ export async function updateIsolation(
   });
 }
 
+/** 저장한 적 없는 연결의 상한은 기본값이다. */
 export async function readProviderLimits(
-  db: Executor,
-  providerIds: readonly string[]
-): Promise<Map<string, number>> {
+  db: Executor
+): Promise<(provider: string) => number> {
   const rows = await db.select().from(providerLimits);
   const saved = new Map(rows.map((r) => [r.provider, r.maxConcurrentRuns]));
-  return new Map(
-    providerIds.map((id) => [id, saved.get(id) ?? defaultMaxConcurrentRuns])
-  );
+  return (provider) => saved.get(provider) ?? defaultMaxConcurrentRuns;
 }
 
 export async function updateProviderLimit(
@@ -192,22 +191,29 @@ export async function lockProviderSlot(
     .from(providerLimits)
     .where(eq(providerLimits.provider, provider))
     .for("update");
-  const [count] = await tx
-    .select({ running: sql<number>`count(*)::int` })
-    .from(runs)
-    .where(and(eq(runs.provider, provider), eq(runs.status, "running")));
-  const [maintenance] = await tx
-    .select({ running: sql<number>`count(*)::int` })
-    .from(sessionMaintenanceLeases)
-    .where(
-      and(
-        eq(sessionMaintenanceLeases.provider, provider),
-        eq(sessionMaintenanceLeases.status, "running")
-      )
-    );
+  if (!limit) invariantBroken(`the limit row for ${provider} is missing`);
+  const inUse = exactlyOne(
+    await tx
+      .select({ running: sql<number>`count(*)::int` })
+      .from(runs)
+      .where(and(eq(runs.provider, provider), eq(runs.status, "running"))),
+    { operation: "count running runs", entity: "count" }
+  );
+  const maintenance = exactlyOne(
+    await tx
+      .select({ running: sql<number>`count(*)::int` })
+      .from(sessionMaintenanceLeases)
+      .where(
+        and(
+          eq(sessionMaintenanceLeases.provider, provider),
+          eq(sessionMaintenanceLeases.status, "running")
+        )
+      ),
+    { operation: "count running session maintenance", entity: "count" }
+  );
   return {
-    maxConcurrentRuns: limit!.max,
-    running: count!.running + maintenance!.running,
+    maxConcurrentRuns: limit.max,
+    running: inUse.running + maintenance.running,
   };
 }
 
@@ -224,8 +230,7 @@ export async function updateAgentProvider(
     if (!org) return refused("not_found");
     const row = await lockAgent(tx, organizationId, agentId);
     if (!row) return refused("not_found");
-    const detail = async () =>
-      (await findAgentDetail(tx, organizationId, agentId))!;
+    const detail = () => lockedAgentDetail(tx, organizationId, agentId);
     const plan = planAgentProviderChange(toAgent(row), org.stage, input);
     if (plan === "organization_closed") return refused(plan);
     if (plan === "unchanged") return stored(await detail());
@@ -261,7 +266,7 @@ export async function saveProviderReadiness(
   check: ProviderReadinessCheck,
   checkedAt: Date
 ): Promise<StoredReadiness> {
-  const [row] = await db
+  const saved = await db
     .insert(providerReadiness)
     .values({ provider, ...check, checkedAt })
     .onConflictDoUpdate({
@@ -273,5 +278,11 @@ export async function saveProviderReadiness(
       },
     })
     .returning();
-  return toReadiness(row!);
+  return toReadiness(
+    exactlyOne(saved, {
+      operation: "save provider readiness",
+      entity: "provider readiness",
+      id: provider,
+    })
+  );
 }

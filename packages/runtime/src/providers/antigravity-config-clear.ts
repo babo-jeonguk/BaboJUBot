@@ -19,7 +19,7 @@ import {
   type Removal,
 } from "@babojubot/files";
 import type { ScriptCleanupReason } from "./antigravity-config-reasons.ts";
-import { record } from "./record.ts";
+import { fieldsOf } from "@babojubot/contracts";
 
 const unsafe = 3;
 const file = "mcp_config.json";
@@ -49,7 +49,7 @@ async function owned(
   try {
     const text = await opened.handle.readFile("utf8");
     const parsed = orIfUnreadable((): unknown => JSON.parse(text), undefined);
-    return record(parsed).babojubotOwner === ownerMark ? "owned" : "unmarked";
+    return fieldsOf(parsed).babojubotOwner === ownerMark ? "owned" : "unmarked";
   } finally {
     await continueAfterFailure(
       () => opened.handle.close(),

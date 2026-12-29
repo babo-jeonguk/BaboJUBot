@@ -24,7 +24,7 @@ export function listenAttempt(
     } catch (error) {
       server.off("error", onError);
       server.off("listening", onListening);
-      reject(error as Error);
+      reject(error);
     }
   });
 }

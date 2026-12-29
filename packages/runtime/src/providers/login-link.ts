@@ -10,13 +10,19 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
-import { continueAfterFailure } from "@babojubot/contracts";
+import { continueAfterFailure, hasErrorCode } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { oneAtATime } from "./one-at-a-time.ts";
 
 const warned = new Set<string>();
 /** 권한 없는 Windows는 EPERM, 링크를 모르는 파일 시스템은 ENOTSUP·EOPNOTSUPP다. */
-const noLinks = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP"]);
+const cannotLink = hasErrorCode("EPERM", "ENOTSUP", "EOPNOTSUPP");
+/** 없으면 `undefined`. 링크는 따라가지 않는다. */
+const entryAt = (place: string) =>
+  lstat(place).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
 /** 원본을 옮기면 이미 있는 링크가 원본을 잃으므로, 이 자리로 로그인을 읽을 수 있으면 아무것도 옮기지 않는다. */
 async function keepAtFallback(
   original: string,
@@ -34,13 +40,7 @@ async function keepAtFallback(
   if (readable) {
     const fallbackEntry = await lstat(fallback);
     if (fallbackEntry.isFile()) {
-      const source = await lstat(original).catch(
-        (error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return undefined;
-          throw error;
-        }
-      );
-      if (source?.isFile()) {
+      if ((await entryAt(original))?.isFile()) {
         await mkdir(setAside, { recursive: true, mode: 0o700 });
         await rename(
           original,
@@ -59,10 +59,7 @@ async function keepAtFallback(
     }
     return;
   }
-  const source = await lstat(original).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined;
-    throw error;
-  });
+  const source = await entryAt(original);
   if (!source?.isFile()) return;
   await mkdir(path.dirname(fallback), { recursive: true, mode: 0o700 });
   await rm(fallback, { recursive: true, force: true });
@@ -81,22 +78,16 @@ async function linkLogin(
 ): Promise<boolean> {
   await mkdir(path.dirname(original), { recursive: true, mode: 0o700 });
   await mkdir(path.dirname(at), { recursive: true, mode: 0o700 });
-  const source = await lstat(original).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined;
-    throw error;
-  });
+  const source = await entryAt(original);
   if (source && !source.isFile())
     await rm(original, { recursive: true, force: true });
-  const current = await lstat(at).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return undefined;
-    throw error;
-  });
+  const current = await entryAt(at);
   // 링크로 도는 조직과 연결 폴더로 대신 도는 조직이 섞이면 서로 다른 로그인이나 사라진 원본을 읽으므로, 이미 있는 링크도 지금의 판정을 따른다.
   const temporary = `${at}.${randomUUID()}.link`;
   try {
     await symlink(original, temporary, "file");
   } catch (error) {
-    if (noLinks.has((error as NodeJS.ErrnoException).code ?? "")) {
+    if (cannotLink(error)) {
       if (!warned.has(label)) {
         warned.add(label);
         diagnostic(

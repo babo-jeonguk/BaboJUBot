@@ -39,6 +39,18 @@ export class OrganizationStreamFailure extends Error {
  * Event는 다시 읽을 때만 알린다. 자기 상한은 없고 `signal`이 멈추며, 도는 읽기와 연결의 끝까지 기다린다: `read`는 받은 신호나 자기 상한을
  * 따르고, 상대가 닫기에 답해야 끝난다. 답하지 않는 상대는 부른 쪽의 단계가 끝나지 않은 일로 알린다.
  */
+export function readOnEvent<T, S extends T>(
+  at: { server: string; organizationId: string },
+  read: (signal: AbortSignal) => Promise<T>,
+  settled: (value: T) => value is S,
+  signal: AbortSignal
+): Promise<S>;
+export function readOnEvent<T>(
+  at: { server: string; organizationId: string },
+  read: (signal: AbortSignal) => Promise<T>,
+  settled: (value: T) => boolean,
+  signal: AbortSignal
+): Promise<T>;
 export async function readOnEvent<T>(
   { server, organizationId }: { server: string; organizationId: string },
   read: (signal: AbortSignal) => Promise<T>,

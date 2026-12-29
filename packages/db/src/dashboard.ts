@@ -3,11 +3,9 @@ import {
   closedStages,
   dashboardDays,
   dashboardRecentEventLimit,
+  invariantBroken,
   endedRunStatuses,
-  runEndReasonSchema,
-  runStatuses,
   submissionStatusesAwaitingDecision,
-  taskStatuses,
   type DashboardDay,
   type AgentRole,
   type OrganizationDashboard,
@@ -32,6 +30,7 @@ import {
 } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { isUuid, resolveAppearance, toEvent } from "./rows.ts";
 import { listRunningRuns } from "./run-views.ts";
 import { artifacts, events, organizations, runs, tasks } from "./schema.ts";
@@ -53,9 +52,21 @@ function knownTimeZones(db: Database) {
   return names;
 }
 
-const zeros = <K extends string>(keys: readonly K[]) =>
-  Object.fromEntries(keys.map((k) => [k, 0])) as Record<K, number>;
-const endReasons = runEndReasonSchema.options;
+const noRunsEnded = (): Record<RunEndReason, number> => ({
+  completed: 0,
+  failed: 0,
+  cancelled: 0,
+  server_restart: 0,
+});
+const noRuns = (): Record<RunStatus, number> => ({
+  running: 0,
+  ...noRunsEnded(),
+});
+const noTasks = (): Record<TaskStatus, number> => ({
+  open: 0,
+  in_progress: 0,
+  completed: 0,
+});
 
 const sqlValues = (values: readonly string[]) =>
   sql.join(
@@ -96,20 +107,22 @@ export async function getOrganizationDashboard(
           from generate_series(${dashboardDays - 1}::int, 0, -1) as i`
       );
       // 오늘이 끝나는 시각. 서머타임으로 23·25시간인 날도 이 시간대의 다음 자정이다.
-      const {
-        rows: [nextDay],
-      } = await tx.execute<{ at: string }>(
+      const midnight = await tx.execute<{ at: string }>(
         sql`select to_char((${today} + 1)::timestamp at time zone ${timeZone} at time zone 'UTC',
           'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at`
       );
+      const nextDay = exactlyOne(midnight.rows, {
+        operation: "find the next midnight",
+        entity: "time",
+      });
       const days = new Map(
         dates.map(({ date }): [string, DashboardDay] => [
           date,
           {
             date,
-            runsStarted: zeros(runStatuses),
-            runsFinished: zeros(endReasons),
-            tasksCreated: zeros(taskStatuses),
+            runsStarted: noRuns(),
+            runsFinished: noRunsEnded(),
+            tasksCreated: noTasks(),
             artifactsRecorded: 0,
           },
         ])
@@ -164,34 +177,40 @@ export async function getOrganizationDashboard(
         (day, _status, n) => (day.artifactsRecorded = n)
       );
 
-      const runTotals = zeros(runStatuses);
+      const runTotals = noRuns();
       for (const { status, n } of await tx
         .select({ status: runs.status, n: count() })
         .from(runs)
         .where(ofOrg(runs.organizationId))
         .groupBy(runs.status))
         runTotals[status] = n;
-      const [cancelling] = await tx
-        .select({ n: count() })
-        .from(runs)
-        .where(
-          and(
-            ofOrg(runs.organizationId),
-            eq(runs.status, "running"),
-            isNotNull(runs.cancelReason)
-          )
-        );
-      const taskTotals = zeros(taskStatuses);
+      const cancelling = exactlyOne(
+        await tx
+          .select({ n: count() })
+          .from(runs)
+          .where(
+            and(
+              ofOrg(runs.organizationId),
+              eq(runs.status, "running"),
+              isNotNull(runs.cancelReason)
+            )
+          ),
+        { operation: "count cancelling runs", entity: "count", organizationId }
+      );
+      const taskTotals = noTasks();
       for (const { status, n } of await tx
         .select({ status: tasks.status, n: count() })
         .from(tasks)
         .where(ofOrg(tasks.organizationId))
         .groupBy(tasks.status))
         taskTotals[status] = n;
-      const [artifactTotal] = await tx
-        .select({ n: count() })
-        .from(artifacts)
-        .where(ofOrg(artifacts.organizationId));
+      const artifactTotal = exactlyOne(
+        await tx
+          .select({ n: count() })
+          .from(artifacts)
+          .where(ofOrg(artifacts.organizationId)),
+        { operation: "count artifacts", entity: "count", organizationId }
+      );
       const recent = await tx
         .select()
         .from(events)
@@ -199,18 +218,20 @@ export async function getOrganizationDashboard(
         .orderBy(desc(events.id))
         .limit(dashboardRecentEventLimit);
 
+      const [firstDay, ...laterDays] = days.values();
+      if (!firstDay) invariantBroken("the dashboard window has no days");
       return {
         kind: "ok",
         dashboard: {
           organizationId,
           asOf,
           timeZone,
-          nextDayAt: nextDay!.at,
+          nextDayAt: nextDay.at,
           tasks: taskTotals,
           runs: runTotals,
-          cancelling: cancelling!.n,
-          artifacts: artifactTotal!.n,
-          days: [...days.values()],
+          cancelling: cancelling.n,
+          artifacts: artifactTotal.n,
+          days: [firstDay, ...laterDays],
           runningRuns: await listRunningRuns(tx, organizationId),
           recentEvents: recent.map(toEvent),
         },

@@ -1,7 +1,6 @@
-import type {
-  SessionState,
-  SessionMaintenance,
-  OrgToolName,
+import {
+  sessionStateSchema,
+  type SessionMaintenance,
 } from "@babojubot/contracts";
 import {
   planSessionWriteBack,
@@ -11,6 +10,7 @@ import {
 import { and, eq, isNull, sql } from "drizzle-orm";
 import type { Executor } from "./rows.ts";
 import { agentSessions, agents } from "./schema.ts";
+import { readStored } from "./stored-contract.ts";
 
 const slot = (agentId: string, taskId: string | null) =>
   and(
@@ -27,14 +27,24 @@ export async function readSession(
 ): Promise<StoredSession | undefined> {
   const [row] = await tx
     .select({
+      id: agentSessions.id,
       provider: agentSessions.provider,
       instructionsBundleVersion: agentSessions.instructionsBundleVersion,
       state: agentSessions.state,
     })
     .from(agentSessions)
     .where(slot(agentId, taskId));
-  return row;
+  if (!row) return undefined;
+  const { id, state, ...session } = row;
+  return { ...session, state: readSessionState(id, state) };
 }
+
+export const readSessionState = (sessionId: string, stored: unknown) =>
+  readStored(
+    { table: "agent_sessions", id: sessionId, reading: "state" },
+    sessionStateSchema,
+    stored
+  );
 
 /** 호출한 쪽은 에이전트 행을 잠근 뒤 부른다: 프로바이더 변경과 직렬화되어 지운 세션이 되살아나지 않는다. */
 export async function writeBackSession(
@@ -50,8 +60,8 @@ export async function writeBackSession(
     | "sessionGeneration"
   >,
   agentSessionGeneration: number,
-  nextSession: SessionState | null,
-  maintenance: (SessionMaintenance & { tools?: OrgToolName[] }) | null = null
+  nextSession: unknown,
+  maintenance: (SessionMaintenance & { tools: unknown }) | null = null
 ) {
   const plan = planSessionWriteBack(run, agentSessionGeneration, nextSession);
   if (plan.kind === "stale") return;

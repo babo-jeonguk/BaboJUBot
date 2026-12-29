@@ -7,6 +7,8 @@ import {
   type OrganizationDashboard,
   type OrganizationDetail,
   type RunningCount,
+  type RunStatus,
+  type TaskStatus,
 } from "@babojubot/contracts";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
@@ -145,6 +147,19 @@ const runStatusesInChart = [...endReasons, "running"] as const;
 /** 범주 색. 고정 순서로 배정하고 순환하지 않는다(dataviz 기본 팔레트, 인접 쌍 색각 검사 통과). */
 const slot = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4"] as const;
 
+const runColor: Record<RunStatus, string> = {
+  completed: slot[0],
+  failed: slot[1],
+  cancelled: slot[2],
+  server_restart: slot[3],
+  running: slot[4],
+};
+const taskColor: Record<TaskStatus, string> = {
+  open: slot[0],
+  in_progress: slot[1],
+  completed: slot[2],
+};
+
 type Series = {
   key: string;
   label: string;
@@ -152,16 +167,16 @@ type Series = {
   value: (day: DashboardDay) => number;
 };
 
-const runSeries: Series[] = runStatusesInChart.map((status, i) => ({
+const runSeries: Series[] = runStatusesInChart.map((status) => ({
   key: status,
   label: runStatusLabel[status],
-  color: slot[i]!,
+  color: runColor[status],
   value: (d) => d.runsStarted[status],
 }));
-const taskSeries: Series[] = taskStatuses.map((status, i) => ({
+const taskSeries: Series[] = taskStatuses.map((status) => ({
   key: status,
   label: taskStatusLabel[status],
-  color: slot[i]!,
+  color: taskColor[status],
   value: (d) => d.tasksCreated[status],
 }));
 const artifactSeries: Series[] = [
@@ -190,7 +205,7 @@ function DayChart({
   title: string;
   /** 표의 값 단위(예: `회`). 비율(`display`)은 값에 %가 붙는다. */
   unit: string;
-  days: DashboardDay[];
+  days: OrganizationDashboard["days"];
   series: Series[];
   display?: (day: DashboardDay) => { height: number | null; label: string };
 }) {
@@ -305,7 +320,7 @@ function DayChart({
           })}
         </div>
         <div className="mt-1 flex justify-between text-[10px] text-slate-500 tabular-nums">
-          <span>{shortDate(days[0]!.date)}</span>
+          <span>{shortDate(days[0].date)}</span>
           <span>오늘</span>
         </div>
       </div>

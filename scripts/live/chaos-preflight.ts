@@ -38,6 +38,14 @@ function readinessIn(run: TreeRun): ProviderReadinessCheck | { why: string } {
   return answer.success ? answer.data : { why: "읽을 수 없는 답" };
 }
 
+/** 폴더 지우기를 확인하지 못했으면 그 실패의 code다. */
+async function removalFailure(home: string) {
+  const removal = await removeEndedFolder(home).reported;
+  return removal.end === "unconfirmed"
+    ? failureCode(removal.failure)
+    : undefined;
+}
+
 /**
  * 실제 호출 전에 무료 모델이 있는지 따로 띄운 프로그램으로 확인한다. 그 트리의 끝과 출력의 닫힘을 확인했을 때만(`runTree`) 임시 홈을
  * 지운다: 확인하지 못했으면 남은 프로그램이 홈을 쓰고 있을 수 있다.
@@ -68,10 +76,10 @@ export async function preflight({
   } catch (error) {
     if (error instanceof TreeLaunchRefused) {
       // 띄운 것이 없어 홈을 쓰는 것도 없다. 지우기의 실패는 알리기만 하고 거절을 그대로 던진다.
-      const removal = await removeEndedFolder(home).reported;
-      if (removal.end === "unconfirmed")
+      const unconfirmed = await removalFailure(home);
+      if (unconfirmed !== undefined)
         console.error(
-          `[chaos] could not confirm that the preflight home ${home} was removed (${failureCode(removal.failure)})`
+          `[chaos] could not confirm that the preflight home ${home} was removed (${unconfirmed})`
         );
       throw error;
     }
@@ -94,11 +102,9 @@ export async function preflight({
       `무료 모델을 확인하지 못함(${readiness.status}, ${readiness.reason})`
     );
   // 지우기를 확인하지 못하면 확인 결과를 버리지 않고 문제로 더한다(증거 파일에 남는다). 남긴 것이 아니다: 지우기는 그 뒤에도 돌 수 있다.
-  const removal = await removeEndedFolder(home).reported;
-  if (removal.end === "unconfirmed")
-    problems.push(
-      `임시 홈 지우기를 확인하지 못함(${failureCode(removal.failure)}): ${home}`
-    );
+  const unremoved = await removalFailure(home);
+  if (unremoved !== undefined)
+    problems.push(`임시 홈 지우기를 확인하지 못함(${unremoved}): ${home}`);
   return problems.length > 0 || "why" in readiness
     ? { problem: problems.join("; ") }
     : { readiness: readiness.status };

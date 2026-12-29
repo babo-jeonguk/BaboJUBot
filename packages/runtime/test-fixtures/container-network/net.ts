@@ -53,15 +53,14 @@ function decided(outcome: string) {
   return socket;
 }
 
-export const connect = ((...args: Parameters<typeof real.connect>) => {
-  const options: unknown = args[0];
+function connectInScene(options: unknown): real.Socket | undefined {
   if (
     typeof options !== "object" ||
     options === null ||
     !("host" in options) ||
     !("port" in options)
   )
-    return real.connect(...args);
+    return undefined;
   const { host, port } = options;
   const scene = networkScene();
   if (host === "127.0.0.1") {
@@ -73,10 +72,14 @@ export const connect = ((...args: Parameters<typeof real.connect>) => {
   }
   const target = `${String(host)}:${String(port)}`;
   const outcome = scene.direct[target];
-  if (outcome === undefined) return real.connect(...args);
+  if (outcome === undefined) return undefined;
   recordAnswered(`${target} ${outcome}`);
   return decided(outcome);
-}) as typeof real.connect;
+}
+export const connect = new Proxy(real.connect, {
+  apply: (reach, self, args: unknown[]): unknown =>
+    connectInScene(args[0]) ?? Reflect.apply(reach, self, args),
+});
 export const createConnection = connect;
 
 export default { ...real, connect, createConnection };

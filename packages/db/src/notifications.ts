@@ -1,4 +1,5 @@
-import { failureCode } from "@babojubot/contracts";
+import { randomUUID } from "node:crypto";
+import { failureCode, invariantBroken } from "@babojubot/contracts";
 import type {
   FakeChannelMessage,
   Notification,
@@ -37,6 +38,7 @@ export async function claimNotifications(
   db: Database,
   { now, leaseMs, limit }: { now: Date; leaseMs: number; limit: number }
 ): Promise<ClaimedNotification[]> {
+  const claimToken = randomUUID();
   const claimed = await db.transaction(async (tx) => {
     const due = await tx
       .select({ id: notificationOutbox.id })
@@ -61,7 +63,7 @@ export async function claimNotifications(
     return tx
       .update(notificationOutbox)
       .set({
-        claimToken: sql`gen_random_uuid()`,
+        claimToken,
         claimExpiresAt: new Date(now.getTime() + leaseMs),
         attempts: sql`${notificationOutbox.attempts} + 1`,
       })
@@ -79,7 +81,7 @@ export async function claimNotifications(
     try {
       result.push({
         id: row.id,
-        claimToken: row.claimToken!,
+        claimToken,
         attempts: row.attempts,
         notification: await buildNotification(db, row),
       });
@@ -92,7 +94,7 @@ export async function claimNotifications(
       );
       await settleNotification(
         db,
-        { id: row.id, claimToken: row.claimToken!, attempts: row.attempts },
+        { id: row.id, claimToken, attempts: row.attempts },
         { kind: "failed", cause },
         now
       );
@@ -109,10 +111,11 @@ async function buildNotification(
     .select({ name: organizations.name })
     .from(organizations)
     .where(eq(organizations.id, row.organizationId));
+  if (!org) invariantBroken(`notification ${row.id} has no organization`);
   return {
     id: row.id,
     organizationId: row.organizationId,
-    organizationName: org!.name,
+    organizationName: org.name,
     kind: row.kind,
     sourceId: row.sourceId,
     ...notificationContent(
@@ -352,7 +355,8 @@ export async function recordFakeChannelMessage(
     .select({ id: fakeChannelMessages.id })
     .from(fakeChannelMessages)
     .where(eq(fakeChannelMessages.notificationId, id));
-  return kept!.id;
+  if (!kept) invariantBroken(`the channel message of ${id} vanished`);
+  return kept.id;
 }
 
 const toFakeChannelMessage = ({

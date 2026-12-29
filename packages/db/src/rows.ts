@@ -1,9 +1,13 @@
 import {
   agentAppearanceSchema,
+  artifactFileSchema,
   defaultAgentAppearance,
+  eventSchema,
   type Agent,
   type AgentHeartbeat,
   type ApprovalPolicy,
+  type ArtifactFile,
+  type ArtifactSummary,
   type Event,
   type InstructionCopy,
   type NewEvent,
@@ -18,6 +22,7 @@ import {
 } from "@babojubot/core";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import {
   agents,
   artifacts,
@@ -29,6 +34,7 @@ import {
   tasks,
   wakes,
 } from "./schema.ts";
+import { readStored } from "./stored-contract.ts";
 
 export type Executor =
   Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -38,16 +44,23 @@ export async function insertEvent(
   db: Executor,
   event: NewEvent
 ): Promise<Event> {
-  const payload = event.payload as { agentId?: string; runId?: string | null };
-  const [row] = await db
-    .insert(events)
-    .values({
-      ...event,
-      agentId: payload.agentId ?? null,
-      runId: payload.runId ?? null,
-    })
-    .returning();
-  const stored = toEvent(row!);
+  const { payload } = event;
+  const row = exactlyOne(
+    await db
+      .insert(events)
+      .values({
+        ...event,
+        agentId: "agentId" in payload ? payload.agentId : null,
+        runId: "runId" in payload ? payload.runId : null,
+      })
+      .returning(),
+    {
+      operation: `record ${event.type}`,
+      entity: "event",
+      organizationId: event.organizationId,
+    }
+  );
+  const stored = toEvent(row);
   const notification = notificationOf(stored);
   if (notification)
     await db.insert(notificationOutbox).values({
@@ -146,7 +159,12 @@ export const toEvent = ({
   agentId: _agentId,
   runId: _runId,
   ...row
-}: typeof events.$inferSelect): Event => withIsoTime(row) as Event;
+}: typeof events.$inferSelect): Event =>
+  readStored(
+    { table: "events", id: row.id, reading: "event" },
+    eventSchema,
+    withIsoTime(row)
+  );
 
 /** 종료와 취소 요청(`FOR UPDATE`)이 이 잠금으로 직렬화되므로 끝났거나 취소를 요청받은 실행 시도의 토큰으로는 아무것도 남지 않는다. */
 export async function lockRunningRun(tx: Executor, runId: string) {
@@ -306,3 +324,23 @@ export const artifactSummaryColumns = {
   createdByRunId: artifacts.createdByRunId,
   createdAt: artifacts.createdAt,
 };
+export const toArtifactSummary = (
+  row: Omit<ArtifactSummary, "file" | "createdAt"> & {
+    file: unknown;
+    createdAt: Date;
+  }
+): ArtifactSummary => ({
+  ...withIsoTime(row),
+  file: toArtifactFile(row.id, row.file),
+});
+export const toArtifactFile = (
+  artifactId: string,
+  stored: unknown
+): ArtifactFile | null =>
+  stored === null
+    ? null
+    : readStored(
+        { table: "artifacts", id: artifactId, reading: "file" },
+        artifactFileSchema,
+        stored
+      );

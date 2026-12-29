@@ -121,7 +121,7 @@ export function checkComments(
 
 const guide = "See CODING_STANDARDS.md#comments.";
 
-function message(problem: Problem): string {
+function problemMessage(problem: Problem): string {
   switch (problem.kind) {
     case "history":
       return `This comment records work history (an issue or PR number, a review round). Keep only the reason the code cannot show. ${guide}`;
@@ -147,7 +147,7 @@ const annotation = (
 export function annotations(result: CommentCheck): string[] {
   return [
     ...result.problems.map((problem) =>
-      annotation(problem, `comment ${problem.kind}`, message(problem))
+      annotation(problem, `comment ${problem.kind}`, problemMessage(problem))
     ),
     ...result.failures.map((failure) =>
       annotation(

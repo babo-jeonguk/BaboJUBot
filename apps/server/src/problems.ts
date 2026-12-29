@@ -95,3 +95,7 @@ export const ownerRefusalResponses: Record<OwnerRefusal, [string, number]> = {
   node_discarded: problemResponses.node_discarded,
   task_already_linked: problemResponses.task_already_linked,
 };
+const responsesByReason = new Map(Object.entries(ownerRefusalResponses));
+/** 채널 계약은 거부 이유를 글로만 나른다. 표에 없는 이유면 `undefined`다. */
+export const responseOfRefusal = (reason: string) =>
+  responsesByReason.get(reason);

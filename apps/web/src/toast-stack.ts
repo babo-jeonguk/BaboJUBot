@@ -75,10 +75,8 @@ function update<T>(
   id: number,
   change: (toast: ToastEntry<T>) => ToastEntry<T>
 ): readonly ToastEntry<T>[] {
-  const index = stack.findIndex((t) => t.id === id);
-  if (index < 0) return stack;
-  const changed = change(stack[index]!);
-  return changed === stack[index] ? stack : stack.with(index, changed);
+  const next = stack.map((t) => (t.id === id ? change(t) : t));
+  return next.some((t, i) => t !== stack[i]) ? next : stack;
 }
 
 export function dismissToast<T>(

@@ -59,6 +59,8 @@ export function nextWorkerName(label: string, agentNames: string[]) {
   return `${label.trim()} ${n}`;
 }
 
+type NewWorker = NewAgent & { role: "worker" };
+
 export function planWorker(
   organizationId: string,
   proposal: Pick<AddWorkerProposal, "label" | "files" | "heartbeatMinutes">,
@@ -68,8 +70,8 @@ export function planWorker(
     createdAt,
     choice,
   }: { newId: () => string; createdAt: string; choice: ProviderChoice }
-): { worker: NewAgent; copies: InstructionCopy[] } {
-  const worker: NewAgent = {
+): { worker: NewWorker; copies: InstructionCopy[] } {
+  const worker: NewWorker = {
     id: newId(),
     organizationId,
     role: "worker",
@@ -88,11 +90,15 @@ export function planWorker(
 export type AddWorkerPlan =
   | {
       kind: "added";
-      worker: NewAgent;
+      worker: NewWorker;
       copies: InstructionCopy[];
       event: NewEvent;
     }
-  | { kind: "pending_approval"; approval: NewApproval; event: NewEvent };
+  | {
+      kind: "pending_approval";
+      approval: NewApproval<"add_worker">;
+      event: NewEvent;
+    };
 
 export function planAddWorker(
   run: RunRef,
@@ -132,8 +138,9 @@ export function planAddWorker(
       },
     };
   }
-  const approval: NewApproval = {
+  const approval: NewApproval<"add_worker"> = {
     id: newId(),
+    status: "pending",
     organizationId: run.organizationId,
     kind: "add_worker",
     requestedByAgentId: run.agentId,

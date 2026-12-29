@@ -1,6 +1,8 @@
 export * from "./agent-profile.ts";
 export * from "./http-api.ts";
 export * from "./cleanup.ts";
+export * from "./cyclic.ts";
+export * from "./record.ts";
 export * from "./provider.ts";
 export * from "./organization.ts";
 export * from "./harness.ts";
@@ -18,6 +20,8 @@ export * from "./usage.ts";
 export * from "./network.ts";
 export * from "./run.ts";
 export * from "./tools.ts";
+export * from "./session-record.ts";
+export * from "./tool-record.ts";
 export * from "./event.ts";
 export * from "./dashboard.ts";
 export * from "./failure.ts";

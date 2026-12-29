@@ -332,17 +332,13 @@ async function runScene({
     },
   };
   const sceneWork = async () => {
-    /** @type {unknown} */ let result;
-    const failures = await attemptEach([
-      async () => {
-        result = await scene.run(ctx);
-      },
-    ]);
+    const [body] = await Promise.allSettled([(async () => scene.run(ctx))()]);
     bodyEnded = true;
-    failures.push(...(await Promise.all(companions)).flat());
-    if (failures.length)
-      throw combinedFailure(distinctParts(failures), "the scene failed");
-    return /** @type {Awaited<ReturnType<typeof scene.run>>} */ (result);
+    const sceneFailures = (await Promise.all(companions)).flat();
+    if (body.status === "rejected") sceneFailures.unshift(body.reason);
+    if (body.status === "rejected" || sceneFailures.length)
+      throw combinedFailure(distinctParts(sceneFailures), "the scene failed");
+    return body.value;
   };
   let outcome,
     code = null,

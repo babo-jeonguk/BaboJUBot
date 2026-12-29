@@ -251,11 +251,12 @@ describe("afterListChange", () => {
   const list = (from: number, to: number) =>
     Array.from({ length: to - from + 1 }, (_, i) => message(from + i));
   const reading: ScrollSituation = {
-    anchored: false,
+    anchor: null,
     following: false,
     jumping: false,
   };
   const following = { ...reading, following: true };
+  const anchor = { id: "m51", offset: 12 };
 
   test("pins to the bottom on the first draw without counting arrivals", () => {
     expect(afterListChange(listShape([]), list(1, 50), reading)).toEqual({
@@ -268,9 +269,9 @@ describe("afterListChange", () => {
     expect(
       afterListChange(listShape(list(51, 100)), list(1, 100), {
         ...reading,
-        anchored: true,
+        anchor,
       })
-    ).toEqual({ scroll: "restore_anchor", arrivals: 0 });
+    ).toEqual({ scroll: "restore_anchor", anchor, arrivals: 0 });
   });
 
   test("sticks to the bottom while following and counts the new messages", () => {
@@ -310,7 +311,7 @@ describe("afterListChange", () => {
     expect(
       afterListChange(listShape(list(1, 50)), list(1, 51), {
         ...following,
-        anchored: true,
+        anchor,
       })
     ).toEqual({ scroll: "pin_bottom", arrivals: 1 });
   });

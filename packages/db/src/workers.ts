@@ -1,14 +1,15 @@
-import type { AddWorkerInput, AddWorkerResult } from "@babojubot/contracts";
+import type { AddWorkerInput } from "@babojubot/contracts";
 import {
   buildAddWorkerProposal,
   planAddWorker,
   type HarnessLibraryContents,
-  type ProviderChoiceProblem,
+  providerChoiceProblems,
   type ProviderModels,
   type RecordSource,
 } from "@babojubot/core";
-import { toApprovalSummary } from "./approvals.ts";
+import { approvalSummaryColumns, toApprovalSummary } from "./approvals.ts";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { readProviderDefaults } from "./providers.ts";
 import {
@@ -23,10 +24,12 @@ import {
   toolWrite,
   type ActiveRunRef,
   type ToolCall,
+  type ToolValue,
   type ToolWrite,
 } from "./tool-calls.ts";
 
-export type AddWorkerProblem = "unknown_role" | ProviderChoiceProblem;
+const addWorkerProblems = ["unknown_role", ...providerChoiceProblems] as const;
+export type AddWorkerProblem = (typeof addWorkerProblems)[number];
 
 /** `connections`는 호출한 쪽이 잠금 밖에서 받아 온 연결별 모델 목록이다. */
 export function addWorker(
@@ -38,11 +41,12 @@ export function addWorker(
     connections: ProviderModels;
     source: RecordSource;
   }
-): Promise<ToolWrite<AddWorkerResult, AddWorkerProblem>> {
-  return toolWrite<AddWorkerResult, AddWorkerProblem>(
+): Promise<ToolWrite<ToolValue<"add_worker">, AddWorkerProblem>> {
+  return toolWrite(
     db,
     run,
     "add_worker",
+    addWorkerProblems,
     options,
     async (tx, locked, org) => {
       const proposal = buildAddWorkerProposal(input, options.library, {
@@ -63,32 +67,40 @@ export function addWorker(
         options.source
       );
       if (plan.kind === "added") {
-        const [worker] = await tx
-          .insert(agents)
-          .values(agentRow(plan.worker))
-          .returning();
+        const worker = exactlyOne(
+          await tx.insert(agents).values(agentRow(plan.worker)).returning(),
+          { operation: "add_worker", entity: "agent", id: plan.worker.id }
+        );
         await insertInstructionCopies(tx, plan.copies);
-        const event = await insertEvent(tx, plan.event);
         return {
           kind: "ok",
-          value: { status: "added", agent: toAgent(worker!) },
-          events: [event],
+          value: {
+            status: "added",
+            agent: { ...toAgent(worker), role: plan.worker.role },
+          },
+          events: [await insertEvent(tx, plan.event)],
         };
       }
-      const [row] = await tx
-        .insert(approvals)
-        .values({
-          ...plan.approval,
-          status: "pending",
-          createdAt: new Date(plan.approval.createdAt),
-        })
-        .returning();
+      const requested = exactlyOne(
+        await tx
+          .insert(approvals)
+          .values({
+            ...plan.approval,
+            createdAt: new Date(plan.approval.createdAt),
+          })
+          .returning(approvalSummaryColumns),
+        { operation: "add_worker", entity: "approval", id: plan.approval.id }
+      );
       const event = await insertEvent(tx, plan.event);
       return {
         kind: "ok",
         value: {
           status: "pending_approval",
-          approval: toApprovalSummary(row!),
+          approval: {
+            ...toApprovalSummary(requested),
+            kind: plan.approval.kind,
+            status: plan.approval.status,
+          },
         },
         events: [event],
       };

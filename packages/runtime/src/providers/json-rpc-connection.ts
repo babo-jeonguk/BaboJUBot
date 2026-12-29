@@ -1,6 +1,6 @@
 import { realClock, type Clock } from "@babojubot/process";
 import { z } from "zod";
-import { record } from "./record.ts";
+import { fieldsOf } from "@babojubot/contracts";
 import { startProcess } from "./start-process.ts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 
@@ -108,6 +108,23 @@ function headerFits(frame: Record<string, unknown>, header: Header): boolean {
   }
 }
 
+/** 상대가 보낸 요청이나 알림. */
+function peerFrame(
+  frame: Record<string, unknown>,
+  method: string,
+  header: Header
+): Frame {
+  if (Object.hasOwn(frame, "result") || Object.hasOwn(frame, "error"))
+    return { kind: "fault", fault: "mixed_direction" };
+  if (!headerFits(frame, header)) return { kind: "fault", fault: "bad_header" };
+  const message = { method, params: fieldsOf(frame.params) };
+  if (!Object.hasOwn(frame, "id")) return { kind: "notification", message };
+  const id = peerIdSchema.safeParse(frame.id);
+  return id.success
+    ? { kind: "request", id: id.data, message }
+    : { kind: "fault", fault: "bad_id" };
+}
+
 /** 상대의 요청·알림이 먼저다. 상대의 ID는 이쪽 요청의 ID와 같을 수 있어 `method`가 있으면 답으로 보지 않는다. */
 function classify(raw: unknown, header: Header): Frame {
   const object = objectSchema.safeParse(raw);
@@ -116,17 +133,7 @@ function classify(raw: unknown, header: Header): Frame {
   const has = (key: string) => Object.hasOwn(frame, key);
   const answers = has("result") || has("error");
   const method = methodSchema.safeParse(frame.method);
-  if (method.success) {
-    if (answers) return { kind: "fault", fault: "mixed_direction" };
-    if (!headerFits(frame, header))
-      return { kind: "fault", fault: "bad_header" };
-    const message = { method: method.data, params: record(frame.params) };
-    if (!has("id")) return { kind: "notification", message };
-    const id = peerIdSchema.safeParse(frame.id);
-    return id.success
-      ? { kind: "request", id: id.data, message }
-      : { kind: "fault", fault: "bad_id" };
-  }
+  if (method.success) return peerFrame(frame, method.data, header);
   // `method`가 잘못됐거나 `params`가 있으면 상대의 요청이었을 수 있다. 답의 자리가 있을 때만 답으로 본다.
   if (has("params") || (has("method") && !answers))
     return { kind: "fault", fault: "bad_method" };
@@ -151,7 +158,7 @@ function classify(raw: unknown, header: Header): Frame {
     return {
       kind: "answer",
       id,
-      outcome: { kind: "result", value: record(frame.result) },
+      outcome: { kind: "result", value: fieldsOf(frame.result) },
     };
   const error = objectSchema.safeParse(frame.error);
   if (!error.success) return broken("bad_error");

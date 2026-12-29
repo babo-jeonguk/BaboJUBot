@@ -5,10 +5,10 @@ import express from "express";
 export function channelRoutes() {
   const router = express.Router();
   const handling =
-    (route: ChannelRoute): express.RequestHandler =>
+    (route: ChannelRoute): express.RequestHandler<Record<string, string>> =>
     async (req, res) => {
       const { status, body } = await route({
-        params: req.params as Record<string, string>,
+        params: req.params,
         headers: req.headers,
         body: req.body,
       });

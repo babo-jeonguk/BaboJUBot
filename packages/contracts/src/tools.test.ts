@@ -38,15 +38,26 @@ describe("organization tool list", () => {
             : []
       )
     );
-    expect(marked).toEqual(
-      orgToolNames.flatMap((tool) =>
-        orgTools[tool].ownerFacing.map((field) => `${tool}.${field}`)
-      )
-    );
     // 에이전트끼리 주고받는 글과 기억은 영어다.
-    expect(marked).not.toContain("message_agent.body");
-    expect(marked).not.toContain("write_memory.content");
-    expect(marked).toContain("send_message.body");
+    expect(marked).toEqual([
+      "send_message.body",
+      "record_goal.goal",
+      "record_goal.completionCriteria",
+      "request_initial_approval.plan",
+      "request_initial_approval.completionCriteria",
+      "request_initial_approval.environment",
+      "create_task.title",
+      "create_task.description",
+      "complete_task.summary",
+      "comment_task.body",
+      "record_artifact.title",
+      "record_artifact.content",
+      "create_research_node.title",
+      "create_research_node.body",
+      "update_research_node.title",
+      "update_research_node.body",
+      "submit_result.summary",
+    ]);
   });
 
   it("takes the path variables as part of the one input", () => {

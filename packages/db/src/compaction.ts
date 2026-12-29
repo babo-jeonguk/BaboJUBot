@@ -1,7 +1,11 @@
 import { stored } from "./stored.ts";
 import { randomUUID } from "node:crypto";
 import { and, eq, isNotNull, isNull } from "drizzle-orm";
-import { isClosedStage, type SessionState } from "@babojubot/contracts";
+import {
+  isClosedStage,
+  recordedSessionMaintenanceSchema,
+  type SessionState,
+} from "@babojubot/contracts";
 import { admitsProviderRun } from "@babojubot/core";
 import type { Database } from "./client.ts";
 import type { Executor } from "./rows.ts";
@@ -13,6 +17,8 @@ import {
   sessionMaintenanceLeases as leases,
 } from "./schema.ts";
 import { lockProviderSlot, readProviderDefaults } from "./providers.ts";
+import { readSessionState } from "./sessions.ts";
+import { readStored } from "./stored-contract.ts";
 
 /** 압축과 실행 시도는 세션이 달라도 에이전트 단위로 배타다. */
 export async function hasRunningMaintenance(db: Executor, agentId: string) {
@@ -78,7 +84,11 @@ export async function claimCompaction(
       !providers.includes(session.provider)
     )
       return;
-    const facts = session.maintenance,
+    const facts = readStored(
+        { table: "agent_sessions", id: session.id, reading: "maintenance" },
+        recordedSessionMaintenanceSchema,
+        session.maintenance
+      ),
       last = Date.parse(facts.lastRequestAt),
       expires = last + facts.ttlMs;
     if (now.getTime() >= expires) {
@@ -119,8 +129,8 @@ export async function claimCompaction(
       .where(eq(agentSessions.id, session.id));
     return {
       ...lease,
-      session: session.state,
-      tools: session.maintenance.tools ?? [],
+      session: readSessionState(session.id, session.state),
+      tools: facts.tools ?? [],
     };
   });
 }

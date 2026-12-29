@@ -20,7 +20,7 @@ const values = [
   { value: { module: "node:process", path: ["kill"] }, home: "." },
   {
     value: { module: "cross-spawn", path: ["default"] },
-    home: "packages/process",
+    home: "packages/runtime",
   },
   { value: { module: "vitest", path: ["expect"] }, home: "apps/server" },
   {

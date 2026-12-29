@@ -17,13 +17,14 @@ import {
 } from "@babojubot/core";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { exactlyOne } from "./exactly-one.ts";
 import { refused, stored, type Stored } from "./stored.ts";
 import {
   artifactSummaryColumns,
   insertEvent,
   isUuid,
   lockOrganization,
-  withIsoTime,
+  toArtifactSummary,
   type Executor,
 } from "./rows.ts";
 import {
@@ -46,55 +47,69 @@ export function submitResult(
   input: SubmitResultInput,
   { source, ...call }: ToolCall & { source: RecordSource }
 ): Promise<ToolWrite<ResultSubmission, "not_found">> {
-  return toolWrite(db, run, "submit_result", call, async (tx, locked, org) => {
-    const found = await selectArtifactSummaries(
-      tx,
-      locked.organizationId,
-      input.artifactIds
-    );
-    if (found.length !== input.artifactIds.length)
-      return { kind: "invalid", problem: "not_found" };
-    const [previous] = await tx
-      .select({ id: resultSubmissions.id })
-      .from(resultSubmissions)
-      .where(eq(resultSubmissions.organizationId, locked.organizationId))
-      .orderBy(desc(resultSubmissions.seq))
-      .limit(1);
-    const plan = planResultSubmission(
-      locked,
-      org,
-      input,
-      previous?.id ?? null,
-      source
-    );
-    const { artifactIds, ...submission } = plan.submission;
-    const [row] = await tx
-      .insert(resultSubmissions)
-      .values({
-        ...submission,
-        status: "pending",
-        createdAt: new Date(submission.createdAt),
-      })
-      .returning();
-    await tx.insert(resultSubmissionArtifacts).values(
-      artifactIds.map((artifactId, position) => ({
-        organizationId: locked.organizationId,
-        submissionId: submission.id,
-        artifactId,
-        position,
-      }))
-    );
-    await tx
-      .update(organizations)
-      .set({ stage: plan.stage })
-      .where(eq(organizations.id, locked.organizationId));
-    const event = await insertEvent(tx, plan.event);
-    return {
-      kind: "ok",
-      value: toResultSubmission(row!, found),
-      events: [event],
-    };
-  });
+  return toolWrite(
+    db,
+    run,
+    "submit_result",
+    ["not_found"],
+    call,
+    async (tx, locked, org) => {
+      const found = await selectArtifactSummaries(
+        tx,
+        locked.organizationId,
+        input.artifactIds
+      );
+      if (found.length !== input.artifactIds.length)
+        return { kind: "invalid", problem: "not_found" };
+      const [previous] = await tx
+        .select({ id: resultSubmissions.id })
+        .from(resultSubmissions)
+        .where(eq(resultSubmissions.organizationId, locked.organizationId))
+        .orderBy(desc(resultSubmissions.seq))
+        .limit(1);
+      const plan = planResultSubmission(
+        locked,
+        org,
+        input,
+        previous?.id ?? null,
+        source
+      );
+      const { artifactIds, ...submission } = plan.submission;
+      const submitted = exactlyOne(
+        await tx
+          .insert(resultSubmissions)
+          .values({
+            ...submission,
+            status: "pending",
+            createdAt: new Date(submission.createdAt),
+          })
+          .returning(),
+        {
+          operation: "submit_result",
+          entity: "result submission",
+          id: submission.id,
+        }
+      );
+      await tx.insert(resultSubmissionArtifacts).values(
+        artifactIds.map((artifactId, position) => ({
+          organizationId: locked.organizationId,
+          submissionId: submission.id,
+          artifactId,
+          position,
+        }))
+      );
+      await tx
+        .update(organizations)
+        .set({ stage: plan.stage })
+        .where(eq(organizations.id, locked.organizationId));
+      const event = await insertEvent(tx, plan.event);
+      return {
+        kind: "ok",
+        value: toResultSubmission(submitted, found),
+        events: [event],
+      };
+    }
+  );
 }
 
 export type ResultDecisionRefusal =
@@ -220,7 +235,7 @@ async function selectSubmission(
       )
     )
     .orderBy(asc(resultSubmissionArtifacts.position));
-  return toResultSubmission(row, evidence.map(withIsoTime));
+  return toResultSubmission(row, evidence.map(toArtifactSummary));
 }
 
 /** 다른 조직의 것과 없는 것은 빠진다. */
@@ -238,7 +253,7 @@ async function selectArtifactSummaries(
         inArray(artifacts.id, ids)
       )
     );
-  const byId = new Map(rows.map((r) => [r.id, withIsoTime(r)]));
+  const byId = new Map(rows.map((r) => [r.id, toArtifactSummary(r)]));
   return ids.flatMap((id) => byId.get(id) ?? []);
 }
 

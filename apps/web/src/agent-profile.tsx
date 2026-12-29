@@ -1,5 +1,6 @@
 import {
   agentNameMaxLength,
+  cyclic,
   faceAccessories,
   faceColors,
   faceEyes,
@@ -327,8 +328,8 @@ function Choice({
 }
 
 function randomAppearance(current: AgentAppearance): AgentAppearance {
-  const pick = <T,>(options: readonly T[]) =>
-    options[Math.floor(Math.random() * options.length)]!;
+  const pick = <T,>(options: readonly [T, ...T[]]) =>
+    cyclic(options, Math.floor(Math.random() * options.length));
   for (;;) {
     const next: AgentAppearance = {
       color: pick(faceColors),

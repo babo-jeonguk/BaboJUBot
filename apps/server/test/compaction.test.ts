@@ -17,6 +17,8 @@ import {
   neverAborted,
   serveTest,
 } from "./support.ts";
+import { listCompactionCandidates } from "@babojubot/db";
+import { setStoredJson } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { relayIdentityHeaders } from "@babojubot/runtime";
 import { idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
@@ -27,6 +29,8 @@ declare module "@babojubot/process/test-support" {
     COMPACTION_STARTED: Record<string, never>;
     /** 다른 조직의 압축 처리가 시작되기까지. */
     COMPACTION_SECOND_ADMITTED: Record<string, never>;
+    /** 저장된 세션을 읽거나 바꾸는 문장 하나가 끝나기까지. */
+    COMPACTION_SESSIONS_READ: Record<string, never>;
   }
 }
 
@@ -654,6 +658,55 @@ it("uses spare provider capacity for another organization while one compaction i
   await owner.within(tick, "SERVER_COMPACTION_TICK");
   // 끝난 뒤에도 조직마다 한 번, 모두 두 번이다.
   expect([...targets].sort()).toEqual([...organizations].sort());
+});
+it("skips only the session whose stored reservation is broken and compacts the others", async () => {
+  const { createScriptedRuntime } = await import("@babojubot/runtime");
+  const inner = createScriptedRuntime();
+  let now = new Date("2026-01-01T00:00:00Z");
+  const targets: string[] = [];
+  const t = await serveTest(owner, {
+    now: () => now,
+    runtime: {
+      ...inner,
+      capabilities: { ...inner.capabilities, precompact: true },
+      async execute(input) {
+        return {
+          stopReason: "completed",
+          error: null,
+          summary: null,
+          usage: null,
+          nextSession: { id: input.identity.organizationId },
+          sessionMaintenance: {
+            tokens: 400000,
+            lastRequestAt: now.toISOString(),
+            ttlMs: 3600000,
+          },
+        };
+      },
+      async precompact(input) {
+        targets.push(input.organizationId);
+        return { ok: true, nextSession: input.session };
+      },
+    },
+  });
+  const h = serverHelpers(() => t);
+  const broken = await h.create("깨진 예약");
+  const other = await h.create("다른 조직");
+  const candidates = await owner.step("COMPACTION_SESSIONS_READ", () =>
+    listCompactionCandidates(t.db)
+  );
+  const session = candidates.find((c) => c.organizationId === broken.id);
+  if (!session) throw new Error("no compaction was reserved");
+  await owner.step("COMPACTION_SESSIONS_READ", () =>
+    setStoredJson(
+      t.db,
+      { table: "agent_sessions", id: session.id, column: "maintenance" },
+      { tokens: "많음" }
+    )
+  );
+  now = new Date("2026-01-01T00:54:00Z");
+  await t.tickCompactions();
+  expect(targets).toEqual([other.id]);
 });
 it("reuses the preceding MCP catalog even when that run changes the organization stage", async () => {
   const { createScriptedRuntime } = await import("@babojubot/runtime");

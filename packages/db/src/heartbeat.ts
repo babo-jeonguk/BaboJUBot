@@ -19,7 +19,7 @@ import {
   lockOrganization,
   toAgentHeartbeat,
 } from "./rows.ts";
-import { findAgentDetail } from "./run-views.ts";
+import { lockedAgentDetail } from "./run-views.ts";
 import { agents, organizations, wakes } from "./schema.ts";
 import { refused, stored, type AfterCommit, type Stored } from "./stored.ts";
 
@@ -37,8 +37,7 @@ export async function updateHeartbeat(
     if (!org) return refused("not_found");
     const agent = await lockAgent(tx, organizationId, agentId);
     if (!agent) return refused("not_found");
-    const detail = async () =>
-      (await findAgentDetail(tx, organizationId, agentId))!;
+    const detail = () => lockedAgentDetail(tx, organizationId, agentId);
     const plan = planHeartbeatChange(
       { ...agent, heartbeat: toAgentHeartbeat(agent) },
       org.stage,

@@ -60,33 +60,27 @@ const forbiddenRanges = ranges([
   "2001::/32",
 ]);
 
-function embeddedIpv4(address: IpAddress): IpAddress | undefined {
-  if (address.family !== 6) return undefined;
-  const b = address.bytes;
-  const zero = (from: number, to: number) =>
-    b.slice(from, to).every((x) => x === 0);
-  // ::ffff:a.b.c.d, ::a.b.c.d
-  if (zero(0, 10) && ((b[10] === 0xff && b[11] === 0xff) || zero(10, 12)))
-    return zero(0, 16) || (zero(0, 15) && b[15] === 1)
-      ? undefined
-      : { family: 4, bytes: b.slice(12, 16) };
+/** IPv6 주소에 담긴 IPv4 주소. */
+function embeddedIpv4({ family, value }: IpAddress): IpAddress | undefined {
+  if (family !== 6) return undefined;
+  const at = (hostBits: bigint): IpAddress => ({
+    family: 4,
+    value: (value >> hostBits) & 0xffff_ffffn,
+  });
+  const prefix96 = value >> 32n;
+  // ::ffff:a.b.c.d
+  if (prefix96 === 0xffffn) return at(0n);
+  // ::a.b.c.d (`::`과 `::1`은 그 자신이다)
+  if (prefix96 === 0n) return value > 1n ? at(0n) : undefined;
   // 64:ff9b::/96
-  if (
-    b[0] === 0 &&
-    b[1] === 0x64 &&
-    b[2] === 0xff &&
-    b[3] === 0x9b &&
-    zero(4, 12)
-  )
-    return { family: 4, bytes: b.slice(12, 16) };
+  if (prefix96 === 0x64_ff9bn << 64n) return at(0n);
   // 2002:aabb:ccdd::/48
-  if (b[0] === 0x20 && b[1] === 0x02)
-    return { family: 4, bytes: b.slice(2, 6) };
+  if (value >> 112n === 0x2002n) return at(80n);
   return undefined;
 }
 
 const sameAddress = (a: IpAddress, b: IpAddress) =>
-  a.family === b.family && a.bytes.every((x, i) => x === b.bytes[i]);
+  a.family === b.family && a.value === b.value;
 
 /** 이름이 정규화되지 않거나 와일드카드이거나 포트가 범위 밖이면 빈 목록이다. */
 function listedEntries(
@@ -193,18 +187,17 @@ export async function decideDestination(
           )
       );
   if (!resolved) return { allowed: false, reason: "not_resolved" };
-  const texts: string[] = resolved;
-  const addresses = texts.map((text) => parseIp(text));
-  if (addresses.length === 0 || addresses.some((address) => !address))
-    return { allowed: false, reason: "not_resolved" };
-  for (const address of addresses as IpAddress[]) {
+  const addresses: IpAddress[] = [];
+  for (const text of resolved) {
+    const address = parseIp(text);
+    if (!address) return { allowed: false, reason: "not_resolved" };
+    addresses.push(address);
+  }
+  if (addresses.length === 0) return { allowed: false, reason: "not_resolved" };
+  for (const address of addresses)
     if (!addressAllowed(rules, entries, address, port))
       return { allowed: false, reason: "address_not_allowed" };
-  }
-  return {
-    allowed: true,
-    addresses: (addresses as IpAddress[]).map((address) => formatIp(address)),
-  };
+  return { allowed: true, addresses: addresses.map(formatIp) };
 }
 
 export function allowsConnection(

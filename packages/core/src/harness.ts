@@ -110,9 +110,9 @@ export function parseSkillFrontmatter(text: string): {
   if (end < 0) throw new SkillFrontmatterRefused("frontmatter_unclosed");
   const fields = new Map<string, string>();
   for (const line of lines.slice(1, end)) {
-    const match = /^([A-Za-z][\w-]*):(.*)$/.exec(line);
-    if (!match) continue;
-    fields.set(match[1]!, unquote(match[2]!.trim()));
+    const [, key, value] = /^([A-Za-z][\w-]*):(.*)$/.exec(line) ?? [];
+    if (key === undefined || value === undefined) continue;
+    fields.set(key, unquote(value.trim()));
   }
   const name = harnessNameSchema.parse(fields.get("name"));
   const description = fields.get("description") ?? "";

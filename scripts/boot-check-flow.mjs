@@ -81,10 +81,10 @@ export async function runBootCheckFlow({
     report({ code: "STEP_FAILED", step });
     for (const leaf of unknown) note(inspect(leaf));
   };
-  let step;
   const failures = await attemptEach([
     // 멈춤은 다음 일에 들어가기 전에 본다: 열기·닫기 도중 멈춰도 그 결과는 확인한다.
     async () => {
+      let step;
       try {
         for (const serveStep of serveSteps) {
           step = serveStep.name;

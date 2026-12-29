@@ -180,8 +180,8 @@ async function killServerAndExit(reason) {
   report({ code: "GRACE_EXPIRED", ms: stopGraceMs });
   // 정리와 같은 차례다(boot-check-flow.mjs).
   const stops = await Promise.allSettled(servers.map((tree) => tree.stop()));
-  const failures = stops.flatMap((stop) =>
-    stop.status === "rejected" ? [stop.reason] : []
+  const failures = stops.flatMap((each) =>
+    each.status === "rejected" ? [each.reason] : []
   );
   failures.push(...(await attemptEach([expectPostgresEnd])));
   for (const failure of failures) {

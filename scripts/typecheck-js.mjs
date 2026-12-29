@@ -76,11 +76,14 @@ export function configInputs(place = here) {
   for (const file of repositoryFiles(place).filter(isTypeScriptConfig)) {
     inputs.add(file);
     // tsc -p처럼 읽은 설정은 그 JSON 구문 트리를 configFile에 두고, 거기에 extends로 읽은 파일이 적힌다.
-    const source = /** @type {ts.TsConfigSourceFile | undefined} */ (
-      readConfig(path.join(root, file)).options.configFile
-    );
-    for (const extended of source?.extendedSourceFiles ?? [])
-      inputs.add(relative(root, extended));
+    const { configFile } = readConfig(path.join(root, file)).options;
+    if (
+      typeof configFile === "object" &&
+      configFile !== null &&
+      "extendedSourceFiles" in configFile
+    )
+      for (const extended of configFile.extendedSourceFiles ?? [])
+        inputs.add(relative(root, extended));
   }
   return inputs;
 }
