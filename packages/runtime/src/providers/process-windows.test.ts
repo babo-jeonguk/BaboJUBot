@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import crossSpawn from "cross-spawn";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { combinedFailure, hasErrorCode } from "@babojubot/contracts";
 import {
   prepareSupervisor,
@@ -52,8 +52,6 @@ declare module "@babojubot/process/test-support" {
     PROCESS_WINDOWS_MARKER: Record<string, never>;
     /** 프로그램이 남긴 자식을 알리기까지. */
     PROCESS_WINDOWS_CHILD: Record<string, never>;
-    /** 기준 실행의 자식이 닫히기까지. */
-    PROCESS_WINDOWS_DIRECT_CLOSE: Record<string, never>;
     /** cross-spawn으로 띄운 프로그램이 끝나고 출력이 닫히기까지. */
     PROCESS_WINDOWS_CROSS_SPAWN_END: Record<string, never>;
     /** 따로 띄운 서버가 첫 자식 frame을 알리기까지. */
@@ -103,30 +101,6 @@ async function observedScene() {
   let count = 0;
   const unique = (label: string) => `${label}-${++count}`;
   return { lifelines, descendants, unique };
-}
-
-/** 묶음 실행기 없이 cross-spawn으로 띄워 끝과 출력 계약을 확인한 결과로, 인수 전달이 같은지 비교하는 기준이다. */
-async function direct(command: string, args: string[], cwd: string) {
-  const child = owner.ownChild(() =>
-    crossSpawn(command, args, {
-      cwd,
-      env: { PATH: process.env.PATH },
-      stdio: ["ignore", "pipe", "pipe"],
-    })
-  );
-  let stdout = "";
-  child.stdout?.on("data", (chunk: Buffer) => {
-    stdout += chunk.toString();
-  });
-  await owner.wait(
-    owner.observe(child, "close"),
-    "PROCESS_WINDOWS_DIRECT_CLOSE"
-  );
-  expect({ code: child.exitCode, signal: child.signalCode }).toEqual({
-    code: 0,
-    signal: null,
-  });
-  return JSON.parse(stdout) as unknown;
 }
 
 function run(
@@ -555,18 +529,18 @@ describe("startProcess on Windows", needs("windows-job"), () => {
         `@"${process.execPath}" "%~dp0print.js" %*\r\n`
       )
     );
+    const command = path.join(root, "print.cmd");
     const { attempt, frames } = run("", {
-      command: [path.join(root, "print.cmd")],
+      command: [command],
       args: batchArguments,
       cwd: root,
     });
     expect((await ended(attempt)).code).toBe(0);
-    const expected = await direct(
-      path.join(root, "print.cmd"),
-      batchArguments,
-      root
-    );
-    expect(frames).toEqual([expected]);
+    const received = { argv: batchArguments };
+    expect(frames).toEqual([received]);
+    expect(
+      await throughCrossSpawn({ command, args: batchArguments, cwd: root })
+    ).toEqual(printed(received));
   });
 
   it("passes arguments to a program found on its path as they are", async () => {
@@ -579,17 +553,27 @@ describe("startProcess on Windows", needs("windows-job"), () => {
       cwd: root,
     });
     expect((await ended(attempt)).code).toBe(0);
-    expect(frames).toEqual([{ argv: args }]);
-    const expected = await direct(
-      "node",
-      [path.join(root, "print.js"), ...args],
-      root
-    );
-    expect(frames).toEqual([expected]);
+    const received = { argv: args };
+    expect(frames).toEqual([received]);
+    expect(
+      await throughCrossSpawn({
+        command: "node",
+        args: [path.join(root, "print.js"), ...args],
+        cwd: root,
+      })
+    ).toEqual(printed(received));
   });
 
   // 프로그램을 찾고 명령줄을 만드는 규칙(process의 `windows-command.ts`)은 cross-spawn의 결과를 기준으로 삼는다.
   describe("finds and starts the same program as cross-spawn", () => {
+    // 두 길 모두 이 프로세스의 PATHEXT로 확장자를 고른다. 컴퓨터마다 다른 차례에 기대값이 걸리지 않게 정해 둔다.
+    beforeEach(() => {
+      owner.atClose(() => {
+        vi.unstubAllEnvs();
+      });
+      vi.stubEnv("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+    });
+
     it.each<{ command: string; label: string; args: string[] }>([
       ...[
         { command: "ROOT\\shim.cmd", label: "shim.cmd" },
@@ -675,24 +659,31 @@ describe("startProcess on Windows", needs("windows-job"), () => {
       });
     });
 
-    it.each([
-      { command: "rival", from: ".", label: "rival.bat" },
-      { command: "rival.cmd", from: ".", label: "rival.cmd" },
-      { command: "ROOT\\rival", from: ".", label: "rival.bat" },
-      { command: "placed", from: "other.dir", label: "other/placed.bat" },
-      {
-        command: "ROOT\\other.dir\\placed",
-        from: ".",
-        label: "other/placed.bat",
-      },
+    describe.each([
+      { extensions: ".COM;.EXE;.BAT;.CMD", first: "rival.bat" },
+      { extensions: ".COM;.EXE;.CMD;.BAT", first: "rival.cmd" },
     ])(
-      "$command in $from among files that differ only in their extension",
-      async ({ command, from, label }) => {
-        const { root } = await programs();
-        const cwd = path.join(root, from);
-        expect(
-          await bothEnds({ command: command.replace("ROOT", root), cwd })
-        ).toEqual(both(printed({ label, argv: [], cwd })));
+      "with PATHEXT $extensions, among files that differ only in their extension",
+      ({ extensions, first }) => {
+        it.each([
+          { command: "rival", from: ".", label: first },
+          { command: "ROOT\\rival", from: ".", label: first },
+          { command: "rival.bat", from: ".", label: "rival.bat" },
+          { command: "rival.cmd", from: ".", label: "rival.cmd" },
+          { command: "placed", from: "other.dir", label: "other/placed.bat" },
+          {
+            command: "ROOT\\other.dir\\placed",
+            from: ".",
+            label: "other/placed.bat",
+          },
+        ])("$command in $from", async ({ command, from, label }) => {
+          vi.stubEnv("PATHEXT", extensions);
+          const { root } = await programs();
+          const cwd = path.join(root, from);
+          expect(
+            await bothEnds({ command: command.replace("ROOT", root), cwd })
+          ).toEqual(both(printed({ label, argv: [], cwd })));
+        });
       }
     );
 
