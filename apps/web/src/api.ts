@@ -568,12 +568,14 @@ export function useInstructionRevision(
       copyId,
       number ?? 0
     ),
-    queryFn: () =>
-      request(
-        instructionRevisionSchema,
-        copyPath(orgId, agentId, copyId, `/revisions/${number}`)
-      ),
-    enabled: number !== undefined,
+    queryFn:
+      number === undefined
+        ? skipToken
+        : () =>
+            request(
+              instructionRevisionSchema,
+              copyPath(orgId, agentId, copyId, `/revisions/${number}`)
+            ),
     staleTime: Infinity,
     retry: notFoundIsFinal,
   });
