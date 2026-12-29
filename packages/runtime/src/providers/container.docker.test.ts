@@ -598,7 +598,15 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
   it("lets this computer call a server inside the container through the relay, the way OpenCode is controlled", async () => {
     const scene = await dockerScene();
     const org = await organization(await dockerFolder());
-    const results: string[] = [];
+    const askInside = async () => {
+      const origin = await child.inboundOrigin();
+      return folders.step(
+        "REAL_DOCKER_IO",
+        async (signal) => (await fetch(`${origin}/hello`, { signal })).text(),
+        { cancel: { endMs: stageTierMs.step } }
+      );
+    };
+    const answers: Promise<string>[] = [];
     const { run: child, finished } = providers.ownStoppableRun(
       () =>
         startProcess({
@@ -610,27 +618,18 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
           cwd: org.shared,
           env: { HOME: org.home },
           container: launchFor(scene, org, { inbound: 4096 }),
+          // 제품은 이 콜백의 실패를 진단으로만 남기므로, 답과 받지 못한 까닭은 실행이 끝난 뒤 본문이 받는다.
           onFrame: async () => {
-            try {
-              const origin = await child.inboundOrigin();
-              results.push(
-                await folders.step(
-                  "REAL_DOCKER_IO",
-                  async (signal) =>
-                    (await fetch(`${origin}/hello`, { signal })).text(),
-                  { cancel: { endMs: stageTierMs.step } }
-                )
-              );
-            } finally {
-              child.end();
-            }
+            answers.push(askInside());
+            await Promise.allSettled(answers);
+            child.end();
           },
         }),
       containerRunEndMs,
       wholeRun
     );
     await folders.within(finished, "REAL_DOCKER_RUN_END");
-    expect(results).toEqual(["inside /hello"]);
+    expect(await Promise.all(answers)).toEqual(["inside /hello"]);
     expect(await containersOf(scene.settings)).toBe("");
   });
 

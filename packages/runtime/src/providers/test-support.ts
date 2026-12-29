@@ -1,6 +1,8 @@
 import type http from "node:http";
 import path from "node:path";
 import {
+  attemptEach,
+  combinedFailure,
   defaultApprovalPolicy,
   runtimeActivitySchema,
   type Destination,
@@ -82,26 +84,37 @@ export const containerCallLimits = <L extends CallLimits>(limits: L) =>
   }) satisfies CallLimits;
 
 /**
- * 실행이 알린 활동을 듣는다. 제품은 활동 기록의 실패를 삼키고 실행을 이어 가므로 `emit`은 읽히지 않는 활동에도 던지지 않는다.
- * 그런 활동은 실행이 끝난 뒤 본문이 부르는 `progress`가 던져 알린다.
+ * 실행이 알린 활동을 듣는다. 제품은 활동 기록의 실패를 삼키고 실행을 이어 가므로 `emit`은 던지지 않는다. 읽히지 않는 활동과
+ * `onHeard`가 한 일의 실패는 실행이 끝난 뒤 본문이 부르는 `progress`가 던져 알린다.
  */
 export function heardActivities(
   onHeard: (activity: RuntimeActivity) => unknown = () => {}
 ) {
   const heard: unknown[] = [];
+  const works: Promise<unknown[]>[] = [];
   return {
     emit: async (value: unknown) => {
       heard.push(value);
       const { data } = runtimeActivitySchema.safeParse(value);
-      if (data) await onHeard(data);
+      if (!data) return;
+      const work = attemptEach([() => onHeard(data)]);
+      works.push(work);
+      await work;
     },
-    /** 들은 활동을 모두 읽어 진행 안내의 글만 차례대로 준다. */
-    progress: () =>
-      heard
+    /** `onHeard`가 한 일의 실패를 먼저 던진 뒤, 들은 활동을 모두 읽어 진행 안내의 글만 차례대로 준다. */
+    progress: async () => {
+      const failures = (await Promise.all(works)).flat();
+      if (failures.length > 0)
+        throw combinedFailure(
+          failures,
+          "the work done on hearing the activities failed"
+        );
+      return heard
         .map((value) => runtimeActivitySchema.parse(value))
         .flatMap((activity) =>
           activity.type === "progress" ? [activity.text] : []
-        ),
+        );
+    },
   };
 }
 

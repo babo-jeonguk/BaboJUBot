@@ -15,6 +15,7 @@ import {
   request,
   claudeCallLimits,
   openCodeCallLimits,
+  heardActivities,
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { connectionFolders } from "./folders.ts";
@@ -436,17 +437,21 @@ describe("Claude login and steering", () => {
       );
     const outcomes: string[] = [];
     let started = false;
+    const activities = heardActivities(async () => {
+      if (started) return;
+      started = true;
+      outcomes.push(await steer("/compact"));
+      outcomes.push(await steer("/home/me/notes.md 를 봐 주세요"));
+    });
     const result = await folders.within(
       adapter.execute(input, {
         signal: new AbortController().signal,
-        emit: async () => {
-          if (started) return;
-          started = true;
-          outcomes.push(await steer("/compact"));
-          outcomes.push(await steer("/home/me/notes.md 를 봐 주세요"));
-        },
+        emit: activities.emit,
       }),
       "PROVIDER_EXECUTE"
+    );
+    expect(await activities.progress()).toContain(
+      "프로바이더가 작업을 시작했습니다."
     );
     expect(outcomes).toEqual(["rejected", "accepted"]);
     expect(result.stopReason).toBe("completed");

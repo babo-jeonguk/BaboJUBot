@@ -113,17 +113,21 @@ it("accepts steering only after the expected turn acknowledgment", async () => {
   };
   expect(provider.adapter.capabilities.steer).toBe(true);
   const steered: string[] = [];
+  const activities = heardActivities(async () => {
+    steered.push(
+      await folders.within(provider.adapter.steer(message), "CODEX_STEER")
+    );
+  });
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
-      emit: async () => {
-        steered.push(
-          await folders.within(provider.adapter.steer(message), "CODEX_STEER")
-        );
-      },
+      emit: activities.emit,
     }),
     "PROVIDER_EXECUTE"
   );
+  expect(await activities.progress()).toEqual([
+    "프로바이더가 작업을 시작했습니다.",
+  ]);
   expect(result.stopReason).toBe("completed");
   expect(steered).toEqual(["accepted"]);
   expect(
@@ -1221,7 +1225,7 @@ describe("one app-server connection per call", () => {
         cacheWriteTokens: null,
         costUsd: null,
       });
-      expect(w.progress()).toEqual([
+      expect(await w.progress()).toEqual([
         "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
         "프로바이더가 작업을 시작했습니다.",
       ]);
@@ -1258,7 +1262,7 @@ describe("one app-server connection per call", () => {
             stopReason: "failed",
             nextSession: null,
           });
-          expect(w.progress()).toEqual([]);
+          expect(await w.progress()).toEqual([]);
           expect(await t.methods()).toEqual([
             "initialize",
             "initialized",
@@ -1292,7 +1296,7 @@ describe("one app-server connection per call", () => {
           "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
-        expect(w.progress()).toEqual([]);
+        expect(await w.progress()).toEqual([]);
         expect(await t.methods()).toEqual([
           "initialize",
           "initialized",
@@ -1320,7 +1324,7 @@ describe("one app-server connection per call", () => {
         "thread/resume",
         "thread/start",
       ]);
-      expect(w.progress()).toEqual([
+      expect(await w.progress()).toEqual([
         "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
       ]);
     });
@@ -1357,7 +1361,7 @@ describe("one app-server connection per call", () => {
           "initialized",
           "thread/resume",
         ]);
-        expect(w.progress()).toEqual([]);
+        expect(await w.progress()).toEqual([]);
         await t.allEnded();
       }
     );
@@ -1384,7 +1388,7 @@ describe("one app-server connection per call", () => {
         expect(methods.at(-1)).toBe(method);
         expect(methods).not.toContain("thread/start");
         expect(methods).not.toContain("turn/start");
-        expect(w.progress()).toEqual([]);
+        expect(await w.progress()).toEqual([]);
         await t.allEnded();
         expect(w.late()).toBe(0);
       }
@@ -1417,7 +1421,7 @@ describe("one app-server connection per call", () => {
       const result = await folders.within(running, "PROVIDER_EXECUTE");
       w.returned();
       expect(result.stopReason).toBe("cancelled");
-      expect(w.progress()).toEqual(["프로바이더가 작업을 시작했습니다."]);
+      expect(await w.progress()).toEqual(["프로바이더가 작업을 시작했습니다."]);
       await t.allEnded();
       expect((await t.sent()).at(-1)).toEqual({
         id: 4,

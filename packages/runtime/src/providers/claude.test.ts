@@ -178,22 +178,26 @@ it("delivers steering to the active stream and rejects unknown and finished runs
     await folders.within(provider.adapter.steer(message), "CLAUDE_STEER")
   ).toBe("rejected");
   const steered: { unknownRun: string; activeRun: string }[] = [];
+  const activities = heardActivities(async () => {
+    const steer = provider.adapter.steer;
+    steered.push({
+      unknownRun: await folders.within(
+        steer({ ...message, runId: crypto.randomUUID() }),
+        "CLAUDE_STEER"
+      ),
+      activeRun: await folders.within(steer(message), "CLAUDE_STEER"),
+    });
+  });
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
-      emit: async () => {
-        const steer = provider.adapter.steer;
-        steered.push({
-          unknownRun: await folders.within(
-            steer({ ...message, runId: crypto.randomUUID() }),
-            "CLAUDE_STEER"
-          ),
-          activeRun: await folders.within(steer(message), "CLAUDE_STEER"),
-        });
-      },
+      emit: activities.emit,
     }),
     "PROVIDER_EXECUTE"
   );
+  expect(await activities.progress()).toEqual([
+    "프로바이더가 작업을 시작했습니다.",
+  ]);
   expect(result.stopReason).toBe("completed");
   expect(steered).toEqual([{ unknownRun: "rejected", activeRun: "accepted" }]);
   expect(
@@ -664,7 +668,7 @@ it(
       ),
       "PROVIDER_EXECUTE"
     );
-    expect(activities.progress()).toContain(
+    expect(await activities.progress()).toContain(
       "백그라운드 작업이 끝나기를 기다립니다."
     );
     expect(result.stopReason).toBe("cancelled");
@@ -955,6 +959,11 @@ it("keeps the run open for a background command and finishes with the turn that 
     }),
     "PROVIDER_EXECUTE"
   );
+  // 두 번째 턴의 init은 실행 시도의 시작이 아니므로 시작 활동은 한 번이다.
+  expect(await activities.progress()).toEqual([
+    "프로바이더가 작업을 시작했습니다.",
+    "백그라운드 작업이 끝나기를 기다립니다.",
+  ]);
   expect(result.stopReason).toBe("completed");
   // 턴마다의 토큰은 더하고, 비용은 마지막 결과의 누계다.
   expect(result.usage).toEqual({
@@ -965,11 +974,6 @@ it("keeps the run open for a background command and finishes with the turn that 
     costUsd: 0.006115485,
   });
   expect(result.nextSession?.id).toBe("<session>");
-  // 두 번째 턴의 init은 실행 시도의 시작이 아니므로 시작 활동은 한 번이다.
-  expect(activities.progress()).toEqual([
-    "프로바이더가 작업을 시작했습니다.",
-    "백그라운드 작업이 끝나기를 기다립니다.",
-  ]);
   // 입력을 닫은 뒤에는 끼워 넣기를 받지 않는다.
   expect(steeredAfterFirstTurn).toBe("rejected");
 });
@@ -994,7 +998,7 @@ it("finishes with its result when a foreground task never reports back", async (
   );
   expect(result.stopReason).toBe("completed");
   expect(result.nextSession?.id).toBe("session-fg");
-  expect(activities.progress()).not.toContain(
+  expect(await activities.progress()).not.toContain(
     "백그라운드 작업이 끝나기를 기다립니다."
   );
 });
@@ -1021,7 +1025,7 @@ it("cancels a run that is waiting for a background command", async () => {
   );
   // 백그라운드 명령을 기다리는 중에 취소했다. 그 명령은 끝나지 않으므로 취소가 기다림을 끊지 않았다면 실행이 끝나지 않고
   // 시험 시한에 걸린다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#time).
-  expect(activities.progress()).toContain(
+  expect(await activities.progress()).toContain(
     "백그라운드 작업이 끝나기를 기다립니다."
   );
   expect(result.stopReason).toBe("cancelled");
