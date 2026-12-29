@@ -333,15 +333,15 @@ async function runScene({
   };
   const sceneWork = async () => {
     /** @type {unknown} */ let result;
-    const failures = await attemptEach([
+    const sceneFailures = await attemptEach([
       async () => {
         result = await scene.run(ctx);
       },
     ]);
     bodyEnded = true;
-    failures.push(...(await Promise.all(companions)).flat());
-    if (failures.length)
-      throw combinedFailure(distinctParts(failures), "the scene failed");
+    sceneFailures.push(...(await Promise.all(companions)).flat());
+    if (sceneFailures.length)
+      throw combinedFailure(distinctParts(sceneFailures), "the scene failed");
     return /** @type {Awaited<ReturnType<typeof scene.run>>} */ (result);
   };
   let outcome,

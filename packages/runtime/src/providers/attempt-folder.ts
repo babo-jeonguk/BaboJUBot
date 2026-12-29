@@ -68,13 +68,10 @@ export function attemptFolder(place: Place, about: About) {
     ).map(failureCode);
   function usedBy<T extends Program>(start: () => T): T;
   function usedBy<T>(start: () => T, program: (started: T) => Program): T;
-  function usedBy<T>(
-    start: () => T,
-    program: (started: T) => Program = (started) => started as Program
-  ): T {
+  function usedBy<T>(start: () => T, program?: (started: T) => Program): T {
     if (removing) throw refused();
     const started = start();
-    programs.push(program(started));
+    programs.push(program ? program(started) : (started as Program));
     return started;
   }
   return {

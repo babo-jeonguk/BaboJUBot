@@ -11,6 +11,13 @@ import {
   type OrgToolName,
 } from "@babojubot/contracts";
 
+const refuse = (
+  res: express.Response,
+  id: string | number | null,
+  code: number,
+  message: string
+) => res.json({ jsonrpc: "2.0", id, error: { code, message } });
+
 /** Stateless Streamable HTTP (2025-03-26/2025-06-18/2025-11-25). Authentication is the parent router's responsibility. */
 export function mcpRoutes(
   router: express.Router,
@@ -31,10 +38,8 @@ export function mcpRoutes(
         params: z.record(z.string(), z.unknown()).optional(),
       })
       .safeParse(req.body);
-    const error = (id: string | number | null, code: number, message: string) =>
-      res.json({ jsonrpc: "2.0", id, error: { code, message } });
     if (!message.success) {
-      error(null, -32600, "Invalid Request");
+      refuse(res, null, -32600, "Invalid Request");
       return;
     }
     const { id, method, params = {} } = message.data;
@@ -47,7 +52,7 @@ export function mcpRoutes(
     const revision = req.headers["mcp-protocol-version"];
     if (revision && !revisions.includes(String(revision))) {
       res.status(400);
-      error(id, -32600, "Unsupported protocol version");
+      refuse(res, id, -32600, "Unsupported protocol version");
       return;
     }
     if (method === "initialize") {
@@ -75,20 +80,20 @@ export function mcpRoutes(
       return;
     }
     if (method !== "tools/call") {
-      error(id, -32601, "Method not found");
+      refuse(res, id, -32601, "Method not found");
       return;
     }
     if (
       typeof params.name !== "string" ||
       !orgToolNames.includes(params.name as OrgToolName)
     ) {
-      error(id, -32602, "Unknown tool");
+      refuse(res, id, -32602, "Unknown tool");
       return;
     }
     const name = params.name as OrgToolName;
     const args = params.arguments ?? {};
     if (typeof args !== "object" || !args || Array.isArray(args)) {
-      error(id, -32602, "Invalid arguments");
+      refuse(res, id, -32602, "Invalid arguments");
       return;
     }
     // Reconstruct the existing HTTP wire representation, preserving field order and omitted defaults for stored receipts.
@@ -114,7 +119,7 @@ export function mcpRoutes(
         (req.headers[idempotencyKeyHeader] &&
           req.headers[idempotencyKeyHeader] !== key)
       ) {
-        error(id, -32602, "Invalid idempotency key");
+        refuse(res, id, -32602, "Invalid idempotency key");
         return;
       }
       operationKey = key;

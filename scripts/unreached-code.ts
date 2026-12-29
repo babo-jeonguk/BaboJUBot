@@ -62,8 +62,8 @@ const keyOf = (declaration: ts.Declaration): Key =>
 const named = (node: ts.NamedDeclaration) =>
   node.name !== undefined && !ts.isComputedPropertyName(node.name);
 
-const nameOf = (node: ts.Node) => {
-  const name = ts.getNameOfDeclaration(node as ts.Declaration);
+const nameOf = (declaration: ts.Declaration) => {
+  const name = ts.getNameOfDeclaration(declaration);
   return name && (ts.isIdentifier(name) || ts.isStringLiteralLike(name))
     ? name.text
     : "";
@@ -224,10 +224,10 @@ export function analyzeUnreached(
       (isClassMember(node) ||
         isTypeMember(node) ||
         (isObjectMember(node) && !typedElsewhere(node))) &&
-      named(node as ts.NamedDeclaration) &&
+      named(node) &&
       (ts.isAccessor(node) || callable(checker.getTypeAtLocation(node)))
     ) {
-      const name = keyOf(node as ts.Declaration);
+      const name = keyOf(node);
       declare(name, `${inside.name}.${name.getText()}`);
     }
     ts.forEachChild(node, (child) => collect(child, within));
@@ -282,7 +282,7 @@ export function analyzeUnreached(
         isMethodOf(parent, child) &&
         ts.isObjectLiteralExpression(parent.parent)
       ) {
-        const own = keyOf(parent as ts.Declaration);
+        const own = keyOf(parent);
         if (declared.has(own)) return [own];
         const contextual = checker.getContextualType(parent.parent);
         const keys = propertiesNamed(contextual, nameOf(parent)).flatMap(
@@ -299,7 +299,11 @@ export function analyzeUnreached(
     }
     return ["entry"];
   }
-  const isMethodOf = (node: ts.Node, child: ts.Node) =>
+  const isMethodOf = (
+    node: ts.Node,
+    child: ts.Node
+  ): node is
+    ts.MethodDeclaration | ts.AccessorDeclaration | ts.PropertyAssignment =>
     ((ts.isMethodDeclaration(node) || ts.isAccessor(node)) &&
       node.name !== child) ||
     (ts.isPropertyAssignment(node) &&
@@ -468,7 +472,7 @@ export function analyzeUnreached(
       : checker.getPropertiesOfType(checker.getNonNullableType(object));
   }
 
-  function visit(node: ts.Node) {
+  function connectUses(node: ts.Node) {
     if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) read(node);
     if (ts.isElementAccessExpression(node))
       connect(ownersOf(node), chosen(node).flatMap(targets));
@@ -477,7 +481,7 @@ export function analyzeUnreached(
       const contextual = checker.getContextualType(node);
       if (contextual) handOver(contextual, checker.getTypeAtLocation(node), 0);
     }
-    ts.forEachChild(node, visit);
+    ts.forEachChild(node, connectUses);
   }
   for (const { source } of sources) {
     for (const name of moduleNames(source))
@@ -486,7 +490,7 @@ export function analyzeUnreached(
         !loadedWithoutExports(program, source, name.text)
       )
         throw new ImportUnresolved(place(source).file, name.text);
-    visit(source);
+    connectUses(source);
   }
 
   const reached = new Set(entered);

@@ -233,7 +233,6 @@ export async function claudeSessionCost(
       if (parsed === unreadable) continue;
       const row = record(parsed);
       if (row.type !== "cost-state" || row.sessionId !== id) continue;
-      const total = row.totalCostUSD;
       const modelUsage = row.modelUsage;
       /** A model without the count leaves the session total unknown; a bad count makes it an anomaly. */
       const modelsTotal = (key: string): UsageAmount => {
@@ -254,7 +253,7 @@ export async function claudeSessionCost(
       };
       found = {
         line,
-        costUsd: usageAmount("usd", total),
+        costUsd: usageAmount("usd", row.totalCostUSD),
         inputTokens: modelsTotal("inputTokens"),
         outputTokens: modelsTotal("outputTokens"),
         cacheReadTokens: modelsTotal("cacheReadInputTokens"),

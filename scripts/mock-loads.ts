@@ -151,30 +151,27 @@ function mockFactories(file: string, text: string) {
 /** 파일이 읽히는 동안 함께 읽히는 이름: 형 전용이 아닌 정적 가져오기·다시 내보내기·require. */
 function valueLoads(file: string, text: string) {
   const found: string[] = [];
-  scan(
-    file,
-    text,
-    (context) =>
-      importSites(context, (site) => {
-        switch (site.kind) {
-          case "dynamic":
-          case "resolve":
-            return;
-          case "import":
-          case "export":
-          case "require":
-            break;
-        }
-        // vi.importActual·importMock은 불릴 때 시작하는 적재다.
-        if (site.loader.startsWith("vi.")) return;
-        if (site.typeOnly) return;
-        if (
-          site.names.length > 0 &&
-          site.names.every((name) => name.typeOnly === true)
-        )
+  scan(file, text, (context) =>
+    importSites(context, (site) => {
+      switch (site.kind) {
+        case "dynamic":
+        case "resolve":
           return;
-        found.push(site.source);
-      }) as Rule.RuleListener
+        case "import":
+        case "export":
+        case "require":
+          break;
+      }
+      // vi.importActual·importMock은 불릴 때 시작하는 적재다.
+      if (site.loader.startsWith("vi.")) return;
+      if (site.typeOnly) return;
+      if (
+        site.names.length > 0 &&
+        site.names.every((name) => name.typeOnly === true)
+      )
+        return;
+      found.push(site.source);
+    })
   );
   return found;
 }

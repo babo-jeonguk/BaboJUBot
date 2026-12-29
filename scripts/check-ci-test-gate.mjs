@@ -81,9 +81,9 @@ function decide() {
   return { ...verdict(), pass: { code, files } };
 }
 
-const { failures, notes, pass } = decide();
-process.stderr.write(gateLog(failures, notes));
-const verdict = await judgeFailures(failures, notes, {
+const decision = decide();
+process.stderr.write(gateLog(decision.failures, decision.notes));
+const judged = await judgeFailures(decision.failures, decision.notes, {
   apiUrl: process.env.GITHUB_API_URL,
   repository: process.env.GITHUB_REPOSITORY,
   runId: process.env.GITHUB_RUN_ID,
@@ -91,5 +91,5 @@ const verdict = await judgeFailures(failures, notes, {
   token: process.env.GITHUB_TOKEN,
   summary: process.env.GITHUB_STEP_SUMMARY,
 });
-process.stdout.write(gateOutput(pass, verdict));
-process.exitCode = verdict.ok ? 0 : 1;
+process.stdout.write(gateOutput(decision.pass, judged));
+process.exitCode = judged.ok ? 0 : 1;

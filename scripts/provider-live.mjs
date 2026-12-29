@@ -102,22 +102,23 @@ const mode =
   process.env.BABOJUBOT_CODEX_MODE === "exec" ? "exec" : "app-server";
 const label = provider === "codex" ? `codex-${mode}` : provider;
 const base = process.env.BABOJUBOT_LIVE_COMMAND ?? defaultCommand[provider];
-let command = [base];
-if (flags.includes("--record")) {
+/** 실행기를 띄우는 명령. `--record`면 기록 도구를 거친다. */
+async function providerCommand() {
+  if (!flags.includes("--record")) return [base];
   const directory = path.join(recordings, label, String(Date.now()));
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(recordings, 0o700);
-  command = [
+  console.error(`recording to ${directory}`);
+  return [
     process.execPath,
     path.resolve("scripts/live/record-cli.mjs"),
     directory,
     base,
   ];
-  console.error(`recording to ${directory}`);
 }
 const connection = factories[provider]({
   dataDir: home,
-  command,
+  command: await providerCommand(),
   ...(provider === "codex" ? { mode } : {}),
 });
 const chosen = await refuse(() =>

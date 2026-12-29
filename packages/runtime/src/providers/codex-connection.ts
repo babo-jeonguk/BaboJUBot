@@ -13,12 +13,12 @@ export type RequestOptions = {
 
 /** Codex app-server와의 연결. 상대의 요청에는 답하지 않는다. */
 export function openCodexConnection(
-  options: JsonRpcLaunch & {
+  launch: JsonRpcLaunch & {
     onNotification?: (message: PeerMessage) => void;
     clock?: Clock;
   }
 ) {
-  const connection = openJsonRpcConnection({ ...options, header: "omitted" });
+  const connection = openJsonRpcConnection({ ...launch, header: "omitted" });
   const { send, notify, close, done } = connection;
   const request = (method: string, params: unknown, options: RequestOptions) =>
     connection.request(method, params, options);

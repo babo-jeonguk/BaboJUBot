@@ -60,7 +60,7 @@ export async function afterOutput(
   hurry?: "urgent"
 ): Promise<number> {
   if (hurry) {
-    urgent ??= sentBefore(urgentMs).then((sent) => codeOf(code, sent));
+    urgent ??= (async () => codeOf(code, await sentBefore(urgentMs)))();
     return urgent;
   }
   const sent = await sentBefore(undefined);

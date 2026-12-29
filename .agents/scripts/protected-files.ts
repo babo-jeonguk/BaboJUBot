@@ -194,16 +194,18 @@ export function settingModules(
   }
   // A repository specifier that does not resolve is "not checked", not "nothing to protect", so it throws. There is no
   // tool-specific guess such as finding x.ts for ./x.js: the repository writes extensions as they are.
+  const resolvePath = (from: string, specifier: string): string => {
+    const url = new URL(specifier, pathToFileURL(path.join(root, from)));
+    const file = repositoryRelative(root, fileURLToPath(url));
+    if (!present.has(file))
+      throw new SettingImportUnresolved(from, specifier, {
+        code: "NOT_A_REPOSITORY_FILE",
+      });
+    return file;
+  };
   const resolve = (from: string, specifier: string): string | undefined => {
-    if (/^(?:\.{1,2}\/|\/|file:)/.test(specifier)) {
-      const url = new URL(specifier, pathToFileURL(path.join(root, from)));
-      const file = repositoryRelative(root, fileURLToPath(url));
-      if (!present.has(file))
-        throw new SettingImportUnresolved(from, specifier, {
-          code: "NOT_A_REPOSITORY_FILE",
-        });
-      return file;
-    }
+    if (/^(?:\.{1,2}\/|\/|file:)/.test(specifier))
+      return resolvePath(from, specifier);
     if (specifier.startsWith("#"))
       throw new SettingImportUnresolved(from, specifier, {
         code: "PACKAGE_IMPORT",

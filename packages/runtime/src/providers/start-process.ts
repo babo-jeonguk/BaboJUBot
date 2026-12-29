@@ -100,19 +100,21 @@ export function startProcess(options: {
       args: options.args,
       relay: relay.directory,
     });
-    const tree = lease.launch(
-      () =>
-        launchTree({
-          command: container.settings.docker,
-          args,
-          env: dockerClientEnv({ ...options.env, ...container.env }),
-          cwd: options.cwd,
-          stdio: "pipe",
-          record,
-        }),
-      () => creationClosed.promise
-    );
-    return { record, tree };
+    return {
+      record,
+      tree: lease.launch(
+        () =>
+          launchTree({
+            command: container.settings.docker,
+            args,
+            env: dockerClientEnv({ ...options.env, ...container.env }),
+            cwd: options.cwd,
+            stdio: "pipe",
+            record,
+          }),
+        () => creationClosed.promise
+      ),
+    };
   };
   let launched: ReturnType<typeof launch>;
   try {
@@ -124,7 +126,7 @@ export function startProcess(options: {
       );
     throw error;
   }
-  const { record, tree } = launched;
+  const { tree } = launched;
   let finishWithoutLeader = () => {};
   /** 대표가 SIGKILL 뒤에도 끝나지 않아 끄기가 실패하면 대표의 끝을 기다리지 않고 그 실패로 정리한다. */
   const stopTree = () =>
@@ -434,7 +436,7 @@ export function startProcess(options: {
           // 대기하던 요청이 끝난 뒤에 `done`이 끝난다. 기록이 남아야 다음 시작이 그 폴더를 둘지 정한다.
           async () => {
             await exited;
-            if (unused()) record?.forget();
+            if (unused()) launched.record?.forget();
           },
         ]);
         if (failures.length > 0) broken = true;

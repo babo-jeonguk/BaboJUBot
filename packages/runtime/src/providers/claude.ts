@@ -118,6 +118,13 @@ const failed = (): RunResult => ({
   usage: null,
   nextSession: null,
 });
+/** 토큰 수마다 result 프레임의 usage에서 읽는 칸. */
+const tokenKeys = [
+  ["inputTokens", "input_tokens"],
+  ["outputTokens", "output_tokens"],
+  ["cacheReadTokens", "cache_read_input_tokens"],
+  ["cacheWriteTokens", "cache_creation_input_tokens"],
+] as const;
 /** A field either side did not save stays unreported; a total that went down is not taken as zero. */
 const runUsage = (
   after: ClaudeSessionCost,
@@ -514,17 +521,12 @@ async function executeClaude(
           const usage = frame.usage as Record<string, unknown> | undefined;
           // 스트리밍 입력 모드에서 usage는 턴마다이고 total_cost_usd는 이어 간 세션까지 포함한 누계다.
           const sessionBaseline = baseline();
-          const add = (field: UsageField, raw: unknown) => {
+          for (const [field, key] of tokenKeys)
             reported[field] = addUsage(
               "tokens",
               reported[field],
-              usageAmount("tokens", raw)
+              usageAmount("tokens", usage?.[key])
             );
-          };
-          add("inputTokens", usage?.input_tokens);
-          add("outputTokens", usage?.output_tokens);
-          add("cacheReadTokens", usage?.cache_read_input_tokens);
-          add("cacheWriteTokens", usage?.cache_creation_input_tokens);
           reported.costUsd = subtractUsage(
             "usd",
             usageAmount("usd", frame.total_cost_usd),

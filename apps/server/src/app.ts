@@ -387,15 +387,15 @@ export async function startServer({
   app.use(orgToolsBasePath, organizationTools);
   // 인증 중계는 요청 본문을 그대로 상류로 흘려보내므로 JSON 해석 앞에 둔다.
   for (const connection of connections) {
-    const relay = connection.credentialRelay;
-    if (!relay) continue;
+    const { credentialRelay } = connection;
+    if (!credentialRelay) continue;
     toolsApp.use(
       `/api/relay/${encodeURIComponent(connection.id)}`,
-      (req, res) => relay.handle(req, res)
+      (req, res) => credentialRelay.handle(req, res)
     );
     // 중계가 실패하면 준비 상태를 다시 확인해 준비안됨으로 보이고 새 실행을 막는다.
     stopRelayWatch.push(
-      relay.onFailure(() => void readiness.check(connection.id))
+      credentialRelay.onFailure(() => void readiness.check(connection.id))
     );
   }
   // 인증 중계는 이 확인 앞에 있다: 프로바이더 CLI가 거기로 어떤 `Host`를 보내는지 확인하지 못했다.
@@ -451,8 +451,8 @@ export async function startServer({
     ),
     tools: toolsApp,
     protectedPorts,
-    refused: (identity, { host, port, reason }) => {
-      const target = `${host.slice(0, 253)}:${port}`;
+    refused: (identity, { reason, ...destination }) => {
+      const target = `${destination.host.slice(0, 253)}:${destination.port}`;
       diagnostic(
         "warn",
         "isolation.destination-refused",
@@ -846,13 +846,13 @@ export async function startServer({
     sendChatMessage(req, res)
   );
 
-  for (const path of ["edit", "withdraw", "send-now"] as const)
+  for (const command of ["edit", "withdraw", "send-now"] as const)
     owner.on(
-      `POST /api/organizations/:id/messages/:messageId/${path}`,
+      `POST /api/organizations/:id/messages/:messageId/${command}`,
       async (req, res) => {
         const { id, messageId } = req.params;
         let result;
-        switch (path) {
+        switch (command) {
           case "edit": {
             const input = parseInput(
               res,

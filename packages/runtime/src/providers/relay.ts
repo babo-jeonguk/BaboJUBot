@@ -856,7 +856,7 @@ export function createRelayHub({
       /** 만든 서버는 듣기 전에(같은 동기 구간) 소유 목록에 넣어 닫기가 그 듣기 시도의 끝을 보고 닫게 한다. */
       const own = (
         make: () => net.Server,
-        listen: (server: net.Server) => void
+        startListening: (server: net.Server) => void
       ) =>
         relay.acquire(async () => {
           const server = make();
@@ -868,7 +868,7 @@ export function createRelayHub({
           );
           const entry = { server, listened: false };
           owned.push(entry);
-          await listenAttempt(server, () => listen(server));
+          await listenAttempt(server, () => startListening(server));
           entry.listened = true;
           return server;
         });
@@ -951,7 +951,7 @@ export function createRelayHub({
           if (!inbound) invariantBroken("no inbound relay");
           return (local ??= (async () => {
             await ready;
-            const server = await own(
+            const bridge = await own(
               () =>
                 net.createServer((client) => {
                   closeOnError(client, "container-local");
@@ -978,7 +978,7 @@ export function createRelayHub({
                 }),
               (server) => server.listen(0, "127.0.0.1")
             );
-            return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+            return `http://127.0.0.1:${(bridge.address() as net.AddressInfo).port}`;
           })());
         },
         close: () => relay.close(),

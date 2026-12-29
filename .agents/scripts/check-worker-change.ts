@@ -118,11 +118,11 @@ function parseArgs(argv: string[]): Options {
     const name = argv[index]?.replace(/^--/, "");
     const value = argv[index + 1];
     if (value === undefined)
-      usage({ code: "BAD_ARGUMENT", argument: argv[index] ?? "" });
+      refuseUsage({ code: "BAD_ARGUMENT", argument: argv[index] ?? "" });
     if (name === "base") options.base = value;
     else if (name === "allow" || name === "reported" || name === "test")
       options[name].push(value);
-    else usage({ code: "BAD_ARGUMENT", argument: argv[index] ?? "" });
+    else refuseUsage({ code: "BAD_ARGUMENT", argument: argv[index] ?? "" });
   }
   if (
     !options.base ||
@@ -130,7 +130,7 @@ function parseArgs(argv: string[]): Options {
     !options.reported.length ||
     !options.test.length
   )
-    usage({ code: "REQUIRED_MISSING" });
+    refuseUsage({ code: "REQUIRED_MISSING" });
   return options;
 }
 
@@ -155,7 +155,7 @@ class ChangeRefused extends Error {
   }
 }
 
-function usage(refused: ChangeUsage): never {
+function refuseUsage(refused: ChangeUsage): never {
   throw new ChangeRefused({ code: "USAGE", usage: refused });
 }
 
@@ -225,7 +225,7 @@ function checkChange(
   return files;
 }
 
-function command() {
+function checkWorkerChange() {
   const options = parseArgs(process.argv.slice(2));
   const root = checkoutRoot({ root: process.cwd() });
   const head = headCommit({ root });
@@ -243,7 +243,7 @@ function command() {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   try {
-    command();
+    checkWorkerChange();
   } catch (error) {
     if (!(error instanceof ChangeRefused)) throw error;
     process.stderr.write(refusalText(error.detail));

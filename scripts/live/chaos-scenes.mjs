@@ -63,10 +63,10 @@ export const brief =
 export class CheckWithoutReason extends Error {
   name = "CheckWithoutReason";
   code = "NOT_RUN_REASON_REQUIRED";
-  /** @param {string} check */
-  constructor(check) {
-    super(`check ${check}: not run needs a reason`);
-    this.check = check;
+  /** @param {string} checkName */
+  constructor(checkName) {
+    super(`check ${checkName}: not run needs a reason`);
+    this.check = checkName;
   }
 }
 

@@ -3,26 +3,26 @@
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
-import path from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { invariantBroken } from "@babojubot/contracts/failure";
 
-const repository = path.resolve(import.meta.dirname, "..");
+const repository = resolve(import.meta.dirname, "..");
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 /** 모듈은 그것을 의존성으로 선언한 패키지 자리에서 찾는다. */
 const manifests = [
   ".",
   ...["apps", "packages"].flatMap((group) =>
     // 의존성을 선언한 첫 패키지를 고르므로 폴더를 읽는 차례에 기대지 않게 이름 차례로 둔다.
-    readdirSync(path.join(repository, group), { withFileTypes: true })
+    readdirSync(join(repository, group), { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => `${group}/${entry.name}`)
       .sort()
   ),
 ]
-  .filter((dir) => existsSync(path.join(repository, dir, "package.json")))
+  .filter((dir) => existsSync(join(repository, dir, "package.json")))
   .map((dir) => ({
     dir,
-    json: readJson(path.join(repository, dir, "package.json")),
+    json: readJson(join(repository, dir, "package.json")),
   }));
 
 const packageName = (specifier) =>
@@ -41,14 +41,10 @@ const hasImportCondition = (exports) =>
 function installedManifest(load, specifier, name) {
   const workspace = manifests.find(({ json }) => json.name === name);
   if (workspace) return workspace.json;
-  for (
-    let dir = path.dirname(load.resolve(specifier));
-    ;
-    dir = path.dirname(dir)
-  ) {
-    const file = path.join(dir, "package.json");
+  for (let dir = dirname(load.resolve(specifier)); ; dir = dirname(dir)) {
+    const file = join(dir, "package.json");
     if (existsSync(file) && readJson(file).name === name) return readJson(file);
-    if (path.dirname(dir) === dir) return {};
+    if (dirname(dir) === dir) return {};
   }
 }
 
@@ -68,7 +64,7 @@ function moduleFacts(specifier) {
         )
       ) ?? manifests[0];
     if (!home) invariantBroken("저장소에서 package.json을 찾지 못했다");
-    const load = createRequire(path.join(repository, home.dir, "package.json"));
+    const load = createRequire(join(repository, home.dir, "package.json"));
     found = {};
     try {
       found.required =

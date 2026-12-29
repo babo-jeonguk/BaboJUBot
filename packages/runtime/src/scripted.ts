@@ -385,14 +385,14 @@ export function demoLeadScript(request: RunRequest): Script {
       steps: [
         {
           do: "send_message",
-          body: ({ notes }) =>
-            notes.length
-              ? `(가짜 프로바이더) 세션 메모: ${notes.map(quote).join(", ")}`
+          body: (memory) =>
+            memory.notes.length
+              ? `(가짜 프로바이더) 세션 메모: ${memory.notes.map(quote).join(", ")}`
               : "(가짜 프로바이더) 세션 메모가 없습니다.",
           conversationId: conversationOfMessage(recall),
         },
       ],
-      summary: ({ notes }) => `세션 메모 ${notes.length}개를 알렸습니다.`,
+      summary: (memory) => `세션 메모 ${memory.notes.length}개를 알렸습니다.`,
     };
 
   const created = request.wakeReasons.some(
@@ -741,13 +741,13 @@ function resultSummary(
     `(가짜 프로바이더가 만든 예시 요약입니다. 완료 기준 충족을 판단하지 않았습니다.)`,
   ];
   const reports = done.map((t) => `- ${t.title}: ${t.report?.summary ?? ""}`);
-  const lines = (n: number) => [
+  const lines = (shown: number) => [
     ...head,
     `완료한 작업 ${done.length}개의 자기 보고:`,
-    ...reports.slice(0, n),
-    ...(n < reports.length
+    ...reports.slice(0, shown),
+    ...(shown < reports.length
       ? [
-          `- 작업 ${reports.length - n}개의 자기 보고는 길이 제한으로 생략했습니다.`,
+          `- 작업 ${reports.length - shown}개의 자기 보고는 길이 제한으로 생략했습니다.`,
         ]
       : []),
     ...tail,

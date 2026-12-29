@@ -1231,7 +1231,7 @@ async function probeIsolation(
     invariantBroken("the isolation probe container did not run");
   const line = output
     .split("\n")
-    .map((value) => value.trim())
+    .map((text) => text.trim())
     .filter(Boolean)
     .at(-1);
   let parsed: unknown;

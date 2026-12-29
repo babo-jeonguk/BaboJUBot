@@ -5,10 +5,12 @@ import { registerHooks } from "node:module";
 
 export * from "node:fs";
 
-export const readFileSync = ((...args: Parameters<typeof real.readFileSync>) =>
-  String(args[0]).endsWith("/targets.json")
-    ? "{"
-    : real.readFileSync(...args)) as typeof real.readFileSync;
+export const readFileSync = new Proxy(real.readFileSync, {
+  apply: (read, self, args: unknown[]): unknown =>
+    String(args[0]).endsWith("/targets.json")
+      ? "{"
+      : Reflect.apply(read, self, args),
+});
 
 registerHooks({
   resolve(specifier, context, nextResolve) {

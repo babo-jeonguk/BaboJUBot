@@ -81,20 +81,7 @@ function proxy(target) {
         res.writeHead(400).end();
         return;
       }
-      // 본문은 끝까지 받은 뒤에 넘긴다. 요청자가 본문 중간에 떠나면 Node가 그 요청을 오류로 끝내고 `end`는 오지 않는다. 읽기가
-      // 정상 끝·오류·중간 닫힘을 함께 받으므로, 그때는 그 실패를 남기고 상류로 넘기지 않는다.
-      void buffer(req).then(
-        (sent) => passOn(sent, url),
-        (error) => {
-          record("http-request-error", {
-            method: req.method,
-            url,
-            code: failureCode(error),
-          });
-          res.destroy();
-        }
-      );
-      function passOn(sent, url) {
+      const passOn = (sent) => {
         const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         record("http-request", {
           id,
@@ -138,7 +125,20 @@ function proxy(target) {
         });
         res.on("close", () => upstream.destroy());
         upstream.end(sent);
-      }
+      };
+      // 본문은 끝까지 받은 뒤에 넘긴다. 요청자가 본문 중간에 떠나면 Node가 그 요청을 오류로 끝내고 `end`는 오지 않는다. 읽기가
+      // 정상 끝·오류·중간 닫힘을 함께 받으므로, 그때는 그 실패를 남기고 상류로 넘기지 않는다.
+      void buffer(req).then(
+        (sent) => passOn(sent),
+        (error) => {
+          record("http-request-error", {
+            method: req.method,
+            url,
+            code: failureCode(error),
+          });
+          res.destroy();
+        }
+      );
     });
     server.unref();
     server.listen(0, "127.0.0.1", () => {

@@ -230,7 +230,7 @@ export function definitionsOf(file, text) {
       ? ts.parseJsonText(file, text)
       : ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
     const moduleSpecifiers = new Set();
-    const visit = (node) => {
+    const collectNode = (node) => {
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
         moduleSpecifiers.add(node.moduleSpecifier);
       else if (ts.isExternalModuleReference(node))
@@ -301,9 +301,9 @@ export function definitionsOf(file, text) {
         const title = node.arguments[0] && textOf(node.arguments[0]);
         if (title !== undefined) found.titles.add(title);
       }
-      ts.forEachChild(node, visit);
+      ts.forEachChild(node, collectNode);
     };
-    visit(source);
+    collectNode(source);
     return found;
   }
   if (language.yaml) {
@@ -622,16 +622,16 @@ export function findCodeMapProblems({ root, files }) {
         ? undefined
         : { code: "PACKAGE_MISSING", specifier };
     if (manifest.json.exports === undefined) {
-      const file = path.posix.join(
+      const target = path.posix.join(
         path.posix.dirname(manifest.file),
         subpath ?? ""
       );
-      if (subpath === undefined || presentFiles.has(file)) return undefined;
+      if (subpath === undefined || presentFiles.has(target)) return undefined;
       return {
         code: "PACKAGE_ENTRY_NO_EXPORTS",
         specifier,
         manifest: manifest.file,
-        target: file,
+        target,
       };
     }
     const entry = subpath === undefined ? "." : `./${subpath}`;

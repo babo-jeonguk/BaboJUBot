@@ -118,7 +118,7 @@ export function historyComments<T>(
 }
 
 // 기호는 유니코드 문장부호·기호 글자다. 토막은 기호가 3개 이상 바로 이어진 것, 또는 기호 하나씩 공백 하나를 두고 3개 이상 이어진 것(`* * *`)이다.
-const run =
+const symbolRun =
   /[\p{P}\p{S}]{3,}|(?<![\p{P}\p{S}])[\p{P}\p{S}](?![\p{P}\p{S}])(?: [\p{P}\p{S}](?![\p{P}\p{S}])){2,}/gu;
 /** 줄에서 토막 글자가 이만큼 이상이면 구분선이다. */
 export const separatorShare = 0.65;
@@ -159,7 +159,7 @@ function edgeRun(line: string, open: number, textEnd: number): boolean {
 function runShare(line: string, open: number, textEnd: number): number {
   let inRuns = 0;
   let marks = 0;
-  for (const found of line.matchAll(run)) {
+  for (const found of line.matchAll(symbolRun)) {
     const end = found.index + found[0].length;
     if (!inText(found.index, end, open, textEnd)) continue;
     inRuns += glyphs(found[0]);

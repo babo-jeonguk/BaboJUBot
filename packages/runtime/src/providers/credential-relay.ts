@@ -116,7 +116,7 @@ const droppedResponseHeaders = new Set([
 
 const redirects = new Set([301, 302, 303, 307, 308]);
 
-function keep(
+function withoutHeaders(
   headers: http.IncomingHttpHeaders,
   dropped: ReadonlySet<string>
 ): http.OutgoingHttpHeaders {
@@ -287,8 +287,8 @@ export function createCredentialRelay(options: {
           "credential relay is not available"
         );
       // 거두지 못하고 만료된 권한을 정리한다.
-      for (const [token, state] of grants)
-        if (state.expiresAt <= now()) revoke(token, false);
+      for (const [granted, state] of grants)
+        if (state.expiresAt <= now()) revoke(granted, false);
       const token = randomBytes(32).toString("base64url");
       const failure = new AbortController();
       const stop = () => revoke(token, false);
@@ -365,7 +365,7 @@ export function createCredentialRelay(options: {
           let headers: http.OutgoingHttpHeaders;
           if (route.fixed) {
             headers = {
-              ...keep(req.headers, dropped),
+              ...withoutHeaders(req.headers, dropped),
               ...route.fixed,
               "accept-encoding": "identity",
             };
@@ -380,7 +380,7 @@ export function createCredentialRelay(options: {
                 "no secret to inject"
               );
             headers = {
-              ...keep(req.headers, dropped),
+              ...withoutHeaders(req.headers, dropped),
               ...injection.headers,
               // 프로그램의 값이 상류에 닿지 않게 한다. 압축 응답은 원본을 확인할 수 없어 거부한다.
               "accept-encoding": "identity",
@@ -488,7 +488,10 @@ export function createCredentialRelay(options: {
             answer.refuse();
             return deny(res, 502, "relay_response_refused");
           }
-          res.writeHead(status, keep(incoming.headers, droppedResponseHeaders));
+          res.writeHead(
+            status,
+            withoutHeaders(incoming.headers, droppedResponseHeaders)
+          );
           // 본문을 막아 끊어도 프로그램이 상태와 header를 읽도록 먼저 보낸다.
           res.flushHeaders();
           // 고정 값 경로에는 넣은 비밀이 없어 거르개를 두지 않는다.

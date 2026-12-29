@@ -85,24 +85,24 @@ async function runs() {
 }
 const all = await runs();
 if (provider === "claude-background") {
-  const chosen = all.find((frames) =>
+  const background = all.find((frames) =>
     frames.some(
       (f) => f.subtype === "background_tasks_changed" && f.tasks?.length
     )
   );
-  if (!chosen)
+  if (!background)
     throw new LiveCheckFailure({
       code: "NO_USABLE_RECORDING",
       provider,
       needed: "started a background task",
     });
-  const first = chosen.findIndex((f) => f.type === "result");
+  const first = background.findIndex((f) => f.type === "result");
   const steps = [
     { input: { type: "user", message: { role: "user" } } },
-    ...chosen.slice(0, first + 1).map((frame) => ({ frame: mask(frame) })),
+    ...background.slice(0, first + 1).map((frame) => ({ frame: mask(frame) })),
     // 실제로는 여기서 45초 명령을 기다렸다. 순서만 지키고 시간은 담지 않는다.
     { inputEnd: true },
-    ...chosen.slice(first + 1).map((frame) => ({ frame: mask(frame) })),
+    ...background.slice(first + 1).map((frame) => ({ frame: mask(frame) })),
     { exit: 0 },
   ];
   await writeFile(

@@ -411,7 +411,7 @@ function leftAnswer(
 const valueOf = (told: Told) =>
   told.kind === "value" ? told.value : undefined;
 
-function told(text: string): Told {
+function readTold(text: string): Told {
   if (text === "-") return { kind: "nothing" };
   return text.startsWith("-:")
     ? { kind: "unread", code: text.slice(2) }
@@ -430,7 +430,7 @@ function firstMessage(
     return { kind: "other-protocol", protocol };
   const cells = helloCells.exec(rest);
   return cells
-    ? { kind: "hello", start: told(cells[1]!), boot: told(cells[2]!) }
+    ? { kind: "hello", start: readTold(cells[1]!), boot: readTold(cells[2]!) }
     : undefined;
 }
 
@@ -883,12 +883,14 @@ export function superviseTree(
               "a supervisor could not read its start or this boot's id, which a restart needs to check what the run left",
               { fields: { unread } }
             );
-          const start = valueOf(message.start);
-          const boot = valueOf(message.boot);
-          reportSupervisorStart(start);
-          reportBoot(boot);
+          const identity = {
+            start: valueOf(message.start),
+            boot: valueOf(message.boot),
+          };
+          reportSupervisorStart(identity.start);
+          reportBoot(identity.boot);
           if (options.record && pid !== undefined)
-            startAfterRecord(options.record, pid, { start, boot });
+            startAfterRecord(options.record, pid, identity);
           // 정리만 청한 실행기는 판 다음에 정리의 답만 쓴다. 정리 요청도 표의 사건이다(끄기와 같다).
           if (clean) phase = nextPhase(phase, "clean")!;
           break;

@@ -1,5 +1,5 @@
 // 시험 코드 전용 lint 규칙 가운데 선택자만으로는 판단할 수 없는 것(값이 어디로 가는지, 타이머가 무엇을 하는지)을 둔다.
-import path from "node:path";
+import { relative, sep } from "node:path";
 import ts from "typescript";
 import {
   asyncLaunchers,
@@ -802,15 +802,15 @@ const noOneShotUiRead = {
           (parent.type === "ArrowFunctionExpression" && parent.body === child)
         ) {
           const fn = returningFunction(parent);
-          const call = fn?.parent;
+          const receiver = fn?.parent;
           if (
-            call?.type !== "CallExpression" ||
-            !call.arguments.includes(fn) ||
-            !returnsHandled.has(methodOf(call))
+            receiver?.type !== "CallExpression" ||
+            !receiver.arguments.includes(fn) ||
+            !returnsHandled.has(methodOf(receiver))
           )
             return callsReach(fn, seen, path);
-          path = handledPath(call, path);
-          child = call;
+          path = handledPath(receiver, path);
+          child = receiver;
           continue;
         }
         const call = parent.parent;
@@ -1552,14 +1552,14 @@ const bodyModifiers = new Set([
 const callbackArgument = (call) => call.arguments.findLast(isFunction);
 
 /** 제목 없이 함수를 받는 `skip`·`fixme`·`fail`. node:test에서만 시험이고, Playwright에서는 그 함수가 건너뛸 조건이다. */
-const conditional = (call, origin) =>
+const takesOnlyFunction = (call, origin) =>
   origin.module !== "node:test" &&
   ["skip", "fixme", "fail"].includes(origin.path.at(-1)) &&
   isFunction(call.arguments[0]);
 
 function testBody(call, sourceCode) {
   const origin = originOf(sourceCode.getScope(call.callee), call.callee);
-  if (!origin || conditional(call, origin)) return undefined;
+  if (!origin || takesOnlyFunction(call, origin)) return undefined;
   let { path } = origin;
   while (bodyModifiers.has(path.at(-1))) path = path.slice(0, -1);
   if (!isTestOrigin({ ...origin, path }, true)) return undefined;
@@ -3935,13 +3935,13 @@ const noUnmarkedLaterAwait = {
         (read) => runsIn(read) === fn && handsOver(read, takes)
       );
       const waits = waitsIn(fn);
-      /** `side` 안에서 `at`보다 먼저 다른 것을 기다리는가(`at`을 품은 기다림은 `at`을 넘기는 기다림이다). */
-      const waitedBefore = (side, at) =>
+      /** `side` 안에서 `place`보다 먼저 다른 것을 기다리는가(`place`를 품은 기다림은 `place`를 넘기는 기다림이다). */
+      const waitedBefore = (side, place) =>
         waits.some(
           (wait) =>
             contains(side, wait) &&
-            wait.range[0] < at.range[0] &&
-            !contains(wait, at)
+            wait.range[0] < place.range[0] &&
+            !contains(wait, place)
         );
       /**
        * 넘기는 읽기 `read`가 `top` 안에서 만든 자리부터의 모든 길에 있으면 넘긴 것으로 볼 자리. 만든 자리를 품은 곳에서 멈춘다.
@@ -3949,7 +3949,7 @@ const noUnmarkedLaterAwait = {
        * if·조건식의 한쪽이면 다른 쪽도 다른 기다림보다 먼저 넘겨야 하고, 그때 그 if가 넘긴 자리다.
        */
       const handOverAt = (read, top) => {
-        let at = read;
+        let place = read;
         let child = read;
         for (
           let parent = child.parent;
@@ -3976,15 +3976,15 @@ const noUnmarkedLaterAwait = {
             if (
               !there ||
               waits.some((wait) => contains(parent.test, wait)) ||
-              waitedBefore(child, at) ||
+              waitedBefore(child, place) ||
               waitedBefore(other, there)
             )
               return undefined;
-            at = parent;
+            place = parent;
           } else if (oneBranch(parent, child)) return undefined;
           child = parent;
         }
-        return at;
+        return place;
       };
       const firstHandOver = handOvers
         .map((read) => handOverAt(read, fn))
@@ -4026,7 +4026,7 @@ const noUnmarkedLaterAwait = {
         if (resolvers(node.init)) {
           if (node.id.type === "Identifier") {
             const [variable] = declared;
-            const rejects = variable.references.some((reference) => {
+            const mayReject = (reference) => {
               if (!reference.isRead() || promiseOf(reference)) return false;
               const { parent } = reference.identifier;
               return !(
@@ -4035,8 +4035,8 @@ const noUnmarkedLaterAwait = {
                 propertyName(parent) === "resolve" &&
                 settlesPlainly(parent)
               );
-            });
-            if (rejects)
+            };
+            if (variable.references.some(mayReject))
               check({
                 variable,
                 made: node.init,
@@ -4716,10 +4716,10 @@ function doubleFindings(source, program, factoriesFrom, exported) {
   };
   const readAllowed = (identifier) => {
     const around = enclosingFunctions(identifier);
-    const entry = (fn) =>
-      factories.has(fn) && !called.has(fn) && !handedExports.has(fn);
-    if (around.length > 0 && entry(around[0])) return true;
+    const entry = (each) =>
+      factories.has(each) && !called.has(each) && !handedExports.has(each);
     const [fn, outer] = around;
+    if (fn && entry(fn)) return true;
     return Boolean(
       fn &&
       ((outer && entry(outer)) ||
@@ -4813,9 +4813,9 @@ function doubleFindings(source, program, factoriesFrom, exported) {
       }
     }
     for (const variable of moduleScope?.variables ?? []) {
+      const [def] = variable.defs;
       if (isState.has(variable)) {
         // 대역 쪽 자리가 쓰는 칸의 초기값에 담긴 함수는 도움이다(꺼내 두었다가 await 뒤에 불러도 그 안에서 칸을 그때 읽는다).
-        const [def] = variable.defs;
         if (
           !containerVars.has(variable) ||
           def?.type !== "Variable" ||
@@ -4834,7 +4834,6 @@ function doubleFindings(source, program, factoriesFrom, exported) {
           }
         continue;
       }
-      const [def] = variable.defs;
       const node =
         def?.type === "FunctionName" || def?.type === "ClassName"
           ? def.node
@@ -5093,7 +5092,7 @@ const noMonkeyPatch = {
     };
     // console을 갈아 끼우고 되돌리는 도움 하나만 진단의 메서드에 대입한다.
     const watchesConsole =
-      path.relative(context.cwd, context.filename).split(path.sep).join("/") ===
+      relative(context.cwd, context.filename).split(sep).join("/") ===
       consoleOwner;
     // 계산한 열쇠는 그 형이 가질 수 있는 이름이 모두 진단의 메서드여야 한다.
     const namesDiagnosticMethod = (member) => {

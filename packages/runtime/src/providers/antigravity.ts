@@ -116,14 +116,13 @@ function accessOf(text: string): { token?: string; expiring: boolean } {
     undefined
   );
   if (!token) return { expiring: false };
-  const access =
-    typeof token.access_token === "string" && token.access_token
-      ? token.access_token
-      : undefined;
   const expiry =
     typeof token.expiry === "string" ? Date.parse(token.expiry) : Number.NaN;
   return {
-    token: access,
+    token:
+      typeof token.access_token === "string" && token.access_token
+        ? token.access_token
+        : undefined,
     expiring: Number.isFinite(expiry) && expiry - Date.now() <= refreshWindowMs,
   };
 }

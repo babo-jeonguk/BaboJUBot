@@ -196,6 +196,15 @@ class RequestTimedOut extends Error {
     super(`OpenCode did not answer ${route} in time`);
   }
 }
+/** 시도를 연 쪽(`exchange`)이 그 시도가 끝날 때(성공·실패·끊김 모두) `clear`로 푼다. */
+function requestLimit(clock: Clock, route: string, timeoutMs: number) {
+  const limit = new AbortController();
+  const timer = clock.setTimeout(
+    () => limit.abort(new RequestTimedOut(route)),
+    timeoutMs
+  );
+  return { signal: limit.signal, clear: () => clock.clearTimeout(timer) };
+}
 class ConnectionLost extends Error {
   override readonly name = "ConnectionLost";
   readonly code = "connection_lost";
@@ -962,18 +971,6 @@ export function createOpenCodeProvider(options: {
         activation.signal.addEventListener("abort", cut, { once: true });
         return () => activation.signal.removeEventListener("abort", cut);
       };
-      /** 시도를 연 쪽(`exchange`)이 그 시도가 끝날 때(성공·실패·끊김 모두) `clear`로 푼다. */
-      const limitOf = (route: string, timeout: number) => {
-        const limit = new AbortController();
-        const timer = clock.setTimeout(
-          () => limit.abort(new RequestTimedOut(route)),
-          timeout
-        );
-        return {
-          signal: limit.signal,
-          clear: () => clock.clearTimeout(timer),
-        };
-      };
       type RequestOptions = {
         method?: string;
         body?: unknown;
@@ -998,24 +995,24 @@ export function createOpenCodeProvider(options: {
           let release = waiting
             ? untilActivationEnds(step, () => new HttpFailure(503, true))
             : () => {};
-          let limit: ReturnType<typeof limitOf> | undefined;
-          const signal = AbortSignal.any(
+          let limit: ReturnType<typeof requestLimit> | undefined;
+          const stopped = AbortSignal.any(
             cut
               ? [lifetime.signal, step.signal, cut]
               : [lifetime.signal, step.signal]
           );
           try {
             if (waiting) {
-              await pauseOn(clock, activationPauseMs, signal);
-              signal.throwIfAborted();
+              await pauseOn(clock, activationPauseMs, stopped);
+              stopped.throwIfAborted();
             }
             // 요청 상한은 쉼 뒤에 건다(쉼은 활성화 시한에만 묶인다).
-            limit = limitOf(route, timeout);
+            limit = requestLimit(clock, route, timeout);
             const response = await fetch(base + route, {
               method,
               headers,
               body: body === undefined ? undefined : JSON.stringify(body),
-              signal: AbortSignal.any([signal, limit.signal]),
+              signal: AbortSignal.any([stopped, limit.signal]),
             }).catch((error: unknown) => {
               throw lostConnectionOr(error, route);
             });
@@ -1051,16 +1048,16 @@ export function createOpenCodeProvider(options: {
         }
       };
       /** 답 본문은 같은 시도 안에서 버린다. */
-      const request = (route: string, options: RequestOptions = {}) =>
-        exchange(route, options, async (response) => {
+      const request = (route: string, call: RequestOptions = {}) =>
+        exchange(route, call, async (response) => {
           await response.body?.cancel();
         });
       /** 해석할 수 없거나 객체가 아닌 본문은 빈 값으로 치지 않고 `UnreadableAnswer`다. */
-      const json = (route: string, options: RequestOptions = {}) =>
-        exchange(route, options, async (response) => {
+      const json = (route: string, call: RequestOptions = {}) =>
+        exchange(route, call, async (response) => {
           const value = await parsedBody(response, route);
           if (!isObject(value))
-            throw new UnreadableAnswer(`${options.method ?? "GET"} ${route}`);
+            throw new UnreadableAnswer(`${call.method ?? "GET"} ${route}`);
           return value;
         });
       /** 머리를 받을 때까지만 요청 상한에 묶인다. 흐름은 서버의 끝(lifetime)에 묶여 `close`가 서버를 닫으면 끝난다. */
@@ -1084,13 +1081,13 @@ export function createOpenCodeProvider(options: {
           let release = first ? () => {} : untilActivationEnds(step, reason);
           try {
             const seen = askAgain.count;
-            const signal = AbortSignal.any([step.signal, events.failed]);
-            const value = read(await json(route, { signal }));
+            const stopped = AbortSignal.any([step.signal, events.failed]);
+            const value = read(await json(route, { signal: stopped }));
             if (value !== undefined) return value;
             if (first) release = untilActivationEnds(step, reason);
             await askAgain.after(
               seen,
-              AbortSignal.any([lifetime.signal, signal])
+              AbortSignal.any([lifetime.signal, stopped])
             );
           } finally {
             release();
@@ -1661,6 +1658,8 @@ function isFree(model: Record<string, unknown>) {
     )
   );
 }
+const usageSince = (unit: UsageUnit, after: unknown, before: unknown) =>
+  subtractUsage(unit, usageAmount(unit, after), usageAmount(unit, before) ?? 0);
 /**
  * 실행 전·후 세션 누계의 차이. 실행 후 값이 없으면 보고 안 됨이고, 실행 전 값이 보고 안 됐으면 0으로 본다(새 세션).
  * 잘못된 값과 줄어든 누계는 그 항목만 비운다.
@@ -1674,13 +1673,11 @@ function sessionUsage(
     a = record(after.tokens),
     bc = record(b.cache),
     ac = record(a.cache);
-  const delta = (unit: UsageUnit, a: unknown, b: unknown) =>
-    subtractUsage(unit, usageAmount(unit, a), usageAmount(unit, b) ?? 0);
   return providerUsage(provider, {
-    inputTokens: delta("tokens", a.input, b.input),
-    outputTokens: delta("tokens", a.output, b.output),
-    cacheReadTokens: delta("tokens", ac.read, bc.read),
-    cacheWriteTokens: delta("tokens", ac.write, bc.write),
-    costUsd: delta("usd", after.cost, before.cost),
+    inputTokens: usageSince("tokens", a.input, b.input),
+    outputTokens: usageSince("tokens", a.output, b.output),
+    cacheReadTokens: usageSince("tokens", ac.read, bc.read),
+    cacheWriteTokens: usageSince("tokens", ac.write, bc.write),
+    costUsd: usageSince("usd", after.cost, before.cost),
   });
 }
