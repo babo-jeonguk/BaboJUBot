@@ -57,6 +57,8 @@ const inject = vi.hoisted(() => ({
 const madeCalls = callArming<{
   made: string[];
   removeFails?: Error;
+  /** 폴더마다 이만큼만 지우지 못한다. 없으면 계속 지우지 못한다. */
+  removeFailsFor?: number;
   ownerFolderFails?: Error;
   /** 새 cluster를 만들 옆 폴더를 만들지 못한다. */
   stageFails?: Error;
@@ -71,7 +73,12 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       throw fault.error;
     }
     const arming = madeCalls.current();
-    if (arming?.removeFails && arming.made.includes(String(target))) {
+    const failed = arming?.failedAt.filter((at) => at === String(target));
+    if (
+      arming?.removeFails &&
+      arming.made.flatMap(clusterFolders).includes(String(target)) &&
+      failed!.length < (arming.removeFailsFor ?? Infinity)
+    ) {
       arming.failedAt.push(String(target));
       throw arming.removeFails;
     }
@@ -167,7 +174,9 @@ function injectUntilCleanup<K extends keyof typeof inject>(
 }
 
 /** 임시 cluster를 만들지 못하게 한다. 돌려준 `failure`는 그 시작의 거절이다. */
-async function refusedCreation(arming: { removeFails?: Error } = {}) {
+async function refusedCreation(
+  arming: { removeFails?: Error; removeFailsFor?: number } = {}
+) {
   await ownTemporaryFolder();
   // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인한 뒤에 지운다.
   const options = await owner.within(
@@ -206,6 +215,24 @@ it("removes a temporary cluster with its owner record when it cannot be created"
       clusterFolders(dataDir).map((folder) => entryState(folder))
     )
   ).toEqual(["absent", "absent"]);
+});
+
+// Windows는 검사 프로그램이 잠시 붙잡은 파일이 있는 폴더를 지우지 못한다.
+it("removes a temporary cluster and its owner record once a brief lock on them is gone", async () => {
+  const logs = logged();
+  const { dataDir, failedAt } = await refusedCreation({
+    removeFails: Object.assign(new Error("injected: the folder is locked"), {
+      code: "EBUSY",
+    }),
+    removeFailsFor: 1,
+  });
+  expect(failedAt).toEqual(clusterFolders(dataDir));
+  expect(
+    await owner.step("OWNER_RECORD_IO", async () =>
+      clusterFolders(dataDir).map((folder) => entryState(folder))
+    )
+  ).toEqual(["absent", "absent"]);
+  expect(logs.seen()).toEqual([]);
 });
 
 describe("a temporary cluster whose cleanup fails after a failed start", () => {
@@ -254,10 +281,13 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
         "EPHEMERAL_OPTIONS"
       )
     ).toBe(ownerError);
-    // 그 호출이 만든 폴더 하나에서 두 실패가 났다: 주인 기록 폴더 만들기, 그다음 그 폴더 지우기.
+    // 그 호출이 만든 폴더 하나에서 두 실패가 났다: 주인 기록 폴더 만들기, 그다음 그 폴더 지우기(처음 한 번과 다시 시도 세 번).
     expect(arming.made).toHaveLength(1);
     const [made] = arming.made;
-    expect(arming.failedAt).toEqual([`${made}.owner`, made]);
+    expect(arming.failedAt).toEqual([
+      `${made}.owner`,
+      ...Array.from({ length: 4 }, () => made),
+    ]);
     // 지우기 실패는 소유 오류와 다른 원인 코드로 남는다.
     expect(logs.seen()).toEqual([
       { event: "db.temporary-folder-kept", cause: "EBUSY" },

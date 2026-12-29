@@ -419,8 +419,6 @@ export default defineConfig([
       "tests/no-expected-failure": "error",
       "tests/no-history-title": ["error", { repository: ownRepository }],
       "tests/hoisted-state-at-call": "error",
-      "tests/no-ignored-close-error": "error",
-      "tests/no-process-env-change": "error",
       "tests/no-state-between-tests": "error",
       "tests/no-exists-sync": "error",
       "tests/no-bare-file-call": "error",
@@ -429,6 +427,14 @@ export default defineConfig([
         "error",
         ...Object.values(restrictedSyntax.fixtures),
       ],
+    },
+  },
+  {
+    files: [...productFiles, ...testFiles],
+    plugins: { tests: testRules },
+    rules: {
+      "tests/no-ignored-close-error": "error",
+      "tests/no-process-env-change": "error",
     },
   },
   {

@@ -236,43 +236,50 @@ describe("ACP session client", () => {
     });
   });
 
-  it("keeps model refusal intact even when stderr logged a normal authentication banner", async () => {
-    const root = await owner.within(
-      owner.make("acp-model-stderr-"),
-      "ACP_FOLDER"
-    );
-    const { script, logFile } = await writeRecordingAcpPeer(owner, root, {
-      expectedArgs: ["acp"],
-      body: [
-        "  if (msg.method === 'initialize') {",
-        "    console.error('Authenticated with IAM Identity Center');",
-        "    out({ id: msg.id, result: { protocolVersion: 1 } });",
-        "  } else if (msg.method === 'session/new') {",
-        "    out({ id: msg.id, result: { sessionId: 's-banner', configOptions: [{ id: 'model', category: 'model' }] } });",
-        "  } else if (msg.method === 'session/set_config_option') {",
-        "    out({ id: msg.id, error: { code: -32602, message: 'model unavailable' } });",
-        "  }",
-      ].join("\n"),
-    });
-    const { result } = await runOwnedAcpSession(
-      owner,
-      testAcpSessionOptions(root, fake.written(script)),
-      { ...request(), model: "bad-model", workspace: acpWorkspace(root) }
-    );
-    expect(result).toEqual({
-      stopReason: "failed",
-      error: "고른 모델을 쓸 수 없어 실행하지 않았습니다.",
-      summary: null,
-      usage: null,
-      nextSession: null,
-    });
-    const received = await readRecordedFrames(owner, logFile);
-    expect(received.map((frame) => frame.method)).toEqual([
-      "initialize",
-      "session/new",
-      "session/set_config_option",
-    ]);
-  });
+  it.each([
+    "model unavailable",
+    // 거절의 글에 되돌아온 모델 이름은 로그인 문제가 아니다.
+    "Unknown model: authentication-test",
+  ])(
+    "keeps the model refusal %j intact even when stderr logged a normal authentication banner",
+    async (message) => {
+      const root = await owner.within(
+        owner.make("acp-model-stderr-"),
+        "ACP_FOLDER"
+      );
+      const { script, logFile } = await writeRecordingAcpPeer(owner, root, {
+        expectedArgs: ["acp"],
+        body: [
+          "  if (msg.method === 'initialize') {",
+          "    console.error('Authenticated with IAM Identity Center');",
+          "    out({ id: msg.id, result: { protocolVersion: 1 } });",
+          "  } else if (msg.method === 'session/new') {",
+          "    out({ id: msg.id, result: { sessionId: 's-banner', configOptions: [{ id: 'model', category: 'model' }] } });",
+          "  } else if (msg.method === 'session/set_config_option') {",
+          `    out({ id: msg.id, error: { code: -32602, message: ${JSON.stringify(message)} } });`,
+          "  }",
+        ].join("\n"),
+      });
+      const { result } = await runOwnedAcpSession(
+        owner,
+        testAcpSessionOptions(root, fake.written(script)),
+        { ...request(), model: "bad-model", workspace: acpWorkspace(root) }
+      );
+      expect(result).toEqual({
+        stopReason: "failed",
+        error: "고른 모델을 쓸 수 없어 실행하지 않았습니다.",
+        summary: null,
+        usage: null,
+        nextSession: null,
+      });
+      const received = await readRecordedFrames(owner, logFile);
+      expect(received.map((frame) => frame.method)).toEqual([
+        "initialize",
+        "session/new",
+        "session/set_config_option",
+      ]);
+    }
+  );
 
   it("stops a run whose initialize answer is outside the protocol instead of opening a session", async () => {
     for (const [label, answer] of [

@@ -71,6 +71,15 @@ const folderRemovals = {
   "fsp.rmdir": `import fsp from "node:fs/promises";\nawait fsp.rmdir("dir");\n`,
 };
 
+/** 형 정보로 검사하는 제품 파일. 패키지마다, 화면은 TSX로 하나씩이다. */
+const productPlaces = Object.freeze([
+  "apps/server/src/web-files.ts",
+  "apps/web/src/agents.tsx",
+  "packages/db/src/embedded.ts",
+  "packages/process/src/supervisor.ts",
+  "packages/runtime/src/providers/login.ts",
+]);
+
 const removalRules = ["product/folder-removal"];
 const removalOf = (messageId) =>
   diagnostic("product/folder-removal", messageId);
@@ -1994,7 +2003,33 @@ test("test code may reject with a close error and leave other close callbacks al
       );
 });
 
-test("code outside tests may chain cleanups and ignore close errors", async () => {
+test("product code may not fulfil a Promise with the error of a Node server's close", async () => {
+  const shapes = [
+    `import { createServer } from "node:net";\nconst server = createServer();\nawait new Promise((resolve) => server.close(resolve));\n`,
+    `import http from "node:http";\nexport const stopping = (server: http.Server) =>\n  new Promise<void>((resolve) => server.close(() => resolve()));\n`,
+  ];
+  for (const code of shapes)
+    for (const place of productPlaces)
+      await reportedAs(
+        code,
+        place,
+        closeErrorRules,
+        [diagnostic("tests/no-ignored-close-error", "dropped")],
+        `${place}: ${code}`
+      );
+  for (const place of productPlaces)
+    assert.deepEqual(
+      await idsOf(
+        `import http from "node:http";\nexport const stopping = (server: http.Server) =>\n  new Promise<void>((resolve, reject) =>\n    server.close((error) => (error ? reject(error) : resolve()))\n  );\n`,
+        place,
+        closeErrorRules
+      ),
+      [],
+      place
+    );
+});
+
+test("scripts and fake programs may chain cleanups and ignore close errors", async () => {
   for (const place of [
     "scripts/lint-sample.mjs",
     "scripts/live/lint-sample.mjs",
@@ -2506,7 +2541,37 @@ test("test code may read process.env, stub it, build a child's environment from 
       );
 });
 
-test("code outside tests may set process.env", async () => {
+test("product code may not change process.env", async () => {
+  for (const shape of [
+    "an assignment to an entry",
+    "a deleted entry",
+    "Object.assign",
+    "a destructured env",
+  ])
+    for (const place of productPlaces)
+      await reportedAs(
+        envChanges[shape],
+        place,
+        envRules,
+        [diagnostic("tests/no-process-env-change", "change")],
+        `${place}: ${shape}`
+      );
+});
+
+test("product code may read process.env and build a child's environment from it", async () => {
+  for (const place of productPlaces)
+    assert.deepEqual(
+      await lint(
+        `export const home = process.env.HOME;\nconst env = { ...process.env, SETTING: "1" };\ndelete env.PATH;\nexport { env };\n`,
+        place,
+        envRules
+      ),
+      [],
+      place
+    );
+});
+
+test("a script may set process.env", async () => {
   assert.deepEqual(
     await lint(
       envChanges["an assignment to an entry"],

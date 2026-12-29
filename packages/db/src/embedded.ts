@@ -26,7 +26,10 @@ import {
   type LaunchedTree,
   type TreeStart,
 } from "@babojubot/process";
-import { isTransientFileFailure } from "@babojubot/process/remove-folder";
+import {
+  isTransientFileFailure,
+  removeFolder,
+} from "@babojubot/process/remove-folder";
 import {
   awaitClusterEnd,
   holdClusterEnd,
@@ -530,8 +533,8 @@ async function removeTemporary(dataDir: string, endMs: number) {
             `whether every process of the temporary Postgres in ${dataDir} ended could not be confirmed, so its folder was left`,
             "cause" in seen ? { cause: seen.cause } : undefined
           );
-        await fsp.rm(dataDir, { recursive: true, force: true });
-        await fsp.rm(dir, { recursive: true, force: true });
+        await removeFolder(dataDir);
+        await removeFolder(dir);
       },
       // 폴더 지우기와 무관하게 주인 연결은 닫는다. 남은 폴더는 주인 없는 남은 cluster로 다음 시작의 정리(`removeTemporaryLeftovers`)가
       // 가져가고, 그 정리도 끝을 다시 확인한 뒤에만 지운다.

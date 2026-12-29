@@ -1,4 +1,9 @@
-import { orIfUnreadable, fieldsOf } from "@babojubot/contracts";
+import {
+  continueAfterFailure,
+  fieldsOf,
+  orIfUnreadable,
+} from "@babojubot/contracts";
+import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 export class EventStreamEnded extends Error {
   override readonly name = "EventStreamEnded";
@@ -26,7 +31,17 @@ async function* chunksOf(body: ReadableStream<Uint8Array>) {
       yield next.value;
     }
   } finally {
-    await iterator.return?.();
+    // 이미 끊긴 흐름은 닫기도 그 원인으로 거절한다. 받은 이벤트의 처리는 그것으로 바뀌지 않는다.
+    await continueAfterFailure(
+      async () => iterator.return?.(),
+      (error) =>
+        diagnostic(
+          "warn",
+          "opencode.event-stream-close-failed",
+          "the OpenCode event stream was already broken when it was closed",
+          { cause: error }
+        )
+    );
   }
 }
 

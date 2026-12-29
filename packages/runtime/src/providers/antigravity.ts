@@ -28,7 +28,7 @@ import {
   saysLoginProblem,
 } from "./process.ts";
 import { openAcpConnection } from "./acp-connection.ts";
-import { ProtocolRejection } from "./json-rpc-connection.ts";
+import { ProtocolRejection, refusedForLogin } from "./json-rpc-connection.ts";
 import { clearOwnedConfig, ConfigNotCleared } from "./antigravity-config.ts";
 import type { ContainerSettings } from "./container.ts";
 import {
@@ -480,7 +480,7 @@ export function createAntigravityProvider(options: {
       };
       runControl.signal.addEventListener("abort", cancel, { once: true });
       let outcome: Record<string, unknown> | undefined,
-        refusal: ProtocolRejection | undefined;
+        loginRefused = false;
       try {
         if (runControl.signal.aborted) cancel();
         else {
@@ -494,26 +494,21 @@ export function createAntigravityProvider(options: {
               });
               sessionId = previous;
             } catch (error) {
-              if (!(error instanceof ProtocolRejection)) throw error;
-              if (error.peerMessageMatches(saysLoginProblem)) {
-                refusal = error;
+              if (
+                !(error instanceof ProtocolRejection) ||
+                refusedForLogin(error)
+              )
                 throw error;
-              }
               await runControl.emit({
                 type: "progress",
                 text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
               });
             }
           if (!sessionId)
-            try {
-              ({ sessionId } = await connection.openSession({
-                cwd,
-                mcpServers,
-              }));
-            } catch (error) {
-              if (error instanceof ProtocolRejection) refusal = error;
-              throw error;
-            }
+            ({ sessionId } = await connection.openSession({
+              cwd,
+              mcpServers,
+            }));
           clock.clearTimeout(startup);
           // 고른 모델을 쓰지 못하면 프로그램은 기본 모델로 그냥 돈다(1.5.4). 다른 모델로 돌지 않게 실패로 끝낸다.
           if (request.model)
@@ -523,12 +518,14 @@ export function createAntigravityProvider(options: {
                 modelId: request.model,
               });
             } catch (error) {
-              if (error instanceof ProtocolRejection) {
-                connection.close();
-                await connection.done;
-                return failure("고른 모델을 쓸 수 없어 실행하지 않았습니다.");
-              }
-              throw error;
+              if (
+                !(error instanceof ProtocolRejection) ||
+                refusedForLogin(error)
+              )
+                throw error;
+              connection.close();
+              await connection.done;
+              return failure("고른 모델을 쓸 수 없어 실행하지 않았습니다.");
             }
           await runControl.emit({
             type: "progress",
@@ -554,6 +551,7 @@ export function createAntigravityProvider(options: {
           });
         }
       } catch (error) {
+        loginRefused = refusedForLogin(error);
         if (!runControl.signal.aborted)
           diagnostic(
             "warn",
@@ -573,8 +571,7 @@ export function createAntigravityProvider(options: {
       if (control.signal.aborted)
         return { ...failure(), stopReason: "cancelled", error: null, usage };
       if (grant?.failed.aborted) return { ...failure(relayFailure), usage };
-      if (refusal?.peerMessageMatches(saysLoginProblem))
-        return { ...failure(), errorCode: "login_required" };
+      if (loginRefused) return { ...failure(), errorCode: "login_required" };
       const notice = lastMessage.text.startsWith(errorNoticeMark)
         ? lastMessage.text
         : undefined;

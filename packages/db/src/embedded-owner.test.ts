@@ -440,8 +440,10 @@ describe(
       );
       await expect(stop()).rejects.toEqual(sameAs(failure));
       await owner.end(removeFailsInjection);
-      // 지우기 실패는 그 시험의 임시 cluster 폴더에서 났다.
-      expect(removeFails.failedAt).toEqual([options.dataDir]);
+      // 지우기 실패는 그 시험의 임시 cluster 폴더에서 났다(처음 한 번과 다시 시도 세 번).
+      expect(removeFails.failedAt).toEqual(
+        Array.from({ length: 4 }, () => options.dataDir)
+      );
       expect(await ownedStates()).toEqual(["closed"]);
     });
 

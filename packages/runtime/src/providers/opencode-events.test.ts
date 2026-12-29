@@ -1,3 +1,4 @@
+import { watchDiagnostics } from "@babojubot/process/test-support";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import { AskAgain, EventFeed, EventStreamEnded } from "./opencode-events.ts";
@@ -38,4 +39,31 @@ it("hands on no later event once the run let go of the feed", async () => {
     EventStreamEnded
   );
   expect(handed).toEqual([{ id: 1 }]);
+});
+
+it("ends as handled when the stream breaks while the last event is handled", async () => {
+  const logged = watchDiagnostics(folders, "warn");
+  const broken = Object.assign(new Error("reset"), { code: "ECONNRESET" });
+  let breakStream = () => {};
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"id":1}\n\n'));
+      breakStream = () => controller.error(broken);
+    },
+  });
+  const feed = new EventFeed(body, new AskAgain());
+  const ended = folders.acquire(
+    () =>
+      feed.follow(async () => {
+        breakStream();
+        return "done";
+      }),
+    "ends by itself",
+    "the event feed"
+  );
+  await folders.within(ended, "OPENCODE_EVENTS_END");
+  expect(feed.failed.aborted).toBe(false);
+  expect(logged.seen()).toEqual([
+    { event: "opencode.event-stream-close-failed", cause: "ECONNRESET" },
+  ]);
 });

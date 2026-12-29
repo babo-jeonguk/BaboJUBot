@@ -1,12 +1,19 @@
 import { realClock, type Clock } from "@babojubot/process";
 import { z } from "zod";
 import { fieldsOf } from "@babojubot/contracts";
+import { isAuthProblem } from "./host-cli.ts";
 import { startProcess } from "./start-process.ts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 
 // 이 연결은 결과를 모르는 요청을 다시 보내지 않는다. 그런 판단과 시한은 부르는 쪽이 정한다.
 
 export const methodNotFound = -32601;
+export const invalidParams = -32602;
+/** 규약이 정한 뜻이 로그인일 수 없는 코드. 이런 거절의 글에는 요청이 보낸 값(모델 이름 등)이 되돌아와 섞인다. */
+const neverForLogin = new Set<number | undefined>([
+  methodNotFound,
+  invalidParams,
+]);
 
 /** 상대가 요청을 거절했다. 상대의 글에는 계정·자격 증명이 섞일 수 있어 꺼내지 못하고 물어보기만 한다. */
 export class ProtocolRejection extends Error {
@@ -29,6 +36,12 @@ export class ProtocolRejection extends Error {
     return test(this.#peerMessage);
   }
 }
+
+/** 거절을 로그인 문제로 읽는 하나뿐인 규칙. */
+export const refusedForLogin = (error: unknown): boolean =>
+  error instanceof ProtocolRejection &&
+  !neverForLogin.has(error.rpcCode) &&
+  error.peerMessageMatches(isAuthProblem);
 
 /** 거절도 성공도 아니다. 연결은 그대로이며 닫을지는 부르는 쪽이 정한다. */
 export class ProtocolTimeout extends Error {

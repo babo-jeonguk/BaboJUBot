@@ -15,6 +15,7 @@ import {
   readCommand,
   type BoundedRun,
 } from "@babojubot/process";
+import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   EmbeddedPostgresFailure,
   type EmbeddedFailureDetail,
@@ -195,7 +196,7 @@ async function failedIn(
   cause?: unknown
 ) {
   try {
-    await fsp.rm(stage, { recursive: true, force: true });
+    await removeFolder(stage);
   } catch (removeError) {
     return new EmbeddedPostgresFailure(
       detail({ stage: "removal-failed", stagePath: stage }),
@@ -244,7 +245,7 @@ async function publish(target: string, stage: string, data: string) {
     throw publishFailed(target, "rename", error, kept);
   });
   await continueAfterFailure(
-    () => fsp.rm(stage, { recursive: true, force: true }),
+    () => removeFolder(stage),
     (error) =>
       diagnostic(
         "error",
