@@ -40,11 +40,11 @@ describe(
         it.each(endings)(
           "when the program $how",
           async ({ then, killed, exit }) => {
-            const { run, left, names, lifelines, killLeader } =
+            const { finished, left, names, lifelines, killLeader } =
               await leftovers.start(then);
             await left;
             if (killed) killLeader();
-            expect(await leftovers.finished(run)).toEqual({
+            expect((await finished()).done).toEqual({
               ...exit,
               broken: false,
               ended: true,
@@ -56,10 +56,11 @@ describe(
         );
 
         it("when the run is cancelled", async () => {
-          const { run, left, names, lifelines } = await leftovers.start("");
+          const { finished, cancel, left, names, lifelines } =
+            await leftovers.start("");
           await left;
-          run.end();
-          await leftovers.finished(run);
+          cancel();
+          await finished();
           await leftovers.stopped(lifelines, names.child, names.grandchild);
         });
       }
@@ -92,11 +93,12 @@ describe(
         it.each(endings)(
           "when the program $how",
           async ({ then, killed, exit }) => {
-            const { run, left, names, lifelines, killLeader } =
+            const { finished, left, names, lifelines, killLeader } =
               await leftovers.startLeaving(then);
-            const pids = await left;
+            await left;
             if (killed) killLeader();
-            expect(await leftovers.finished(run)).toEqual({ ...exit, ...told });
+            const { done, pids } = await finished();
+            expect(done).toEqual({ ...exit, ...told });
             expectTold(pids);
             await lifelines.answers(names.child);
             await lifelines.answers(names.grandchild);
@@ -104,11 +106,12 @@ describe(
         );
 
         it("when the run is cancelled", async () => {
-          const { run, left, names, lifelines } =
+          const { finished, cancel, left, names, lifelines } =
             await leftovers.startLeaving("");
-          const pids = await left;
-          run.end();
-          expect(await leftovers.finished(run)).toMatchObject(told);
+          await left;
+          cancel();
+          const { done, pids } = await finished();
+          expect(done).toMatchObject(told);
           expectTold(pids);
           await lifelines.answers(names.child);
           await lifelines.answers(names.grandchild);

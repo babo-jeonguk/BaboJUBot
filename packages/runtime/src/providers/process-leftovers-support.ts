@@ -103,20 +103,28 @@ ${keep};
       );
       folders.own(child.end, names.child);
       folders.own(grandchild.end, names.grandchild);
-      // 제품은 프레임 처리의 실패를 삼키므로, 알린 번호는 기다린 쪽이 읽는다.
-      const left = folders
-        .wait(reported.arrived, "PROCESS_LEFTOVERS_REPORTED", {
+      /** 둘을 남겼다는 알림의 도착. 번호는 싣지 않는다. */
+      const left = folders.wait(
+        reported.arrived,
+        "PROCESS_LEFTOVERS_REPORTED",
+        {
           unless: folders.observe(
             run.exited,
             "the program exited before reporting the processes it left"
           ),
-        })
-        .then(() => {
-          const told = leftPrograms.parse(only(frames, "the programs it left"));
-          return [told.child, told.grandchild];
-        });
+        }
+      );
       return {
-        run,
+        /** 실행의 끝과 남긴 둘의 번호. 알림이 하나뿐인지는 더 올 수 없는 끝에서야 정해지므로 번호는 여기서만 준다. */
+        finished: async () => {
+          const done = await folders.wait(
+            folders.observe(run.done, "the run did not finish"),
+            "PROVIDER_RUN_DONE"
+          );
+          const told = leftPrograms.parse(only(frames, "the programs it left"));
+          return { done, pids: [told.child, told.grandchild] };
+        },
+        cancel: () => run.end(),
         left,
         names,
         lifelines,
@@ -145,11 +153,6 @@ ${keep};
         await lifelines.connected("unrelated");
         return { answers: () => lifelines.answers("unrelated") };
       }),
-    finished: (run: ReturnType<typeof startProcess>) =>
-      folders.wait(
-        folders.observe(run.done, "the run did not finish"),
-        "PROVIDER_RUN_DONE"
-      ),
     stopped: async (lifelines: TieredLifelineWatch, ...names: string[]) => {
       for (const name of names) await lifelines.closed(name);
     },
