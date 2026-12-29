@@ -500,8 +500,8 @@ async function crashAndRestart(
   let held = false;
   const startLine = owner.signal();
   const heldLine = owner.signal();
-  child.stdout!.setEncoding("utf8");
-  child.stderr!.setEncoding("utf8");
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
   // 자식은 완전한 줄 둘을 쓴다: 주소(`{"url"}`), 그리고 멈출 쓰기 뒤 붙잡힌 때(`{"held"}`). 다른 줄은 그 자리에서 실패로 둔다.
   const take = (line: string) => {
     let parsed: unknown;
@@ -538,7 +538,7 @@ async function crashAndRestart(
     heldLine.fire();
     return undefined;
   };
-  child.stdout!.on("data", (text: string) => {
+  child.stdout.on("data", (text: string) => {
     if (lineFailure) return;
     pendingLine += text;
     for (
@@ -555,7 +555,7 @@ async function crashAndRestart(
     }
   });
   // 기다리던 줄 전에 출력이 끝나면 그 줄은 오지 않는다: 이미 온 온전한 줄만 받은 것으로 본다.
-  child.stdout!.once("end", () => {
+  child.stdout.once("end", () => {
     if (lineFailure || held) return;
     lineFailure = new ChildOutputEnded({
       code: "OUTPUT_ENDED",
@@ -568,7 +568,7 @@ async function crashAndRestart(
     startLine.fire();
     heldLine.fire();
   });
-  child.stderr!.on("data", (text: string) => {
+  child.stderr.on("data", (text: string) => {
     stderr = (stderr + text).slice(-4000);
   });
   onTestFailed(() => {
@@ -729,7 +729,7 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
         tool: "create_task",
         input: {
           title: "오류 유형 분류",
-          assigneeAgentId: org.workers[0]!.id,
+          assigneeAgentId: org.workers[0].id,
         },
       })
     );

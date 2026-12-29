@@ -715,10 +715,12 @@ type AnyRow = {
   open?: keyof typeof stageAnswers;
   body?: Body;
 };
-const rows = ownerRoutes.map((route) => ({
-  route,
-  row: routes[route] as AnyRow,
-}));
+const rows = ownerRoutes.map(
+  (route): { route: OwnerRouteKey; row: AnyRow } => ({
+    route,
+    row: routes[route],
+  })
+);
 const sampleOf = ({ path, body }: AnyRow) => ({
   path,
   ...(body && { body: body.sample }),

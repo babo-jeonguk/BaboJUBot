@@ -16,7 +16,12 @@ import {
   type RunRequest,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import {
+  TestEvidenceFailure,
+  answered,
+  only,
+  present,
+} from "@babojubot/contracts/testing";
 import { planOrganizationCreation } from "@babojubot/core";
 import {
   createScriptedRuntime,
@@ -30,7 +35,7 @@ import {
   type ToolCallRecord,
 } from "@babojubot/runtime";
 import { expect } from "vitest";
-import type { z } from "zod";
+import { z } from "zod";
 import type { TestServerClient } from "./support.ts";
 
 /** `chatMessages`가 차례로 기다리는 서버 작업 수: 메시지 쪽 조회와 대기 메시지 조회. */
@@ -141,7 +146,8 @@ export function capturingTokens(inner: RuntimeAdapter) {
       return inner.execute(request, control);
     },
   };
-  const runOf = (agentId: string) => runs.get(agentId)!;
+  const runOf = (agentId: string) =>
+    present(runs.get(agentId), "the run of the agent");
   return {
     runtime,
     runOf,
@@ -201,11 +207,21 @@ export const idle: Script = { steps: [...idleSteps] };
 
 export const reasons = (runs: { request: Pick<RunRequest, "wakeReasons"> }[]) =>
   runs.flatMap((r) => r.request.wakeReasons);
-export const ok = (record: ToolCallRecord | undefined) => {
-  if (!record?.ok)
-    throw new Error(`tool call failed: ${JSON.stringify(record)}`);
-  return record.output as { id: string };
+/** 성공해야 하는 도구 호출의 답. */
+export const ok = (record: ToolCallRecord | undefined): unknown => {
+  const call = present(record, "the tool call");
+  if (!call.ok)
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_KIND",
+      what: `the call of ${call.tool}`,
+      expected: "ok",
+      actual: `${call.status} ${call.code}`,
+    });
+  return call.output;
 };
+/** 기록 하나를 담은 답에서 그 기록의 ID. */
+export const recordId = (answer: unknown) =>
+  z.object({ id: z.string() }).parse(answer).id;
 
 /** Lead가 스스로 맡은 작업의 산출물을 근거로 결과를 제출하고, 그 작업이 깨운 실행 시도는 맥락만 읽고 끝난다. */
 const submitting = (leadId: string): Script[] => [
@@ -220,7 +236,7 @@ const submitting = (leadId: string): Script[] => [
         do: "call",
         tool: "record_artifact",
         input: (state) => ({
-          taskId: ok(state.calls.at(-1)).id,
+          taskId: recordId(ok(state.calls.at(-1))),
           title: "보고서",
           format: "text",
           content: "내용",
@@ -231,7 +247,7 @@ const submitting = (leadId: string): Script[] => [
         tool: "submit_result",
         input: (state) => ({
           summary: "결과",
-          artifactIds: [ok(state.calls.at(-1)).id],
+          artifactIds: [recordId(ok(state.calls.at(-1)))],
         }),
       },
     ],
@@ -295,16 +311,22 @@ export function serverHelpers(t: () => TestServerClient) {
     name: string
   ) {
     const created = await create(name);
-    const lead = created.agents.find((a) => a.role === "lead")!;
+    const lead = only(
+      created.agents.filter((a) => a.role === "lead"),
+      "the Lead of the created organization"
+    );
     agents.queue(lead.id, leadReplyScript);
-    const [approval] = await get(
-      `/api/organizations/${created.id}/approvals`,
-      approvalSummaryListSchema
+    const approval = only(
+      await get(
+        `/api/organizations/${created.id}/approvals`,
+        approvalSummaryListSchema
+      ),
+      "the initial approval"
     );
     answered(
       await t().request(
         "POST",
-        `/api/organizations/${created.id}/approvals/${approval!.id}/decision`,
+        `/api/organizations/${created.id}/approvals/${approval.id}/decision`,
         { decision: "approve" }
       ),
       200,
@@ -316,7 +338,16 @@ export function serverHelpers(t: () => TestServerClient) {
       organizationDetailSchema
     );
     expect(org.stage).toBe("researching");
-    const workers = org.agents.filter((a) => a.role === "worker");
+    const found = org.agents.filter((a) => a.role === "worker");
+    const [first, second] = found;
+    if (first === undefined || second === undefined || found.length !== 2)
+      throw new TestEvidenceFailure({
+        code: "WRONG_COUNT",
+        what: "the Workers of the approved team",
+        expected: 2,
+        actual: found.length,
+      });
+    const workers: readonly [typeof first, typeof second] = [first, second];
     return { id: org.id, lead, workers };
   }
 
@@ -335,7 +366,7 @@ export function serverHelpers(t: () => TestServerClient) {
     answered(
       await t().request(
         "POST",
-        `/api/organizations/${id}/results/${submission!.id}/decision`,
+        `/api/organizations/${id}/results/${present(submission, "the submitted result").id}/decision`,
         { decision: "complete" }
       ),
       200,

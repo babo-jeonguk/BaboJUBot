@@ -66,12 +66,12 @@ describe("organization and agent memory", () => {
         write("organization", "조직 공통: 평가셋은 공개 평가셋"),
         {
           tool: "message_agent",
-          input: { recipientAgentId: worker!.id, body: "기억을 확인해 줘" },
+          input: { recipientAgentId: worker.id, body: "기억을 확인해 줘" },
         }
       )
     );
     agents.queue(
-      worker!.id,
+      worker.id,
       calls(
         recall("agent"),
         recall("organization"),
@@ -88,7 +88,7 @@ describe("organization and agent memory", () => {
       source: { agentId: org.lead.id },
     });
     expect(ok(lead2)).toMatchObject({ scope: "organization", agentId: null });
-    const [ownMemory, shared] = lastCalls(agents, worker!.id);
+    const [ownMemory, shared] = lastCalls(agents, worker.id);
     expect(recalled(ok(ownMemory))).toEqual([]);
     expect(recalled(ok(shared))).toEqual(["조직 공통: 평가셋은 공개 평가셋"]);
 
@@ -110,7 +110,7 @@ describe("organization and agent memory", () => {
         agentId: org.lead.id,
         scope: "organization",
       }),
-      expect.objectContaining({ agentId: worker!.id, scope: "agent" }),
+      expect.objectContaining({ agentId: worker.id, scope: "agent" }),
     ]);
     const logged = answered(
       await t.request("GET", `/api/organizations/${org.id}/events`),

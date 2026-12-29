@@ -268,7 +268,7 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
 
     const a = await researching(agents, "조직 A");
     const b = await researching(agents, "조직 B");
-    const worker = a.workers[0]!;
+    const worker = a.workers[0];
     agents.queue(
       a.lead.id,
       calls({

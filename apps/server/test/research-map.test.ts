@@ -14,6 +14,7 @@ import {
   calls,
   idle,
   ok,
+  recordId,
   reasons,
   scriptedAgents,
   serverHelpers,
@@ -87,7 +88,8 @@ describe("research map", () => {
       helpers(t);
     const org = await researching(agents, "지도 조직");
     const [w1] = org.workers;
-    const id = (i: number) => (state: ScriptState) => ok(state.calls[i]).id;
+    const id = (i: number) => (state: ScriptState) =>
+      recordId(ok(state.calls[i]));
     const assignedTask = (state: ScriptState) =>
       (
         state.request.wakeReasons.find(
@@ -98,7 +100,7 @@ describe("research map", () => {
       tool: T,
       input?: CallStep<T>["input"]
     ): CallStep<T> => ({ do: "call", tool, input });
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: [
         { do: "read_context" },
         step("create_research_node", () => ({
@@ -143,13 +145,13 @@ describe("research map", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "가설 세우기", assigneeAgentId: w1!.id },
+        input: { title: "가설 세우기", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업을 맡겨 주세요");
     await t.drain();
 
-    const run = agents.of(w1!.id)[0]!;
+    const run = agents.of(w1.id)[0]!;
     expect(run.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "create_research_node", ok: true },
       { tool: "create_research_node", ok: true },
@@ -163,16 +165,14 @@ describe("research map", () => {
       { tool: "get_research_map", ok: true },
     ]);
     const runId = run.request.identity.runId;
-    const [P, H, E] = [0, 1, 3].map((i) => ok(run.state.calls[i]).id) as [
-      string,
-      string,
-      string,
-    ];
+    const [P, H, E] = [0, 1, 3].map((i) =>
+      recordId(ok(run.state.calls[i]))
+    ) as [string, string, string];
     const [task] = await tasksOf(org.id);
     expect(task!.researchNodeId).toBe(H);
 
     const map = await mapOf(org.id);
-    const byWorker = { author: "agent", agentId: w1!.id, runId };
+    const byWorker = { author: "agent", agentId: w1.id, runId };
     expect(map.nodes).toEqual([
       expect.objectContaining({
         id: P,
@@ -220,7 +220,7 @@ describe("research map", () => {
     for (const e of events)
       expect(e.payload).toMatchObject({
         author: "agent",
-        agentId: w1!.id,
+        agentId: w1.id,
         runId,
         wokenAgentId: null,
       });
@@ -324,24 +324,24 @@ describe("research map", () => {
       })),
       attempt("create_task", () => ({
         title: "x",
-        assigneeAgentId: w1!.id,
+        assigneeAgentId: w1.id,
         researchNodeId: D,
       })),
     ];
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: tries,
     });
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "검증 작업", assigneeAgentId: w1!.id },
+        input: { title: "검증 작업", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
     await t.drain();
 
-    const run = agents.of(w1!.id)[0]!;
+    const run = agents.of(w1.id)[0]!;
     expect(run.state.calls.map(toolCallOutcome)).toEqual([
       {
         tool: "assign_research_node_parent",
@@ -480,7 +480,7 @@ describe("research map", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "문제 정리", assigneeAgentId: org.workers[0]!.id },
+        input: { title: "문제 정리", assigneeAgentId: org.workers[0].id },
       })
     );
     await say(org.id, "작업");
@@ -640,14 +640,14 @@ describe("research map", () => {
     const { H } = await seedMap(org.id);
     await t.drain();
     const editsBefore = (await mapEvents(org.id)).length;
-    agents.queue(org.workers[0]!.id, idle);
+    agents.queue(org.workers[0].id, idle);
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
         input: {
           title: "가설 검증",
-          assigneeAgentId: org.workers[0]!.id,
+          assigneeAgentId: org.workers[0].id,
           researchNodeId: H,
         },
       })

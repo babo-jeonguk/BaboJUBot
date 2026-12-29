@@ -48,9 +48,9 @@ describe("agent profile", () => {
     const [worker] = org.workers;
 
     // 고르지 않은 에이전트는 ID에서 정한 기본 얼굴이다.
-    const current = defaultAgentAppearance(worker!.id);
+    const current = defaultAgentAppearance(worker.id);
     expect(
-      (await organization(org.id)).agents.find((a) => a.id === worker!.id)
+      (await organization(org.id)).agents.find((a) => a.id === worker.id)
         ?.appearance
     ).toEqual(current);
     // 바꿀 얼굴은 지금 얼굴과 반드시 다르다: 색을 지금과 다른 값으로 둔다. 기본 얼굴은 매번 새 ID에서 정해지므로
@@ -64,12 +64,12 @@ describe("agent profile", () => {
       kind: "organization",
       organizationId: org.id,
     });
-    const renamed = await patch(org.id, worker!.id, {
+    const renamed = await patch(org.id, worker.id, {
       name: "  통계 담당  ",
       appearance: chosen,
     });
     expect(answered(renamed, 200, agentDetailSchema)).toMatchObject({
-      id: worker!.id,
+      id: worker.id,
       name: "통계 담당",
       appearance: chosen,
     });
@@ -78,8 +78,8 @@ describe("agent profile", () => {
       organizationId: org.id,
       payload: {
         by: "owner",
-        agentId: worker!.id,
-        name: { from: worker!.name, to: "통계 담당" },
+        agentId: worker.id,
+        name: { from: worker.name, to: "통계 담당" },
         appearance: chosen,
       },
     });
@@ -87,7 +87,7 @@ describe("agent profile", () => {
 
     // 저장된 이름·얼굴은 조직 상세에도 보이고, 다른 조직의 에이전트는 그대로다.
     const after = await organization(org.id);
-    expect(after.agents.find((a) => a.id === worker!.id)).toMatchObject({
+    expect(after.agents.find((a) => a.id === worker.id)).toMatchObject({
       name: "통계 담당",
       appearance: chosen,
     });
@@ -98,7 +98,7 @@ describe("agent profile", () => {
 
     // 같은 값이면 아무것도 남기지 않는다.
     const before = (await eventsOf(org.id)).length;
-    const same = await patch(org.id, worker!.id, { name: "통계 담당" });
+    const same = await patch(org.id, worker.id, { name: "통계 담당" });
     answered(same, 200, agentDetailSchema);
     expect(await eventsOf(org.id)).toHaveLength(before);
 
@@ -108,7 +108,7 @@ describe("agent profile", () => {
     await t.drain();
     const [lastRun] = agents.of(org.lead.id).slice(-1);
     expect(
-      lastRun!.request.context.team.find((m) => m.id === worker!.id)?.name
+      lastRun!.request.context.team.find((m) => m.id === worker.id)?.name
     ).toBe("통계 담당");
   });
 
@@ -120,7 +120,7 @@ describe("agent profile", () => {
     const other = await researching(agents, "남의 조직");
     const [worker] = org.workers;
 
-    const outside = await patch(org.id, other.workers[0]!.id, {
+    const outside = await patch(org.id, other.workers[0].id, {
       name: "가로채기",
     });
     expect({ status: outside.status, body: outside.body }).toEqual({
@@ -136,19 +136,19 @@ describe("agent profile", () => {
       status: 404,
       body: { error: { code: "not_found" } },
     });
-    const malformed = await patch("not-a-uuid", worker!.id, { name: "x" });
+    const malformed = await patch("not-a-uuid", worker.id, { name: "x" });
     expect({ status: malformed.status, body: malformed.body }).toEqual({
       status: 404,
       body: { error: { code: "not_found" } },
     });
     expect(
       (await organization(other.id)).agents.find(
-        (a) => a.id === other.workers[0]!.id
+        (a) => a.id === other.workers[0].id
       )?.name
-    ).toBe(other.workers[0]!.name);
+    ).toBe(other.workers[0].name);
 
     // 같은 조직의 다른 이름은 대소문자만 달라도 겹친다. 다른 조직의 이름은 상관없다.
-    const taken = await patch(org.id, worker!.id, {
+    const taken = await patch(org.id, worker.id, {
       name: org.lead.name.toUpperCase(),
     });
     expect({ status: taken.status, body: taken.body }).toEqual({
@@ -156,7 +156,7 @@ describe("agent profile", () => {
       body: { error: { code: "name_taken" } },
     });
     answered(
-      await patch(org.id, worker!.id, { name: other.workers[0]!.name }),
+      await patch(org.id, worker.id, { name: other.workers[0].name }),
       200,
       agentDetailSchema
     );

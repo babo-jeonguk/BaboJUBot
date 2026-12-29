@@ -280,7 +280,7 @@ describe("provider connections and agent choices", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "자료 조사", assigneeAgentId: w1!.id },
+        input: { title: "자료 조사", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업을 나눠 주세요");
@@ -290,13 +290,13 @@ describe("provider connections and agent choices", () => {
     ).toEqual(new Set(["fake-2"]));
     expect(connections.runsOf(org.lead.id)[0]!.model).toBe("fake-2-max");
     // 모델을 비운 에이전트의 요청은 모델이 비어 프로바이더 기본 모델을 쓴다.
-    expect(connections.runsOf(w1!.id)).toEqual([
+    expect(connections.runsOf(w1.id)).toEqual([
       { provider: "fake", model: null, resumed: false },
     ]);
     const listed = await runsOf(org.id);
     expect(
       listed
-        .filter((r) => r.agentId === w1!.id)
+        .filter((r) => r.agentId === w1.id)
         .map((r) => [r.provider, r.model])
     ).toEqual([["fake", null]]);
 
@@ -308,7 +308,7 @@ describe("provider connections and agent choices", () => {
       200,
       providerSettingsSchema
     );
-    expect(await agentOf(org.id, w1!.id)).toMatchObject({
+    expect(await agentOf(org.id, w1.id)).toMatchObject({
       provider: "fake",
       model: null,
     });

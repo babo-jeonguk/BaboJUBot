@@ -165,7 +165,7 @@ describe("notification outbox and fake channel", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "오류 분류", assigneeAgentId: org.workers[0]!.id },
+        input: { title: "오류 분류", assigneeAgentId: org.workers[0].id },
       })
     );
     await say(org.id, "작업을 맡겨 주세요");
@@ -666,7 +666,7 @@ describe("channel replies", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "오류 분류", assigneeAgentId: org.workers[0]!.id },
+        input: { title: "오류 분류", assigneeAgentId: org.workers[0].id },
       })
     );
     await say(org.id, "작업을 맡겨 주세요");
@@ -732,7 +732,7 @@ describe("channel replies", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "오류 분류", assigneeAgentId: org.workers[0]!.id },
+        input: { title: "오류 분류", assigneeAgentId: org.workers[0].id },
       })
     );
     await say(org.id, "작업을 맡겨 주세요");

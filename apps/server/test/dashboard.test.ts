@@ -117,11 +117,11 @@ describe("organization dashboard", () => {
       calls(
         {
           tool: "create_task",
-          input: { title: "A 작업 1", assigneeAgentId: a.workers[0]!.id },
+          input: { title: "A 작업 1", assigneeAgentId: a.workers[0].id },
         },
         {
           tool: "create_task",
-          input: { title: "A 작업 2", assigneeAgentId: a.workers[1]!.id },
+          input: { title: "A 작업 2", assigneeAgentId: a.workers[1].id },
         }
       )
     );
@@ -129,7 +129,7 @@ describe("organization dashboard", () => {
       b.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "B 작업", assigneeAgentId: b.workers[0]!.id },
+        input: { title: "B 작업", assigneeAgentId: b.workers[0].id },
       })
     );
     await say(a.id, "작업을 나눠 주세요");
@@ -264,7 +264,7 @@ describe("organization dashboard", () => {
 
     const seoul = await dashboard(org.id, "Asia/Seoul");
     expect(seoul.asOf).toBe("2026-10-28T01:00:00.000Z");
-    expect(seoul.days[0]!.date).toBe("2026-10-15");
+    expect(seoul.days[0].date).toBe("2026-10-15");
     expect(seoul.days.at(-1)!.date).toBe("2026-10-28");
     // 오늘은 서울 10/29 00:00에 끝난다. 화면은 이 시각까지 기다렸다 다시 불러온다.
     expect(seoul.nextDayAt).toBe("2026-10-28T15:00:00.000Z");
@@ -287,7 +287,7 @@ describe("organization dashboard", () => {
     });
 
     const utc = await dashboard(org.id, "UTC");
-    expect(utc.days[0]!.date).toBe("2026-10-15");
+    expect(utc.days[0].date).toBe("2026-10-15");
     expect(utc.days.at(-1)!.date).toBe("2026-10-28");
     expect(utc.nextDayAt).toBe("2026-10-29T00:00:00.000Z");
     // UTC 10/14의 두 실행 시도는 14일 밖이다. 마지막 실행 시도는 10/27에 시작해 10/28에 끝났다.
@@ -383,10 +383,10 @@ describe("running runs on the dashboard and home", () => {
       providerSettingsSchema
     );
     const a = await researching(agents, "실행 중 A");
-    stuckOn.agentId = a.workers[0]!.id;
+    stuckOn.agentId = a.workers[0].id;
     const b = await createOrganization("실행 중 B");
     const idleOrg = await createOrganization("쉬는 조직");
-    agents.queue(a.workers[1]!.id, {
+    agents.queue(a.workers[1].id, {
       steps: [{ do: "hold", until: held.wait }],
     });
     agents.queue(b.lead.id, { steps: [{ do: "hold", until: heldB.wait }] });
@@ -395,11 +395,11 @@ describe("running runs on the dashboard and home", () => {
       calls(
         {
           tool: "create_task",
-          input: { title: "긴 작업 1", assigneeAgentId: a.workers[0]!.id },
+          input: { title: "긴 작업 1", assigneeAgentId: a.workers[0].id },
         },
         {
           tool: "create_task",
-          input: { title: "긴 작업 2", assigneeAgentId: a.workers[1]!.id },
+          input: { title: "긴 작업 2", assigneeAgentId: a.workers[1].id },
         }
       )
     );
@@ -453,7 +453,7 @@ describe("running runs on the dashboard and home", () => {
     answered(
       await t.request(
         "POST",
-        `/api/organizations/${a.id}/agents/${a.workers[0]!.id}/pause`,
+        `/api/organizations/${a.id}/agents/${a.workers[0].id}/pause`,
         {}
       ),
       200,
@@ -479,7 +479,7 @@ describe("running runs on the dashboard and home", () => {
       running.map((r) => r.id).sort()
     );
     expect(
-      summary.runningRuns.find((r) => r.agentId === a.workers[0]!.id)
+      summary.runningRuns.find((r) => r.agentId === a.workers[0].id)
     ).toMatchObject({ status: "running", cancelReason: "agent_paused" });
     expect((await dashboard(b.id)).runningRuns).toEqual([
       expect.objectContaining({ agentId: b.lead.id, cancelReason: null }),

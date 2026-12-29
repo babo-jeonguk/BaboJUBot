@@ -34,12 +34,12 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   const t = await serveTest(owner, { runtime: agents.runtime });
   const { researching, say, tasksOf } = serverHelpers(() => t);
   const org = await researching(agents, "파일 조직");
-  agents.queue(org.workers[0]!.id, idle);
+  agents.queue(org.workers[0].id, idle);
   agents.queue(
     org.lead.id,
     calls({
       tool: "create_task",
-      input: { title: "파일 검증", assigneeAgentId: org.workers[0]!.id },
+      input: { title: "파일 검증", assigneeAgentId: org.workers[0].id },
     })
   );
   await say(org.id, "작업 만들기");

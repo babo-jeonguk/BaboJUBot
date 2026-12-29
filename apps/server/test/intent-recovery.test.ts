@@ -26,12 +26,7 @@ import {
   orgTools,
 } from "@babojubot/contracts";
 import type { z } from "zod";
-import {
-  acceptIntent,
-  controlAgent,
-  findIntentByKey,
-  type Database,
-} from "@babojubot/db";
+import { acceptIntent, controlAgent, findIntentByKey } from "@babojubot/db";
 import {
   failArtifactRecord,
   insertCompletedIntent,
@@ -360,10 +355,10 @@ async function heldLead(
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "근거 정리", assigneeAgentId: org.workers[0]!.id },
+        input: { title: "근거 정리", assigneeAgentId: org.workers[0].id },
       })
     );
-    agents.queue(org.workers[0]!.id, idle);
+    agents.queue(org.workers[0].id, idle);
     await say(org.id, "작업 만들기");
     await t.drain();
     return org;
@@ -416,7 +411,7 @@ async function heldLead(
       restarted ?? t,
     baseUrl,
     other: other && { org: other, task: otherTask! },
-    db: t.db as Database,
+    db: t.db,
   };
 }
 
@@ -964,7 +959,7 @@ describe("execution intent recovery across a server restart", () => {
     const { agents, org, task, held, api, restart, db } =
       await heldLead("단계 변경 조직");
     const token = held.access.token;
-    const assigneeAgentId = org.workers[0]!.id;
+    const assigneeAgentId = org.workers[0].id;
     const created = await api.tool(
       token,
       "/tasks",
@@ -1685,7 +1680,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
 
   it("returns the first result to a same-key retransmission whose stage check runs after the first call settled and the stage closed the tool", async () => {
     const { org, held, api, db } = await heldLead("단계 경합 조직");
-    const assigneeAgentId = org.workers[0]!.id;
+    const assigneeAgentId = org.workers[0].id;
     const body = { title: "경합 작업", assigneeAgentId };
     const stored = draft("create_task", body, "k-stage-race");
     const result = {

@@ -51,7 +51,7 @@ describe("idempotency key on write tools", () => {
       });
     const task = {
       title: "한 번만 만들 작업",
-      assigneeAgentId: org.workers[0]!.id,
+      assigneeAgentId: org.workers[0].id,
     };
     // 이 호출이 남기는 Event: 작업 생성과 Lead 실행 시도의 활동. 할당받은 작업자의 실행 시도는 따로 진행된다.
     const events = async () =>
@@ -105,7 +105,7 @@ describe("idempotency key on write tools", () => {
       "한 번만 만들 작업",
     ]);
     // 같은 키로 돌려준 호출은 담당자를 다시 깨우지 않는다(할당 깨우기 두 개: task-1, task-2).
-    const worker = agents.of(org.workers[0]!.id);
+    const worker = agents.of(org.workers[0].id);
     expect(
       worker
         .flatMap((r) => r.request.wakeReasons)

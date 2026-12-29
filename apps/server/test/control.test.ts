@@ -366,7 +366,7 @@ describe("running runs", () => {
     const t = await serveTest(owner, { runtime: agents.runtime });
     const { researching, say, get, runsOf } = helpers(t);
     const org = await researching(agents, "오래 실행 중인 작업자");
-    const worker = org.workers[0]!;
+    const worker = org.workers[0];
     const gate = owner.gate();
     agents.queue(worker.id, { steps: [{ do: "hold", until: gate.wait }] });
     agents.queue(
@@ -415,48 +415,45 @@ describe("agent pause and resume", () => {
     const org = await researching(agents, "에이전트 일시정지 조직");
     const [held, free] = org.workers;
     expect(
-      answered(await control(org.id, "pause", held!.id), 200, agentDetailSchema)
+      answered(await control(org.id, "pause", held.id), 200, agentDetailSchema)
     ).toMatchObject({
-      id: held!.id,
+      id: held.id,
       paused: true,
     });
 
-    agents.queue(held!.id, idle, idle);
-    agents.queue(free!.id, idle);
+    agents.queue(held.id, idle, idle);
+    agents.queue(free.id, idle);
     agents.queue(
       org.lead.id,
       calls(
         {
           tool: "create_task",
-          input: { title: "멈춘 작업자 작업", assigneeAgentId: held!.id },
+          input: { title: "멈춘 작업자 작업", assigneeAgentId: held.id },
         },
         {
           tool: "create_task",
-          input: { title: "다른 작업자 작업", assigneeAgentId: free!.id },
+          input: { title: "다른 작업자 작업", assigneeAgentId: free.id },
         }
       )
     );
     await say(org.id, "작업을 나눠 주세요");
     await t.drain();
-    expect(await runsOf(org.id, held!.id)).toEqual([]);
-    expect(await runsOf(org.id, free!.id)).toHaveLength(1);
+    expect(await runsOf(org.id, held.id)).toEqual([]);
+    expect(await runsOf(org.id, free.id)).toHaveLength(1);
 
     answered(await control(org.id, "pause"), 200, organizationSchema);
     answered(await control(org.id, "resume"), 200, organizationSchema);
     await t.drain();
-    expect(await runsOf(org.id, held!.id)).toEqual([]);
-    expect((await agentDetail(org.id, held!.id)).paused).toBe(true);
+    expect(await runsOf(org.id, held.id)).toEqual([]);
+    expect((await agentDetail(org.id, held.id)).paused).toBe(true);
 
     expect(
-      answered(
-        await control(org.id, "resume", held!.id),
-        200,
-        agentDetailSchema
-      ).paused
+      answered(await control(org.id, "resume", held.id), 200, agentDetailSchema)
+        .paused
     ).toBe(false);
     await t.drain();
-    expect(await runsOf(org.id, held!.id)).toHaveLength(1);
-    expect(agents.of(held!.id)[0]!.request.wakeReasons).toMatchObject([
+    expect(await runsOf(org.id, held.id)).toHaveLength(1);
+    expect(agents.of(held.id)[0]!.request.wakeReasons).toMatchObject([
       { kind: "task_assigned", title: "멈춘 작업자 작업" },
     ]);
     expect(
@@ -464,9 +461,9 @@ describe("agent pause and resume", () => {
     ).toMatchObject([
       {
         type: "agent.paused",
-        payload: { by: "owner", agentId: held!.id, runId: null },
+        payload: { by: "owner", agentId: held.id, runId: null },
       },
-      { type: "agent.resumed", payload: { by: "owner", agentId: held!.id } },
+      { type: "agent.resumed", payload: { by: "owner", agentId: held.id } },
     ]);
   });
 

@@ -113,7 +113,7 @@ function helpers(t: ServedTest) {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "오류 유형 분류", assigneeAgentId: org.workers[0]!.id },
+        input: { title: "오류 유형 분류", assigneeAgentId: org.workers[0].id },
       })
     );
     await say(org.id, "작업을 맡겨 주세요");
@@ -219,7 +219,7 @@ describe("result submission and final completion", () => {
           taskId: org.task.id,
           title: org.artifact.title,
           format: "markdown",
-          createdByAgentId: org.workers[0]!.id,
+          createdByAgentId: org.workers[0].id,
           createdByRunId: org.artifact.createdByRunId,
           createdAt: org.artifact.createdAt,
         },
@@ -473,7 +473,7 @@ describe("result submission and final completion", () => {
           tool: "create_task",
           input: () => ({
             title: "늦은 작업",
-            assigneeAgentId: org.workers[0]!.id,
+            assigneeAgentId: org.workers[0].id,
           }),
           allowRefusal: true,
         },
@@ -530,7 +530,7 @@ describe("result submission and final completion", () => {
     const [w1] = org.workers;
 
     agents.queue(
-      w1!.id,
+      w1.id,
       calls({
         tool: "submit_result",
         input: { summary: "작업자 제출", artifactIds: [org.artifact.id] },
@@ -562,7 +562,7 @@ describe("result submission and final completion", () => {
         },
         {
           tool: "message_agent",
-          input: { recipientAgentId: w1!.id, body: "제출을 시도해 보세요" },
+          input: { recipientAgentId: w1.id, body: "제출을 시도해 보세요" },
         }
       )
     );
@@ -591,7 +591,7 @@ describe("result submission and final completion", () => {
       },
       { tool: "message_agent", ok: true },
     ]);
-    expect(agents.of(w1!.id).at(-1)!.state.calls.map(toolCallOutcome)).toEqual([
+    expect(agents.of(w1.id).at(-1)!.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "submit_result", ok: false, status: 403, code: "forbidden" },
     ]);
     expect(await submissions(org.id)).toEqual([]);

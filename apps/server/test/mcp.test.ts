@@ -215,7 +215,7 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
   const other = await researching(agents, "다른 조직");
   const workerGate = owner.gate();
   let workerToken = "";
-  agents.queue(org.workers[0]!.id, (request) => {
+  agents.queue(org.workers[0].id, (request) => {
     workerToken = request.access.token;
     return { steps: [{ do: "hold", until: workerGate.wait }] };
   });
@@ -223,7 +223,7 @@ it("preserves worker Role refusal, organization isolation, policy decisions and 
     org.lead.id,
     calls({
       tool: "create_task",
-      input: { title: "권한 검증", assigneeAgentId: org.workers[0]!.id },
+      input: { title: "권한 검증", assigneeAgentId: org.workers[0].id },
     })
   );
   await say(org.id, "분담");

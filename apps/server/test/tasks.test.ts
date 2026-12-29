@@ -13,6 +13,7 @@ import {
   calls,
   idle,
   ok,
+  recordId,
   reasons,
   scriptedAgents,
   serverHelpers,
@@ -51,7 +52,7 @@ describe("tasks and worker runs", () => {
         input: {
           title: "오류 유형 분류",
           description: "평가셋 오류를 유형별로 나눈다",
-          assigneeAgentId: w1!.id,
+          assigneeAgentId: w1.id,
         },
       })
     );
@@ -59,7 +60,7 @@ describe("tasks and worker runs", () => {
     await t.drain();
 
     const [task] = await tasksOf(org.id);
-    const workerRun = agents.of(w1!.id)[0]!;
+    const workerRun = agents.of(w1.id)[0]!;
     expect(workerRun.request.wakeReasons).toEqual([
       expect.objectContaining({
         kind: "task_assigned",
@@ -76,17 +77,17 @@ describe("tasks and worker runs", () => {
       ["complete_task", true],
     ]);
     const workerRunId = workerRun.request.identity.runId;
-    const node = ok(workerRun.state.calls[3]);
+    const nodeId = recordId(ok(workerRun.state.calls[3]));
     expect(task).toMatchObject({
       status: "completed",
-      researchNodeId: node.id,
-      assigneeAgentId: w1!.id,
+      researchNodeId: nodeId,
+      assigneeAgentId: w1.id,
       parentTaskId: null,
       createdByAgentId: org.lead.id,
       startedAt: expect.any(String),
       report: {
         summary: expect.stringContaining("오류 유형 분류"),
-        agentId: w1!.id,
+        agentId: w1.id,
         runId: workerRunId,
       },
     });
@@ -96,7 +97,7 @@ describe("tasks and worker runs", () => {
       expect.objectContaining({
         taskId: task!.id,
         format: "markdown",
-        createdByAgentId: w1!.id,
+        createdByAgentId: w1.id,
         createdByRunId: workerRunId,
       }),
     ]);
@@ -115,10 +116,10 @@ describe("tasks and worker runs", () => {
         taskId: task!.id,
         title: "오류 유형 분류",
         summary: task!.report!.summary,
-        completedByAgentId: w1!.id,
+        completedByAgentId: w1.id,
       },
     ]);
-    expect(agents.of(org.workers[1]!.id)).toEqual([]);
+    expect(agents.of(org.workers[1].id)).toEqual([]);
 
     const types = (await eventsOf(org.id)).filter(
       (e) => e.type.startsWith("task.") || e.type === "artifact.recorded"
@@ -128,16 +129,16 @@ describe("tasks and worker runs", () => {
         "task.created",
         expect.objectContaining({
           agentId: org.lead.id,
-          assigneeAgentId: w1!.id,
-          wokenAgentId: w1!.id,
+          assigneeAgentId: w1.id,
+          wokenAgentId: w1.id,
         }),
       ],
-      ["task.started", expect.objectContaining({ agentId: w1!.id })],
+      ["task.started", expect.objectContaining({ agentId: w1.id })],
       ["artifact.recorded", expect.objectContaining({ taskId: task!.id })],
       [
         "task.completed",
         expect.objectContaining({
-          agentId: w1!.id,
+          agentId: w1.id,
           runId: workerRunId,
           wokenAgentId: org.lead.id,
         }),
@@ -152,21 +153,21 @@ describe("tasks and worker runs", () => {
     const org = await researching(agents, "부모 작업 조직");
     const [w1, w2] = org.workers;
     // 부모 작업은 연구원 1이, 하위 작업 둘은 연구원 2가 맡는다. 연구원 1은 받은 할당을 읽기만 한다.
-    agents.queue(w1!.id, idle);
+    agents.queue(w1.id, idle);
     agents.queue(org.lead.id, {
       steps: [
         {
           do: "call",
           tool: "create_task",
-          input: () => ({ title: "부모", assigneeAgentId: w1!.id }),
+          input: () => ({ title: "부모", assigneeAgentId: w1.id }),
         },
         ...["하위 A", "하위 B"].map((title): Script["steps"][number] => ({
           do: "call",
           tool: "create_task",
           input: (state) => ({
             title,
-            assigneeAgentId: w2!.id,
-            parentTaskId: ok(state.calls[0]).id,
+            assigneeAgentId: w2.id,
+            parentTaskId: recordId(ok(state.calls[0])),
           }),
         })),
       ],
@@ -176,7 +177,7 @@ describe("tasks and worker runs", () => {
     // 연구원 2: 첫 실행 시도(하위 A 할당이 먼저 생기므로 늘 포함)에서 하위 A만 두 번 완료를 시도하고,
     // 하위 B 할당이 다음 실행 시도로 따로 오면 읽기만 한다.
     agents.queue(
-      w2!.id,
+      w2.id,
       {
         steps: [
           { do: "read_context" },
@@ -201,7 +202,7 @@ describe("tasks and worker runs", () => {
 
     const a = await childA();
     expect(a.status).toBe("completed");
-    expect(agents.of(w2!.id)[0]!.state.calls).toEqual([
+    expect(agents.of(w2.id)[0]!.state.calls).toEqual([
       { tool: "complete_task", ok: true, output: a },
       {
         tool: "complete_task",
@@ -211,9 +212,9 @@ describe("tasks and worker runs", () => {
       },
     ]);
     expect(
-      reasons(agents.of(w1!.id)).filter((r) => r.kind === "task_completed")
+      reasons(agents.of(w1.id)).filter((r) => r.kind === "task_completed")
     ).toEqual([
-      expect.objectContaining({ taskId: a.id, completedByAgentId: w2!.id }),
+      expect.objectContaining({ taskId: a.id, completedByAgentId: w2.id }),
     ]);
     expect(
       (await tasksOf(org.id)).find((k) => k.title === "하위 B")!.status
@@ -226,7 +227,7 @@ describe("tasks and worker runs", () => {
       (e) => e.type === "task.completed"
     );
     expect(completed.map((e) => e.payload)).toEqual([
-      expect.objectContaining({ taskId: a.id, wokenAgentId: w1!.id }),
+      expect.objectContaining({ taskId: a.id, wokenAgentId: w1.id }),
     ]);
   });
 
@@ -236,12 +237,12 @@ describe("tasks and worker runs", () => {
     const { researching, say, tasksOf, taskDetail } = helpers(t);
     const org = await researching(agents, "작업 규칙 조직");
     const [w1, w2] = org.workers;
-    agents.queue(w1!.id, idle);
+    agents.queue(w1.id, idle);
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "규칙", assigneeAgentId: w1!.id },
+        input: { title: "규칙", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
@@ -251,17 +252,17 @@ describe("tasks and worker runs", () => {
 
     // 연구원 1에게 메시지로 깨어난 연구원 2가 시도한다.
     agents.queue(
-      w2!.id,
+      w2.id,
       calls(
         { tool: "start_task", input: params },
         { tool: "complete_task", input: { ...params, summary: "남의 작업" } }
       )
     );
     agents.queue(
-      w1!.id,
+      w1.id,
       calls({
         tool: "message_agent",
-        input: { recipientAgentId: w2!.id, body: "제 작업을 봐 줄래요?" },
+        input: { recipientAgentId: w2.id, body: "제 작업을 봐 줄래요?" },
       }),
       idle
     );
@@ -270,7 +271,7 @@ describe("tasks and worker runs", () => {
       calls(
         {
           tool: "message_agent",
-          input: { recipientAgentId: w1!.id, body: "진행해 주세요" },
+          input: { recipientAgentId: w1.id, body: "진행해 주세요" },
         },
         { tool: "start_task", input: params },
         {
@@ -292,7 +293,7 @@ describe("tasks and worker runs", () => {
         tool: "message_agent",
         ok: true,
         output: expect.objectContaining({
-          recipientAgentId: w1!.id,
+          recipientAgentId: w1.id,
           body: "진행해 주세요",
         }),
       },
@@ -321,15 +322,15 @@ describe("tasks and worker runs", () => {
         code: "invalid_input",
       },
     ]);
-    const workerCalls = agents.of(w2!.id).flatMap((r) => r.state.calls);
+    const workerCalls = agents.of(w2.id).flatMap((r) => r.state.calls);
     expect(workerCalls).toEqual([
       { tool: "start_task", ok: false, status: 403, code: "not_assignee" },
       { tool: "complete_task", ok: false, status: 403, code: "not_assignee" },
     ]);
-    expect(reasons(agents.of(w2!.id))).toEqual([
+    expect(reasons(agents.of(w2.id))).toEqual([
       expect.objectContaining({
         kind: "agent_to_agent_message",
-        senderAgentId: w1!.id,
+        senderAgentId: w1.id,
         body: "제 작업을 봐 줄래요?",
       }),
     ]);
@@ -355,7 +356,7 @@ describe("tasks and worker runs", () => {
     const workerBusy = owner.gate();
     const leadMayGo = owner.gate();
     const leadDone = owner.gate();
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: [{ do: "read_context" }, { do: "hold", until: workerBusy.wait }],
     });
     agents.queue(org.lead.id, {
@@ -364,7 +365,7 @@ describe("tasks and worker runs", () => {
           do: "call",
           tool: "message_agent",
           input: () => ({
-            recipientAgentId: w1!.id,
+            recipientAgentId: w1.id,
             body: "잠시 기다려 주세요",
           }),
         },
@@ -372,13 +373,13 @@ describe("tasks and worker runs", () => {
         {
           do: "call",
           tool: "create_task",
-          input: () => ({ title: "조정 작업", assigneeAgentId: w1!.id }),
+          input: () => ({ title: "조정 작업", assigneeAgentId: w1.id }),
         },
         {
           do: "call",
           tool: "complete_task",
           input: (state) => ({
-            taskId: ok(state.calls[1]).id,
+            taskId: recordId(ok(state.calls[1])),
             summary: "Lead가 먼저 정리했습니다",
           }),
         },
@@ -401,7 +402,7 @@ describe("tasks and worker runs", () => {
     workerBusy.open();
     await t.drain();
 
-    const next = agents.of(w1!.id).at(-1)!;
+    const next = agents.of(w1.id).at(-1)!;
     expect(next.request.wakeReasons.map((r) => r.kind)).toEqual([
       "task_assigned",
       "task_comment",
@@ -427,7 +428,7 @@ describe("tasks and worker runs", () => {
         output: expect.objectContaining({
           taskId: task!.id,
           author: "agent",
-          agentId: w1!.id,
+          agentId: w1.id,
         }),
       },
     ]);
@@ -438,7 +439,7 @@ describe("tasks and worker runs", () => {
       artifacts: [],
       comments: [
         expect.objectContaining({ author: "owner" }),
-        expect.objectContaining({ author: "agent", agentId: w1!.id }),
+        expect.objectContaining({ author: "agent", agentId: w1.id }),
       ],
     });
     const types = (await eventsOf(org.id)).map((e) => e.type);
@@ -459,7 +460,7 @@ describe("tasks and worker runs", () => {
       "\u0001".repeat(artifactContentMaxLength),
       "a".repeat(artifactContentMaxLength + 1),
     ];
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: contents.map((content, i) => ({
         do: "call",
         tool: "record_artifact",
@@ -481,13 +482,13 @@ describe("tasks and worker runs", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "큰 산출물", assigneeAgentId: w1!.id },
+        input: { title: "큰 산출물", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
     await t.drain();
 
-    const run = agents.of(w1!.id)[0]!;
+    const run = agents.of(w1.id)[0]!;
     expect(run.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "record_artifact", ok: true },
       { tool: "record_artifact", ok: true },
@@ -538,7 +539,7 @@ describe("tasks and worker runs", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "댓글 작업", assigneeAgentId: w1!.id },
+        input: { title: "댓글 작업", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
@@ -561,7 +562,7 @@ describe("tasks and worker runs", () => {
     });
     await t.drain();
 
-    const woken = agents.of(w1!.id).at(-1)!;
+    const woken = agents.of(w1.id).at(-1)!;
     expect(woken.request.wakeReasons).toEqual([
       {
         kind: "task_comment",
@@ -581,19 +582,19 @@ describe("tasks and worker runs", () => {
       }),
       expect.objectContaining({
         author: "agent",
-        agentId: w1!.id,
+        agentId: w1.id,
         runId: woken.request.identity.runId,
         body: expect.stringContaining("근거를 보강해 주세요"),
       }),
     ]);
     // 에이전트 댓글은 아무도 깨우지 않는다.
-    expect(agents.of(w1!.id)).toHaveLength(2);
+    expect(agents.of(w1.id)).toHaveLength(2);
     expect(
       (await eventsOf(org.id))
         .filter((e) => e.type === "task.commented")
         .map((e) => e.payload)
     ).toEqual([
-      expect.objectContaining({ author: "owner", wokenAgentId: w1!.id }),
+      expect.objectContaining({ author: "owner", wokenAgentId: w1.id }),
       expect.objectContaining({ author: "agent", wokenAgentId: null }),
     ]);
 
@@ -624,14 +625,14 @@ describe("tasks and worker runs", () => {
     const org = await researching(agents, "실행 중 댓글 조직");
     const [w1] = org.workers;
     const gate = owner.gate();
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: [{ do: "read_context" }, { do: "hold", until: gate.wait }],
     });
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "긴 작업", assigneeAgentId: w1!.id },
+        input: { title: "긴 작업", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
@@ -655,7 +656,7 @@ describe("tasks and worker runs", () => {
     gate.open();
     await t.drain();
 
-    const [held, next] = agents.of(w1!.id);
+    const [held, next] = agents.of(w1.id);
     expect(held!.request.wakeReasons.map((r) => r.kind)).toEqual([
       "task_assigned",
     ]);

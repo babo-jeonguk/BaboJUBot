@@ -776,7 +776,7 @@ describe.each([
               signal,
             }
           );
-          return { status: res.status, body: (await res.json()) as unknown };
+          return { status: res.status, body: await res.json() };
         },
         { cancel: { endMs: stageTierMs.step } }
       );

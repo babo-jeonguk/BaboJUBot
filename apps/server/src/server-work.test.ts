@@ -169,7 +169,7 @@ describe("stopping while a request fails", () => {
     const answered = owner.acquire(
       async (signal) => {
         const res = await fetch(url + "/fails", { signal });
-        return { status: res.status, body: (await res.json()) as unknown };
+        return { status: res.status, body: await res.json() };
       },
       "ends by itself",
       "GET /fails",

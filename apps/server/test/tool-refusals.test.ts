@@ -724,7 +724,7 @@ it("refuses another organization's records as unknown ones and Lead tools to a w
     const held = await heldRun(id, lead.id, async () => {
       message = (await helpers.say(id, `${name}의 일`)).id;
     });
-    const peer = workers[0]!.id;
+    const peer = workers[0].id;
     const worker = await heldRun(id, peer, () =>
       callOk(t, held.caller, "message_agent", {
         recipientAgentId: peer,
