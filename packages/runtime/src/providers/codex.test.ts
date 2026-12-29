@@ -1203,45 +1203,38 @@ describe("one app-server connection per call", () => {
       );
     });
 
-    it.each([
-      { code: -32600, message: "not found" },
-      // 거절의 글에 되돌아온 모델 이름은 로그인 문제가 아니다.
-      { code: -32602, message: "Unknown model: authentication-test" },
-    ])(
-      "starts one new thread only when the program refuses the old one with $message, with the usage counted from zero",
-      async (error) => {
-        const t = await scripted({
-          "thread/resume": [{ error }],
-          "thread/start": [thread],
-          "turn/start": [turnThatCompletes("thread-new")],
-        });
-        const w = watch();
-        const result = await folders.within(
-          t.provider.adapter.execute(resumed(), w.control()),
-          "PROVIDER_EXECUTE"
-        );
-        expect(result.stopReason).toBe("completed");
-        expect(result.nextSession?.id).toBe("thread-new");
-        expect(result.usage).toEqual({
-          inputTokens: 4,
-          outputTokens: 2,
-          cacheReadTokens: null,
-          cacheWriteTokens: null,
-          costUsd: null,
-        });
-        expect(w.progress).toEqual([
-          "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
-          "프로바이더가 작업을 시작했습니다.",
-        ]);
-        expect(await t.methods()).toEqual([
-          "initialize",
-          "initialized",
-          "thread/resume",
-          "thread/start",
-          "turn/start",
-        ]);
-      }
-    );
+    it("starts one new thread only when the program refuses the old one, with the usage counted from zero", async () => {
+      const t = await scripted({
+        "thread/resume": [{ error: { code: -32600, message: "not found" } }],
+        "thread/start": [thread],
+        "turn/start": [turnThatCompletes("thread-new")],
+      });
+      const w = watch();
+      const result = await folders.within(
+        t.provider.adapter.execute(resumed(), w.control()),
+        "PROVIDER_EXECUTE"
+      );
+      expect(result.stopReason).toBe("completed");
+      expect(result.nextSession?.id).toBe("thread-new");
+      expect(result.usage).toEqual({
+        inputTokens: 4,
+        outputTokens: 2,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        costUsd: null,
+      });
+      expect(w.progress).toEqual([
+        "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
+        "프로바이더가 작업을 시작했습니다.",
+      ]);
+      expect(await t.methods()).toEqual([
+        "initialize",
+        "initialized",
+        "thread/resume",
+        "thread/start",
+        "turn/start",
+      ]);
+    });
 
     describe.each([
       ["no id", undefined],
@@ -1309,42 +1302,6 @@ describe("one app-server connection per call", () => {
         ]);
       });
     });
-
-    describe.each(["Authentication required", "Please log in to continue"])(
-      "when the program refuses a request with %j",
-      (message) => {
-        const refused = { error: { code: -32600, message } };
-        it.each([
-          ["initialize", [], request()],
-          ["thread/start", ["initialized"], request()],
-          ["thread/resume", ["initialized"], resumed()],
-          ["turn/start", ["initialized", "thread/start"], request()],
-        ])("needs a login after %s", async (method, between, asked) => {
-          const t = await scripted({
-            "thread/start": [thread],
-            [method]: [refused],
-          });
-          const result = await folders.within(
-            t.provider.adapter.execute(asked, watch().control()),
-            "PROVIDER_EXECUTE"
-          );
-          expect(result).toEqual({
-            stopReason: "failed",
-            error: expect.any(String),
-            errorCode: "login_required",
-            summary: null,
-            usage: null,
-            nextSession: null,
-          });
-          // 거절된 요청이 마지막이다: 새 세션으로 다시 시작하지 않는다.
-          expect(await t.methods()).toEqual([
-            ...(method === "initialize" ? [] : ["initialize"]),
-            ...between,
-            method,
-          ]);
-        });
-      }
-    );
 
     it("tries the new thread only once when it is refused too", async () => {
       const refused = { error: { code: -32600, message: "no" } };

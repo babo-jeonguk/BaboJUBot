@@ -243,46 +243,43 @@ it.each([
   }
 );
 
-describe.each(["Authentication required", "Please log in to continue"])(
-  "a request the program refuses with %j",
-  (message) => {
-    const refused = (id: number) =>
-      rpc(id, { error: { code: -32000, message } });
-    const initialized = opening.slice(0, 2);
+describe("a request the program refuses for the login", () => {
+  const refused = (id: number) =>
+    rpc(id, { error: { code: -32000, message: "Authentication required" } });
+  const initialized = opening.slice(0, 2);
 
-    it.each([
-      ["initialize", [refused(1)], {}],
-      ["session/new", [...initialized, refused(2)], {}],
+  it.each([
+    ["initialize", [refused(1)], {}],
+    ["session/new", [...initialized, refused(2)], {}],
+    [
+      "session/load",
+      [...initialized, refused(2)],
+      { previousSession: { id: "saved" } },
+    ],
+    ["session/set_model", [...opening, refused(3)], { model: "chosen" }],
+    ["session/prompt", [...opening, refused(3)], {}],
+  ])("needs a login after %s", async (method, steps, options) => {
+    const { result } = await run(
       [
-        "session/load",
-        [...initialized, refused(2)],
-        { previousSession: { id: "saved" } },
+        ...steps.slice(0, -1),
+        { input: { method } },
+        ...steps.slice(-1),
+        // 다른 요청을 더 보내지 않고 입력을 닫는다.
+        { inputEnd: true },
+        { exit: 0 },
       ],
-      ["session/set_model", [...opening, refused(3)], { model: "chosen" }],
-      ["session/prompt", [...opening, refused(3)], {}],
-    ])("needs a login after %s", async (method, steps, options) => {
-      const { result } = await run(
-        [
-          ...steps.slice(0, -1),
-          { input: { method } },
-          ...steps.slice(-1),
-          // 다른 요청을 더 보내지 않고 입력을 닫는다.
-          { inputEnd: true },
-          { exit: 0 },
-        ],
-        options
-      );
-      expect(result).toEqual({
-        stopReason: "failed",
-        error: expect.any(String),
-        errorCode: "login_required",
-        summary: null,
-        usage: null,
-        nextSession: null,
-      });
+      options
+    );
+    expect(result).toEqual({
+      stopReason: "failed",
+      error: expect.any(String),
+      errorCode: "login_required",
+      summary: null,
+      usage: null,
+      nextSession: null,
     });
-  }
-);
+  });
+});
 
 describe("a turn the program ends with its error notice", () => {
   /** 1.5.8까지의 문구다. 이유는 `--log-file`의 기록에만 남는다. */

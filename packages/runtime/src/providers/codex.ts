@@ -31,7 +31,6 @@ import {
   ProtocolRejection,
   ProtocolTimeout,
   ProtocolViolation,
-  refusedForLogin,
   remainingOf,
 } from "./json-rpc-connection.ts";
 import {
@@ -610,7 +609,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
             if (
               !request.previousSession ||
               !(error instanceof ProtocolRejection) ||
-              refusedForLogin(error) ||
               runControl.signal.aborted ||
               connection.closed
             )
@@ -691,8 +689,6 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           );
         }
       } catch (error) {
-        if (refusedForLogin(error))
-          result = { ...failed(), errorCode: "login_required" };
         if (!runControl.signal.aborted)
           diagnostic(
             "warn",
