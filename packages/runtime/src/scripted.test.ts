@@ -91,6 +91,7 @@ const request: RunRequest = {
   workspace: null,
   model: null,
   previousSession: null,
+  execution: "host",
 };
 
 function toolServer(status = 200) {

@@ -8,7 +8,6 @@ import {
   runtimeActivitySchema,
   type RunCancel,
   type RunRequest,
-  type RunResult,
   type RuntimeAdapter,
   type SteerMessage,
   type SteerOutcome,
@@ -16,7 +15,7 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { pauseOn, realClock } from "@babojubot/process";
-import type { RunCancellation } from "@babojubot/core";
+import type { FinishedRun, RunCancellation } from "@babojubot/core";
 import {
   appendRunActivity,
   countSettleAttempt,
@@ -59,7 +58,7 @@ async function waited(ms: number, signal: AbortSignal): Promise<boolean> {
   }
 }
 
-const failedResult = (error: string): RunResult => ({
+const failedResult = (error: string): FinishedRun => ({
   stopReason: "failed",
   error,
   summary: null,
@@ -75,14 +74,14 @@ const shutdown: RunCancel = { type: "cancel", reason: "server_shutdown" };
 const recoveryAttempts = 3;
 /** `server_restart`는 서버 종료로 취소되어 돌아온 실행 시도, `beforeModel`은 모델을 부르기 전의 복구 정산에서 막히거나 취소된 실행 시도다. */
 type Ending =
-  | RunResult
+  | FinishedRun
   | "server_restart"
   | { beforeModel: { blocked: AgentRecoveryBlockReason } | "cancelled" };
 const isShutdown = (signal: AbortSignal) => {
   const reason: unknown = signal.reason;
   return isRecord(reason) && reason.reason === "server_shutdown";
 };
-const cancelled: RunResult = {
+const cancelled: FinishedRun = {
   ...failedResult(""),
   stopReason: "cancelled",
   error: null,
@@ -319,7 +318,7 @@ export class RunDispatcher {
     this.#active.set(run.id, { controller, adapter });
     // 닫는 중에 admission이 끝난 실행 시도도 바로 취소를 받는다.
     if (this.#closed) controller.abort(shutdown);
-    let result: RunResult;
+    let result: FinishedRun;
     try {
       // 등록 전에 commit된 사용자 제어 취소는 `cancel`이 이 controller를 찾지 못했으므로 여기서 받는다.
       const cancelReason = await findRunCancelReason(this.#db, run.id);
@@ -364,8 +363,14 @@ export class RunDispatcher {
           })
         : missingProvider;
       const parsed = runResultSchema.safeParse(isolateRunUsage(run.id, raw));
-      if (parsed.success) result = parsed.data;
-      else {
+      if (parsed.success) {
+        const { execution } = prepared.request;
+        const state = parsed.data.nextSession;
+        result = {
+          ...parsed.data,
+          nextSession: state && { execution, state },
+        };
+      } else {
         diagnostic(
           "error",
           "runs.result-invalid",

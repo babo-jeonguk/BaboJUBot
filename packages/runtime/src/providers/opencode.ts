@@ -791,7 +791,7 @@ export function createOpenCodeProvider(options: {
   async function server(
     signal: AbortSignal,
     config: Record<string, unknown> = {},
-    container?: ContainerLaunch,
+    container?: (attempt: string) => ContainerLaunch,
     productHome = home,
     waiting?: () => Promise<void>,
     runId?: string
@@ -806,16 +806,16 @@ export function createOpenCodeProvider(options: {
   async function launch(
     signal: AbortSignal,
     config: Record<string, unknown>,
-    container: ContainerLaunch | undefined,
+    containerFor: ((attempt: string) => ContainerLaunch) | undefined,
     productHome: string,
     runId?: string
   ) {
     const attempt = attemptFolder(
         {
           home,
-          parent: productHome,
-          name: "attempt",
-          container: container !== undefined,
+          parent: os.tmpdir(),
+          name: "babojubot-attempt",
+          container: containerFor !== undefined,
         },
         { kind: "attempt folder", connection: connectionId, runId }
       ),
@@ -846,6 +846,7 @@ export function createOpenCodeProvider(options: {
     };
     const close = cleanup;
     try {
+      const container = containerFor?.(directory);
       // 설정 폴더의 `plugins/`는 OpenCode가 스스로 읽는다.
       await mkdir(path.join(directory, "plugins"), { mode: 0o700 });
       await writeFile(
@@ -1172,8 +1173,6 @@ export function createOpenCodeProvider(options: {
     string,
     (message: SteerMessage) => Promise<SteerOutcome>
   >();
-  const isolatedRuns = new Map<string, number>();
-  const copying = new Map<string, Set<Promise<void>>>();
   const catalog = async (signal: AbortSignal) => {
     await prepare();
     const service = await server(signal);
@@ -1268,49 +1267,24 @@ export function createOpenCodeProvider(options: {
   ): Promise<RunResult> {
     let service: Awaited<ReturnType<typeof server>> | undefined,
       grant: RelayGrant | undefined;
-    const organizationId = input.identity.organizationId;
-    let counted = false;
     try {
-      const organization = folders.organization(input.identity.organizationId);
-      const placement = placeAttempt(options.container, organization, input);
+      const productHome = folders.home(
+        input.identity.organizationId,
+        input.execution
+      );
+      const organization = productHome.path;
+      const placement = placeAttempt(options.container, productHome, input);
       if (!placement) return failure();
-      if (placement.container) {
-        isolatedRuns.set(
-          organizationId,
-          (isolatedRuns.get(organizationId) ?? 0) + 1
-        );
-        counted = true;
-      }
+      const inContainer = placement.container;
       await prepare();
       await mkdir(organization, { recursive: true, mode: 0o700 });
-      const copies = placement.container && copying.get(organizationId);
-      if (copies && copies.size > 0) {
-        await control.emit({
-          type: "progress",
-          text: "로그인 정보를 옮기는 중이라 끝날 때까지 기다립니다.",
-        });
-        await Promise.all(copies);
-      }
-      if (placement.container) {
+      if (inContainer) {
         const refusal = residueRefusalFor(
           await openCodeLoginResidue(home, organization)
         );
         if (refusal !== undefined) return { ...failure(), error: refusal };
       }
-      let container: ContainerLaunch | undefined;
-      try {
-        container = placement.container?.({
-          cwd: organization,
-          program: "opencode",
-          destinations: providerDestinations.opencode,
-          inbound: 4096,
-        });
-      } catch (error) {
-        if (error instanceof ContainerRefusal)
-          return { ...failure(), error: error.message };
-        throw error;
-      }
-      if (placement.container) {
+      if (inContainer) {
         grant = continueAfterFailure(
           () =>
             relay.grant({
@@ -1392,7 +1366,15 @@ export function createOpenCodeProvider(options: {
       service = await server(
         runControl.signal,
         config,
-        container,
+        inContainer &&
+          ((attempt) =>
+            inContainer({
+              cwd: organization,
+              program: "opencode",
+              attempt,
+              destinations: providerDestinations.opencode,
+              inbound: 4096,
+            })),
         organization,
         () =>
           control.emit({
@@ -1402,29 +1384,12 @@ export function createOpenCodeProvider(options: {
         input.identity.runId
       );
       const api = service;
-      if (container) {
+      if (inContainer) {
         if (
           objectsIn(await api.json("/api/credential"), "the login list").length
         )
           return { ...failure(), error: residueRefusal };
-      } else if (isolatedRuns.get(organizationId)) {
-        // 살아 있는 격리 컨테이너가 조직의 제품 폴더를 넣은 채 돌고 있다.
-        await runControl.emit({
-          type: "progress",
-          text: "같은 조직의 격리 실행이 진행 중이라 연결의 로그인을 조직 폴더로 옮기지 않았습니다.",
-        });
-      } else {
-        const copy = copyLogin(api, runControl.signal);
-        const pending = copying.get(organizationId) ?? new Set<Promise<void>>();
-        pending.add(copy);
-        copying.set(organizationId, pending);
-        try {
-          await copy;
-        } finally {
-          pending.delete(copy);
-          if (!pending.size) copying.delete(organizationId);
-        }
-      }
+      } else await copyLogin(api, runControl.signal);
       const { selected, events: feed } = await api.choose(input.model);
       let session: ListedSession | undefined;
       if (typeof input.previousSession?.id === "string") {
@@ -1600,6 +1565,8 @@ export function createOpenCodeProvider(options: {
     } catch (error) {
       // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.
       if (error instanceof TreeLaunchRefused) throw error;
+      if (error instanceof ContainerRefusal)
+        return { ...failure(), error: error.message };
       if (!control.signal.aborted)
         diagnostic("warn", "opencode.run-failed", "the OpenCode run failed", {
           cause: error,
@@ -1612,16 +1579,7 @@ export function createOpenCodeProvider(options: {
     } finally {
       grant?.revoke();
       active.delete(input.identity.runId);
-      try {
-        await service?.close();
-      } finally {
-        // 컨테이너를 지운 뒤에야 이 격리 실행을 센 것에서 뺀다.
-        if (counted) {
-          const remaining = (isolatedRuns.get(organizationId) ?? 1) - 1;
-          if (remaining) isolatedRuns.set(organizationId, remaining);
-          else isolatedRuns.delete(organizationId);
-        }
-      }
+      await service?.close();
     }
   }
   return {

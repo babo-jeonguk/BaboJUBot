@@ -1,7 +1,7 @@
 import type { Workspaces } from "./workspace.ts";
 import type { RunRequest } from "@babojubot/contracts";
 import { invariantBroken } from "@babojubot/contracts";
-import type { Placement } from "./isolation.ts";
+import { sessionIn, type Placement } from "./isolation.ts";
 import { loadRunContext, type ClaimedRun, type Database } from "@babojubot/db";
 
 /** 실행 시도가 사라졌으면 throw한다. */
@@ -27,6 +27,11 @@ export function createRunRequestAssembler({
     const placement = await place(run.provider, () =>
       progress?.("격리 실행 환경이 안전한지 확인하고 있습니다.")
     );
+    const previousSession = sessionIn(placement.execution, run.sessionBefore);
+    if (run.sessionBefore && !previousSession)
+      progress?.(
+        "실행 환경이 달라 새 프로그램 세션으로 시작합니다. 이전 연구 기록과 작업 파일은 그대로입니다."
+      );
     return {
       identity: loaded.identity,
       access: { toolsBaseUrl: placement.toolsBaseUrl, token },
@@ -36,8 +41,8 @@ export function createRunRequestAssembler({
       instructions,
       workspace: await workspaces.forRun(run.organizationId, run.agentId),
       model: run.model,
-      previousSession: run.sessionBefore,
-      ...(placement.execution ? { execution: placement.execution } : {}),
+      previousSession,
+      execution: placement.execution,
     };
   };
 }

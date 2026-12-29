@@ -14,6 +14,7 @@ import {
   manualClock,
   stageTierMs,
   StageTimeout,
+  watchDiagnostics,
 } from "@babojubot/process/test-support";
 import {
   failureOf,
@@ -35,9 +36,12 @@ import {
   type Event,
   type ProviderConnection,
   type RunRequest,
+  type SessionState,
   networkPolicySchema,
   organizationSchema,
 } from "@babojubot/contracts";
+import { listCompactionCandidates } from "@babojubot/db";
+import { agentSessions } from "@babojubot/db/testing";
 import {
   containerToolsOrigin,
   createCredentialRelay,
@@ -84,6 +88,8 @@ declare module "@babojubot/process/test-support" {
     ISOLATION_DIRECT_RELAY: Record<string, never>;
     /** 대역 실행이 거부된 CONNECT의 답을 받고 멈추기까지. */
     ISOLATION_REFUSAL_ANSWERED: Record<string, never>;
+    /** 저장된 세션이나 압축 예약을 읽기까지. */
+    ISOLATION_SESSIONS_READ: Record<string, never>;
   }
 }
 
@@ -715,6 +721,15 @@ function realConnection(
   };
 }
 
+/** 실행 시도의 진행 활동 글. 다른 Event에는 없다. */
+const progressOf = (event: Event) => {
+  if (event.type !== "run.activity") return undefined;
+  const { activity } = event.payload;
+  return activity.source === "runtime" && activity.activity.type === "progress"
+    ? activity.activity.text
+    : undefined;
+};
+
 /** 준비 상태 가운데 이 시험이 보는 칸. */
 const readinessFields = ({
   status,
@@ -910,7 +925,7 @@ describe("isolated runs", () => {
     const before = await createOrganization("real");
     await t.drain();
     expect(received).toHaveLength(1);
-    expect(received[0]!.execution ?? "host").toBe("host");
+    expect(received[0]!.execution).toBe("host");
     expect(new URL(received[0]!.access.toolsBaseUrl).origin).toBe(t.baseUrl);
     expect((await runsOf(before.id))[0]!.status).toBe("completed");
 
@@ -956,6 +971,22 @@ describe("isolated runs", () => {
       )
     ).toEqual({ status: 404, code: "not_found" });
     expect((await runsOf(org.id))[0]!.status).toBe("completed");
+    const sessions = await owner.step("ISOLATION_SESSIONS_READ", () =>
+      t.db
+        .select({
+          organizationId: agentSessions.organizationId,
+          execution: agentSessions.execution,
+        })
+        .from(agentSessions)
+    );
+    expect(
+      new Map(sessions.map((s) => [s.organizationId, s.execution]))
+    ).toEqual(
+      new Map([
+        [before.id, "host"],
+        [org.id, "container"],
+      ])
+    );
 
     expect(fake.probes.length).toBeGreaterThan(0);
     // 가짜 Docker가 서버에 돌려준 확인 결과는 시험이 정한 값이라, 중계의 실제 답은 여기서 기대값과 직접 비교한다.
@@ -1274,8 +1305,168 @@ describe("isolated runs", () => {
     const org = await createOrganization("real");
     await t.drain();
     expect(received).toHaveLength(1);
-    expect(received[0]!.execution ?? "host").toBe("host");
+    expect(received[0]!.execution).toBe("host");
     expect((await runsOf(org.id))[0]!.status).toBe("completed");
+  });
+});
+
+describe("an AI session and the execution that made it", () => {
+  /** 실행마다 새 세션을 돌려주는 연결. `fail`이면 세션 없이 실패한다. */
+  function sessionConnection(works: DoubleWorks, now = () => new Date()) {
+    const { connection } = realConnection(works);
+    const received: RunRequest[] = [];
+    const compacted: SessionState[] = [];
+    const next = { fail: false };
+    const adapter: ProviderConnection["adapter"] = {
+      ...connection.adapter,
+      capabilities: { ...connection.adapter.capabilities, precompact: true },
+      async execute(request) {
+        const { fail } = next;
+        received.push(request);
+        return {
+          stopReason: fail ? "failed" : "completed",
+          error: fail ? "synthetic failure" : null,
+          summary: null,
+          usage: null,
+          nextSession: fail ? null : { id: `session-${received.length}` },
+          ...(!fail && {
+            sessionMaintenance: {
+              tokens: 400_000,
+              lastRequestAt: now().toISOString(),
+              ttlMs: 3_600_000,
+            },
+          }),
+        };
+      },
+      async precompact(input) {
+        compacted.push(input.session);
+        return { ok: true, nextSession: input.session };
+      },
+    };
+    return {
+      connection: { ...connection, adapter },
+      received,
+      compacted,
+      next,
+    };
+  }
+
+  async function setup(now?: () => Date) {
+    const parts = doubleParts();
+    const double = sessionConnection(parts.works, now);
+    const t = await serveTest(owner, {
+      providers: [...createFakeProviders(1), double.connection],
+      isolation: { docker: fakeDocker(parts).docker, protectedPorts: [] },
+      ...(now && { now }),
+    });
+    const served = helpers(t);
+    const isolate = async (isolated: boolean) => {
+      answered(
+        await t.request("PUT", "/api/providers/isolation", { isolated }),
+        200,
+        providerSettingsSchema
+      );
+      await readinessResettled(owner, t);
+    };
+    const message = async (orgId: string) => {
+      await served.say(orgId, "계속");
+      await t.drain();
+    };
+    const sessions = () =>
+      owner.step("ISOLATION_SESSIONS_READ", () =>
+        t.db
+          .select({
+            execution: agentSessions.execution,
+            state: agentSessions.state,
+          })
+          .from(agentSessions)
+      );
+    return { ...double, ...served, t, isolate, message, sessions };
+  }
+
+  it("resumes a session only in the execution that made it, tells the owner when it does not, and keeps the session when the run fails", async () => {
+    const s = await setup();
+    const org = await s.createOrganization("real");
+    await s.t.drain();
+    await s.isolate(true);
+    await s.message(org.id);
+    await s.message(org.id);
+    await s.isolate(false);
+    s.next.fail = true;
+    await s.message(org.id);
+    expect(await s.sessions()).toEqual([
+      { execution: "container", state: { id: "session-3" } },
+    ]);
+    s.next.fail = false;
+    await s.isolate(true);
+    await s.message(org.id);
+    expect(
+      s.received.map(({ execution, previousSession }) => ({
+        execution,
+        previousSession,
+      }))
+    ).toEqual([
+      { execution: "host", previousSession: null },
+      { execution: "container", previousSession: null },
+      { execution: "container", previousSession: { id: "session-2" } },
+      { execution: "host", previousSession: null },
+      { execution: "container", previousSession: { id: "session-3" } },
+    ]);
+    const events = await s.get(
+      `/api/organizations/${org.id}/events`,
+      eventListSchema
+    );
+    const notice =
+      "실행 환경이 달라 새 프로그램 세션으로 시작합니다. 이전 연구 기록과 작업 파일은 그대로입니다.";
+    expect(
+      events
+        .flatMap((event) =>
+          event.type === "run.activity" && progressOf(event) === notice
+            ? [event.payload.runId]
+            : []
+        )
+        .sort()
+    ).toEqual(
+      [s.received[1]!, s.received[3]!]
+        .map(({ identity }) => identity.runId)
+        .sort()
+    );
+  });
+
+  it("ends the reserved compaction of a session made in the other execution without starting the program, and keeps the session", async () => {
+    let now = new Date("2026-01-01T00:00:00Z");
+    const s = await setup(() => now);
+    const org = await s.createOrganization("real");
+    await s.t.drain();
+    const candidates = () =>
+      owner.step("ISOLATION_SESSIONS_READ", () =>
+        listCompactionCandidates(s.t.db)
+      );
+    expect(await candidates()).toHaveLength(1);
+    await s.isolate(true);
+    now = new Date("2026-01-01T00:54:00Z");
+    const told = watchDiagnostics(owner, "info");
+    await s.t.tickCompactions();
+    await s.t.tickCompactions();
+    expect(s.compacted).toEqual([]);
+    expect(told.seen()).toEqual([
+      {
+        event: "compaction.session-elsewhere",
+        fields: {
+          leaseId: expect.any(String),
+          sessionExecution: "host",
+          execution: "container",
+        },
+      },
+    ]);
+    expect(await candidates()).toEqual([]);
+    expect(await s.sessions()).toEqual([
+      { execution: "host", state: { id: "session-1" } },
+    ]);
+    // 끝난 예약은 에이전트를 붙잡지 않는다.
+    await s.isolate(false);
+    await s.message(org.id);
+    expect(s.received.at(-1)!.previousSession).toEqual({ id: "session-1" });
   });
 });
 
@@ -1616,15 +1807,6 @@ describe("organization network allow list", () => {
       isolation: { docker: fake.docker, protectedPorts: [] },
     });
     const { get, createOrganization } = helpers(t);
-    /** 실행 시도의 진행 활동 글. 다른 Event에는 없다. */
-    const progressOf = (event: Event) => {
-      if (event.type !== "run.activity") return undefined;
-      const { activity } = event.payload;
-      return activity.source === "runtime" &&
-        activity.activity.type === "progress"
-        ? activity.activity.text
-        : undefined;
-    };
     answered(
       await t.request("PUT", "/api/providers/isolation", { isolated: true }),
       200,

@@ -178,6 +178,7 @@ export function request(): RunRequest {
     workspace: null,
     model: null,
     previousSession: null,
+    execution: "host",
   };
 }
 export const saying =

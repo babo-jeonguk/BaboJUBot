@@ -124,7 +124,7 @@ const lease: Lease = {
   provider: "compacting",
   generation: 0,
   status: "running",
-  session: { id: "saved-session" },
+  session: { execution: "host", state: { id: "saved-session" } },
   tools: [],
 };
 
@@ -287,7 +287,10 @@ describe("closing the compactions", () => {
           dispatcher: unused<AfterCommitDeps["dispatcher"]>("dispatcher"),
           now,
           work: createServerWork(),
-          place: async () => ({ toolsBaseUrl: "http://127.0.0.1:1" }),
+          place: async () => ({
+            execution: "host",
+            toolsBaseUrl: "http://127.0.0.1:1",
+          }),
           providers: new Map<string, RuntimeAdapter>([
             [
               "compacting",

@@ -1,7 +1,11 @@
 import { relayIdentityHeaders } from "@babojubot/runtime";
 import { completeStored, type AfterCommitDeps } from "./after-commit.ts";
 import express from "express";
-import { type OrgToolName, type RuntimeAdapter } from "@babojubot/contracts";
+import {
+  type OrgToolName,
+  type RuntimeAdapter,
+  type SessionState,
+} from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   claimCompaction,
@@ -12,7 +16,7 @@ import {
   recoverCompactions,
   type Database,
 } from "@babojubot/db";
-import type { Placement } from "./isolation.ts";
+import { sessionIn, type Placement } from "./isolation.ts";
 import { RerunLoop } from "./rerun-loop.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { issueRunToken, digestRunToken } from "./run-token.ts";
@@ -49,7 +53,7 @@ export class CompactionScheduler {
     string,
     {
       ok: boolean;
-      nextSession: import("@babojubot/contracts").SessionState | null;
+      nextSession: SessionState | null;
     }
   >();
   private stopChecking: (() => void) | undefined;
@@ -183,7 +187,7 @@ export class CompactionScheduler {
           })
       );
     }, 250);
-    let result: { ok: boolean; nextSession: typeof lease.session | null } = {
+    let result: { ok: boolean; nextSession: SessionState | null } = {
       ok: false,
       nextSession: null,
     };
@@ -196,15 +200,30 @@ export class CompactionScheduler {
           "the provider connection of the claimed compaction is missing"
         );
       const placement = await place(lease.provider);
-      result = await adapter.precompact(
-        {
-          session: lease.session,
-          access: { toolsBaseUrl: placement.toolsBaseUrl, token },
-          organizationId: lease.organizationId,
-          ...(placement.execution ? { execution: placement.execution } : {}),
-        },
-        controller.signal
-      );
+      const session = sessionIn(placement.execution, lease.session);
+      if (session)
+        result = await adapter.precompact(
+          {
+            session,
+            access: { toolsBaseUrl: placement.toolsBaseUrl, token },
+            organizationId: lease.organizationId,
+            execution: placement.execution,
+          },
+          controller.signal
+        );
+      else
+        diagnostic(
+          "info",
+          "compaction.session-elsewhere",
+          "the session was made in the other execution environment; it is kept and not compacted",
+          {
+            fields: {
+              leaseId: lease.id,
+              sessionExecution: lease.session.execution,
+              execution: placement.execution,
+            },
+          }
+        );
     } catch (error) {
       diagnostic(
         "error",

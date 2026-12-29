@@ -1,4 +1,5 @@
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { readdir, readFile, mkdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -6,9 +7,10 @@ import { acquireLifelines } from "@babojubot/process/lifelines";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { required, request, claudeCallLimits } from "./test-support.ts";
 import { testFolders, needs } from "@babojubot/process/testing";
-import { watchDiagnostics } from "@babojubot/process/test-support";
+import { entryState, watchDiagnostics } from "@babojubot/process/test-support";
 import { createClaudeProvider as unownedClaudeProvider } from "./claude.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -118,10 +120,23 @@ it("interrupts through the protocol and deletes attempt credentials after proces
   });
   const controller = new AbortController();
   const input = request();
+  const records = path.join(root, "providers/claude/processes");
+  /** 도는 동안 이 연결의 폴더 기록이 적은 자리와, 그때 그 안의 자격 증명 사본. */
+  const during: { folder: string; credential: string }[] = [];
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: controller.signal,
       emit: async () => {
+        for (const name of await readdir(records))
+          if (name.endsWith(".folder")) {
+            const { path: folder } = z
+              .object({ path: z.string() })
+              .parse(
+                JSON.parse(await readFile(path.join(records, name), "utf8"))
+              );
+            const credential = entryState(path.join(folder, "mcp.json"));
+            during.push({ folder, credential });
+          }
         controller.abort();
       },
     }),
@@ -129,14 +144,11 @@ it("interrupts through the protocol and deletes attempt credentials after proces
   );
   expect(result.stopReason).toBe("cancelled");
   expect(result.usage).toBeNull();
-  expect(
-    await folders.step("CLAUDE_FIXTURE_READ", async () => {
-      const { readdir } = await import("node:fs/promises");
-      return (await readdir(path.join(root, "providers/claude"))).filter(
-        (name) => name.startsWith("attempt-")
-      );
-    })
-  ).toEqual([]);
+  expect(during).toEqual([
+    { folder: expect.any(String), credential: "present" },
+  ]);
+  expect(path.dirname(during[0]!.folder)).toBe(path.resolve(tmpdir()));
+  expect(entryState(during[0]!.folder)).toBe("absent");
 });
 it("delivers steering to the active stream and rejects unknown and finished runs", async () => {
   const provider = createClaudeProvider({
@@ -194,9 +206,7 @@ async function saveCost(
   ...rows: Record<string, unknown>[]
 ) {
   const folder = path.join(
-    root,
-    "providers/claude/organizations",
-    organizationId,
+    connectionFolders(root, "claude").host(organizationId).path,
     "config/projects/synthetic"
   );
   await folders.step("CLAUDE_FIXTURE_WRITE", async () => {
@@ -694,9 +704,7 @@ it("records the latest primary-session token size, request timestamp and cache T
   const root = await home();
   const input = request();
   const transcripts = path.join(
-    root,
-    "providers/claude/organizations",
-    input.identity.organizationId,
+    connectionFolders(root, "claude").host(input.identity.organizationId).path,
     "config/projects/synthetic"
   );
   await folders.step("CLAUDE_FIXTURE_WRITE", async () => {
@@ -807,6 +815,7 @@ it("compacts the saved launch with the same session and requires a compact bound
       {
         session,
         access: request().access,
+        execution: "host",
         organizationId: crypto.randomUUID(),
       },
       new AbortController().signal
@@ -840,6 +849,7 @@ it("compacts the saved launch with the same session and requires a compact bound
           {
             session,
             access: request().access,
+            execution: "host",
             organizationId: crypto.randomUUID(),
           },
           new AbortController().signal
@@ -894,6 +904,7 @@ it("compacts through the real compact protocol output", async () => {
       {
         session,
         access: request().access,
+        execution: "host",
         organizationId: crypto.randomUUID(),
       },
       new AbortController().signal
@@ -1364,9 +1375,8 @@ describe("usage numbers outside the contract", () => {
     const input = await resumedFrom(root, costState(0.5, [100, 50, 0, 0]));
     // JSON has no Infinity; a huge literal parses to it.
     const folder = path.join(
-      root,
-      "providers/claude/organizations",
-      input.identity.organizationId,
+      connectionFolders(root, "claude").host(input.identity.organizationId)
+        .path,
       "config/projects/synthetic"
     );
     const file = path.join(folder, "session-one.jsonl");

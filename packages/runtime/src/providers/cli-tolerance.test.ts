@@ -18,6 +18,7 @@ import {
   openCodeCallLimits,
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -358,13 +359,8 @@ describe("a session that cannot be resumed", () => {
             id: "session-one",
             launch: {
               instructions: "",
-              cwd: path.join(
-                dataDir,
-                "providers",
-                "claude",
-                "organizations",
-                organizationId
-              ),
+              cwd: connectionFolders(dataDir, "claude").host(organizationId)
+                .path,
               model: null,
             },
           },

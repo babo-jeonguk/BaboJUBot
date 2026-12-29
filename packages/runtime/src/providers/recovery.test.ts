@@ -940,7 +940,7 @@ describe("what recovery could not settle", () => {
     const folder = makeFolder({
       home,
       parent: root,
-      name: "attempt",
+      name: "babojubot-attempt",
       container: false,
     });
     const run = {

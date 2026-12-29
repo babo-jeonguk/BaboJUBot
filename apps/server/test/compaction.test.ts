@@ -108,6 +108,7 @@ it("compacts a due paused session without creating a run or activity and denies 
   let now = new Date("2026-01-01T00:00:00Z"),
     calls = 0;
   const maintenanceReplies: Awaited<ReturnType<typeof answerOf>>[] = [];
+  const placedIn: string[] = [];
   const inner = createScriptedRuntime();
   const t = await serveTest(owner, {
     now: () => now,
@@ -148,6 +149,7 @@ it("compacts a due paused session without creating a run or activity and denies 
       },
       async precompact(input, signal) {
         calls++;
+        placedIn.push(input.execution);
         const invoke = async (method: string, params: unknown) =>
           fetch(new URL("/api/tools/mcp", input.access.toolsBaseUrl), {
             method: "POST",
@@ -196,6 +198,7 @@ it("compacts a due paused session without creating a run or activity and denies 
   now = new Date("2026-01-01T00:54:00Z");
   await t.tickCompactions();
   expect(calls).toBe(1);
+  expect(placedIn).toEqual(["host"]);
   expect(maintenanceReplies).toHaveLength(2);
   const [listed, denied] = maintenanceReplies;
   expect(

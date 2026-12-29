@@ -462,6 +462,15 @@ function IsolationSwitch({ isolated }: { isolated: boolean }) {
           격리 실행 설정을 저장하지 못했습니다. 다시 시도하세요.
         </p>
       )}
+      <div role="status">
+        {!saving && update.isSuccess && (
+          <p className="mt-1 text-xs text-slate-600">
+            설정을 저장했습니다. 이미 실행 환경을 정한 작업은 그대로 진행하고
+            다음 작업부터 새 환경을 씁니다. 환경을 바꾸면 프로그램 대화는 새로
+            시작할 수 있습니다. 조직 기록과 연구 파일은 그대로입니다.
+          </p>
+        )}
+      </div>
     </li>
   );
 }

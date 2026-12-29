@@ -76,6 +76,7 @@ function leadRequest(
     workspace: null,
     model: null,
     previousSession: null,
+    execution: "host",
   };
 }
 

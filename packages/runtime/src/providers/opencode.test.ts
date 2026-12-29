@@ -50,6 +50,7 @@ import { providerOwnership } from "./test-folders.ts";
 import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { answeredAfter } from "./slow-program-support.ts";
 import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
+import { connectionFolders } from "./folders.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -1159,9 +1160,8 @@ describe("the model list while OpenCode activates", () => {
     const input = request();
     const connection = path.join(t.root, "providers", "opencode");
     const organization = path.join(
-      connection,
-      "organizations",
-      input.identity.organizationId,
+      connectionFolders(t.root, "opencode").host(input.identity.organizationId)
+        .path,
       "data"
     );
     const p = fixturePoints.scene();

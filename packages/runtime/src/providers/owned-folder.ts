@@ -20,7 +20,6 @@ import { placeRecord, recordFolder } from "./place-record.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 
 const folderNames = [
-  "attempt",
   "babojubot-attempt",
   "babojubot-agy-log",
   "babojubot-relay",

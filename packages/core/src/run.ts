@@ -7,6 +7,7 @@ import {
   type Conversation,
   type AgentMessage,
   type ConversationMessage,
+  type Execution,
   type LifecycleStage,
   type MessageDelivery,
   type NewEvent,
@@ -187,6 +188,17 @@ const messageCreatedEvent = (message: ConversationMessage): NewEvent => ({
   },
 });
 
+/** 세션과 그것을 만든 실행 시도가 돈 곳. 저장된 상태를 읽지 않고 옮기기만 하는 곳은 `unknown`으로 받는다. */
+export type PlacedSession<State = SessionState> = {
+  execution: Execution;
+  state: State;
+};
+
+/** 다음 세션에 그 실행 시도가 돈 방식을 붙인 실행 결과. */
+export type FinishedRun = Omit<RunResult, "nextSession"> & {
+  nextSession: PlacedSession | null;
+};
+
 export type NewRun = {
   id: string;
   organizationId: string;
@@ -194,7 +206,7 @@ export type NewRun = {
   provider: string;
   model: string | null;
   instructionsBundleVersion: string | null;
-  sessionBefore: SessionState | null;
+  sessionBefore: PlacedSession | null;
   /** 작업 세션이면 그 작업, 에이전트 세션이면 `null`이다. */
   sessionTaskId: string | null;
   /** 프로바이더를 바꾸면 올라가고, 옛 세대의 실행 시도는 세션을 저장하지 않는다. */
@@ -202,10 +214,9 @@ export type NewRun = {
   startedAt: string;
 };
 
-export type StoredSession = {
+export type StoredSession = PlacedSession & {
   provider: string;
   instructionsBundleVersion: string | null;
-  state: SessionState;
 };
 
 export function sessionTaskOf(reasons: readonly WakeReason[]): string | null {
@@ -282,7 +293,7 @@ export function planRunStart(
       session &&
       session.provider === agent.provider &&
       session.instructionsBundleVersion === instructionsBundleVersion
-        ? session.state
+        ? { execution: session.execution, state: session.state }
         : null,
     sessionTaskId: sessionTaskOfPending(bundle),
     sessionGeneration: input.sessionGeneration,
@@ -311,7 +322,7 @@ export type RunFinishPlan = {
     error: string | null;
     usage: Usage | null;
     /** 저장된 세션은 읽지 않고 옮기기만 한다. 다음 실행 시도가 받을 때 확인한다. */
-    sessionAfter: unknown;
+    sessionAfter: PlacedSession<unknown> | null;
     finishedAt: string;
   };
   event: NewEvent;
@@ -326,15 +337,15 @@ export const recoveryDelivered = (
 /** 끝나지 못한 실행 시도가 세션을 지우면 다음 실행 시도가 처음부터 다시 시작하므로 받은 세션을 둔다. */
 function sessionAfterRun(
   status: RunStopReason,
-  result: { nextSession: unknown },
-  sessionBefore: unknown
-): unknown {
+  result: { nextSession: PlacedSession<unknown> | null },
+  sessionBefore: PlacedSession<unknown> | null
+): PlacedSession<unknown> | null {
   switch (status) {
     case "completed":
       return result.nextSession;
     case "cancelled":
     case "failed":
-      return result.nextSession ?? sessionBefore ?? null;
+      return result.nextSession ?? sessionBefore;
   }
 }
 
@@ -344,9 +355,11 @@ export function planRunFinish(
     organizationId: string;
     agentId: string;
     cancelReason: RunCancelReason | null;
-    sessionBefore?: unknown;
+    sessionBefore: PlacedSession<unknown> | null;
   },
-  result: Omit<RunResult, "nextSession"> & { nextSession: unknown },
+  result: Omit<RunResult, "nextSession"> & {
+    nextSession: PlacedSession<unknown> | null;
+  },
   { now }: Pick<RecordSource, "now">,
   { wakes }: { wakes: { id: string; kind: WakeKind }[] } = { wakes: [] }
 ): RunFinishPlan {
@@ -388,14 +401,14 @@ export function planSessionWriteBack(
     | "sessionGeneration"
   >,
   agentSessionGeneration: number,
-  nextSession: unknown
+  nextSession: PlacedSession<unknown> | null
 ):
   | { kind: "stale" }
   | { kind: "clear"; taskId: string | null }
   | {
       kind: "save";
       taskId: string | null;
-      session: Omit<StoredSession, "state"> & { state: unknown };
+      session: Omit<StoredSession, "state"> & PlacedSession<unknown>;
     } {
   if (run.sessionGeneration !== agentSessionGeneration)
     return { kind: "stale" };
@@ -406,7 +419,8 @@ export function planSessionWriteBack(
     session: {
       provider: run.provider,
       instructionsBundleVersion: run.instructionsBundleVersion,
-      state: nextSession,
+      execution: nextSession.execution,
+      state: nextSession.state,
     },
   };
 }
@@ -439,7 +453,7 @@ export function planRunInterruption(
     organizationId: string;
     agentId: string;
     cancelReason: RunCancelReason | null;
-    sessionBefore: unknown;
+    sessionBefore: PlacedSession<unknown> | null;
   },
   {
     wakes,
@@ -499,7 +513,7 @@ export function planRunEndBeforeModel(
     organizationId: string;
     agentId: string;
     cancelReason: RunCancelReason | null;
-    sessionBefore: unknown;
+    sessionBefore: PlacedSession<unknown> | null;
   },
   ending: { blocked: AgentRecoveryBlockReason } | "cancelled",
   { wakes }: { wakes: { id: string; kind: WakeKind }[] },

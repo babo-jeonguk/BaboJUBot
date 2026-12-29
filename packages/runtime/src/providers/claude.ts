@@ -95,7 +95,7 @@ type ClaudeAttempt = z.infer<typeof launchSchema> & {
   previousSession: RunRequest["previousSession"];
   prompt: string;
   runId?: string;
-  execution?: RunRequest["execution"];
+  execution: RunRequest["execution"];
   workspace?: RunRequest["workspace"];
   identity?: RunRequest["identity"];
   organizationId: string;
@@ -296,7 +296,8 @@ export function createClaudeProvider(
                 .join("\n\n"),
               cwd:
                 request.workspace?.cwd ??
-                folders.organization(request.identity.organizationId),
+                folders.home(request.identity.organizationId, request.execution)
+                  .path,
               model: request.model,
               access: request.access,
               previousSession: request.previousSession,
@@ -339,11 +340,12 @@ async function executeClaude(
   connection: ClaudeConnection
 ): Promise<RunResult> {
   const { folders, command, active, clock } = connection;
-  const home = folders.organization(request.organizationId);
+  const productHome = folders.home(request.organizationId, request.execution);
+  const home = productHome.path;
   const maintenance = request.maintenance ?? false;
   if (control.signal.aborted)
     return { ...failed(), stopReason: "cancelled", error: null };
-  const placement = placeAttempt(connection.container, home, request);
+  const placement = placeAttempt(connection.container, productHome, request);
   if (!placement) return failed();
   const env = connection.environment(home, Boolean(placement.container));
   await mkdir(home, { recursive: true, mode: 0o700 });
@@ -356,9 +358,9 @@ async function executeClaude(
   const attempt = attemptFolder(
     {
       home: folders.connection,
-      ...(placement.container
-        ? { parent: os.tmpdir(), name: "babojubot-attempt", container: true }
-        : { parent: home, name: "attempt", container: false }),
+      parent: os.tmpdir(),
+      name: "babojubot-attempt",
+      container: placement.container !== undefined,
     },
     { kind: "attempt folder", connection: connection.id, runId: request.runId }
   );

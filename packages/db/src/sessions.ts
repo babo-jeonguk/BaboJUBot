@@ -5,6 +5,7 @@ import {
 import {
   planSessionWriteBack,
   type NewRun,
+  type PlacedSession,
   type StoredSession,
 } from "@babojubot/core";
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -30,6 +31,7 @@ export async function readSession(
       id: agentSessions.id,
       provider: agentSessions.provider,
       instructionsBundleVersion: agentSessions.instructionsBundleVersion,
+      execution: agentSessions.execution,
       state: agentSessions.state,
     })
     .from(agentSessions)
@@ -60,7 +62,7 @@ export async function writeBackSession(
     | "sessionGeneration"
   >,
   agentSessionGeneration: number,
-  nextSession: unknown,
+  nextSession: PlacedSession<unknown> | null,
   maintenance: (SessionMaintenance & { tools: unknown }) | null = null
 ) {
   const plan = planSessionWriteBack(run, agentSessionGeneration, nextSession);
@@ -77,6 +79,7 @@ export async function writeBackSession(
       taskId: plan.taskId,
       provider: plan.session.provider,
       instructionsBundleVersion: plan.session.instructionsBundleVersion,
+      execution: plan.session.execution,
       state: plan.session.state,
       maintenance,
       runId: run.id,
@@ -86,6 +89,7 @@ export async function writeBackSession(
       set: {
         provider: sql`excluded.provider`,
         instructionsBundleVersion: sql`excluded.instructions_bundle_version`,
+        execution: sql`excluded.execution`,
         state: sql`excluded.state`,
         maintenance: sql`excluded.maintenance`,
         runId: sql`excluded.run_id`,

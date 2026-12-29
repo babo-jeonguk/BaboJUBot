@@ -4,10 +4,13 @@ import {
   normalizeHost,
   orIfProbeFailed,
   type Destination,
+  type Execution,
   type ProviderConnection,
   type ProviderReadinessCheck,
+  type SessionState,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import type { PlacedSession } from "@babojubot/core";
 import {
   containerToolsOrigin,
   type ContainersCleared,
@@ -51,7 +54,17 @@ export class IsolationError extends Error {
   }
 }
 
-export type Placement = { execution?: "container"; toolsBaseUrl: string };
+export type Placement = Readonly<{
+  execution: Execution;
+  toolsBaseUrl: string;
+}>;
+
+/** 다른 실행 방식이 만든 세션은 그 방식의 제품 홈에 있어 잇지 않는다. */
+export const sessionIn = (
+  execution: Execution,
+  session: PlacedSession | null
+): SessionState | null =>
+  session?.execution === execution ? session.state : null;
 
 export type IsolationTarget = Pick<
   ProviderConnection,
@@ -134,7 +147,7 @@ export class IsolationGate {
     waiting?: () => void
   ): Promise<Placement> {
     if (target?.isolatable !== true || !(await this.#readIsolated()))
-      return { toolsBaseUrl: this.#hostUrl() };
+      return { execution: "host", toolsBaseUrl: this.#hostUrl() };
     const refusal = relayRefusal(target);
     if (refusal) throw new IsolationError(refusal);
     const checking = this.check();

@@ -129,7 +129,10 @@ export async function claimCompaction(
       .where(eq(agentSessions.id, session.id));
     return {
       ...lease,
-      session: readSessionState(session.id, session.state),
+      session: {
+        execution: session.execution,
+        state: readSessionState(session.id, session.state),
+      },
       tools: facts.tools ?? [],
     };
   });
