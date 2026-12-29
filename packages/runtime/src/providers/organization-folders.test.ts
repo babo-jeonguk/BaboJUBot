@@ -577,16 +577,12 @@ describe("OpenCode", () => {
     );
     expect(result.stopReason).toBe("completed");
     expect(
-      await folders.step(
-        "ORGANIZATION_FOLDERS_IO",
-        async (): Promise<unknown> =>
-          JSON.parse(
-            await readFile(
-              path.join(data, "synthetic-credentials.json"),
-              "utf8"
-            )
-          )
-      )
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        const saved: unknown = JSON.parse(
+          await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
+        );
+        return saved;
+      })
     ).toEqual([login]);
     expect(
       await folders.step("ORGANIZATION_FOLDERS_IO", () =>
@@ -634,16 +630,12 @@ describe("OpenCode", () => {
     );
     expect(result.stopReason).toBe("completed");
     expect(
-      await folders.step(
-        "ORGANIZATION_FOLDERS_IO",
-        async (): Promise<unknown> =>
-          JSON.parse(
-            await readFile(
-              path.join(data, "synthetic-credentials.json"),
-              "utf8"
-            )
-          )
-      )
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        const saved: unknown = JSON.parse(
+          await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
+        );
+        return saved;
+      })
     ).toEqual([own]);
   });
 
@@ -755,11 +747,10 @@ describe("Antigravity", () => {
     const original = path.join(connection, "login", "antigravity-oauth-token");
     // 갱신은 링크를 따라 원본 자리에 쓰인다. 원본이 낡지 않는다.
     expect(
-      await folders.step(
-        "ORGANIZATION_FOLDERS_IO",
-        async (): Promise<unknown> =>
-          JSON.parse(await readFile(original, "utf8"))
-      )
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        const saved: unknown = JSON.parse(await readFile(original, "utf8"));
+        return saved;
+      })
     ).toEqual({
       expired: false,
       refreshed: 1,
@@ -771,11 +762,10 @@ describe("Antigravity", () => {
     expect(result.errorCode).toBeUndefined();
     // 다음 조직은 갱신된 로그인을 읽으므로 다시 갱신하지 않는다.
     expect(
-      await folders.step(
-        "ORGANIZATION_FOLDERS_IO",
-        async (): Promise<unknown> =>
-          JSON.parse(await readFile(original, "utf8"))
-      )
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        const saved: unknown = JSON.parse(await readFile(original, "utf8"));
+        return saved;
+      })
     ).toEqual({
       expired: false,
       refreshed: 1,
