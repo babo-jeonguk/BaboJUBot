@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -46,6 +46,7 @@ import {
 import { describe, expect, it, onTestFailed } from "vitest";
 import { WatchedWorkFailure } from "./watched-work.ts";
 import {
+  leadOf,
   calls,
   goal,
   idle,
@@ -113,8 +114,14 @@ const heldRun = (gate: ReturnType<typeof owner.gate>) =>
 /** `base`는 지금 서버 주소를 준다(다시 띄우면 바뀐다). */
 const api = (base: () => string) => {
   const { request } = serverCalls(owner, base);
-  const call = (method: string, path: string, body?: unknown) =>
-    request(method, path, body);
+  const call = (method: string, route: string, body?: unknown) =>
+    request(method, route, body);
+  const runs = async (orgId: string) =>
+    answered(
+      await call("GET", `/api/organizations/${orgId}/runs`),
+      200,
+      runSummaryListSchema
+    );
   return {
     call,
     /** 생성으로 깨어난 Lead의 실행 시도를 기다리지 않는다. */
@@ -124,7 +131,7 @@ const api = (base: () => string) => {
         201,
         organizationDetailSchema
       );
-      return { id: org.id, lead: org.agents.find((a) => a.role === "lead")! };
+      return { id: org.id, lead: leadOf(org) };
     },
     organization: async (orgId: string) =>
       answered(
@@ -139,12 +146,17 @@ const api = (base: () => string) => {
         conversationMessageSchema
       );
     },
-    runs: async (orgId: string) =>
-      answered(
-        await call("GET", `/api/organizations/${orgId}/runs`),
-        200,
-        runSummaryListSchema
-      ),
+    runs,
+    newestRun: async (orgId: string) =>
+      present((await runs(orgId)).at(0), "the newest run"),
+    /** 재시작이 끊은 실행 시도(`old`)와 그 뒤의 실행 시도(`next`). 목록은 나중 것이 앞이다. */
+    async runsAcrossRestart(orgId: string) {
+      const [next, old] = await runs(orgId);
+      return {
+        next: present(next, "the run after the restart"),
+        old: present(old, "the run the restart ended"),
+      };
+    },
     run: async (orgId: string, runId: string) =>
       answered(
         await call("GET", `/api/organizations/${orgId}/runs/${runId}`),
@@ -195,23 +207,23 @@ describe("server restart recovery", () => {
     await server.drain();
     await http.say(org.id, "재시작 뒤에도 처리해 줘");
     await heldRun(gate);
-    const [interrupted] = await http.runs(org.id);
+    const interrupted = await http.newestRun(org.id);
 
     await owner.end(server);
     const restarted = await started({ db: data.db, dataDir: data.dataDir });
     base = restarted.url;
     await restarted.drain();
 
-    const [next, old] = await http.runs(org.id);
+    const { next, old } = await http.runsAcrossRestart(org.id);
     expect(old).toMatchObject({
-      id: interrupted!.id,
+      id: interrupted.id,
       status: "server_restart",
       wakeCount: 1,
     });
     expect(next).toMatchObject({ status: "completed", wakeCount: 1 });
     const [before, after] = await Promise.all([
-      http.run(org.id, old!.id),
-      http.run(org.id, next!.id),
+      http.run(org.id, old.id),
+      http.run(org.id, next.id),
     ]);
     expect(after.wakeReasons).toEqual(before.wakeReasons);
     expect(
@@ -220,23 +232,24 @@ describe("server restart recovery", () => {
         m.deliveredToRunId,
       ])
     ).toEqual([
-      ["owner", next!.id],
+      ["owner", next.id],
       ["agent", null],
     ]);
   });
 
   it("recovers after the server process is killed mid-run without repeating the reply it already sent", async () => {
     const { http, org, old } = await crashAndRestart("send_message", {
-      committed: async (http, orgId) =>
-        (await http.conversation(orgId)).length === 1,
+      committed: async (live, orgId) =>
+        (await live.conversation(orgId)).length === 1,
     });
     expect(old.error).toBe(
       "서버가 멈춰 이 실행 시도를 끝내지 못했습니다. 받은 깨우기는 다음 실행 시도가 다시 받습니다."
     );
     // 새 실행 시도는 같은 깨우기를 받아 같은 답장을 보내지만, 같은 호출 키라 이미 남긴 답장을 돌려받는다.
     const conversation = await http.conversation(org.id);
-    expect(conversation.map((m) => m.author)).toEqual(["agent"]);
-    expect(conversation[0]!.sentByRunId).toBe(old.id);
+    expect(conversation).toMatchObject([
+      { author: "agent", sentByRunId: old.id },
+    ]);
     const replies = (await http.events(org.id)).filter(
       (e) =>
         e.type === "run.activity" &&
@@ -265,14 +278,14 @@ describe("server restart recovery", () => {
       const { http, org, old, next } = await crashAndRestart(stopAfter, {
         legacy,
         say: legacy ? goalMessage : undefined,
-        committed: async (http, orgId) => {
+        committed: async (live, orgId) => {
           const stageMatches =
-            (await http.organization(orgId)).stage === stageAtCrash;
+            (await live.organization(orgId)).stage === stageAtCrash;
           switch (stopAfter) {
             case "send_message":
               return (
                 stageMatches &&
-                (await http.conversation(orgId)).length ===
+                (await live.conversation(orgId)).length ===
                   ownerAuthor.length + 1
               );
             case "request_initial_approval":
@@ -299,7 +312,7 @@ describe("server restart recovery", () => {
         ...ownerAuthor,
         "agent",
       ]);
-      const reply = conversation.at(-1)!;
+      const reply = present(conversation.at(-1), "the reply");
       expect(reply.body).toContain("초기 연구 승인을 요청했습니다");
       const sentBy = () => {
         switch (stopAfter) {
@@ -324,8 +337,8 @@ describe("server restart recovery", () => {
     const { http, org } = await crashAndRestart("record_goal", {
       legacy: true,
       say: goalMessage,
-      committed: async (http, orgId) =>
-        (await http.organization(orgId)).stage === "planning",
+      committed: async (live, orgId) =>
+        (await live.organization(orgId)).stage === "planning",
       alsoSay:
         "목표: 음성 인식 지연시간을 줄인다\n완료 기준: 지연시간 100ms 이하",
     });
@@ -348,8 +361,8 @@ describe("server restart recovery", () => {
       "owner",
       "agent",
     ]);
-    expect(conversation[2]!.body).toContain("초기 연구 승인을 요청했습니다");
-    expect(conversation[2]!.body).toContain(
+    expect(conversation[2]?.body).toContain("초기 연구 승인을 요청했습니다");
+    expect(conversation[2]?.body).toContain(
       "“음성 인식 지연시간을 줄인다”는 기록한 목표와 달라 반영하지 않았습니다."
     );
     const types = (await http.events(org.id)).map((e) => e.type);
@@ -385,7 +398,7 @@ describe("accepted steer across a restart", () => {
     await server.drain();
     await http.say(org.id, "긴 일을 시작해 주세요");
     await heldRun(gate);
-    const [running] = await http.runs(org.id);
+    const running = await http.newestRun(org.id);
     const steered = await http.call(
       "POST",
       `/api/organizations/${org.id}/messages`,
@@ -393,7 +406,7 @@ describe("accepted steer across a restart", () => {
     );
     expect(answered(steered, 201, conversationMessageSchema)).toMatchObject({
       delivery: "steer",
-      deliveredToRunId: running!.id,
+      deliveredToRunId: running.id,
     });
 
     await owner.end(server);
@@ -417,18 +430,18 @@ describe("accepted steer across a restart", () => {
     base = restarted.url;
     await restarted.drain();
     expect(received).toEqual([["긴 일을 시작해 주세요", "받은 뒤 멈춤"]]);
-    const [next, old] = await http.runs(org.id);
-    expect(old).toMatchObject({ id: running!.id, status: "server_restart" });
+    const { next, old } = await http.runsAcrossRestart(org.id);
+    expect(old).toMatchObject({ id: running.id, status: "server_restart" });
     expect(next).toMatchObject({ status: "completed" });
     const bodiesOf = async (runId: string) =>
       (await http.run(org.id, runId)).wakeReasons.flatMap((r) =>
         r.kind === "owner_message" ? [r.body] : []
       );
-    expect(await bodiesOf(old!.id)).toEqual([
+    expect(await bodiesOf(old.id)).toEqual([
       "긴 일을 시작해 주세요",
       "받은 뒤 멈춤",
     ]);
-    expect(await bodiesOf(next!.id)).toEqual([
+    expect(await bodiesOf(next.id)).toEqual([
       "긴 일을 시작해 주세요",
       "받은 뒤 멈춤",
     ]);
@@ -436,7 +449,7 @@ describe("accepted steer across a restart", () => {
       (m) => m.body === "받은 뒤 멈춤"
     );
     expect(placed).toMatchObject({
-      deliveredToRunId: next!.id,
+      deliveredToRunId: next.id,
       delivery: "next_run",
     });
     const events = await http.events(org.id);
@@ -444,7 +457,7 @@ describe("accepted steer across a restart", () => {
       events.filter((e) => e.type === "message.steered").map((e) => e.payload)
     ).toEqual([expect.objectContaining({ outcome: "accepted" })]);
     const finished = events.find(
-      (e) => e.type === "run.finished" && e.payload.runId === old!.id
+      (e) => e.type === "run.finished" && e.payload.runId === old.id
     );
     expect(
       finished?.type === "run.finished" && finished.payload.requeuedWakeIds
@@ -595,7 +608,8 @@ async function crashAndRestart(
     unless: untilExit(),
   });
   if (lineFailure) throw lineFailure;
-  const before = api(() => readyUrl!);
+  const crashUrl = present(readyUrl, "the crash server's address");
+  const before = api(() => crashUrl);
   const org = legacy
     ? await statement(() => insertLegacyOrganization(data.db, "crash 조직"))
     : await before.createOrganization("crash 조직");
@@ -616,22 +630,22 @@ async function crashAndRestart(
   const server = await started({ db: data.db, dataDir: data.dataDir });
   await server.drain();
   const http = api(() => server.url);
-  const [next, old] = await http.runs(orgId);
+  const { next, old } = await http.runsAcrossRestart(orgId);
   expect(old).toMatchObject({ status: "server_restart", wakeCount: 1 });
   // 새 실행 시도는 다시 대기한 깨우기와 함께, 멈춘 실행 시도가 수락한 실행 의도의 결과를 실은 복구 깨우기를 받는다.
   expect(next).toMatchObject({
     status: "completed",
     wakeCount: alsoSay ? 3 : 2,
   });
-  const recovery = (await http.run(orgId, next!.id)).wakeReasons.find(
+  const recovery = (await http.run(orgId, next.id)).wakeReasons.find(
     (r) => r.kind === "intent_recovery"
   );
-  expect(recovery).toMatchObject({ interruptedRunId: old!.id });
+  expect(recovery).toMatchObject({ interruptedRunId: old.id });
   expect(
     recovery?.kind === "intent_recovery" &&
       recovery.intents.map((i) => [i.tool, i.outcome.status])
   ).toContainEqual([stopAfter, "completed"]);
-  return { http, org: { id: orgId }, next: next!, old: old! };
+  return { http, org: { id: orgId }, next, old };
 }
 
 describe("demo Lead flows across a restart right after a stage-changing write", () => {
@@ -672,10 +686,13 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
     const before = api(() => t.baseUrl);
     const org = await before.createOrganization("재요청 조직");
     await t.drain();
-    const [first] = answered(
-      await before.call("GET", `/api/organizations/${org.id}/approvals`),
-      200,
-      approvalSummaryListSchema
+    const first = only(
+      answered(
+        await before.call("GET", `/api/organizations/${org.id}/approvals`),
+        200,
+        approvalSummaryListSchema
+      ),
+      "the initial approval request"
     );
 
     const http = await restartAfter(
@@ -687,7 +704,7 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
         answered(
           await before.call(
             "POST",
-            `/api/organizations/${org.id}/approvals/${first!.id}/decision`,
+            `/api/organizations/${org.id}/approvals/${first.id}/decision`,
             { decision: "reject", note: "데이터셋을 정해 주세요" }
           ),
           200,
@@ -695,11 +712,8 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
         );
       }
     );
-    const [next, old] = await http.runs(org.id);
-    expect([old!.status, next!.status]).toEqual([
-      "server_restart",
-      "completed",
-    ]);
+    const { next, old } = await http.runsAcrossRestart(org.id);
+    expect([old.status, next.status]).toEqual(["server_restart", "completed"]);
     expect((await http.organization(org.id)).stage).toBe("awaiting_approval");
     const approvals = answered(
       await http.call("GET", `/api/organizations/${org.id}/approvals`),
@@ -743,11 +757,8 @@ describe("demo Lead flows across a restart right after a stage-changing write", 
       "submit_result",
       () => before.say(org.id, "결과 제출 부탁해요")
     );
-    const [next, old] = await http.runs(org.id);
-    expect([old!.status, next!.status]).toEqual([
-      "server_restart",
-      "completed",
-    ]);
+    const { next, old } = await http.runsAcrossRestart(org.id);
+    expect([old.status, next.status]).toEqual(["server_restart", "completed"]);
     expect((await http.organization(org.id)).stage).toBe("result_review");
     const submissions = answered(
       await http.call("GET", `/api/organizations/${org.id}/results`),
@@ -769,10 +780,10 @@ it("fails a drain with the agents whose wakes this server cannot handle", async 
   const round = testedRound(owner, realClock, "process");
   const t = await serveTest(round.owner);
   const http = api(() => t.baseUrl);
-  const [left] = await statement(() => leftRunning(t.db, 1));
-  await http.say(left!.organizationId, "실행 중에 보낸 메시지");
+  const left = await statement(() => leftRunning(t.db, 0));
+  await http.say(left.organizationId, "실행 중에 보낸 메시지");
   const undrained = failureOf(WatchedWorkFailure, {
-    detail: { code: "WAKES_LEFT", agentIds: [left!.leadId] },
+    detail: { code: "WAKES_LEFT", agentIds: [left.leadId] },
   });
   await expect(t.drain()).rejects.toEqual(undrained);
   await expect(round.cleanup("failed")()).rejects.toEqual(
@@ -786,14 +797,15 @@ it("fails a drain with the agents whose wakes this server cannot handle", async 
 describe("server start recovery barrier", () => {
   it("starts no run and publishes nothing until every interrupted run is saved, then publishes the ends before any run starts", async () => {
     const data = await testData();
-    const [early, late] = await statement(() => leftRunning(data.db, 2));
+    const early = await statement(() => leftRunning(data.db, 0));
+    const late = await statement(() => leftRunning(data.db, 1));
     const runtime = countingRuntime();
     // 뒤쪽 실행 시도의 행을 붙잡아 그 복구 저장을 늦춘다. 붙잡기(gate)는 정리가 기다리기 전에 열려 트랜잭션이 끝난다.
     const held = owner.gate();
     let base = "";
     const http = api(() => base);
     const holding = owner.acquire(
-      () => holdRow(data.db, late!.runId, held),
+      () => holdRow(data.db, late.runId, held),
       "ends by itself",
       "the row hold"
     );
@@ -816,12 +828,12 @@ describe("server start recovery barrier", () => {
     base = listeningUrl(listener);
     // 복구는 하나씩 차례로 저장하므로, 뒤쪽이 붙잡은 행을 기다리면 앞쪽은 이미 저장됐다(발행은 장벽 뒤라 알리는 Event가 없다).
     await lockWaiting(owner, "RESTART_EARLY_SAVED", data.db, { count: 1 });
-    expect(await statement(() => runStatus(data.db, early!.runId))).toBe(
+    expect(await statement(() => runStatus(data.db, early.runId))).toBe(
       "server_restart"
     );
     const stream = await listen(base);
     // 다른 시작 경로: 앞쪽이 복구된 조직에 사용자가 메시지를 보낸다. 저장은 되지만 실행 시도는 아직 시작하지 않는다.
-    await http.say(early!.organizationId, "복구 중에 보낸 메시지");
+    await http.say(early.organizationId, "복구 중에 보낸 메시지");
     // 시간을 기다리지 않는다. 복구가 끝나기 전의 촉진은 응답 전에 그 자리에서 버려지고(`kick`), 메시지의 Event는 응답 전에
     // 나간다. 그래서 응답과 이 연결의 순서 표시 뒤에 보면 이 요청이 남긴 것은 모두 보인다. 붙잡아 둔 뒤쪽 복구는
     // `held`가 열기 전에는 끝나지 않으므로, 그 알림도 이때까지 나갈 수 없다.
@@ -830,7 +842,7 @@ describe("server start recovery barrier", () => {
     expect(beforeRecovery.events.map((event) => event.type)).toEqual([
       "message.created",
     ]);
-    expect(await statement(() => runStatus(data.db, late!.runId))).toBe(
+    expect(await statement(() => runStatus(data.db, late.runId))).toBe(
       "running"
     );
     held.open();
@@ -842,7 +854,7 @@ describe("server start recovery barrier", () => {
     await owner.end(stream);
 
     expect(runtime.executions().sort()).toEqual(
-      [early!.leadId, late!.leadId].sort()
+      [early.leadId, late.leadId].sort()
     );
     const types = afterRecovery.events.map((e) => e.type);
     const finished = types.flatMap((type, at) =>
@@ -853,7 +865,7 @@ describe("server start recovery barrier", () => {
     for (const type of types.slice(0, finished[1]))
       expect(["message.created", "run.finished"]).toContain(type);
     expect(
-      (await http.runs(early!.organizationId)).map((r) => [
+      (await http.runs(early.organizationId)).map((r) => [
         r.status,
         r.wakeCount,
       ])
@@ -865,9 +877,10 @@ describe("server start recovery barrier", () => {
 
   it("starts no run when a later recovery save fails, and the next start ends only the rest", async () => {
     const data = await testData();
-    const [early, late] = await statement(() => leftRunning(data.db, 2));
+    const early = await statement(() => leftRunning(data.db, 0));
+    const late = await statement(() => leftRunning(data.db, 1));
     const runtime = countingRuntime();
-    const runEnd = await statement(() => failRunEnd(data.db, late!.runId));
+    const runEnd = await statement(() => failRunEnd(data.db, late.runId));
     // 거절을 기대한다(뒤쪽 복구 저장이 실패한다). 실패한 시작의 끝은 제품이 알린 끄기로 확인한다.
     const refused = await owner.rejection(
       acquireServer(
@@ -883,10 +896,10 @@ describe("server start recovery barrier", () => {
       table: undefined,
       column: undefined,
     });
-    expect(await statement(() => runStatus(data.db, early!.runId))).toBe(
+    expect(await statement(() => runStatus(data.db, early.runId))).toBe(
       "server_restart"
     );
-    expect(await statement(() => runStatus(data.db, late!.runId))).toBe(
+    expect(await statement(() => runStatus(data.db, late.runId))).toBe(
       "running"
     );
     expect(runtime.executions()).toEqual([]);
@@ -900,15 +913,15 @@ describe("server start recovery barrier", () => {
     });
     await server.drain();
     const http = api(() => server.url);
-    expect(await statement(() => runStatus(data.db, late!.runId))).toBe(
+    expect(await statement(() => runStatus(data.db, late.runId))).toBe(
       "server_restart"
     );
     expect(runtime.executions().sort()).toEqual(
-      [early!.leadId, late!.leadId].sort()
+      [early.leadId, late.leadId].sort()
     );
     expect(
-      (await http.events(early!.organizationId)).filter(
-        (e) => e.type === "run.finished" && e.payload.runId === early!.runId
+      (await http.events(early.organizationId)).filter(
+        (e) => e.type === "run.finished" && e.payload.runId === early.runId
       )
     ).toHaveLength(1);
   });
@@ -923,24 +936,20 @@ describe("server start recovery barrier", () => {
 
 const source = { newId: randomUUID, now: () => new Date() };
 
-/** 조직 `count`개를 만들고 각 Lead의 생성 깨우기를 실행 중인 실행 시도로 남긴다. 서버가 멈춰 남긴 실행 시도와 같다. */
-async function leftRunning(db: Database, count: number) {
-  const left = [];
-  for (let i = 0; i < count; i++) {
-    const creation = unkickedCreation(i);
-    await insertOrganizationCreation(db, creation);
-    const lead = creation.agents[0]!;
-    const claimed = await claimNextRun(db, lead.id, {
-      tokenDigest: randomUUID(),
-      source,
-    });
-    left.push({
-      organizationId: lead.organizationId,
-      leadId: lead.id,
-      runId: claimed!.run.id,
-    });
-  }
-  return left;
+/** `at`번째 조직을 만들고 그 Lead의 생성 깨우기를 실행 중인 실행 시도로 남긴다. 서버가 멈춰 남긴 실행 시도와 같다. */
+async function leftRunning(db: Database, at: number) {
+  const creation = unkickedCreation(at);
+  await insertOrganizationCreation(db, creation);
+  const lead = leadOf(creation);
+  const claimed = await claimNextRun(db, lead.id, {
+    tokenDigest: randomUUID(),
+    source,
+  });
+  return {
+    organizationId: lead.organizationId,
+    leadId: lead.id,
+    runId: present(claimed, "the claimed creation run").run.id,
+  };
 }
 
 function countingRuntime() {
