@@ -11,12 +11,11 @@ const versions = {
   claude: "2.1.317 (Claude Code)",
   "claude-background": "2.1.317 (Claude Code)",
   "codex-app-server": "codex-cli 0.166.0",
-  "codex-exec": "codex-cli 0.166.0",
   antigravity: "1.4.12",
 };
 if (!provider || !Object.hasOwn(versions, provider) || !output) {
   console.error(
-    "Usage: node scripts/live/make-stdio-fixture.mjs <claude|claude-background|codex-app-server|codex-exec|antigravity> <output file> <recording folder...>"
+    "Usage: node scripts/live/make-stdio-fixture.mjs <claude|claude-background|codex-app-server|antigravity> <output file> <recording folder...>"
   );
   process.exit(await afterOutput(2));
 }
@@ -33,7 +32,6 @@ const keptStrings = new Set([
 const sessionKeys = new Set([
   "session_id",
   "sessionId",
-  "thread_id",
   "threadId",
   "conversation_id",
   "conversationId",
@@ -130,9 +128,6 @@ const pick = {
   "codex-app-server": (frames) =>
     frames.some((f) => f.method === "turn/completed") &&
     frames.some((f) => f.method === "item/completed"),
-  "codex-exec": (frames) =>
-    frames.some((f) => f.type === "turn.completed") &&
-    frames.some((f) => f.type?.startsWith("item.")),
   antigravity: (frames) =>
     frames.some((f) => f.event === "result" && f.result?.status === "SUCCESS"),
 }[provider];

@@ -19,7 +19,6 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
-import { executeExec } from "./codex-exec.ts";
 import {
   codexUsage,
   type CodexTotals,
@@ -71,7 +70,6 @@ import { RuntimeFailure } from "./runtime-failure.ts";
 
 export type CodexOptions = {
   dataDir: string;
-  mode?: "app-server" | "exec";
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
@@ -184,12 +182,6 @@ function answeredId(
   return id;
 }
 
-const appServerKeys = {
-  input: "inputTokens",
-  cachedInput: "cachedInputTokens",
-  cacheWrite: "cacheWriteInputTokens",
-  output: "outputTokens",
-};
 const pageShape = () =>
   new ModelListFailure(
     { code: "PAGE_SHAPE" },
@@ -378,7 +370,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     },
     adapter: {
       capabilities: {
-        steer: options.mode !== "exec",
+        steer: true,
         resume: true,
         reinjectInstructionsOnResume: true,
         usageTokens: true,
@@ -387,13 +379,9 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
       },
       loginCommand: `pnpm provider:login ${id}`,
       checkReadiness: readiness,
-      ...(options.mode === "exec"
-        ? {}
-        : {
-            async steer(message: SteerMessage) {
-              return active.get(message.runId)?.(message) ?? "rejected";
-            },
-          }),
+      async steer(message) {
+        return active.get(message.runId)?.(message) ?? "rejected";
+      },
       execute: executeCodex,
     },
   };
@@ -468,7 +456,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
         threadId = "",
         turnId = "";
       let totals: CodexTotals | undefined;
-      let baseline = readTotals(request.previousSession?.tokens, appServerKeys);
+      let baseline = readTotals(request.previousSession?.tokens);
       let activities = Promise.resolve();
       const relayBase = new URL(
         `/api/relay/${encodeURIComponent(id)}`,
@@ -488,6 +476,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           : {}),
       };
       const args = [
+        "app-server",
         "-c",
         'approval_policy="never"',
         "-c",
@@ -525,32 +514,10 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
           "-c",
           "features.plugin_discovery_prefetch=false"
         );
-      if (options.mode === "exec") {
-        const outcome = await executeExec(request, runControl, {
-          provider: id,
-          command,
-          config: args,
-          home,
-          cwd,
-          env,
-          container,
-          attempt,
-        });
-        // 중계가 실패해 멈췄으면 취소가 아니라 중계 실패다. 사용자의 중단은 그대로 취소다.
-        if (grant?.failed.aborted && !control.signal.aborted)
-          return {
-            ...failed(),
-            error: relayFailure,
-            usage: outcome.usage,
-            nextSession: null,
-          };
-        return outcome;
-      }
       if (control.signal.aborted)
         return { ...failed(), stopReason: "cancelled", error: null };
       if (grant?.failed.aborted)
         return { ...failed(), error: relayFailure, nextSession: null };
-      args.unshift("app-server");
       const connection = startIn(
         attempt,
         () =>
@@ -567,10 +534,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               if (!threadId || params.threadId !== threadId) return;
               if (method === "thread/tokenUsage/updated") {
                 // 합이 아니라 세션 누계이므로 새 누계가 앞의 누계(잘못된 것이었어도)를 대신한다.
-                totals = readTotals(
-                  fieldsOf(params.tokenUsage).total,
-                  appServerKeys
-                );
+                totals = readTotals(fieldsOf(params.tokenUsage).total);
               }
               if (method === "turn/completed") {
                 const turn = fieldsOf(params.turn);
@@ -591,7 +555,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
                   usage: null,
                   nextSession: {
                     id: threadId,
-                    tokens: totals ? savedTotals(totals, appServerKeys) : {},
+                    tokens: totals ? savedTotals(totals) : {},
                   },
                 };
                 if (
@@ -649,7 +613,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               connection.closed
             )
               throw error;
-            baseline = readTotals({}, appServerKeys);
+            baseline = readTotals({});
             await runControl.emit({
               type: "progress",
               text: "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",

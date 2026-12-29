@@ -76,7 +76,6 @@ const enabled = (env.BABOJUBOT_PROVIDERS ?? "")
 const realProviders = [...new Set(enabled)].map((name) =>
   createConnection(name, {
     dataDir: productHome,
-    mode: env.BABOJUBOT_CODEX_MODE === "exec" ? "exec" : "app-server",
     container: containerSettings,
   })
 );

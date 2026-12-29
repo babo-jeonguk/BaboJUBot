@@ -2,7 +2,11 @@
 // No model or network requests. Mismatched input fails closed.
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { endActed, FakeFault } from "@babojubot/process/fake-end";
+import {
+  endActed,
+  expectSubcommand,
+  FakeFault,
+} from "@babojubot/process/fake-end";
 const recordingFile = process.argv[2];
 if (recordingFile === undefined)
   throw new FakeFault({
@@ -16,6 +20,8 @@ if (process.argv.includes("--version")) {
 }
 if (process.argv.includes("login") && process.argv.includes("status"))
   await endActed(0);
+if (recording.subcommand !== undefined)
+  expectSubcommand(process.argv.slice(3), recording.subcommand);
 for (const [flag, value] of Object.entries(recording.argv ?? {})) {
   const i = process.argv.indexOf(flag);
   if (i < 0 || (value !== true && process.argv[i + 1] !== value))

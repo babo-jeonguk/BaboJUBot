@@ -206,7 +206,6 @@ const startProcessCallers = [
   "packages/runtime/src/providers/json-rpc-connection.ts",
   "packages/runtime/src/providers/claude.ts",
   "packages/runtime/src/providers/opencode.ts",
-  "packages/runtime/src/providers/codex-exec.ts",
 ];
 const processOwners = [
   "packages/runtime/src/providers/container.ts",

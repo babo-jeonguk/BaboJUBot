@@ -3,7 +3,7 @@ import path from "node:path";
 import { assert, describe, expect, it } from "vitest";
 import { jsonLines } from "../testing.ts";
 import { z } from "zod";
-import { runtimeFakes } from "./fake-programs-support.ts";
+import { brokenRun, faultOf, runtimeFakes } from "./fake-programs-support.ts";
 import {
   createCodexProvider as unownedCodexProvider,
   type CodexOptions,
@@ -185,37 +185,18 @@ it("checks version and product login without starting a model turn", async () =>
     )
   ).toEqual({ status: "unknown", reason: "credentials_unverified" });
 });
-it("runs the exec alternative with steering explicitly unsupported", async () => {
-  const dataDir = await folders.within(
-    folders.make("codex-exec-"),
-    "CODEX_FOLDER"
+it("replays an app-server exchange for no other subcommand, even with app-server among its arguments", async () => {
+  const given = [
+    path.resolve("test-fixtures/codex-finish.synthetic.json"),
+    "exec",
+    "app-server",
+  ];
+  expect(await brokenRun(folders, "replay.mjs", given)).toEqual(
+    faultOf("replay.mjs", given, {
+      code: "UNEXPECTED_REQUEST",
+      request: "the subcommand exec instead of app-server",
+    })
   );
-  const provider = createCodexProvider({
-    dataDir,
-    mode: "exec",
-    command: [
-      ...fake("replay.mjs"),
-      path.resolve("test-fixtures/codex-exec.synthetic.json"),
-    ],
-  });
-  expect(provider.adapter.capabilities.steer).toBe(false);
-  expect(provider.adapter.steer).toBeUndefined();
-  const result = await folders.within(
-    provider.adapter.execute(request(), {
-      signal: new AbortController().signal,
-      emit: async () => {},
-    }),
-    "PROVIDER_EXECUTE"
-  );
-  expect(result.stopReason).toBe("completed");
-  expect(result.nextSession?.id).toBe("exec-thread");
-  expect(result.usage).toEqual({
-    inputTokens: 9,
-    outputTokens: 5,
-    cacheReadTokens: 3,
-    cacheWriteTokens: null,
-    costUsd: null,
-  });
 });
 it("reads the app-server model catalog without starting a model turn", async () => {
   const root = await folders.within(
@@ -228,6 +209,7 @@ it("reads the app-server model catalog without starting a model turn", async () 
       fixture,
       JSON.stringify({
         version: "codex-cli 9.9.9",
+        subcommand: "app-server",
         steps: [
           { input: { id: 1, method: "initialize" } },
           { frame: { id: 1, result: {} } },
@@ -274,7 +256,6 @@ const exchangeSchema = z.looseObject({
         .looseObject({
           id: z.union([z.string(), z.number()]).optional(),
           method: z.string().optional(),
-          type: z.string().optional(),
           params: z
             .looseObject({ tokenUsage: z.looseObject({}).optional() })
             .optional(),
@@ -294,20 +275,12 @@ const reportedUsage = (frame: Frame | undefined) => {
 };
 describe("usage numbers outside the contract", () => {
   /** The synthetic exchange with Codex's cumulative totals replaced, run on the saved session `thread-one`. */
-  async function run(
-    mode: "app-server" | "exec",
-    totals: Record<string, unknown>,
-    saved: Saved
-  ) {
+  async function run(totals: Record<string, unknown>, saved: Saved) {
     const root = await folders.within(
       folders.make("codex-usage-"),
       "CODEX_FOLDER"
     );
-    const source = path.resolve(
-      mode === "exec"
-        ? "test-fixtures/codex-exec.synthetic.json"
-        : "test-fixtures/codex-resume.synthetic.json"
-    );
+    const source = path.resolve("test-fixtures/codex-resume.synthetic.json");
     const fixture = exchangeSchema.parse(
       JSON.parse(
         await folders.step("CODEX_FIXTURE_READ", () => readFile(source, "utf8"))
@@ -316,7 +289,6 @@ describe("usage numbers outside the contract", () => {
     for (const { frame } of fixture.steps) {
       if (frame?.method === "thread/tokenUsage/updated")
         reportedUsage(frame).total = totals;
-      if (frame?.type === "turn.completed") frame.usage = totals;
     }
     const file = path.join(root, "fixture.json");
     await folders.step("CODEX_FIXTURE_WRITE", () =>
@@ -327,16 +299,11 @@ describe("usage numbers outside the contract", () => {
     return folders.within(
       createCodexProvider({
         dataDir: root,
-        mode,
         command: [...fake("replay.mjs"), file],
-      }).adapter.execute(
-        input,
-        {
-          signal: new AbortController().signal,
-          emit: async () => {},
-        },
-        mode === "exec" ? { attempts: 2 } : undefined
-      ),
+      }).adapter.execute(input, {
+        signal: new AbortController().signal,
+        emit: async () => {},
+      }),
       "PROVIDER_EXECUTE"
     );
   }
@@ -350,7 +317,6 @@ describe("usage numbers outside the contract", () => {
   it("does not take a decreased total as zero and keeps a cache larger than the input", async () => {
     const warn = warnings();
     const result = await run(
-      "app-server",
       { inputTokens: 100, outputTokens: 90, cachedInputTokens: 120 },
       { outputTokens: 100 }
     );
@@ -386,7 +352,6 @@ describe("usage numbers outside the contract", () => {
   it("leaves a bad cache and the input that needs it unreported, and the next run does not read the bad total as unreported", async () => {
     const warn = warnings();
     const first = await run(
-      "app-server",
       { inputTokens: 10, outputTokens: 4, cachedInputTokens: 1.5 },
       {}
     );
@@ -417,7 +382,6 @@ describe("usage numbers outside the contract", () => {
       },
     ]);
     const second = await run(
-      "app-server",
       { inputTokens: 20, outputTokens: 9, cachedInputTokens: 6 },
       first.nextSession!.tokens as Saved
     );
@@ -432,7 +396,6 @@ describe("usage numbers outside the contract", () => {
 
   it("keeps reading an unreported baseline as zero, and a total as unreported when it was not reported", async () => {
     const result = await run(
-      "app-server",
       { inputTokens: 12, outputTokens: 5 },
       { inputTokens: 2, outputTokens: null }
     );
@@ -445,20 +408,19 @@ describe("usage numbers outside the contract", () => {
     });
   });
 
-  it("applies the same rules to the exec alternative", async () => {
+  it("leaves a total beyond the safe range and a decreased cache write unreported", async () => {
     warnings();
     const result = await run(
-      "exec",
       {
-        input_tokens: 100,
-        cached_input_tokens: 120,
-        output_tokens: Number.MAX_SAFE_INTEGER + 1,
-        cache_write_input_tokens: 3,
+        inputTokens: 100,
+        cachedInputTokens: 120,
+        outputTokens: Number.MAX_SAFE_INTEGER + 1,
+        cacheWriteInputTokens: 3,
       },
-      { input_tokens: 0, cache_write_input_tokens: 5 }
+      { inputTokens: 0, cacheWriteInputTokens: 5 }
     );
     expect(result.stopReason).toBe("completed");
-    expect(result.nextSession?.id).toBe("exec-thread");
+    expect(result.nextSession?.id).toBe("thread-one");
     expect(result.usage).toEqual({
       inputTokens: null,
       outputTokens: null,

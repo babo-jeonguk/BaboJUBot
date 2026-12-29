@@ -156,24 +156,9 @@ export function connectionsFor(
 ) {
   return Object.freeze([
     {
-      name: "Codex (app-server)",
+      name: "Codex",
       id: "codex",
       create: create.codex,
-      limits: limits.codex,
-      place: ["auth.json"],
-      original: "auth.json",
-      invalidOrganization: "throws",
-      login: (access: string) =>
-        JSON.stringify({
-          tokens: { access_token: access, account_id: "synthetic-account" },
-        }),
-      route: "/responses",
-    },
-    {
-      name: "Codex (exec)",
-      id: "codex",
-      create: (options: CreateOptions) =>
-        create.codex({ ...options, mode: "exec" }),
       limits: limits.codex,
       place: ["auth.json"],
       original: "auth.json",

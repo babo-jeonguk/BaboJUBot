@@ -20,30 +20,24 @@ vi.mock("@babojubot/process", async (importOriginal) =>
 );
 const resources = testFolders({ tier: "process" });
 const fake = runtimeFakes(resources);
-for (const [mode, recorded] of [
-  ["app-server", false],
-  ["exec", false],
-  ["app-server", true],
-  ["exec", true],
-] as const)
+for (const recorded of [false, true])
   describeRuntimeContract(
     resources,
     recorded
-      ? `Codex ${mode} with recorded protocol output (reviewed real frames, scripted behaviour)`
-      : `Codex ${mode} synthetic process (not recorded model evidence)`,
+      ? "Codex with recorded protocol output (reviewed real frames, scripted behaviour)"
+      : "Codex synthetic process (not recorded model evidence)",
     {
       launches: "programs",
       callLimits: codexCallLimits,
       provider: (dataDir) =>
         createCodexProvider({
           dataDir,
-          mode,
           command: [
             ...fake("codex-simulator.mjs"),
             ...(recorded
               ? [
                   "--recording",
-                  path.resolve(`test-fixtures/codex-${mode}-recorded.json`),
+                  path.resolve("test-fixtures/codex-app-server-recorded.json"),
                 ]
               : []),
           ],
@@ -57,13 +51,9 @@ for (const [mode, recorded] of [
         recalled: ({ messages }, note) =>
           messages.some((m) => m.includes(note)),
       },
-      steers:
-        mode === "exec"
-          ? undefined
-          : {
-              scene: saying("끼워 넣기 연습"),
-              took: ({ messages }, body) =>
-                messages.some((m) => m.includes(body)),
-            },
+      steers: {
+        scene: saying("끼워 넣기 연습"),
+        took: ({ messages }, body) => messages.some((m) => m.includes(body)),
+      },
     }
   );

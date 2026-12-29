@@ -2,7 +2,7 @@
 // Not a recording. Usage: quirky-cli.synthetic.mjs <claude|codex|antigravity> <variant> [adapter arguments...]
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { endActed } from "@babojubot/process/fake-end";
+import { endActed, expectSubcommand } from "@babojubot/process/fake-end";
 import { answerLate, takePoints } from "./fixture-point.ts";
 
 const [kind, variant] = process.argv.slice(2);
@@ -15,9 +15,12 @@ if (args.includes("--version")) {
 }
 if (args[0] === "login") await endActed(variant === "no-file-login" ? 1 : 0);
 if (args[0] === "auth") await endActed(variant === "logged-out" ? 1 : 0);
-// 이전 세션으로는 어떤 문구로든 시작하지 못하는 프로그램. 문구에 기대지 않는다는 것을 확인한다.
-const resuming = args.includes("--resume") || args.includes("resume");
-if (variant === "fails-on-resume" && resuming) {
+// 이전 세션으로는 어떤 문구로든 시작하지 못하는 프로그램. 문구에 기대지 않는다는 것을 확인한다. 자기가 준 적 없는 세션도 열지 못한다.
+const resumeAt = args.indexOf("--resume");
+if (
+  resumeAt >= 0 &&
+  (variant === "fails-on-resume" || args[resumeAt + 1] !== "session-one")
+) {
   console.error("Something unexpected happened with that conversation.");
   await endActed(1);
 }
@@ -108,55 +111,39 @@ if (kind === "claude")
     await finish();
   }
 
-if (kind === "codex" && args.includes("exec")) {
-  for await (const _ of input) break;
-  out({ type: "thread.started", thread_id: "thread-one" });
-  if (variant === "auth-fail") {
-    out({
-      type: "error",
-      message: "unexpected status 401 Unauthorized: Missing bearer",
-    });
-    out({
-      type: "turn.failed",
-      error: { message: "unexpected status 401 Unauthorized: Missing bearer" },
-    });
-    await endActed(1);
-  }
-  // 실제 프로그램은 재개한 세션의 누적 사용량을 낸다.
-  if (variant === "cumulative") {
-    out({
-      type: "turn.completed",
-      usage: resuming
-        ? {
-            input_tokens: 76549,
-            cached_input_tokens: 69632,
-            cache_write_input_tokens: 0,
-            output_tokens: 591,
-          }
-        : {
-            input_tokens: 43619,
-            cached_input_tokens: 38400,
-            cache_write_input_tokens: 0,
-            output_tokens: 461,
-          },
-    });
-    await finish();
-  }
-  out({
-    type: "turn.completed",
-    usage: { input_tokens: 1, output_tokens: 1, cached_input_tokens: 0 },
-  });
-  await finish();
-}
-
-if (kind === "codex")
+if (kind === "codex") {
+  expectSubcommand(args, "app-server");
+  const firstTotal = {
+    inputTokens: 43619,
+    cachedInputTokens: 38400,
+    cacheWriteInputTokens: 120,
+    outputTokens: 461,
+  };
+  const resumedTotal = {
+    inputTokens: 76549,
+    cachedInputTokens: 69632,
+    cacheWriteInputTokens: 200,
+    outputTokens: 591,
+  };
+  let resumed = false;
   for await (const line of input) {
     const { id, method, params } = JSON.parse(line);
     if (method === "initialize") out({ id, result: {} });
     if (method === "thread/resume") {
       if (variant === "fails-on-resume")
         out({ id, error: { code: -1, message: "that went badly" } });
-      else out({ id, result: { thread: { id: "thread-one" } } });
+      else if (params.threadId !== "thread-one")
+        out({
+          id,
+          error: {
+            code: -32600,
+            message: `no rollout found for thread id ${params.threadId}`,
+          },
+        });
+      else {
+        resumed = true;
+        out({ id, result: { thread: { id: "thread-one" } } });
+      }
     }
     if (method === "thread/start") {
       if (variant === "slow-answer") await answerLate(points);
@@ -181,6 +168,16 @@ if (kind === "codex")
       // 끼워 넣기에 답하지 않는 프로그램. 받은 끼워 넣기는 작업 폴더의 `steers-received.jsonl`에 남긴다. 턴은 adapter가
       // 끼워 넣기 응답을 기다리다 그만두고 대화 기록을 읽으러 온 뒤에 끝낸다(그 읽기에도 답하지 않는다). 시간 창에 기대지 않는다.
       if (variant === "ignores-steer") continue;
+      // 실제 프로그램은 재개한 세션의 누적 사용량을 낸다.
+      if (variant === "cumulative")
+        out({
+          method: "thread/tokenUsage/updated",
+          params: {
+            threadId: "thread-one",
+            turnId: "turn-one",
+            tokenUsage: { total: resumed ? resumedTotal : firstTotal },
+          },
+        });
       out({
         method: "turn/completed",
         params: {
@@ -204,10 +201,11 @@ if (kind === "codex")
         },
       });
   }
+}
 
 if (kind === "antigravity")
   for await (const line of input) {
-    const { id, method } = JSON.parse(line);
+    const { id, method, params } = JSON.parse(line);
     const answer = (body) => out({ jsonrpc: "2.0", id, ...body });
     if (method === "initialize") {
       if (variant === "slow-start") await answerLate(points);
@@ -216,6 +214,11 @@ if (kind === "antigravity")
       // 실제 프로그램(1.5.4)이 로그인 없이 세션을 열 때 내는 오류다.
       if (variant === "logged-out")
         answer({ error: { code: -32000, message: "Authentication required" } });
+      else if (
+        method === "session/load" &&
+        params.sessionId !== "conversation-one"
+      )
+        answer({ error: { code: -32603, message: "conversation not found" } });
       else answer({ result: { sessionId: "conversation-one" } });
     } else if (method === "session/prompt") {
       answer({ result: { stopReason: "end_turn" } });

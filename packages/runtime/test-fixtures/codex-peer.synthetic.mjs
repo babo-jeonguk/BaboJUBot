@@ -5,7 +5,12 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
+import {
+  breakFake,
+  endActed,
+  expectSubcommand,
+  FakeFault,
+} from "@babojubot/process/fake-end";
 import { enterFixturePoint, isPointAddress } from "./fixture-point.ts";
 
 const badUsage = () =>
@@ -19,8 +24,9 @@ if (args.includes("--version")) {
   await endActed(0);
 }
 if (args.includes("login")) await endActed(0);
-const [scriptFile] = args;
+const [scriptFile, ...programArguments] = args;
 if (scriptFile === undefined) throw badUsage();
+expectSubcommand(programArguments, "app-server");
 const script = JSON.parse(readFileSync(scriptFile, "utf8"));
 if (
   !isPointAddress(script.points) ||

@@ -193,12 +193,11 @@ const processOwners = [
   "recovery.ts", // 서버 재시작 뒤 남은 프로그램 조회·정리
   "login.ts", // 사용자 터미널을 그대로 넘기는 대화형 로그인
 ].map((name) => `packages/runtime/src/providers/${name}`);
-// JSON-RPC로 말하는 프로그램은 모두 공용 연결을 거친다. 나머지 셋은 저마다 다른 줄 출력을 읽는다.
+// JSON-RPC로 말하는 프로그램은 모두 공용 연결을 거친다. 나머지는 저마다 다른 줄 출력을 읽는다.
 const startProcessCallers = [
   "json-rpc-connection.ts",
   "claude.ts",
   "opencode.ts",
-  "codex-exec.ts",
 ].map((name) => `packages/runtime/src/providers/${name}`);
 const processPackageOwners = [
   "supervised.ts", // 감독 실행기 아래의 트리: 실행 시도(launch.ts)와 준비의 시험 실행(supervisor.ts)이 같이 띄우고 끈다

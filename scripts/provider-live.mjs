@@ -98,14 +98,12 @@ if (!model && provider !== "opencode") {
   console.error("Set BABOJUBOT_SMOKE_MODEL to the cheapest available model.");
   process.exit(await afterOutput(2));
 }
-const mode =
-  process.env.BABOJUBOT_CODEX_MODE === "exec" ? "exec" : "app-server";
-const label = provider === "codex" ? `codex-${mode}` : provider;
+const providerRecordings = path.join(recordings, provider);
 const base = process.env.BABOJUBOT_LIVE_COMMAND ?? defaultCommand[provider];
 /** 실행기를 띄우는 명령. `--record`면 기록 도구를 거친다. */
 async function providerCommand() {
   if (!flags.includes("--record")) return [base];
-  const directory = path.join(recordings, label, String(Date.now()));
+  const directory = path.join(providerRecordings, String(Date.now()));
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(recordings, 0o700);
   console.error(`recording to ${directory}`);
@@ -119,7 +117,6 @@ async function providerCommand() {
 const connection = factories[provider]({
   dataDir: home,
   command: await providerCommand(),
-  ...(provider === "codex" ? { mode } : {}),
 });
 const chosen = await refuse(() =>
   parseScenes(flags, connection.adapter.capabilities)
@@ -599,7 +596,7 @@ async function scenes({ database, server, commands }) {
   const judged = verdict(runner.results, chosen.scenes);
   console.log(
     JSON.stringify({
-      provider: label,
+      provider,
       model: model ?? "catalog-free",
       passed: judged.passed,
       failed: judged.failed,

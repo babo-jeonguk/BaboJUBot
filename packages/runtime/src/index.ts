@@ -39,7 +39,6 @@ export * from "./providers/destinations.ts";
 
 type ConnectionOptions = {
   dataDir: string;
-  mode?: "app-server" | "exec";
   id?: string;
   label?: string;
   container?: ContainerSettings;
@@ -60,7 +59,6 @@ export function createConnection(
   name: string,
   options: {
     dataDir: string;
-    mode?: "app-server" | "exec";
     container?: ContainerSettings;
   }
 ) {
@@ -73,13 +71,11 @@ export function createConnection(
     );
   const base = create({
     dataDir: options.dataDir,
-    mode: options.mode,
     container: options.container,
   });
   if (!account) return base;
   return create({
     dataDir: options.dataDir,
-    mode: options.mode,
     id: `${kind}-${account}`,
     label: `${base.label} (${account})`,
     container: options.container,
