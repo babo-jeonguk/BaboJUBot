@@ -51,7 +51,12 @@ declare module "@babojubot/process/test-support" {
 
 const attemptAt = (folder: string) =>
   attemptFolder(
-    { home: folder, parent: folder, name: "attempt", container: false },
+    {
+      home: folder,
+      parent: folder,
+      name: "babojubot-attempt",
+      container: false,
+    },
     { kind: "attempt folder", connection: "test" }
   );
 

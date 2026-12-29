@@ -791,7 +791,7 @@ export function createOpenCodeProvider(options: {
   async function server(
     signal: AbortSignal,
     config: Record<string, unknown> = {},
-    container?: ContainerLaunch,
+    container?: (attempt: string) => ContainerLaunch,
     productHome = home,
     waiting?: () => Promise<void>,
     runId?: string
@@ -806,16 +806,16 @@ export function createOpenCodeProvider(options: {
   async function launch(
     signal: AbortSignal,
     config: Record<string, unknown>,
-    container: ContainerLaunch | undefined,
+    containerFor: ((attempt: string) => ContainerLaunch) | undefined,
     productHome: string,
     runId?: string
   ) {
     const attempt = attemptFolder(
         {
           home,
-          parent: productHome,
-          name: "attempt",
-          container: container !== undefined,
+          parent: os.tmpdir(),
+          name: "babojubot-attempt",
+          container: containerFor !== undefined,
         },
         { kind: "attempt folder", connection: connectionId, runId }
       ),
@@ -846,6 +846,7 @@ export function createOpenCodeProvider(options: {
     };
     const close = cleanup;
     try {
+      const container = containerFor?.(directory);
       // 설정 폴더의 `plugins/`는 OpenCode가 스스로 읽는다.
       await mkdir(path.join(directory, "plugins"), { mode: 0o700 });
       await writeFile(
@@ -1274,7 +1275,8 @@ export function createOpenCodeProvider(options: {
       const organization = folders.organization(input.identity.organizationId);
       const placement = placeAttempt(options.container, organization, input);
       if (!placement) return failure();
-      if (placement.container) {
+      const inContainer = placement.container;
+      if (inContainer) {
         isolatedRuns.set(
           organizationId,
           (isolatedRuns.get(organizationId) ?? 0) + 1
@@ -1283,7 +1285,7 @@ export function createOpenCodeProvider(options: {
       }
       await prepare();
       await mkdir(organization, { recursive: true, mode: 0o700 });
-      const copies = placement.container && copying.get(organizationId);
+      const copies = inContainer && copying.get(organizationId);
       if (copies && copies.size > 0) {
         await control.emit({
           type: "progress",
@@ -1291,26 +1293,13 @@ export function createOpenCodeProvider(options: {
         });
         await Promise.all(copies);
       }
-      if (placement.container) {
+      if (inContainer) {
         const refusal = residueRefusalFor(
           await openCodeLoginResidue(home, organization)
         );
         if (refusal !== undefined) return { ...failure(), error: refusal };
       }
-      let container: ContainerLaunch | undefined;
-      try {
-        container = placement.container?.({
-          cwd: organization,
-          program: "opencode",
-          destinations: providerDestinations.opencode,
-          inbound: 4096,
-        });
-      } catch (error) {
-        if (error instanceof ContainerRefusal)
-          return { ...failure(), error: error.message };
-        throw error;
-      }
-      if (placement.container) {
+      if (inContainer) {
         grant = continueAfterFailure(
           () =>
             relay.grant({
@@ -1392,7 +1381,15 @@ export function createOpenCodeProvider(options: {
       service = await server(
         runControl.signal,
         config,
-        container,
+        inContainer &&
+          ((attempt) =>
+            inContainer({
+              cwd: organization,
+              program: "opencode",
+              attempt,
+              destinations: providerDestinations.opencode,
+              inbound: 4096,
+            })),
         organization,
         () =>
           control.emit({
@@ -1402,7 +1399,7 @@ export function createOpenCodeProvider(options: {
         input.identity.runId
       );
       const api = service;
-      if (container) {
+      if (inContainer) {
         if (
           objectsIn(await api.json("/api/credential"), "the login list").length
         )
@@ -1600,6 +1597,8 @@ export function createOpenCodeProvider(options: {
     } catch (error) {
       // 감독 실행기를 쓸 수 없어 띄우지 않은 거절은 그 이유가 실행 시도의 실패 원인으로 보이도록 넘긴다.
       if (error instanceof TreeLaunchRefused) throw error;
+      if (error instanceof ContainerRefusal)
+        return { ...failure(), error: error.message };
       if (!control.signal.aborted)
         diagnostic("warn", "opencode.run-failed", "the OpenCode run failed", {
           cause: error,

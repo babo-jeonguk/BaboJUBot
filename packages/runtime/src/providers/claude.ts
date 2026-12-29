@@ -356,9 +356,9 @@ async function executeClaude(
   const attempt = attemptFolder(
     {
       home: folders.connection,
-      ...(placement.container
-        ? { parent: os.tmpdir(), name: "babojubot-attempt", container: true }
-        : { parent: home, name: "attempt", container: false }),
+      parent: os.tmpdir(),
+      name: "babojubot-attempt",
+      container: placement.container !== undefined,
     },
     { kind: "attempt folder", connection: connection.id, runId: request.runId }
   );

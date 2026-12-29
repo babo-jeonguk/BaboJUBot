@@ -77,7 +77,7 @@ async function connection() {
     home,
     records,
     make: (container = false) =>
-      makeFolder({ home, parent: root, name: "attempt", container }),
+      makeFolder({ home, parent: root, name: "babojubot-attempt", container }),
   };
 }
 const collecting = (
@@ -122,7 +122,7 @@ it("writes where the folder is before it makes it, and takes the record away wit
 it("does not take a folder that is already there for its own", async () => {
   const { root, records, make } = await connection();
   const name = "0123456789ab";
-  const there = path.join(root, `attempt-${name}`);
+  const there = path.join(root, `babojubot-attempt-${name}`);
   mkdirSync(there);
   expect(() => names.run({ name }, () => make(), folders)).toThrow(
     failureOf(RuntimeFailure, { code: "FOLDER_NAME_TAKEN" })
@@ -157,7 +157,7 @@ it("keeps every folder of a connection with a run record it cannot read, and col
   const other = makeFolder({
     home: path.join(root, "providers", "codex"),
     parent: root,
-    name: "attempt",
+    name: "babojubot-attempt",
     container: false,
   });
   kept.abandon();
@@ -297,7 +297,7 @@ it(
        const supervisor = await prepareSupervisor();
        if (!supervisor.ok) throw supervisor;
        const home = ${JSON.stringify(home)};
-       const folder = makeFolder({ home, parent: ${JSON.stringify(root)}, name: "attempt", container: false });
+       const folder = makeFolder({ home, parent: ${JSON.stringify(root)}, name: "babojubot-attempt", container: false });
        startProcess({
          record: { home, folders: [folder] },
          command: [process.execPath, "-e", ${JSON.stringify(`${held.code} setInterval(() => {}, 1000);`)}],

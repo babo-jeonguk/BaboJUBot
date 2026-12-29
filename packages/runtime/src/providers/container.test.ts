@@ -1203,6 +1203,13 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const run = runCall(calls);
     expect(run.args).not.toContain("--publish");
     expect(run.env).toMatchObject({ BABOJUBOT_INBOUND_PORT: "4096" });
+    // 이 실행 시도만의 설정 폴더는 조직의 제품 폴더 밖에 있고, 이 컨테이너에 읽기로만 들어간다.
+    const attempt = run.env!.OPENCODE_CONFIG_DIR!;
+    expect(folderHolds(path.join(env.root, "providers"), attempt)).toBe(false);
+    expect(valuesOf(run.args, "--mount")).toContain(
+      `type=bind,source=${realPlace(attempt)},target=${attempt},readonly`
+    );
+    expect(entryState(attempt)).toBe("absent");
     expect(run.args.slice(run.args.indexOf(image) + 1)).toEqual([
       "opencode",
       "serve",
