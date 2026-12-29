@@ -147,16 +147,14 @@ const chainRule = ["product/no-cleanup-chain"];
 const chainPlaces = [
   "apps/server/src/app.ts",
   "packages/runtime/src/providers/claude.ts",
-  "packages/db/src/client.test.ts",
+  "packages/runtime/src/providers/process.test.ts",
+  "packages/process/src/test-cleanup.ts",
   ...scriptPlaces,
   ...scriptTestPlaces,
   ...fakePlaces,
 ];
 // 여기 시험은 시험 전용 정리 규칙만 받는다.
-const chainTestPlaces = [
-  "packages/runtime/src/providers/process.test.ts",
-  "packages/process/src/test-cleanup.ts",
-];
+const chainTestPlaces = ["apps/web/e2e/home.spec.ts"];
 
 const chains = {
   "awaited cleanups in a finally": `export async function run(server, db) {\n  try {\n    await server.listen();\n  } finally {\n    await server.close();\n    await db.close();\n  }\n}\n`,

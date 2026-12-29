@@ -37,6 +37,8 @@ const testPlaces = [
   "packages/runtime/src/providers/process.test.ts",
   "packages/runtime/src/providers/test-support.ts",
 ];
+// 형과 실패를 확인한 만큼만 말하게 하는 규칙을 아직 받지 않는 시험.
+const openTestPlaces = ["apps/web/e2e/home.spec.ts"];
 
 // 가져오기는 product/launch-boundary가, 가져오기 검사를 피하는 문법(계산한 경로, getBuiltinModule, process의 계산한 이름)은 no-restricted-syntax가 본다.
 const launchRules = ["product/launch-boundary", "no-restricted-syntax"];
@@ -466,7 +468,7 @@ test("product code declares the type of an object literal instead of asserting i
         [],
         `${place}: ${code}`
       );
-  for (const place of testPlaces)
+  for (const place of openTestPlaces)
     assert.deepEqual(await lint(asserted[0], place, assertionRule), [], place);
 });
 
@@ -493,7 +495,7 @@ test("product code compares strictly except for the null check", async () => {
       place
     );
   }
-  for (const place of testPlaces)
+  for (const place of openTestPlaces)
     assert.deepEqual(
       await lint(
         `export const same = (a: unknown, b: unknown) => a == b;\n`,
@@ -746,7 +748,7 @@ test("product code does not use what is marked deprecated", async () => {
       place
     );
   assert.deepEqual(await lint(uses(""), productPlaces[0], deprecatedRule), []);
-  for (const place of testPlaces)
+  for (const place of openTestPlaces)
     assert.deepEqual(await lint(deprecated, place, deprecatedRule), [], place);
 });
 
@@ -1170,7 +1172,7 @@ test("product code does not chain follow-up work inside settled", async () => {
         [],
         `${place}: ${code}`
       );
-  for (const place of testPlaces)
+  for (const place of openTestPlaces)
     for (const code of Object.values(chained))
       assert.deepEqual(
         await lint(code, place, chainedSettledRule),
@@ -1276,7 +1278,7 @@ test("orIfUnreadable callbacks do no I/O in product code", async () => {
         [],
         `${place}: ${code}`
       );
-  for (const place of testPlaces)
+  for (const place of openTestPlaces)
     for (const code of Object.values(unreadableIo))
       assert.deepEqual(
         await lint(code, place, unreadableRule),
@@ -1409,7 +1411,7 @@ test("product code does not fold a non-zero exit of an outside command into an e
         [],
         `${place}: ${code}`
       );
-  for (const place of testPlaces)
+  for (const place of openTestPlaces)
     for (const code of Object.values(folded))
       assert.deepEqual(
         await lint(code, place, exitRule),
@@ -2013,7 +2015,7 @@ test("product code and tools give every failure class its own name, however it i
   };
   for (const [what, code] of Object.entries(kept))
     await check(code, "packages/db/src/approvals.ts", [], what);
-  for (const place of testPlaces)
+  for (const place of openTestPlaces)
     await check(unnamed["no name"], place, [], "a failure class in a test");
   assert.deepEqual(wrong, []);
 });

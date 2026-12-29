@@ -250,6 +250,8 @@ test("every test file of the checked folders gets the asserted type and failure 
     "packages/core/",
     "packages/db/",
     "packages/files/",
+    "packages/process/",
+    "packages/runtime/",
     "scripts/",
   ];
   const rules = [
