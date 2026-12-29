@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import assert from "node:assert/strict";
 import { expect, type Page } from "@playwright/test";
 import {
@@ -32,7 +33,7 @@ async function createOrganization(
   name: string
 ) {
   const org = await createSettledOrganization(owner, page, name);
-  const leadId = org.agents.find((a) => a.role === "lead")!.id;
+  const leadId = org.lead.id;
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   /** 그 메시지가 전달된 실행 시도(대화의 가장 최근 쪽에 있는 것). 아직이면 null. */
   const delivered = async (messageId: string) => {
@@ -184,7 +185,10 @@ test("pausing one agent from its detail page holds its messages until it resumes
 });
 
 const latestRun = async (page: Page, org: { api: (path: string) => string }) =>
-  (await readState(page.request, org.api("/runs"), runSummaryListSchema))[0];
+  present(
+    (await readState(page.request, org.api("/runs"), runSummaryListSchema))[0],
+    "the latest run"
+  );
 
 test("the Lead chat composer follows the Lead: send when idle, stop while running, interrupt-and-send or queue with text", async ({
   page,
@@ -217,7 +221,7 @@ test("the Lead chat composer follows the Lead: send when idle, stop while runnin
     owner,
     "WEB_RUN_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get(`/runs/${stopping!.id}`, runDetailSchema),
+    (get) => get(`/runs/${stopping.id}`, runDetailSchema),
     (run) =>
       run.status === "cancelled" && run.cancelReason === "owner_interrupt"
   );
@@ -297,11 +301,13 @@ async function deliveryOrder(
   )
     .map((r) => r.id)
     .reverse();
-  return (body: string) => {
-    const runId = messages.find((m) => m.body === body)?.deliveredToRunId;
-    expect(runId, body).toBeTruthy();
-    return runIds.indexOf(runId!);
-  };
+  return (body: string) =>
+    runIds.indexOf(
+      present(
+        messages.find((m) => m.body === body)?.deliveredToRunId,
+        `the run that received "${body}"`
+      )
+    );
 }
 
 test("queued messages wait above the composer where the owner can edit one in place, pull one back, cancel one, or send one now", async ({

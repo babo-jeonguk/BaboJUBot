@@ -1,3 +1,5 @@
+import { basename } from "node:path/posix";
+import { present } from "@babojubot/contracts/testing";
 import {
   inboxItemStateSchema,
   inboxSchema,
@@ -355,12 +357,24 @@ test("the Inbox detail summarizes an item without marking it read, keeps a decid
     `/api/organizations/${org.id}/runs`,
     runSummaryListSchema
   );
-  const completed = orgRuns.find((r) => r.status === "completed")!;
+  const completed = present(
+    orgRuns.find((r) => r.status === "completed"),
+    "a completed run"
+  );
   await page.goto(`/inbox/${org.id}/run_failure/${completed.id}`);
   await expect(main.getByText("찾을 수 없는 실패한 실행 시도")).toBeVisible();
   await page.goto(`/inbox/${org.id}/unknown/${crypto.randomUUID()}`);
   await expect(main.getByText("찾을 수 없는 Inbox 항목")).toBeVisible();
 });
+
+/** 목록의 실패 항목이 여는 실행의 ID. 항목이 보인 뒤에 부른다: 주소는 항목을 그릴 때 정해진다. */
+const openedRunId = async (failure: Locator) =>
+  basename(
+    present(
+      await failure.getByRole("link").getAttribute("href"),
+      "the address of the failed run"
+    )
+  );
 
 test("when marking an opened item read fails, the Inbox detail says so and retries on request", async ({
   page,
@@ -381,8 +395,7 @@ test("when marking an opened item read fails, the Inbox detail says so and retri
     .filter({ hasText: "실행 시도 실패" });
   await expect(failure).toBeVisible();
 
-  const failureHref = await failure.getByRole("link").getAttribute("href");
-  const failurePath = `/api/organizations/${org.id}/inbox/run_failure/${failureHref!.split("/").pop()}`;
+  const failurePath = `/api/organizations/${org.id}/inbox/run_failure/${await openedRunId(failure)}`;
   const isFailure = (url: URL) => url.pathname === failurePath;
   await page.route(isFailure, (route) =>
     route.request().method() === "PUT"
@@ -434,8 +447,7 @@ test("when the read-on-open reply is lost after the server marked the item read,
   await page.route("**/api/inbox", (route) =>
     lost ? route.fallback() : fulfillJson(route, inboxSchema, unread)
   );
-  const failureHref = await failure.getByRole("link").getAttribute("href");
-  const failurePath = `/api/organizations/${org.id}/inbox/run_failure/${failureHref!.split("/").pop()}`;
+  const failurePath = `/api/organizations/${org.id}/inbox/run_failure/${await openedRunId(failure)}`;
   await page.route(
     (url) => url.pathname === failurePath,
     routeWork(owner, page, "the lost read reply").handler(async (route) => {

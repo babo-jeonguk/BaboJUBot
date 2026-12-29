@@ -1,3 +1,5 @@
+import { basename } from "node:path/posix";
+import { present } from "@babojubot/contracts/testing";
 import { expect } from "@playwright/test";
 import { runSummaryListSchema } from "@babojubot/contracts";
 import {
@@ -68,7 +70,7 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   const requestChanges = decision.getByRole("button", { name: "수정 요청" });
   await expect(requestChanges).toBeDisabled();
   await decision.getByLabel(/의견/).fill("한계도 적어 주세요");
-  const submissionId = new URL(firstUrl).pathname.split("/").pop()!;
+  const submissionId = basename(new URL(firstUrl).pathname);
   const isDecision = (url: URL) =>
     url.pathname === api(`/results/${submissionId}/decision`);
   await page.route(isDecision, (route) =>
@@ -97,12 +99,13 @@ test("the owner reviews a submitted result from the Inbox, requests changes, and
   ).toBeVisible();
   const secondUrl = page.url();
 
-  const leadRuns = await readState(
+  const runs = await readState(
     page.request,
     api("/runs"),
     runSummaryListSchema
   );
-  await page.goto(`/orgs/${org.id}/runs/${leadRuns[0]!.id}`);
+  const latest = present(runs[0], "the Lead's latest run");
+  await page.goto(`/orgs/${org.id}/runs/${latest.id}`);
   await expect(main).toContainText("결과 수정 요청");
   await expect(main).toContainText("한계도 적어 주세요");
   await page.goto(secondUrl);

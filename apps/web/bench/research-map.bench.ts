@@ -1,3 +1,4 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { expect, type Page } from "@playwright/test";
 import {
   settledGroups,
@@ -18,6 +19,16 @@ import type { TieredOwner } from "@babojubot/process/test-cleanup";
 // Chromium 소프트웨어 렌더링이라 실제 GPU 프레임이 아니며, 변경 전후·조합끼리 비교하는 용도다. 조합마다 새 조직과 새 화면에서
 // 재므로 `openMs`는 늘 그 지도를 처음 여는 값이다.
 
+class MapPerfSizesRefused extends Error {
+  override readonly name = "MapPerfSizesRefused";
+  readonly code = "NOT_A_NODE_COUNT";
+  readonly given: string;
+  constructor(given: string) {
+    super(`MAP_PERF_SIZES는 2 이상의 정수를 쉼표로 잇는다: ${given}`);
+    this.given = given;
+  }
+}
+
 /** 재는 노드 수(`MAP_PERF_SIZES=50,200`). 승인 때 Lead가 만드는 노드는 세지 않은 수다. */
 const sizes = (process.env.MAP_PERF_SIZES ?? "50,200,500")
   .split(",")
@@ -25,9 +36,7 @@ const sizes = (process.env.MAP_PERF_SIZES ?? "50,200,500")
     const size = Number(given);
     // 서로 다른 두 노드를 잇는 링크를 만들므로 둘은 있어야 한다.
     if (!Number.isInteger(size) || size < 2)
-      throw new Error(
-        `MAP_PERF_SIZES는 2 이상의 정수를 쉼표로 잇는다: ${given}`
-      );
+      throw new MapPerfSizesRefused(given);
     return size;
   });
 /** 승인 때 Lead가 만드는 노드의 수. */
@@ -96,7 +105,8 @@ async function seedLinks(
   seed: number
 ) {
   const rand = random(seed);
-  const pick = () => nodes[Math.floor(rand() * nodes.length)]!.id;
+  const pick = () =>
+    present(nodes[Math.floor(rand() * nodes.length)], "a node to link").id;
   for (let i = 0; i < count; i++) {
     const source = pick();
     let target = pick();
@@ -184,12 +194,12 @@ async function mapBoxes(
   shown: AllShown,
   holds: (canvas: Box, cards: Box[]) => boolean
 ) {
-  const [[canvas], cards] = await settledGroups({
+  const [canvases, cards] = await settledGroups({
     shown,
     of: [mapCanvas(page), nodeCards(page)],
-    holds: ([[canvas], cards]) => canvas !== undefined && holds(canvas, cards),
+    holds: ([[canvas], found]) => canvas !== undefined && holds(canvas, found),
   });
-  return { canvas: canvas!, cards };
+  return { canvas: present(canvases[0], "the map canvas"), cards };
 }
 
 /** canvas 안에 있는 카드. `n`개보다 적으면 한눈에 맞춘다. */
@@ -202,21 +212,35 @@ async function cardsInView(page: Page, shown: AllShown, n: number) {
   const found = cards.flatMap((card, at) =>
     inside(canvas)(card) ? [{ at, ...middle(card) }] : []
   );
-  if (found.length < n) throw new Error(`화면 안 카드가 ${n}개보다 적다`);
+  if (found.length < n)
+    throw new TestEvidenceFailure({
+      code: "WRONG_COUNT",
+      what: "the cards in view, at least",
+      expected: n,
+      actual: found.length,
+    });
   return { cards, found };
 }
 
 const idOf = async (page: Page, card: { at: number }) =>
-  (await nodeCards(page).nth(card.at).getAttribute("data-node-id"))!;
+  present(
+    await nodeCards(page).nth(card.at).getAttribute("data-node-id"),
+    "the ID of the card"
+  );
 
 /** 첫 카드에서 잰 다른 카드들의 자리가 같다. 화면을 옮겨도 그대로다. */
 const sameShape = (a: Box[], b: Box[]) =>
   a.length === b.length &&
-  a.every(
-    (card, i) =>
-      Math.abs(card.x - a[0]!.x - (b[i]!.x - b[0]!.x)) < 1 &&
-      Math.abs(card.y - a[0]!.y - (b[i]!.y - b[0]!.y)) < 1
-  );
+  a.every((card, i) => {
+    const [from, other, to] = [a[0], b[i], b[0]];
+    return (
+      from !== undefined &&
+      other !== undefined &&
+      to !== undefined &&
+      Math.abs(card.x - from.x - (other.x - to.x)) < 1 &&
+      Math.abs(card.y - from.y - (other.y - to.y)) < 1
+    );
+  });
 
 /** 클릭부터 그 노드의 패널이 그려진 다음 프레임까지. 화면 안에서 프레임마다 보고, 끝없이 돌지 않게 설정의 상한 안에서 기다린다. */
 async function selectMs(page: Page, id: string) {
@@ -224,27 +248,29 @@ async function selectMs(page: Page, id: string) {
     (): { clickedAt?: number; shown?: true } => ({})
   );
   const took = await page.waitForFunction(
-    ({ id, measuring }) => {
-      if (measuring.clickedAt === undefined) {
-        measuring.clickedAt = performance.now();
-        document
-          .querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!
-          .click();
+    ({ nodeId, seen }) => {
+      if (seen.clickedAt === undefined) {
+        const card = document.querySelector<HTMLElement>(
+          `.react-flow__node[data-id="${nodeId}"]`
+        );
+        if (card === null) return undefined;
+        seen.clickedAt = performance.now();
+        card.click();
         return undefined;
       }
-      if (measuring.shown) return performance.now() - measuring.clickedAt;
+      if (seen.shown) return performance.now() - seen.clickedAt;
       if (
         document.querySelector(
-          `[data-testid="node-detail"][data-node-id="${id}"]`
+          `[data-testid="node-detail"][data-node-id="${nodeId}"]`
         )
       )
-        measuring.shown = true;
+        seen.shown = true;
       return undefined;
     },
-    { id, measuring },
+    { nodeId: id, seen: measuring },
     { polling: "raf" }
   );
-  return Math.round((await took.jsonValue())!);
+  return Math.round(present(await took.jsonValue(), "the time it took"));
 }
 
 async function measure(
@@ -271,7 +297,7 @@ async function measure(
   const drawn = [{ at: nodeCards(page), count: total }] as const;
   // 카드를 그린 다음 frame에 한눈에 맞춘다.
   const { canvas } = await mapBoxes(page, drawn, centred);
-  const start = await page.evaluate((box) => {
+  const empty = await page.evaluate((box) => {
     for (let y = box.y + 20; y < box.y + box.height - 60; y += 15)
       for (let x = box.x + 60; x < box.x + box.width - 20; x += 15)
         if (
@@ -282,7 +308,7 @@ async function measure(
           return { x, y };
     return null;
   }, canvas);
-  if (!start) throw new Error("빈 pane을 찾지 못했다");
+  const start = present(empty, "an empty spot of the map");
   const panFps = await fps(page, async () => {
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
@@ -313,22 +339,27 @@ async function measure(
   await page.waitForFunction((wheel) => wheel.travelled >= 30 * 60, turned);
 
   // 보기 상태의 노드 끌기는 하위 노드도 함께 옮긴다.
-  const {
-    cards: laidOut,
-    found: [grab],
-  } = await cardsInView(page, drawn, 1);
+  const { cards: laidOut, found: draggable } = await cardsInView(
+    page,
+    drawn,
+    1
+  );
+  const grab = present(draggable[0], "a card in view to drag");
   const dragFps = await fps(page, async () => {
-    await page.mouse.move(grab!.x, grab!.y);
+    await page.mouse.move(grab.x, grab.y);
     await page.mouse.down();
     for (let i = 1; i <= 60; i++)
-      await page.mouse.move(grab!.x + i * 2, grab!.y + Math.sin(i / 10) * 40);
+      await page.mouse.move(grab.x + i * 2, grab.y + Math.sin(i / 10) * 40);
     await page.mouse.up();
   });
   await page.getByRole("button", { name: /자동 정렬로 되돌리기/ }).click();
   await mapBoxes(page, drawn, (_, cards) => sameShape(cards, laidOut));
 
-  const [first] = (await cardsInView(page, drawn, 1)).found;
-  const firstId = await idOf(page, first!);
+  const first = present(
+    (await cardsInView(page, drawn, 1)).found[0],
+    "a card in view to choose"
+  );
+  const firstId = await idOf(page, first);
   const select = await selectMs(page, firstId);
   const panel = page.getByRole("complementary", { name: "노드 상세" });
   const chosen = [
@@ -339,9 +370,12 @@ async function measure(
       count: 1,
     },
   ] as const;
-  const second = (await cardsInView(page, chosen, 2)).found.find(
-    ({ at }) => at !== first!.at
-  )!;
+  const second = present(
+    (await cardsInView(page, chosen, 2)).found.find(
+      ({ at }) => at !== first.at
+    ),
+    "another card in view to choose"
+  );
   const reselect = await selectMs(page, await idOf(page, second));
 
   await panel.getByRole("button", { name: "보조 연결" }).click();
@@ -395,7 +429,7 @@ for (const size of sizes)
           links,
           viewport: width,
           ...(await measure(page, orgId, {
-            target: nodes[0]!,
+            target: present(nodes[0], "the first node"),
             farTitle: nodeTitle(size - 1),
             total: size + approvedNodes,
           })),

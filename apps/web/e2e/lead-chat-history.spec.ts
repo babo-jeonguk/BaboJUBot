@@ -33,7 +33,7 @@ async function createOrganization(
   const api = (path: string) => `/api/organizations/${org.id}${path}`;
   const result = {
     id: org.id,
-    leadId: org.agents.find((a) => a.role === "lead")!.id,
+    leadId: org.lead.id,
     api,
   };
   await settled(owner, page, result);

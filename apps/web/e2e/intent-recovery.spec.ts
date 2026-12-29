@@ -21,7 +21,7 @@ async function createOrganization(
 ) {
   // 생성으로 깨어난 Lead의 실행 시도가 끝난 뒤로는 이 시험이 보낸 메시지만 상세를 다시 부른다.
   const org = await createSettledOrganization(owner, page, name);
-  return { id: org.id, leadId: org.agents.find((a) => a.role === "lead")!.id };
+  return { id: org.id, leadId: org.lead.id };
 }
 
 test("a blocked recovery shows its reason, the owner retries it, and the notice follows the server state until it clears", async ({
@@ -30,11 +30,12 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
 }) => {
   const org = await createOrganization(owner, page, "복구 멈춤 E2E 조직");
   const agentPath = `/api/organizations/${org.id}/agents/${org.leadId}`;
-  let recovery: AgentRecovery | null = {
+  const blocked: AgentRecovery = {
     state: "blocked",
     reason: "missing_source",
     since: new Date().toISOString(),
   };
+  let recovery: AgentRecovery | null = blocked;
   const detail = async () => ({
     ...(await readState(page.request, agentPath, agentDetailSchema)),
     recovery,
@@ -56,7 +57,7 @@ test("a blocked recovery shows its reason, the owner retries it, and the notice 
       if (route.request().method() !== "POST") return route.fallback();
       recoverRequests++;
       await held.released();
-      recovery = { ...recovery!, state: "retrying" };
+      recovery = { ...blocked, state: "retrying" };
       await fulfillJson(route, agentDetailSchema, await detail());
     })
   );

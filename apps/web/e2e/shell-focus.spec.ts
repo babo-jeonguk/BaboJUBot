@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 // 실제 스크린 리더 낭독은 이 검사 범위 밖이다.
 import {
@@ -40,7 +41,7 @@ async function createOrganization(owner: Owner, page: Page, label: string) {
 /** 이 화면의 id는 요소를 그릴 때 정해지고 바뀌지 않으므로, 있는 것을 확인한 뒤 한 번 읽어 기대값으로 쓴다. */
 const idOf = async (locator: Locator) => {
   await expect(locator).toHaveAttribute("id", /.+/);
-  return (await locator.getAttribute("id"))!;
+  return present(await locator.getAttribute("id"), `the id of ${locator}`);
 };
 
 for (const size of widths) {
@@ -189,7 +190,7 @@ for (const size of widths) {
         page,
         `사본 탭 ${size.name} 조직`
       );
-      const leadId = org.agents.find((a) => a.role === "lead")!.id;
+      const leadId = org.lead.id;
       await openWithLiveEvents(
         owner,
         page,
@@ -218,7 +219,7 @@ for (const size of widths) {
           );
         }
         await expect(panel).toHaveAccessibleName(
-          (await tab.textContent())!.trim()
+          present(await tab.textContent(), "the name of the tab").trim()
         );
       };
       await expectSelected(0);
@@ -265,13 +266,16 @@ for (const size of widths) {
         `/api/organizations/${org.id}/agents/${leadId}/instructions`,
         agentInstructionsSchema
       );
-      const current = own.copies.find((c) => c.id === copyId)!.content;
+      const { content } = present(
+        own.copies.find((c) => c.id === copyId),
+        "the open copy"
+      );
       await answered(
         page.request.put(
           `/api/organizations/${org.id}/agents/${leadId}/instructions/${copyId}`,
           {
             data: {
-              content: `${current}\n다른 탭에서 고침\n`,
+              content: `${content}\n다른 탭에서 고침\n`,
               expectedRevision: before,
             },
           }
@@ -496,30 +500,28 @@ test("cancelling the final completion confirmation returns focus to its button w
   await approved(page.request, org.id, approvalId);
   await initialTasksCompleted(owner, page.request, org.id);
   await toldLead(page.request, org.id, "결과 제출 부탁해요");
-  const [submission] = await organizationState(
+  const { id: submissionId } = await organizationState(
     owner,
     "WEB_RESULT_STATE",
     { request: page.request, organizationId: org.id },
-    (get) => get("/results", resultSubmissionSummaryListSchema),
-    (results) => results.length > 0
+    async (get) =>
+      (await get("/results", resultSubmissionSummaryListSchema))[0],
+    (submission) => submission !== undefined
   );
-  const submissionId = submission!.id;
 
   const decisions: string[] = [];
   page.on("request", (r) => {
     if (r.method() === "POST" && r.url().includes("/decision"))
       decisions.push(r.url());
   });
-  const paths = [
-    `/orgs/${org.id}/results/${submissionId}`,
-    `/inbox/${org.id}/result_submission/${submissionId}`,
-  ];
+  const resultPath = `/orgs/${org.id}/results/${submissionId}`;
+  const inboxPath = `/inbox/${org.id}/result_submission/${submissionId}`;
   const decision = page.getByRole("region", { name: "결정" });
   const trigger = decision.getByRole("button", { name: "최종 완료" });
   const confirm = decision.getByRole("group", { name: "최종 완료할까요?" });
   for (const size of widths) {
     await page.setViewportSize({ width: size.width, height: size.height });
-    for (const path of paths) {
+    for (const path of [resultPath, inboxPath]) {
       await openWithLiveEvents(owner, page, path);
       await trigger.click();
       await expect(confirm.getByRole("button", { name: "취소" })).toBeFocused();
@@ -538,7 +540,7 @@ test("cancelling the final completion confirmation returns focus to its button w
   await expect(page.getByRole("main")).toContainText("검토 대기");
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openWithLiveEvents(owner, page, paths[1]!);
+  await openWithLiveEvents(owner, page, inboxPath);
   const routes = routeWork(owner, page, "the held decision");
   const held = routes.hold();
   const sent = owner.signal();
@@ -560,6 +562,6 @@ test("cancelling the final completion confirmation returns focus to its button w
   held.release();
   await expect(decision).toContainText("연구를 최종 완료했습니다");
   await expect(decision).toBeFocused();
-  await expect(page).toHaveURL(paths[1]!);
+  await expect(page).toHaveURL(inboxPath);
   expect(decisions).toHaveLength(1);
 });

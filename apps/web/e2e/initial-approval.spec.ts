@@ -1,3 +1,5 @@
+import { basename } from "node:path/posix";
+import { present } from "@babojubot/contracts/testing";
 import { expect } from "@playwright/test";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
@@ -72,7 +74,7 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
   await expect(decision.getByRole("button")).toHaveCount(0);
 
   // 앞서 연 패널이 그대로 있다. 결정한 첫 요청 항목이 아직 목록에 남아 있을 수 있어, 첫 요청과 다른 승인 요청의 항목을 고른다.
-  const firstId = firstUrl.split("/").pop()!;
+  const firstId = basename(firstUrl);
   await inboxOrganizationLinks(inbox, org.id, new RegExp(name))
     .and(inbox.locator(`a[href*="/approval/"]:not([href$="/${firstId}"])`))
     .click();
@@ -142,7 +144,10 @@ test("the owner reviews the initial research request from the Inbox, asks for ch
     return id;
   };
   // 첫 사본의 ID는 다른 작업자의 화면으로 옮기기 전에 한 번 읽어 둔다(사본마다 정해진 값).
-  const first = (await (await openCopies("연구원 1")).textContent())!;
+  const first = present(
+    await (await openCopies("연구원 1")).textContent(),
+    "the ID of the first copy"
+  );
   await expect(await openCopies("연구원 2")).not.toHaveText(first);
 
   await page.goto(`/orgs/${org.id}`);

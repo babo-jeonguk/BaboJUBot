@@ -1,3 +1,4 @@
+import { only, present } from "@babojubot/contracts/testing";
 import assert from "node:assert/strict";
 import { expect, type Locator, type Page } from "@playwright/test";
 import {
@@ -9,7 +10,6 @@ import {
   resultSubmissionSummaryListSchema,
   type ApprovalKind,
   type DecideResultInput,
-  type ResultSubmissionSummary,
 } from "@babojubot/contracts";
 import { effectsRan } from "./support/focus.ts";
 import { cutOffFromEvents, openWithLiveEvents } from "./support/live-events.ts";
@@ -73,11 +73,16 @@ async function pendingApprovals(page: Page, org: Org, kind: ApprovalKind) {
   return list.filter((a) => a.kind === kind && a.status === "pending");
 }
 
+const initialApproval = async (page: Page, org: Org) =>
+  only(
+    await pendingApprovals(page, org, "initial_research"),
+    "the initial approval waiting for a decision"
+  );
+
 /** 승인으로 생긴 팀이 첫 작업 두 개를 끝낼 때까지 기다린다. */
 async function approveInitial(owner: TieredOwner, page: Page, org: Org) {
-  const [initial] = await pendingApprovals(page, org, "initial_research");
-  assert(initial !== undefined);
-  await approved(page.request, org.id, initial.id);
+  const { id } = await initialApproval(page, org);
+  await approved(page.request, org.id, id);
   await initialTasksCompleted(owner, page.request, org.id);
 }
 
@@ -88,19 +93,17 @@ async function submittedResult(
   org: Org,
   previous: string | null
 ) {
-  const pending = (list: ResultSubmissionSummary[]) =>
-    list.filter(
-      (s) => s.status === "pending" && s.previousSubmissionId === previous
-    );
-  const submissions = await organizationState(
+  const { id, submittedByRunId } = await organizationState(
     owner,
     "WEB_RESULT_STATE",
     { request: page.request, organizationId: org.id },
-    (read) => read("/results", resultSubmissionSummaryListSchema),
-    (list) => pending(list).length > 0
+    async (read) =>
+      (await read("/results", resultSubmissionSummaryListSchema)).find(
+        (s) => s.status === "pending" && s.previousSubmissionId === previous
+      ),
+    (submission) => submission !== undefined
   );
   // 이어서 조직을 멈추거나 결정하면 도는 실행이 취소되거나 그 일이 다음 실행에 묶이므로, 제출을 낸 실행이 끝난 뒤에 돌려준다.
-  const { id, submittedByRunId } = pending(submissions)[0]!;
   await runCompleted(owner, page.request, org.id, submittedByRunId);
   return id;
 }
@@ -201,18 +204,18 @@ test("a stopped organization refuses initial approval decisions but still takes 
   const closedNotice = "중단된 조직이라 결정할 수 없습니다.";
 
   const stopped = await newOrganization(owner, page, "결정 표시 중단 E2E 조직");
-  const [initial] = await pendingApprovals(page, stopped, "initial_research");
+  const initial = await initialApproval(page, stopped);
   await commanded(page.request, stopped.id, "stop");
   for (const path of [
-    `/orgs/${stopped.id}/approvals/${initial!.id}`,
-    `/inbox/${stopped.id}/approval/${initial!.id}`,
+    `/orgs/${stopped.id}/approvals/${initial.id}`,
+    `/inbox/${stopped.id}/approval/${initial.id}`,
   ]) {
     await page.goto(path);
-    const decision = page.getByRole("region", { name: "결정" });
-    await expect(noticeOf(decision)).toHaveText(closedNotice);
-    await decision.getByLabel(/결정 사유/).fill("사유가 있어도 막힌다");
+    const refused = page.getByRole("region", { name: "결정" });
+    await expect(noticeOf(refused)).toHaveText(closedNotice);
+    await refused.getByLabel(/결정 사유/).fill("사유가 있어도 막힌다");
     for (const name of ["승인", "수정 요청", "반려"])
-      await expect(decision.getByRole("button", { name })).toBeDisabled();
+      await expect(refused.getByRole("button", { name })).toBeDisabled();
   }
 
   const org = await newOrganization(owner, page, "결정 표시 작업자 E2E 조직");
@@ -234,12 +237,14 @@ test("a stopped organization refuses initial approval decisions but still takes 
     );
     expect(await pendingApprovals(page, org, "add_worker")).toHaveLength(count);
   }
-  const [first, second] = await pendingApprovals(page, org, "add_worker");
+  const requests = await pendingApprovals(page, org, "add_worker");
+  const first = present(requests[0], "the first request for a Worker");
+  const second = present(requests[1], "the second request for a Worker");
 
   // 작업자 추가 결정은 조직을 재개하지 않으므로 재개한다는 말 없이 일시정지만 알린다.
   await commanded(page.request, org.id, "pause");
   await cutOffFromEvents(page);
-  await page.goto(`/inbox/${org.id}/approval/${first!.id}`);
+  await page.goto(`/inbox/${org.id}/approval/${first.id}`);
   const decision = page.getByRole("region", { name: "결정" });
   await expect(
     decision.getByText("조직이 일시정지 중입니다", { exact: true })
@@ -248,16 +253,16 @@ test("a stopped organization refuses initial approval decisions but still takes 
   const held = await holdDecisionReply(
     owner,
     page,
-    org.api(`/approvals/${first!.id}/decision`)
+    org.api(`/approvals/${first.id}/decision`)
   );
   await decision.getByRole("button", { name: "승인" }).click();
   await held.sent();
   await page.getByRole("button", { name: "Inbox 열기" }).click();
   await page
     .getByRole("complementary", { name: "Inbox" })
-    .locator(`a[href="/inbox/${org.id}/approval/${second!.id}"]`)
+    .locator(`a[href="/inbox/${org.id}/approval/${second.id}"]`)
     .click();
-  await expect(page).toHaveURL(`/inbox/${org.id}/approval/${second!.id}`);
+  await expect(page).toHaveURL(`/inbox/${org.id}/approval/${second.id}`);
   const note = decision.getByLabel(/결정 사유/);
   await expect(note).toHaveValue("");
   await note.fill("다음 요청의 사유");
@@ -271,7 +276,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
     (
       await readState(
         page.request,
-        org.api(`/approvals/${first!.id}`),
+        org.api(`/approvals/${first.id}`),
         approvalSchema
       )
     ).status
@@ -279,7 +284,7 @@ test("a stopped organization refuses initial approval decisions but still takes 
   expect(await stage(page, org)).toBe("paused");
 
   await commanded(page.request, org.id, "stop");
-  await page.goto(`/orgs/${org.id}/approvals/${second!.id}`);
+  await page.goto(`/orgs/${org.id}/approvals/${second.id}`);
   const reject = decision.getByRole("button", { name: "반려" });
   await expect(reject).toBeVisible();
   await expect(noticeOf(decision)).toHaveCount(0);
@@ -515,7 +520,7 @@ test("a completed organization locks the decisions that change its stage, like t
   // 실제 흐름에서는 결정 대기와 최종 완료가 함께 오지 않아, 화면의 조직 조회 응답에서 단계만 `completed`로 바꿔 화면의 판정을 본다.
   // 시험의 API 요청(`page.request`)은 `page.route`가 가로채지 않으므로 조직은 실제로 진행한다.
   const org = await newOrganization(owner, page, "결정 표시 완료 E2E 조직");
-  const [initial] = await pendingApprovals(page, org, "initial_research");
+  const initial = await initialApproval(page, org);
   const routes = routeWork(owner, page, "the completed organization");
   await page.route(
     new RegExp(`/api/organizations/${org.id}$`),
@@ -546,8 +551,8 @@ test("a completed organization locks the decisions that change its stage, like t
   };
   await lockedWithoutNotice(
     [
-      `/orgs/${org.id}/approvals/${initial!.id}`,
-      `/inbox/${org.id}/approval/${initial!.id}`,
+      `/orgs/${org.id}/approvals/${initial.id}`,
+      `/inbox/${org.id}/approval/${initial.id}`,
     ],
     /결정 사유/,
     ["승인", "수정 요청", "반려"]

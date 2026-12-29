@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import {
   expect,
   type Page,
@@ -28,7 +29,7 @@ import { routeWork } from "./support/route-work.ts";
 /** `hold(path)`는 그 경로의 다음 GET을 서버 응답을 받은 뒤 붙잡아, 탭에 가는 응답이 요청 시작 때의 상태로 고정된다. */
 async function watchGets(owner: TieredOwner, page: Page, under: string) {
   const routes = routeWork(owner, page, "the GET routes");
-  const inFlight = new Map<string, number>();
+  const inFlight = new Map<string, { now: number }>();
   /** 경로마다, 그 경로의 다음 GET이 시작될 때 켤 신호. */
   const awaited = new Map<string, () => void>();
   let maxInFlight = 0;
@@ -39,9 +40,10 @@ async function watchGets(owner: TieredOwner, page: Page, under: string) {
     if (route.request().method() !== "GET") return route.fallback();
     const url = new URL(route.request().url());
     const key = url.href;
-    const now = (inFlight.get(key) ?? 0) + 1;
-    inFlight.set(key, now);
-    maxInFlight = Math.max(maxInFlight, now);
+    const count = inFlight.get(key) ?? { now: 0 };
+    inFlight.set(key, count);
+    count.now++;
+    maxInFlight = Math.max(maxInFlight, count.now);
     awaited.get(url.pathname)?.();
     try {
       const response = await route.fetch();
@@ -53,7 +55,7 @@ async function watchGets(owner: TieredOwner, page: Page, under: string) {
       }
       await route.fulfill({ response });
     } finally {
-      inFlight.set(key, inFlight.get(key)! - 1);
+      count.now--;
     }
   };
   await page.route(
@@ -92,9 +94,10 @@ async function steppedEvents(owner: TieredOwner, page: Page) {
   const waiting: (string | Buffer)[] = [];
   let passing = false;
   let arrived: (() => void) | undefined;
-  let toPage: WebSocketRoute | undefined;
+  const opened: { toPage?: WebSocketRoute } = {};
+  const toPage = () => present(opened.toPage, "the page's Event stream");
   await page.routeWebSocket(/\/api\/events/, (ws) => {
-    toPage = ws;
+    opened.toPage = ws;
     ws.connectToServer().onMessage((message) => {
       if (passing) return ws.send(message);
       waiting.push(message);
@@ -107,7 +110,7 @@ async function steppedEvents(owner: TieredOwner, page: Page) {
   ) => {
     for (;;) {
       const at = waiting.findIndex(wanted);
-      if (at >= 0) return waiting.splice(at, 1)[0]!;
+      if (at >= 0) return present(waiting.splice(at, 1)[0], "the found frame");
       const more = owner.signal();
       arrived = more.fire;
       await owner.wait(more.arrived, code);
@@ -116,7 +119,7 @@ async function steppedEvents(owner: TieredOwner, page: Page) {
   const deliver = async (message: string | Buffer) => {
     await inFlight.held();
     const following = inbox.hold(inboxPath);
-    toPage!.send(message);
+    toPage().send(message);
     inFlight.release();
     await following.held();
     inFlight = following;
@@ -138,7 +141,7 @@ async function steppedEvents(owner: TieredOwner, page: Page) {
     /** 남은 frame과 뒤에 올 frame을 모두 그대로 넘긴다. */
     pass: () => {
       passing = true;
-      for (const message of waiting.splice(0)) toPage!.send(message);
+      for (const message of waiting.splice(0)) toPage().send(message);
       inFlight.release();
     },
   };
@@ -194,14 +197,17 @@ test("another tab editing an agent's copy follows a save elsewhere while its cop
   const org = await createdOrganization(owner, page.request, {
     name: "느린 사본 E2E 조직",
   });
-  const leadId = org.agents.find((a) => a.role === "lead")!.id;
+  const leadId = org.lead.id;
   const api = `/api/organizations/${org.id}/agents/${leadId}/instructions`;
   const { copies } = await readState(
     page.request,
     api,
     agentInstructionsSchema
   );
-  const role = copies.find((c) => c.path === "AGENTS.md")!;
+  const role = present(
+    copies.find((c) => c.path === "AGENTS.md"),
+    "the Lead's AGENTS.md"
+  );
 
   const watcher = await context.newPage();
   const gets = await watchGets(owner, watcher, api);
@@ -261,7 +267,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
   });
   const first = owner.signal();
   let ready = first;
-  let connection: { close: () => Promise<void> } | undefined;
+  const live: { connection?: { close: () => Promise<void> } } = {};
   await watcher.routeWebSocket(/\/api\/events/, async (ws) => {
     await reconnect.gate?.wait(neverAborted);
     if (closing.started) return;
@@ -272,7 +278,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
       if (isReadyFrame(message)) own.fire();
       ws.send(message);
     });
-    connection = ws;
+    live.connection = ws;
   });
   await watcher.goto(`/orgs/${org.id}/settings`);
   await owner.wait(first.arrived, "WEB_LIVE_READY");
@@ -284,7 +290,7 @@ test("after the Event stream drops and reconnects, another tab shows what change
   // 승인 정책 변경은 Event 하나만 남기고 아무도 깨우지 않으므로, 끊긴 동안 그 Event를 놓치면 뒤따르는 Event도 없다.
   const reconnecting = owner.gate();
   reconnect.gate = reconnecting;
-  await connection!.close();
+  await present(live.connection, "the live Event stream").close();
   await answered(
     page.request.put(`/api/organizations/${org.id}/approval-policy`, {
       data: { addWorker: true },

@@ -10,6 +10,7 @@ import {
   readState,
   firstRunCompleted,
   sendingMessage,
+  leadOf,
 } from "./support/organization.ts";
 import { fulfillJson } from "./support/replies.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
@@ -138,12 +139,13 @@ test("talking to the Lead shows its reply, the run in activity and run detail, a
     "답장 1개"
   );
 
-  const { agents } = await readState(
-    page.request,
-    `/api/organizations/${org.id}`,
-    organizationDetailSchema
+  const { id: leadId } = leadOf(
+    await readState(
+      page.request,
+      `/api/organizations/${org.id}`,
+      organizationDetailSchema
+    )
   );
-  const leadId = agents.find((a) => a.role === "lead")!.id;
   await sections.getByRole("link", { name: "에이전트" }).click();
   await page
     .getByRole("region", { name: "조직도" })
