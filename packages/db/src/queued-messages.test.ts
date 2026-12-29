@@ -4,11 +4,8 @@ import {
   type MessageDelivery,
   type WakeReason,
 } from "@babojubot/contracts";
-import {
-  planOrganizationCreation,
-  planOwnerMessage,
-  type FinishedRun,
-} from "@babojubot/core";
+import { ofKind, only } from "@babojubot/contracts/testing";
+import { planOwnerMessage, type FinishedRun } from "@babojubot/core";
 import { testFolders } from "@babojubot/process/testing";
 import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -20,7 +17,7 @@ import {
   recoverInterruptedSteers,
   settleSteer,
 } from "./conversations.ts";
-import { insertOrganizationCreation } from "./organizations.ts";
+import { createdOrganization } from "./organization-scene-support.ts";
 import {
   editQueuedMessage,
   sendQueuedMessageNow,
@@ -75,25 +72,18 @@ const bodies = (reasons: WakeReason[] | undefined) =>
   (reasons ?? []).flatMap((r) => (r.kind === "owner_message" ? [r.body] : []));
 
 async function organization() {
-  const creation = planOrganizationCreation(
-    { name: "조직", goal: "목표", lead: { provider: "fake", model: null } },
-    { files: [] },
-    source
-  );
-  await owner.step("DATABASE_QUERY", () =>
-    insertOrganizationCreation(t.db, creation)
-  );
-  const lead = creation.agents[0]!;
-  const orgId = lead.organizationId;
-  const conversation = creation.defaultConversation;
-  const claim = () =>
-    owner.step("DATABASE_QUERY", () =>
-      claimNextRun(t.db, lead.id, { tokenDigest: randomUUID(), source })
-    );
-  const created = await claim();
-  await owner.step("DATABASE_QUERY", () =>
-    finishRun(t.db, created!.run.id, completed, source)
-  );
+  const {
+    creation,
+    lead,
+    organizationId: orgId,
+    defaultConversation: conversation,
+    claim,
+  } = await createdOrganization({
+    db: t.db,
+    owner,
+    source,
+    firstEnd: completed,
+  });
   /** 보내 보고 저장 결과를 돌려준다. `new`면 새 대화를 시작한다. */
   const attempt = async (
     body: string,
@@ -136,13 +126,12 @@ describe("interrupt runs", () => {
     await send("줄 선 둘");
     const interruptMessage = await send("방향을 바꿔 주세요", "interrupt");
 
-    const interruptRun = await claim();
-    const interruptWake = interruptRun!.wakeReasons[0]!;
-    expect(interruptRun!.wakeReasons.map((reason) => reason.kind)).toEqual([
+    const interrupting = await claim();
+    const interruptWake = ofKind(
+      only(interrupting.wakeReasons, "the wake of the interrupt run"),
       "owner_message",
-    ]);
-    if (interruptWake.kind !== "owner_message")
-      throw new Error(interruptWake.kind);
+      "the wake of the interrupt run"
+    );
     expect({
       kind: interruptWake.kind,
       messageId: interruptWake.messageId,
@@ -154,35 +143,35 @@ describe("interrupt runs", () => {
       conversationId: conversation.id,
       body: "방향을 바꿔 주세요",
     });
-    expect(bodies(interruptRun?.wakeReasons)).toEqual(["방향을 바꿔 주세요"]);
+    expect(bodies(interrupting.wakeReasons)).toEqual(["방향을 바꿔 주세요"]);
     expect({
-      type: interruptRun!.event.type,
+      type: interrupting.event.type,
       payload:
-        interruptRun!.event.type === "run.started"
+        interrupting.event.type === "run.started"
           ? {
-              runId: interruptRun!.event.payload.runId,
-              agentId: interruptRun!.event.payload.agentId,
-              wakeIds: interruptRun!.event.payload.wakeIds,
+              runId: interrupting.event.payload.runId,
+              agentId: interrupting.event.payload.agentId,
+              wakeIds: interrupting.event.payload.wakeIds,
             }
           : null,
     }).toEqual({
       type: "run.started",
       payload: {
-        runId: interruptRun!.run.id,
+        runId: interrupting.run.id,
         agentId: lead.id,
         wakeIds: [interruptWake.wakeId],
       },
     });
     await owner.step("DATABASE_QUERY", () =>
-      finishRun(t.db, interruptRun!.run.id, completed, source)
+      finishRun(t.db, interrupting.run.id, completed, source)
     );
 
     const following = await claim();
-    expect(following?.wakeReasons.map((reason) => reason.kind)).toEqual([
+    expect(following.wakeReasons.map((reason) => reason.kind)).toEqual([
       "owner_message",
       "owner_message",
     ]);
-    expect(bodies(following?.wakeReasons)).toEqual(["줄 선 하나", "줄 선 둘"]);
+    expect(bodies(following.wakeReasons)).toEqual(["줄 선 하나", "줄 선 둘"]);
   });
 
   it("send a queued message now so that it alone goes first", async () => {
@@ -190,10 +179,13 @@ describe("interrupt runs", () => {
     await send("줄 선 하나");
     const now = await send("지금 보낼 말");
 
-    const sent = await owner.step("DATABASE_QUERY", () =>
-      sendQueuedMessageNow(t.db, orgId, now.id)
+    const sent = ofKind(
+      await owner.step("DATABASE_QUERY", () =>
+        sendQueuedMessageNow(t.db, orgId, now.id)
+      ),
+      "ok",
+      "sending the queued message now"
     );
-    if (sent.kind !== "ok") throw new Error(sent.kind);
     expect({
       kind: sent.kind,
       value: { id: sent.value.id, delivery: sent.value.delivery },
@@ -209,11 +201,11 @@ describe("interrupt runs", () => {
     });
 
     const first = await claim();
-    expect(bodies(first?.wakeReasons)).toEqual(["지금 보낼 말"]);
+    expect(bodies(first.wakeReasons)).toEqual(["지금 보낼 말"]);
     await owner.step("DATABASE_QUERY", () =>
-      finishRun(t.db, first!.run.id, completed, source)
+      finishRun(t.db, first.run.id, completed, source)
     );
-    expect(bodies((await claim())?.wakeReasons)).toEqual(["줄 선 하나"]);
+    expect(bodies((await claim()).wakeReasons)).toEqual(["줄 선 하나"]);
   });
 });
 
@@ -223,14 +215,13 @@ describe("steering into the running run", () => {
     body: string
   ) => {
     const { stored } = await org.attempt(body, "steer");
-    if (stored.kind !== "ok") throw new Error("refused");
-    return stored.value;
+    return ofKind(stored, "ok", "the steered message").value;
   };
 
   it("hands an accepted message to the running run, in the transcript and the run's context", async () => {
     const org = await organization();
     const start = await org.send("일 시작");
-    const running = (await org.claim())!;
+    const running = await org.claim();
     const sent = await steer(org, "이 방향으로 가 주세요");
     expect(sent.steerRunId).toBe(running.run.id);
     // 넣는 동안에는 줄 세운 메시지도, 다음 실행 시도의 깨우기도 아니다.
@@ -245,19 +236,22 @@ describe("steering into the running run", () => {
       )
     ).toEqual([]);
 
-    const settled = await owner.step("DATABASE_QUERY", () =>
-      settleSteer(
-        t.db,
-        {
-          organizationId: org.orgId,
-          messageId: sent.message.id,
-          runId: running.run.id,
-          outcome: "accepted",
-        },
-        source
-      )
+    const settled = ofKind(
+      await owner.step("DATABASE_QUERY", () =>
+        settleSteer(
+          t.db,
+          {
+            organizationId: org.orgId,
+            messageId: sent.message.id,
+            runId: running.run.id,
+            outcome: "accepted",
+          },
+          source
+        )
+      ),
+      "ok",
+      "settling the accepted message"
     );
-    if (settled.kind !== "ok") throw new Error(settled.kind);
     expect({
       kind: settled.kind,
       delivery: settled.value?.delivery,
@@ -284,13 +278,17 @@ describe("steering into the running run", () => {
     await owner.step("DATABASE_QUERY", () =>
       finishRun(t.db, running.run.id, completed, source)
     );
-    expect(await org.claim()).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        claimNextRun(t.db, org.lead.id, { tokenDigest: randomUUID(), source })
+      )
+    ).toBeUndefined();
   });
 
   it("queues a rejected message for the next run and settles only once", async () => {
     const org = await organization();
     await org.send("일 시작");
-    const running = (await org.claim())!;
+    const running = await org.claim();
     const sent = await steer(org, "끼워 넣기 거절");
     const reject = () =>
       owner.step("DATABASE_QUERY", () =>
@@ -305,8 +303,11 @@ describe("steering into the running run", () => {
           source
         )
       );
-    const settled = await reject();
-    if (settled.kind !== "ok") throw new Error(settled.kind);
+    const settled = ofKind(
+      await reject(),
+      "ok",
+      "settling the rejected message"
+    );
     expect({
       kind: settled.kind,
       delivery: settled.value?.delivery,
@@ -327,9 +328,7 @@ describe("steering into the running run", () => {
     await owner.step("DATABASE_QUERY", () =>
       finishRun(t.db, running.run.id, completed, source)
     );
-    expect(bodies((await org.claim())?.wakeReasons)).toEqual([
-      "끼워 넣기 거절",
-    ]);
+    expect(bodies((await org.claim()).wakeReasons)).toEqual(["끼워 넣기 거절"]);
   });
 
   it("queues instead when the Lead is not running or its run is being cancelled", async () => {
@@ -339,7 +338,7 @@ describe("steering into the running run", () => {
       steerRunId: idle.steerRunId,
       delivery: idle.message.delivery,
     }).toEqual({ steerRunId: null, delivery: "next_run" });
-    const idleRun = (await org.claim())!;
+    const idleRun = await org.claim();
     await owner.step("DATABASE_QUERY", () =>
       finishRun(t.db, idleRun.run.id, completed, source)
     );
@@ -371,7 +370,7 @@ describe("steering into the running run", () => {
   it("returns an accepted message to the queue when the server stopped during its run, so the run after the restart takes it", async () => {
     const org = await organization();
     await org.send("일 시작");
-    const running = (await org.claim())!;
+    const running = await org.claim();
     const sent = await steer(org, "받은 뒤 멈춤");
     await owner.step("DATABASE_QUERY", () =>
       settleSteer(
@@ -405,7 +404,7 @@ describe("steering into the running run", () => {
         listAgentsWithPendingWakes(t.db, { organizationId: org.orgId })
       )
     ).toEqual([org.lead.id]);
-    expect(bodies((await org.claim())?.wakeReasons)).toEqual([
+    expect(bodies((await org.claim()).wakeReasons)).toEqual([
       "일 시작",
       "받은 뒤 멈춤",
     ]);
@@ -415,7 +414,7 @@ describe("steering into the running run", () => {
   const acceptedSteer = async (body: string) => {
     const org = await organization();
     await org.send("일 시작");
-    const running = (await org.claim())!;
+    const running = await org.claim();
     const sent = await steer(org, body);
     await owner.step("DATABASE_QUERY", () =>
       settleSteer(
@@ -450,15 +449,19 @@ describe("steering into the running run", () => {
         )
       ).map((m) => m.body)
     ).toEqual(["일 시작", "받은 뒤 멈춤"]);
-    const next = (await org.claim())!;
+    const next = await org.claim();
     expect(bodies(next.wakeReasons)).toEqual(["일 시작", "받은 뒤 멈춤"]);
     // 정상 종료(서버 종료로 취소되어 돌아온 실행 시도)도 같은 재대기 경로다.
     await owner.step("DATABASE_QUERY", () =>
       interruptRun(t.db, next.run.id, source)
     );
-    const after = (await org.claim())!;
+    const after = await org.claim();
     expect(bodies(after.wakeReasons)).toEqual(["일 시작", "받은 뒤 멈춤"]);
-    expect(await org.claim()).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        claimNextRun(t.db, org.lead.id, { tokenDigest: randomUUID(), source })
+      )
+    ).toBeUndefined();
     // 지난 실행 시도의 상세에는 끼워 넣어 받은 메시지까지 받은 깨우기가 남고, 다음 실행 시도들도 같은 입력을 받았다.
     for (const runId of [running.run.id, next.run.id, after.run.id])
       expect(
@@ -475,17 +478,20 @@ describe("steering into the running run", () => {
       await owner.step("DATABASE_QUERY", () =>
         listConversationMessages(t.db, org.orgId, org.conversation.id)
       )
-    ).find((m) => m.id === messageId);
-    expect(placed).toBeDefined();
-    expect({
-      id: placed!.id,
-      deliveredToRunId: placed!.deliveredToRunId,
-      delivery: placed!.delivery,
-    }).toEqual({
-      id: messageId,
-      deliveredToRunId: after.run.id,
-      delivery: "next_run",
-    });
+    ).filter((m) => m.id === messageId);
+    expect(
+      placed.map(({ id, deliveredToRunId, delivery }) => ({
+        id,
+        deliveredToRunId,
+        delivery,
+      }))
+    ).toEqual([
+      {
+        id: messageId,
+        deliveredToRunId: after.run.id,
+        delivery: "next_run",
+      },
+    ]);
     expect(
       await owner.step("DATABASE_QUERY", () =>
         listQueuedMessages(t.db, org.orgId, org.conversation.id)
@@ -518,7 +524,14 @@ describe("steering into the running run", () => {
         )
       )
     ).toEqual([]);
-    expect(await cancelled.org.claim()).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        claimNextRun(t.db, cancelled.org.lead.id, {
+          tokenDigest: randomUUID(),
+          source,
+        })
+      )
+    ).toBeUndefined();
 
     expect(
       (
@@ -527,7 +540,14 @@ describe("steering into the running run", () => {
         )
       ).kind
     ).toBe("ok");
-    expect(await paused.org.claim()).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        claimNextRun(t.db, paused.org.lead.id, {
+          tokenDigest: randomUUID(),
+          source,
+        })
+      )
+    ).toBeUndefined();
     expect(
       await owner.step("DATABASE_QUERY", () =>
         listAgentsWithPendingWakes(t.db, {
@@ -538,7 +558,7 @@ describe("steering into the running run", () => {
     await owner.step("DATABASE_QUERY", () =>
       controlAgent(t.db, paused.org.orgId, paused.org.lead.id, "resume")
     );
-    const resumed = (await paused.org.claim())!;
+    const resumed = await paused.org.claim();
     expect(resumed.run.agentId).toBe(paused.org.lead.id);
     expect(resumed.run.organizationId).toBe(paused.org.orgId);
     expect(bodies(resumed.wakeReasons)).toEqual([
@@ -550,7 +570,7 @@ describe("steering into the running run", () => {
   it("keeps an interrupt message first when its run is requeued", async () => {
     const org = await organization();
     await org.send("방향 바꿈", "interrupt");
-    expect(bodies((await org.claim())?.wakeReasons)).toEqual(["방향 바꿈"]);
+    expect(bodies((await org.claim()).wakeReasons)).toEqual(["방향 바꿈"]);
     await owner.step("DATABASE_QUERY", () =>
       recoverInterruptedRuns(t.db, source)
     );
@@ -561,7 +581,7 @@ describe("steering into the running run", () => {
         )
       ).map((m) => [m.body, m.delivery])
     ).toEqual([["방향 바꿈", "interrupt"]]);
-    expect(bodies((await org.claim())?.wakeReasons)).toEqual(["방향 바꿈"]);
+    expect(bodies((await org.claim()).wakeReasons)).toEqual(["방향 바꿈"]);
   });
 });
 
@@ -571,11 +591,11 @@ describe("the queued message list", () => {
     for (const body of ["받은 하나", "받은 둘", "받은 셋"]) await send(body);
     const run = await claim();
     await owner.step("DATABASE_QUERY", () =>
-      finishRun(t.db, run!.run.id, completed, source)
+      finishRun(t.db, run.run.id, completed, source)
     );
     const oldest = await send("줄 0");
     for (const body of ["줄 1", "줄 2", "줄 3"]) await send(body);
-    const listed = async () =>
+    const windowed = async () =>
       (
         await owner.step("DATABASE_QUERY", () =>
           listConversationMessages(t.db, orgId, conversation.id, {
@@ -585,7 +605,7 @@ describe("the queued message list", () => {
       ).map((m) => m.body);
 
     // 대화 쪽은 최근 2개로 잘려도 줄 세운 메시지는 쪽과 따로 모두 온다.
-    expect(await listed()).toEqual([
+    expect(await windowed()).toEqual([
       "받은 둘",
       "받은 셋",
       "줄 0",
@@ -597,7 +617,7 @@ describe("the queued message list", () => {
       withdrawQueuedMessage(t.db, orgId, oldest.id, source)
     );
     expect({ kind: withdrawn.kind }).toEqual({ kind: "ok" });
-    expect(await listed()).toEqual([
+    expect(await windowed()).toEqual([
       "받은 둘",
       "받은 셋",
       "줄 1",
@@ -659,10 +679,13 @@ describe("editing a queued message", () => {
     const middle = await send("둘", "interrupt");
     await send("셋");
 
-    const edited = await owner.step("DATABASE_QUERY", () =>
-      editQueuedMessage(t.db, orgId, middle.id, "둘 고침")
+    const edited = ofKind(
+      await owner.step("DATABASE_QUERY", () =>
+        editQueuedMessage(t.db, orgId, middle.id, "둘 고침")
+      ),
+      "ok",
+      "editing the queued message"
     );
-    if (edited.kind !== "ok") throw new Error(edited.kind);
     expect({
       kind: edited.kind,
       value: {
@@ -688,7 +711,7 @@ describe("editing a queued message", () => {
               },
             };
           default:
-            throw new Error(`unexpected event ${event.type}`);
+            return event;
         }
       })
     ).toEqual([
@@ -704,7 +727,7 @@ describe("editing a queued message", () => {
     ]);
     expect(await listed()).toEqual(["하나", "둘 고침", "셋"]);
     // Lead는 고친 글을 받는다.
-    expect(bodies((await claim())?.wakeReasons)).toEqual(["둘 고침"]);
+    expect(bodies((await claim()).wakeReasons)).toEqual(["둘 고침"]);
     expect(
       await owner.step("DATABASE_QUERY", () =>
         editQueuedMessage(t.db, orgId, middle.id, "늦음")
@@ -721,10 +744,13 @@ describe("editing a queued message", () => {
         .set({ stage: "paused", pausedFrom: "goal_setting" })
         .where(eq(organizations.id, orgId))
     );
-    const pausedEdit = await owner.step("DATABASE_QUERY", () =>
-      editQueuedMessage(t.db, orgId, message.id, "멈춘 동안 고침")
+    const pausedEdit = ofKind(
+      await owner.step("DATABASE_QUERY", () =>
+        editQueuedMessage(t.db, orgId, message.id, "멈춘 동안 고침")
+      ),
+      "ok",
+      "editing while paused"
     );
-    if (pausedEdit.kind !== "ok") throw new Error(pausedEdit.kind);
     expect({
       kind: pausedEdit.kind,
       id: pausedEdit.value.id,
@@ -747,10 +773,13 @@ describe("editing a queued message", () => {
         editQueuedMessage(t.db, orgId, message.id, "x")
       )
     ).toEqual(refused("organization_closed"));
-    const withdrawn = await owner.step("DATABASE_QUERY", () =>
-      withdrawQueuedMessage(t.db, orgId, message.id, source)
+    const withdrawn = ofKind(
+      await owner.step("DATABASE_QUERY", () =>
+        withdrawQueuedMessage(t.db, orgId, message.id, source)
+      ),
+      "ok",
+      "withdrawing in the closed organization"
     );
-    if (withdrawn.kind !== "ok") throw new Error(withdrawn.kind);
     expect({ kind: withdrawn.kind, valueId: withdrawn.value?.id }).toEqual({
       kind: "ok",
       valueId: message.id,
@@ -769,10 +798,13 @@ describe("withdrawing a queued message", () => {
     const kept = await send("남길 말");
     const withdrawn = await send("거둘 말");
 
-    const result = await owner.step("DATABASE_QUERY", () =>
-      withdrawQueuedMessage(t.db, orgId, withdrawn.id, source)
+    const result = ofKind(
+      await owner.step("DATABASE_QUERY", () =>
+        withdrawQueuedMessage(t.db, orgId, withdrawn.id, source)
+      ),
+      "ok",
+      "withdrawing the queued message"
     );
-    if (result.kind !== "ok") throw new Error(result.kind);
     expect({
       kind: result.kind,
       value: {
@@ -791,7 +823,7 @@ describe("withdrawing a queued message", () => {
               },
             };
           default:
-            throw new Error(`unexpected event ${event.type}`);
+            return event;
         }
       }),
     }).toEqual({
@@ -818,9 +850,9 @@ describe("withdrawing a queued message", () => {
     ).toEqual(refused("not_found"));
 
     const run = await claim();
-    expect(bodies(run?.wakeReasons)).toEqual(["남길 말"]);
+    expect(bodies(run.wakeReasons)).toEqual(["남길 말"]);
     const context = await owner.step("DATABASE_QUERY", () =>
-      loadRunContext(t.db, run!.run.id)
+      loadRunContext(t.db, run.run.id)
     );
     expect(context?.context.conversation.map((m) => m.body)).toEqual([
       "남길 말",
@@ -840,18 +872,17 @@ describe("withdrawing a queued message", () => {
 
   it("moves the conversation's last activity back when its newest message is withdrawn", async () => {
     const { orgId, send } = await organization();
-    const before = (
-      await owner.step("DATABASE_QUERY", () => listConversations(t.db, orgId))
-    )[0]!.lastActivityAt;
+    const activity = async () =>
+      (
+        await owner.step("DATABASE_QUERY", () => listConversations(t.db, orgId))
+      ).map((conversation) => conversation.lastActivityAt);
+    const before = await activity();
     const message = await send("거둘 말");
     await owner.step("DATABASE_QUERY", () =>
       withdrawQueuedMessage(t.db, orgId, message.id, source)
     );
-    expect(
-      (
-        await owner.step("DATABASE_QUERY", () => listConversations(t.db, orgId))
-      )[0]!.lastActivityAt
-    ).toBe(before);
+    expect(before).toHaveLength(1);
+    expect(await activity()).toEqual(before);
   });
 
   it("refuses other organizations' messages as not found", async () => {
@@ -877,13 +908,13 @@ describe("withdrawing a queued message", () => {
 
   it("is serialized with admission: the one that comes first has the message and the other does not", async () => {
     const queued = async () => {
-      const { orgId, conversation, send, claim } = await organization();
+      const { lead, orgId, conversation, send, claim } = await organization();
       const message = await send("경주하는 말");
       const withdraw = () =>
         owner.step("DATABASE_QUERY", () =>
           withdrawQueuedMessage(t.db, orgId, message.id, source)
         );
-      return { orgId, conversation, message, claim, withdraw };
+      return { lead, orgId, conversation, message, claim, withdraw };
     };
 
     const claimed = await queued();
@@ -894,7 +925,7 @@ describe("withdrawing a queued message", () => {
       [claimed.claim, claimed.withdraw]
     );
     expect(late).toEqual(refused("message_delivered"));
-    expect(run?.wakeReasons).toEqual([
+    expect(run.wakeReasons).toEqual([
       expect.objectContaining({
         kind: "owner_message",
         messageId: claimed.message.id,
@@ -908,7 +939,16 @@ describe("withdrawing a queued message", () => {
       owner,
       t.db,
       { organization: withdrawn.orgId },
-      [withdrawn.withdraw, withdrawn.claim]
+      [
+        withdrawn.withdraw,
+        () =>
+          owner.step("DATABASE_QUERY", () =>
+            claimNextRun(t.db, withdrawn.lead.id, {
+              tokenDigest: randomUUID(),
+              source,
+            })
+          ),
+      ]
     );
     expect(taken.kind).toBe("ok");
     expect(none).toBeUndefined();

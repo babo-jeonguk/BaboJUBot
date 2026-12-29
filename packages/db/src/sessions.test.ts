@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Execution, SessionState } from "@babojubot/contracts";
+import { only, present } from "@babojubot/contracts/testing";
 import {
-  planOrganizationCreation,
   planOwnerMessage,
   type FinishedRun,
   type PlacedSession,
@@ -15,7 +15,7 @@ import {
   finishCompaction,
   listCompactionCandidates,
 } from "./compaction.ts";
-import { insertOrganizationCreation } from "./organizations.ts";
+import { createdOrganization } from "./organization-scene-support.ts";
 import { updateAgentProvider, updateProviderLimit } from "./providers.ts";
 import {
   claimNextRun,
@@ -67,24 +67,13 @@ const ended = (nextSession: PlacedSession | null): FinishedRun => ({
 
 /** Lead 하나인 조직. 생성 깨우기의 실행 시도를 세션 없이 끝낸 뒤에서 시작한다. */
 async function organization(t: OwnedTestDatabase) {
-  const creation = planOrganizationCreation(
-    { name: "조직", goal: "목표", lead: { provider: "fake", model: null } },
-    { files: [] },
-    source
-  );
-  await owner.step("DATABASE_QUERY", () =>
-    insertOrganizationCreation(t.db, creation)
-  );
-  const lead = creation.agents[0]!;
-  const organizationId = lead.organizationId;
-  const claim = () =>
-    owner.step("DATABASE_QUERY", () =>
-      claimNextRun(t.db, lead.id, { tokenDigest: randomUUID(), source })
-    );
-  const created = (await claim())!;
-  await owner.step("DATABASE_QUERY", () =>
-    finishRun(t.db, created.run.id, ended(null), source)
-  );
+  const { creation, lead, organizationId, created, claim } =
+    await createdOrganization({
+      db: t.db,
+      owner,
+      source,
+      firstEnd: ended(null),
+    });
   const send = (body: string) =>
     owner.step("DATABASE_QUERY", () =>
       insertOwnerMessage(
@@ -141,7 +130,7 @@ async function organization(t: OwnedTestDatabase) {
   };
   /** 깨우기를 받아 실행 시도를 시작하고, 이어 받은 세션과 세션 자리를 본 뒤 `next`로 끝낸다. */
   const turn = async (next: PlacedSession | null) => {
-    const claimed = (await claim())!;
+    const claimed = await claim();
     await owner.step("DATABASE_QUERY", () =>
       finishRun(t.db, claimed.run.id, ended(next), source)
     );
@@ -228,7 +217,7 @@ describe("sessions per agent and task", () => {
 
     // 실행 중에 A→B→A로 바꾼다. 옛 실행 시도가 늦게 끝나도 세션을 되살리지 않는다.
     await org.send("길게");
-    const late = (await org.claim())!;
+    const late = await org.claim();
     expect(late.run.sessionBefore).toEqual(placed({ at: "agent-2" }));
     await org.changeProvider("fake-2", null);
     await org.changeProvider("fake", null);
@@ -273,7 +262,7 @@ describe("session compaction is exclusive per agent", () => {
     taskId: string
   ) => {
     await org.assign(taskId);
-    const claimed = (await org.claim())!;
+    const claimed = await org.claim();
     await owner.step("DATABASE_QUERY", () =>
       finishRun(
         t.db,
@@ -304,22 +293,28 @@ describe("session compaction is exclusive per agent", () => {
     const a = await org.task();
     const b = await org.task();
     await reserve(t, org, a);
-    const [candidate] = await candidates(t, org);
-    const lease = await owner.step("DATABASE_QUERY", () =>
-      claimCompaction(t.db, candidate!, due, ["fake"])
+    const candidate = only(await candidates(t, org), "the reserved session");
+    const lease = present(
+      await owner.step("DATABASE_QUERY", () =>
+        claimCompaction(t.db, candidate, due, ["fake"])
+      ),
+      "the compaction of the reserved session"
     );
-    expect(lease).toBeDefined();
 
     await org.assign(b);
-    expect(await org.claim()).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        claimNextRun(t.db, org.lead.id, { tokenDigest: randomUUID(), source })
+      )
+    ).toBeUndefined();
 
     await owner.step("DATABASE_QUERY", () =>
-      finishCompaction(t.db, lease!.id, {
+      finishCompaction(t.db, lease.id, {
         ok: true,
         nextSession: { at: a },
       })
     );
-    expect((await org.claim())?.run.sessionTaskId).toBe(b);
+    expect((await org.claim()).run.sessionTaskId).toBe(b);
   });
 
   it("compacts one session of an agent at a time and keeps the other reservation", async () => {
@@ -329,23 +324,27 @@ describe("session compaction is exclusive per agent", () => {
     await reserve(t, org, await org.task());
     const reservations = await candidates(t, org);
     expect(reservations).toHaveLength(2);
+    const reserved = present(reservations[0], "the first reservation");
+    const kept = present(reservations[1], "the second reservation");
 
-    const first = await owner.step("DATABASE_QUERY", () =>
-      claimCompaction(t.db, reservations[0]!, due, ["fake"])
+    const first = present(
+      await owner.step("DATABASE_QUERY", () =>
+        claimCompaction(t.db, reserved, due, ["fake"])
+      ),
+      "the compaction of the first reservation"
     );
-    expect(first).toBeDefined();
     expect(
       await owner.step("DATABASE_QUERY", () =>
-        claimCompaction(t.db, reservations[1]!, due, ["fake"])
+        claimCompaction(t.db, kept, due, ["fake"])
       )
     ).toBeUndefined();
 
     await owner.step("DATABASE_QUERY", () =>
-      finishCompaction(t.db, first!.id, { ok: true, nextSession: null })
+      finishCompaction(t.db, first.id, { ok: true, nextSession: null })
     );
     expect(
       await owner.step("DATABASE_QUERY", () =>
-        claimCompaction(t.db, reservations[1]!, due, ["fake"])
+        claimCompaction(t.db, kept, due, ["fake"])
       )
     ).toBeDefined();
   });
@@ -360,7 +359,7 @@ describe("a run that did not finish", () => {
       await org.send("안녕");
       await org.turn(placed({ at: "kept" }));
       await org.send("다시");
-      const claimed = (await org.claim())!;
+      const claimed = await org.claim();
       await owner.step("DATABASE_QUERY", () =>
         finishRun(
           t.db,
@@ -370,7 +369,7 @@ describe("a run that did not finish", () => {
         )
       );
       await org.send("또");
-      expect((await org.claim())!.run.sessionBefore).toEqual(
+      expect((await org.claim()).run.sessionBefore).toEqual(
         placed({ at: "kept" })
       );
     }
@@ -386,8 +385,8 @@ it("ends every interrupted run at start whatever session it had stored, and fail
     await org.turn(placed({ at: "kept" }));
     await org.send("다시");
   }
-  const interrupted = (await broken.claim())!.run;
-  const also = (await other.claim())!.run;
+  const interrupted = (await broken.claim()).run;
+  const also = (await other.claim()).run;
   await owner.step("DATABASE_QUERY", () =>
     setStoredJson(
       t.db,
@@ -405,11 +404,14 @@ it("ends every interrupted run at start whatever session it had stored, and fail
     )
   ).toEqual([interrupted.id, also.id]);
 
-  const [session] = await owner.step("DATABASE_QUERY", () =>
-    t.db
-      .select({ id: agentSessions.id })
-      .from(agentSessions)
-      .where(eq(agentSessions.agentId, broken.lead.id))
+  const session = only(
+    await owner.step("DATABASE_QUERY", () =>
+      t.db
+        .select({ id: agentSessions.id })
+        .from(agentSessions)
+        .where(eq(agentSessions.agentId, broken.lead.id))
+    ),
+    "the stored session"
   );
   const refused = owner.acquire(
     () =>
@@ -423,10 +425,10 @@ it("ends every interrupted run at start whatever session it had stored, and fail
   expect(await owner.rejection(refused, "DATABASE_QUERY")).toEqual(
     failureOf(StoredContractError, {
       code: "STORED_CONTRACT_BROKEN",
-      site: { table: "agent_sessions", id: session!.id, reading: "state" },
+      site: { table: "agent_sessions", id: session.id, reading: "state" },
     })
   );
-  expect((await other.claim())!.run.sessionBefore).toEqual(
+  expect((await other.claim()).run.sessionBefore).toEqual(
     placed({ at: "kept" })
   );
 });
@@ -439,7 +441,7 @@ describe("a session and where it was made", () => {
     await org.send("하나");
     await org.turn(placed({ at: "kept" }));
     await org.send("둘");
-    const run = (await org.claim())!.run;
+    const run = (await org.claim()).run;
     return { t, org, run };
   };
 
@@ -459,7 +461,7 @@ describe("a session and where it was made", () => {
       const { t, org, run } = await holding();
       await owner.step("DATABASE_QUERY", () => end(t, run.id));
       await org.send("셋");
-      expect((await org.claim())!.run.sessionBefore).toEqual(
+      expect((await org.claim()).run.sessionBefore).toEqual(
         placed({ at: "kept" })
       );
     }
@@ -476,7 +478,7 @@ describe("a session and where it was made", () => {
       next
     );
     await org.send("넷");
-    expect((await org.claim())!.run.sessionBefore).toEqual(
+    expect((await org.claim()).run.sessionBefore).toEqual(
       placed({ at: "back" })
     );
   });

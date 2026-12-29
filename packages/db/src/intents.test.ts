@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { WakeReason } from "@babojubot/contracts";
-import { planOrganizationCreation, planOwnerMessage } from "@babojubot/core";
+import { ofKind, only } from "@babojubot/contracts/testing";
+import { planOwnerMessage } from "@babojubot/core";
 import { testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 import { controlAgent } from "./control.ts";
@@ -11,13 +12,12 @@ import {
   findIntent,
   intentSettleAttemptLimit,
 } from "./intents.ts";
-import { insertOrganizationCreation } from "./organizations.ts";
+import { createdOrganization } from "./organization-scene-support.ts";
 import { updateProviderLimit } from "./providers.ts";
 import { findAgentDetail } from "./run-views.ts";
 import {
   claimNextRun,
   endRunBeforeModel,
-  finishRun,
   interruptRun,
   listAgentsWithPendingWakes,
 } from "./runs.ts";
@@ -45,35 +45,23 @@ const kinds = (reasons: WakeReason[] | undefined) =>
 
 /** Lead의 실행 시도가 의도 하나를 수락한 채 서버 재시작으로 끝나고, 복구 깨우기를 받은 다음 실행 시도가 시작된 상태. */
 async function recovering() {
-  const creation = planOrganizationCreation(
-    { name: "조직", goal: "목표", lead: { provider: "fake", model: null } },
-    { files: [] },
-    source
-  );
-  await owner.step("DATABASE_QUERY", () =>
-    insertOrganizationCreation(t.db, creation)
-  );
-  const lead = creation.agents[0]!;
-  const orgId = lead.organizationId;
-  const claim = () =>
-    owner.step("DATABASE_QUERY", () =>
-      claimNextRun(t.db, lead.id, { tokenDigest: randomUUID(), source })
-    );
-  const created = (await claim())!;
-  await owner.step("DATABASE_QUERY", () =>
-    finishRun(
-      t.db,
-      created.run.id,
-      {
-        stopReason: "completed",
-        error: null,
-        summary: null,
-        usage: null,
-        nextSession: null,
-      },
-      source
-    )
-  );
+  const {
+    creation,
+    lead,
+    organizationId: orgId,
+    claim,
+  } = await createdOrganization({
+    db: t.db,
+    owner,
+    source,
+    firstEnd: {
+      stopReason: "completed",
+      error: null,
+      summary: null,
+      usage: null,
+      nextSession: null,
+    },
+  });
   const say = async (body: string) => {
     const plan = planOwnerMessage(
       { organizationId: orgId, agents: creation.agents },
@@ -90,35 +78,37 @@ async function recovering() {
     ).toBe("ok");
   };
   await say("일 시작");
-  const first = (await claim())!;
+  const first = await claim();
   const request = JSON.stringify({ params: {}, body: { body: "답장" } });
-  const accepted = await owner.step("DATABASE_QUERY", () =>
-    acceptIntent(
-      t.db,
-      { id: first.run.id },
-      {
-        key: "k-1",
-        tool: "send_message",
-        request,
-        digest: createHash("sha256").update(request).digest("hex"),
-        source: null,
-      }
-    )
+  const accepted = ofKind(
+    await owner.step("DATABASE_QUERY", () =>
+      acceptIntent(
+        t.db,
+        { id: first.run.id },
+        {
+          key: "k-1",
+          tool: "send_message",
+          request,
+          digest: createHash("sha256").update(request).digest("hex"),
+          source: null,
+        }
+      )
+    ),
+    "accepted",
+    "the first intent"
   );
-  if (accepted.kind !== "accepted") throw new Error("not accepted");
   await owner.step("DATABASE_QUERY", () =>
     interruptRun(t.db, first.run.id, source)
   );
-  const second = (await claim())!;
+  const second = await claim();
   expect(kinds(second.wakeReasons)).toEqual([
     "owner_message",
     "intent_recovery",
   ]);
-  const recovery = second.wakeReasons.find(
-    (reason) => reason.kind === "intent_recovery"
+  const recovery = only(
+    second.wakeReasons.filter((reason) => reason.kind === "intent_recovery"),
+    "the recovery wake"
   );
-  if (recovery?.kind !== "intent_recovery")
-    throw new Error("no intent_recovery wake");
   return {
     orgId,
     lead,
@@ -149,20 +139,17 @@ describe("a run that ends before the model", () => {
         ? {
             kind: ended.kind,
             value: ended.value,
-            events: ended.after.events.map((event) => {
-              switch (event.type) {
-                case "run.finished":
-                  return {
+            events: ended.after.events.map((event) =>
+              event.type === "run.finished"
+                ? {
                     type: event.type,
                     payload: {
                       stopReason: event.payload.stopReason,
                       requeuedWakeIds: event.payload.requeuedWakeIds,
                     },
-                  };
-                default:
-                  throw new Error(`unexpected event ${event.type}`);
-              }
-            }),
+                  }
+                : event
+            ),
           }
         : { kind: ended.kind, reason: ended.reason }
     ).toEqual({
@@ -183,13 +170,16 @@ describe("a run that ends before the model", () => {
         ?.status
     ).toBe("accepted");
     // 일시정지 동안에는 받지 않고, 재개하면 복구 깨우기만 다시 받는다(사용자 메시지는 취소된 실행 시도의 입력이라 다시 보내지 않음).
-    expect(await claim()).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        claimNextRun(t.db, lead.id, { tokenDigest: randomUUID(), source })
+      )
+    ).toBeUndefined();
     await owner.step("DATABASE_QUERY", () =>
       controlAgent(t.db, orgId, lead.id, "resume")
     );
     const resumed = await claim();
-    expect(resumed).toBeDefined();
-    expect(kinds(resumed!.wakeReasons)).toEqual(["intent_recovery"]);
+    expect(kinds(resumed.wakeReasons)).toEqual(["intent_recovery"]);
   });
 
   it("requeues every input when recovery is blocked, keeps the agent out of admission until the owner retries, and resets the attempt count on retry", async () => {
@@ -227,7 +217,11 @@ describe("a run that ends before the model", () => {
         : detail?.recovery
     ).toEqual({ state: "blocked", reason: "retry_exhausted" });
     await say("막힌 동안");
-    expect(await claim()).toBeUndefined();
+    expect(
+      await owner.step("DATABASE_QUERY", () =>
+        claimNextRun(t.db, lead.id, { tokenDigest: randomUUID(), source })
+      )
+    ).toBeUndefined();
     expect(
       await owner.step("DATABASE_QUERY", () =>
         listAgentsWithPendingWakes(t.db, { organizationId: orgId })
@@ -254,8 +248,7 @@ describe("a run that ends before the model", () => {
       )
     ).toBe(true);
     const resumed = await claim();
-    expect(resumed).toBeDefined();
-    expect(kinds(resumed!.wakeReasons)).toEqual([
+    expect(kinds(resumed.wakeReasons)).toEqual([
       "owner_message",
       "intent_recovery",
       "owner_message",
