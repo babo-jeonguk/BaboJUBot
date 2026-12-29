@@ -48,7 +48,7 @@ const outputTailChars = 3000;
 
 /** @typedef {import("../server-output.ts").ExitOutput} ChaosExitOutput */
 
-/** @typedef {{ exitCode: number | null, signal: NodeJS.Signals | null, output: ChaosExitOutput }} ChaosExitFields */
+/** @typedef {{ exitCode: number | null, signal: import("@babojubot/process").TreeExit["signal"], output: ChaosExitOutput }} ChaosExitFields */
 
 /** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "START_UNREPORTED", ms: number }} ChaosNotReadyDetail */
 

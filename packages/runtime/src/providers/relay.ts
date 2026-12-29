@@ -23,7 +23,12 @@ import {
   unreachable,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { listenAttempt, realClock, type Clock } from "@babojubot/process";
+import {
+  listenAttempt,
+  listeningAddress,
+  realClock,
+  type Clock,
+} from "@babojubot/process";
 import {
   allowsConnection,
   decideDestination,
@@ -142,7 +147,7 @@ function ownAddresses(): IpAddress[] {
   return Object.values(os.networkInterfaces())
     .flatMap((list) => list ?? [])
     .map((entry) => {
-      const text = entry.address.split("%")[0]!;
+      const text = entry.address.replace(/%.*$/s, "");
       const parsed = parseIp(text);
       if (!parsed)
         throw new RuntimeFailure(
@@ -185,9 +190,10 @@ function refusalHead(reason: EgressRefusal, status = 403) {
 
 /** `host:port`, `[v6]:port`. */
 function splitAuthority(value: string): { host: string; port: number } | null {
-  const match = /^(?:\[([^\]]+)\]|([^:[\]]+)):(\d{1,5})$/.exec(value);
-  if (!match) return null;
-  return { host: (match[1] ?? match[2])!, port: Number(match[3]) };
+  const [, bracketed, plain, port] =
+    /^(?:\[([^\]]+)\]|([^:[\]]+)):(\d{1,5})$/.exec(value) ?? [];
+  const host = bracketed ?? plain;
+  return host === undefined ? null : { host, port: Number(port) };
 }
 
 /** 목적지 주소 하나에 붙기까지. 넘기면 다음 주소로 간다. */
@@ -201,13 +207,12 @@ function dial(
   open: (address: string) => net.Socket
 ): Promise<{ socket: net.Socket; address: string; release: () => void }> {
   return new Promise((resolve, reject) => {
-    const next = (index: number, last?: Error) => {
-      if (signal.aborted) return reject(signal.reason as Error);
-      if (index >= addresses.length)
+    const next = ([address, ...rest]: readonly string[], last?: Error) => {
+      if (signal.aborted) return reject(signal.reason);
+      if (address === undefined)
         return reject(
           last ?? new RuntimeFailure("RELAY_NO_ADDRESS", "no address")
         );
-      const address = addresses[index]!;
       const socket = open(address);
       socket.setTimeout(connectLimitMs, () =>
         socket.destroy(new RuntimeFailure("RELAY_CONNECT_TIMEOUT", "timeout"))
@@ -216,7 +221,7 @@ function dial(
       const onError = (error: Error) => {
         failure = error;
       };
-      const onClose = () => next(index + 1, failure ?? last);
+      const onClose = () => next(rest, failure ?? last);
       socket.once("error", onError);
       socket.once("close", onClose);
       socket.once("connect", () => {
@@ -230,7 +235,7 @@ function dial(
         resolve({ socket, address, release });
       });
     };
-    next(0);
+    next(addresses);
   });
 }
 
@@ -723,7 +728,7 @@ export function createRelayHub({
       const waiting: ((socket: net.Socket) => void)[] = [];
       let local: Promise<string> | undefined;
       let ended: Promise<void> | undefined;
-      const reason = () => life.signal.reason as Error;
+      const reason = (): unknown => life.signal.reason;
       const relay: Relay = {
         identity: { ...identity },
         required: [...required],
@@ -757,7 +762,7 @@ export function createRelayHub({
           try {
             work = start();
           } catch (error) {
-            return Promise.reject(error as Error);
+            return Promise.reject(error);
           }
           return new Promise((resolve, reject) => {
             const stop = () => reject(reason());
@@ -814,7 +819,8 @@ export function createRelayHub({
                 .filter(({ listened }) => listened)
                 .map(({ server }) => async () => {
                   await new Promise<void>((resolve, reject) => {
-                    (server as http.Server).closeAllConnections?.();
+                    if (server instanceof http.Server)
+                      server.closeAllConnections();
                     server.close((error) => {
                       if (error) reject(new RelayServerCloseFailure(error));
                       else resolve();
@@ -978,7 +984,7 @@ export function createRelayHub({
                 }),
               (server) => server.listen(0, "127.0.0.1")
             );
-            return `http://127.0.0.1:${(bridge.address() as net.AddressInfo).port}`;
+            return `http://127.0.0.1:${listeningAddress(bridge).port}`;
           })());
         },
         close: () => relay.close(),

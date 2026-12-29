@@ -1,6 +1,6 @@
 import { realClock, type Clock } from "@babojubot/process";
 import { z } from "zod";
-import { record } from "./record.ts";
+import { fieldsOf } from "@babojubot/contracts";
 import { startProcess } from "./start-process.ts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 
@@ -117,7 +117,7 @@ function peerFrame(
   if (Object.hasOwn(frame, "result") || Object.hasOwn(frame, "error"))
     return { kind: "fault", fault: "mixed_direction" };
   if (!headerFits(frame, header)) return { kind: "fault", fault: "bad_header" };
-  const message = { method, params: record(frame.params) };
+  const message = { method, params: fieldsOf(frame.params) };
   if (!Object.hasOwn(frame, "id")) return { kind: "notification", message };
   const id = peerIdSchema.safeParse(frame.id);
   return id.success
@@ -158,7 +158,7 @@ function classify(raw: unknown, header: Header): Frame {
     return {
       kind: "answer",
       id,
-      outcome: { kind: "result", value: record(frame.result) },
+      outcome: { kind: "result", value: fieldsOf(frame.result) },
     };
   const error = objectSchema.safeParse(frame.error);
   if (!error.success) return broken("bad_error");

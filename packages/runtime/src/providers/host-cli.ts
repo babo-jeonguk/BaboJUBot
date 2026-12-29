@@ -2,9 +2,8 @@ import os from "node:os";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { ModelOption } from "@babojubot/contracts";
-import { orIfUnreadable } from "@babojubot/contracts";
+import { orIfUnreadable, fieldsOf, isRecord } from "@babojubot/contracts";
 import { providerEnvironment, saysLoginProblem } from "./process.ts";
-import { record } from "./record.ts";
 
 const hostLoginVariables = [
   "XDG_CONFIG_HOME",
@@ -129,9 +128,7 @@ export function extractJsonObject(
   text: string
 ): Record<string, unknown> | undefined {
   return findJsonMatch(text, ["{"], (value) =>
-    value !== null && typeof value === "object" && !Array.isArray(value)
-      ? record(value)
-      : undefined
+    isRecord(value) ? value : undefined
   );
 }
 
@@ -144,12 +141,8 @@ function modelOptionsFromArray(
     let rawLabel: string | undefined;
     if (typeof item === "string") {
       rawId = item;
-    } else if (
-      item !== null &&
-      typeof item === "object" &&
-      !Array.isArray(item)
-    ) {
-      const row = record(item);
+    } else if (isRecord(item)) {
+      const row = item;
       rawId =
         typeof row.model_id === "string"
           ? row.model_id
@@ -180,12 +173,10 @@ export function extractJsonModels(text: string): ModelOption[] | undefined {
       const parsed = modelOptionsFromArray(value);
       return parsed && parsed.length > 0 ? parsed : undefined;
     }
-    if (value !== null && typeof value === "object") {
-      const candidate = record(value).models;
-      if (!Array.isArray(candidate)) return undefined;
-      return modelOptionsFromArray(candidate);
-    }
-    return undefined;
+    const candidate = fieldsOf(value).models;
+    return Array.isArray(candidate)
+      ? modelOptionsFromArray(candidate)
+      : undefined;
   });
 }
 

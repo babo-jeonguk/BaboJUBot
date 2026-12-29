@@ -158,7 +158,7 @@ const nothingLeft = { folders: [], postgres: [{ end: "ended" }] };
 /** `postgres`는 서버가 띄운 Postgres마다 본 끝이다. 서버가 뜬 적이 없으면 비어 있고, 이것은 끝난 것을 본 것과 다르다. */
 /** @typedef {{ folders: string[], postgres: import("@babojubot/db/admin").ClusterEnd[] }} Leftovers */
 
-/** @typedef {{ code: number | null, signal: NodeJS.Signals | null }} Exit */
+/** @typedef {{ code: number | null, signal: import("@babojubot/process").TreeExit["signal"] }} Exit */
 
 /** @typedef {{ start: import("@babojubot/process").TreeStart, exit: Exit, stdout: string, stderr: string, left: Leftovers }} BootCheckRun */
 

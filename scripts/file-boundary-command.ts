@@ -113,7 +113,7 @@ export class VolumeNotStarted extends Error {
 /** 볼륨 실행 하나의 끝. `failures`는 받은 실패 그대로다(cause·묶인 실패를 잃지 않게). */
 export type VolumeRunEnd = {
   exitCode: number | null;
-  signal: NodeJS.Signals | null;
+  signal: TreeExit["signal"];
   failures: unknown[];
 };
 

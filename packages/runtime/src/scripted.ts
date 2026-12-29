@@ -1069,8 +1069,10 @@ export function createScriptedRuntime({
     // 받았다는 공개 활동은 steer가 아니라 실행 흐름이 다른 활동과 순서대로 남긴다.
     let announced = 0;
     const announceSteered = async () => {
-      while (announced < inbox.steered.length) {
-        const message = inbox.steered[announced++]!;
+      for (;;) {
+        const message = inbox.steered[announced];
+        if (!message) return;
+        announced += 1;
         await emit({
           type: "progress",
           text: `끼워 넣은 메시지를 받았습니다: ${quote(message.body)}`,

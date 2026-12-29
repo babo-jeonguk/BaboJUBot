@@ -1,5 +1,4 @@
-import { orIfUnreadable } from "@babojubot/contracts";
-import { record } from "./record.ts";
+import { orIfUnreadable, fieldsOf } from "@babojubot/contracts";
 
 export class EventStreamEnded extends Error {
   override readonly name = "EventStreamEnded";
@@ -55,7 +54,7 @@ async function* eventsOf(
         .map((line) => line.slice(5).trimStart())
         .join("\n");
       if (!data) continue;
-      const event = orIfUnreadable(() => record(JSON.parse(data)), undefined);
+      const event = orIfUnreadable(() => fieldsOf(JSON.parse(data)), undefined);
       if (event) yield event;
     }
   }
@@ -75,7 +74,7 @@ export class AskAgain {
   /** `seen` 뒤로 까닭이 생기면 끝나고, `signal`이 끊기면 그 이유로 거절한다. */
   after(seen: number, signal: AbortSignal) {
     return new Promise<void>((resolve, reject) => {
-      if (signal.aborted) return reject(signal.reason as Error);
+      if (signal.aborted) return reject(signal.reason);
       if (this.#count > seen) return resolve();
       const settle = () => {
         this.#waiting.delete(wake);
@@ -87,7 +86,7 @@ export class AskAgain {
       };
       const stop = () => {
         settle();
-        reject(signal.reason as Error);
+        reject(signal.reason);
       };
       this.#waiting.add(wake);
       signal.addEventListener("abort", stop, { once: true });

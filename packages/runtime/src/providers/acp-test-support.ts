@@ -8,7 +8,7 @@ import type {
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { actedEndImport, ownedFakes } from "./fake-programs-support.ts";
 import { runAcpSession, type AcpSessionOptions } from "./acp-session.ts";
-import { record } from "./record.ts";
+import { fieldsOf } from "@babojubot/contracts";
 import { closedOrigin, request } from "./test-support.ts";
 import type { OwnedProvider } from "./test-folders.ts";
 import { acpRunEndMs } from "./end-limits-support.ts";
@@ -138,7 +138,7 @@ function recordedFrames(text: string): Record<string, unknown>[] {
   return text
     .split("\n")
     .filter((line) => line.trim().length > 0)
-    .map((line) => record(JSON.parse(line)));
+    .map((line) => fieldsOf(JSON.parse(line)));
 }
 
 type TieredAcpFileOwner = Pick<TieredOwner, "step" | "within">;

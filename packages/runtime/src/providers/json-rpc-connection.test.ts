@@ -1,7 +1,7 @@
 import { PassThrough, Writable } from "node:stream";
 import { inspect } from "node:util";
 import { describe, expect, it, vi } from "vitest";
-import type { LaunchedTree, TreeExit } from "@babojubot/process";
+import type { AllPiped, LaunchedTree, TreeExit } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -12,7 +12,7 @@ import {
   ProtocolViolation,
   type PeerMessage,
 } from "./json-rpc-connection.ts";
-import { record } from "./record.ts";
+import { fieldsOf } from "@babojubot/contracts";
 import { providerOwnership } from "./test-folders.ts";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { runEndMs } from "./end-limits-support.ts";
@@ -63,7 +63,7 @@ function fakeProgram() {
   const stdin = new Writable({
     write(chunk: Buffer, _encoding, written) {
       if (inputBroken) return written(brokenPipe());
-      received.push(record(JSON.parse(chunk.toString())));
+      received.push(fieldsOf(JSON.parse(chunk.toString())));
       written();
     },
   });
@@ -80,7 +80,7 @@ function fakeProgram() {
     killLeader() {},
     // 끄기는 프로그램이 끝난 뒤에 답한다. 정리의 시간 상한이 시험의 차례를 바꾸지 못한다.
     stop: () => stopped.promise,
-  } satisfies LaunchedTree<Writable, PassThrough>;
+  } satisfies LaunchedTree<AllPiped>;
   return {
     tree,
     received,

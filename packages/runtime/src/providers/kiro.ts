@@ -6,7 +6,7 @@ import type {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { realClock, type Clock } from "@babojubot/process";
-import { record } from "./record.ts";
+import { fieldsOf } from "@babojubot/contracts";
 import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
 import {
   extractJsonObject,
@@ -36,9 +36,8 @@ const rejectedFormatFlag = (error: unknown): boolean => {
 
 function hasNonEmptyValue(value: unknown): boolean {
   if (typeof value === "string") return value.trim().length > 0;
-  if (value !== null && typeof value === "object")
-    return Object.keys(record(value)).length > 0;
-  return false;
+  if (Array.isArray(value)) return value.length > 0;
+  return Object.keys(fieldsOf(value)).length > 0;
 }
 
 function classifyWhoamiJson(

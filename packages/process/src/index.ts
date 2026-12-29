@@ -8,6 +8,7 @@ export {
   runTree,
   TreeLaunchRefused,
   unconfirmedEnd,
+  type AllPiped,
   type LaunchedTree,
   type LeftRun,
   type TreeExit,
@@ -15,6 +16,7 @@ export {
   type TreeLaunch,
   type TreeRecord,
   type TreeRun,
+  type TreeSignal,
   type TreeStart,
   type TreeStdio,
 } from "./launch.ts";

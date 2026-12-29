@@ -14,6 +14,7 @@ import {
   orIfMissing,
   orIfUnreadable,
   usageAmount,
+  fieldsOf,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
@@ -45,7 +46,6 @@ import { providerDestinations } from "./destinations.ts";
 import { fileLogin } from "./file-login.ts";
 import { ProbeFailure, programMissing } from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
-import { record } from "./record.ts";
 import { attemptFolder, type AttemptFolder } from "./attempt-folder.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
 const relayFailure =
@@ -100,9 +100,9 @@ const relayToken = (accessToken: string) => ({
 async function isRelayToken(file: string): Promise<boolean> {
   const text = await readRegularFile(file);
   if (text === undefined) return false;
-  const login = orIfUnreadable(() => record(JSON.parse(text)), undefined);
+  const login = orIfUnreadable(() => fieldsOf(JSON.parse(text)), undefined);
   if (!login) return false;
-  const token = record(login.token);
+  const token = fieldsOf(login.token);
   return (
     token.expiry === relayExpiry &&
     (token.refresh_token === undefined || token.refresh_token === "")
@@ -112,7 +112,7 @@ const refreshWindowMs = 10 * 60 * 1000;
 /** 곧 끝나면 `undefined`가 아니라 `expiring`이 참이다. */
 function accessOf(text: string): { token?: string; expiring: boolean } {
   const token = orIfUnreadable(
-    () => record(record(JSON.parse(text)).token),
+    () => fieldsOf(fieldsOf(JSON.parse(text)).token),
     undefined
   );
   if (!token) return { expiring: false };
@@ -128,7 +128,7 @@ function accessOf(text: string): { token?: string; expiring: boolean } {
 }
 /** 입력은 이미 캐시 읽기를 뺀 값이다(1.5.4). */
 function promptUsage(connectionId: string, raw: unknown) {
-  const usage = record(raw);
+  const usage = fieldsOf(raw);
   return providerUsage(connectionId, {
     inputTokens: usageAmount("tokens", usage.inputTokens),
     outputTokens: usageAmount("tokens", usage.outputTokens),
@@ -448,7 +448,7 @@ export function createAntigravityProvider(options: {
         return { ...failure(), stopReason: "cancelled", error: null };
       if (grant?.failed.aborted) return failure(relayFailure);
       const used = folder;
-      const connection = used.usedBy(
+      const connection = used.usedThrough(
         () =>
           openAcpConnection({
             record: { home, folders: [used.recorded] },
@@ -471,9 +471,9 @@ export function createAntigravityProvider(options: {
             onSessionUpdate: (params) => {
               // 불러온 세션의 지난 대화는 본 요청 전에 다시 온다. 본 요청 뒤의 갱신만 본다.
               if (!prompting || params.sessionId !== sessionId) return;
-              const update = record(params.update);
+              const update = fieldsOf(params.update);
               if (update.sessionUpdate !== "agent_message_chunk") return;
-              const sent = record(update.content).text;
+              const sent = fieldsOf(update.content).text;
               const text = typeof sent === "string" ? sent : "";
               const continues =
                 update.messageId !== undefined &&

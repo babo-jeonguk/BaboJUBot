@@ -15,6 +15,7 @@ import {
   modelIdSchema,
   orIfProbeFailed,
   orIfUnreadable,
+  fieldsOf,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
@@ -62,7 +63,6 @@ import {
 } from "./credential-relay.ts";
 import { providerDestinations } from "./destinations.ts";
 import { type AttemptLoginFile, fileLogin } from "./file-login.ts";
-import { record } from "./record.ts";
 import {
   attemptFolder,
   startIn,
@@ -89,8 +89,8 @@ export const codexRelayProfile: RelayProfile = {
     { method: "GET", path: "/models" },
   ],
   authorize(credential) {
-    const login = record(JSON.parse(credential));
-    const tokens = record(login.tokens);
+    const login = fieldsOf(JSON.parse(credential));
+    const tokens = fieldsOf(login.tokens);
     const access = tokens.access_token;
     if (typeof access !== "string" || !access)
       throw new RuntimeFailure("LOGIN_TOKEN_MISSING", "no access token");
@@ -99,15 +99,8 @@ export const codexRelayProfile: RelayProfile = {
         ? tokens.account_id
         : undefined;
     if (!account && typeof tokens.id_token === "string") {
-      const payload = tokens.id_token.split(".")[1];
-      const claims = orIfUnreadable(
-        () =>
-          record(
-            JSON.parse(Buffer.from(payload!, "base64url").toString("utf8"))
-          ),
-        undefined
-      );
-      const auth = record(claims?.["https://api.openai.com/auth"]);
+      const claims = jwtClaims(tokens.id_token);
+      const auth = fieldsOf(claims?.["https://api.openai.com/auth"]);
       if (
         typeof auth.chatgpt_account_id === "string" &&
         auth.chatgpt_account_id
@@ -143,9 +136,9 @@ const relayLogin = (token: string) => ({
 async function isRelayLogin(file: string): Promise<boolean> {
   const text = await readRegularFile(file);
   if (text === undefined) return false;
-  const login = orIfUnreadable(() => record(JSON.parse(text)), undefined);
+  const login = orIfUnreadable(() => fieldsOf(JSON.parse(text)), undefined);
   if (!login) return false;
-  const tokens = record(login.tokens);
+  const tokens = fieldsOf(login.tokens);
   return (
     tokens.id_token === relayIdToken &&
     (tokens.refresh_token === undefined || tokens.refresh_token === "") &&
@@ -156,23 +149,27 @@ async function isRelayLogin(file: string): Promise<boolean> {
 /** Codex 자신은 접근 토큰 만료 5분 전, 또는 마지막 갱신 8일 뒤에 갱신한다. 서버는 그보다 조금 일찍 갱신한다. */
 const refreshWindowMs = 10 * 60 * 1000;
 const refreshIntervalMs = 8 * 24 * 60 * 60 * 1000 - 60 * 60 * 1000;
+function jwtClaims(token: string): Record<string, unknown> | undefined {
+  const [, payload] = token.split(".");
+  return payload === undefined
+    ? undefined
+    : orIfUnreadable(
+        () =>
+          fieldsOf(
+            JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))
+          ),
+        undefined
+      );
+}
 function jwtExpiry(token: string): number | undefined {
-  const claims = orIfUnreadable(
-    () =>
-      record(
-        JSON.parse(
-          Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")
-        )
-      ),
-    undefined
-  );
+  const claims = jwtClaims(token);
   return typeof claims?.exp === "number" ? claims.exp * 1000 : undefined;
 }
 /** 원본 로그인을 갱신해야 하는가. Codex와 같은 규칙이다: 접근 토큰에 만료 시각이 있으면 그것으로, 없으면 마지막 갱신 시각으로 본다. */
 function needsRefresh(text: string): boolean {
-  const login = orIfUnreadable(() => record(JSON.parse(text)), undefined);
+  const login = orIfUnreadable(() => fieldsOf(JSON.parse(text)), undefined);
   if (!login) return false;
-  const access = record(login.tokens).access_token;
+  const access = fieldsOf(login.tokens).access_token;
   if (typeof access !== "string" || !access) return false;
   const expiry = jwtExpiry(access);
   if (expiry !== undefined) return expiry - Date.now() <= refreshWindowMs;
@@ -185,9 +182,9 @@ function needsRefresh(text: string): boolean {
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 /** 같은 `clientId`의 메시지가 여럿이어도 있다고 본다. */
 const holdsClientMessage = (read: Record<string, unknown>, clientId: string) =>
-  list(record(read.thread).turns).some((turn) =>
-    list(record(turn).items).some((raw) => {
-      const item = record(raw);
+  list(fieldsOf(read.thread).turns).some((turn) =>
+    list(fieldsOf(turn).items).some((raw) => {
+      const item = fieldsOf(raw);
       return item.type === "userMessage" && item.clientId === clientId;
     })
   );
@@ -197,7 +194,7 @@ function answeredId(
   fault: "thread_id" | "turn_id",
   answered: unknown
 ): string {
-  const { id } = record(answered);
+  const { id } = fieldsOf(answered);
   if (typeof id !== "string" || !id) throw new ProtocolViolation(method, fault);
   return id;
 }
@@ -587,12 +584,12 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
               if (method === "thread/tokenUsage/updated") {
                 // 합이 아니라 세션 누계이므로 새 누계가 앞의 누계(잘못된 것이었어도)를 대신한다.
                 totals = readTotals(
-                  record(params.tokenUsage).total,
+                  fieldsOf(params.tokenUsage).total,
                   appServerKeys
                 );
               }
               if (method === "turn/completed") {
-                const turn = record(params.turn);
+                const turn = fieldsOf(params.turn);
                 if (!turnId || turn.id !== turnId) return;
                 active.delete(request.identity.runId);
                 result = {
@@ -615,7 +612,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
                 };
                 if (
                   turn.status === "failed" &&
-                  saysLoginProblem(record(turn.error).message)
+                  saysLoginProblem(fieldsOf(turn.error).message)
                 )
                   result.errorCode = "login_required";
                 connection.close();

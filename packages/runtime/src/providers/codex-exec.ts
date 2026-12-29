@@ -7,7 +7,7 @@ import { type AttemptFolder, startIn } from "./attempt-folder.ts";
 import { codexUsage, failed, readTotals, savedTotals } from "./codex-usage.ts";
 import type { ContainerLaunch } from "./container.ts";
 import { saysLoginProblem } from "./process.ts";
-import { record } from "./record.ts";
+import { fieldsOf } from "@babojubot/contracts";
 import { startProcess } from "./start-process.ts";
 import { providerUsage } from "./usage.ts";
 
@@ -63,11 +63,11 @@ export async function executeExec(
         env,
         container,
         onFrame: async (raw) => {
-          const frame = record(raw);
+          const frame = fieldsOf(raw);
           if (
             (frame.type === "error" && saysLoginProblem(frame.message)) ||
             (frame.type === "turn.failed" &&
-              saysLoginProblem(record(frame.error).message))
+              saysLoginProblem(fieldsOf(frame.error).message))
           )
             loginProblem = true;
           if (

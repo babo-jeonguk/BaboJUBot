@@ -8,8 +8,10 @@ import {
   MessageReader,
   nextPhase,
   readSupervisorLine,
+  readTransitions,
   stepFailures,
   supervisorProtocol,
+  SupervisorProtocolDefinitionError,
   type Told,
 } from "./supervised.ts";
 
@@ -255,6 +257,43 @@ describe("control channel framing", () => {
       "start",
     ]);
   });
+});
+
+describe("the end of a program by a signal", () => {
+  // `SIGUNKNOWN`은 실행기가 이름을 모르는 신호(Linux의 SIGPWR 등)에 적는 이름이다.
+  it.each(["SIGTERM", "SIGUNKNOWN", "SIGSOMETHING2"])(
+    "keeps the name %s as it was reported",
+    (signal) => {
+      expect(readSupervisorLine(`exit-signal ${signal}`)).toEqual({
+        kind: "exit",
+        code: null,
+        signal,
+      });
+    }
+  );
+
+  it.each(["exit-signal ", "exit-signal TERM", "exit-signal SIG"])(
+    "refuses %j",
+    (line) => {
+      expect(readSupervisorLine(line)).toBeUndefined();
+    }
+  );
+});
+
+describe("the protocol's own table", () => {
+  it.each(["transition hello hello", "transition a b c d", "transition"])(
+    "refuses %j and names its line",
+    (row) => {
+      expect(() =>
+        readTransitions(`# order\ntransition a b c\n${row}`)
+      ).toThrow(
+        failureOf(SupervisorProtocolDefinitionError, {
+          code: "SUPERVISOR_PROTOCOL_INVALID",
+          line: 3,
+        })
+      );
+    }
+  );
 });
 
 describe("control channel order", () => {

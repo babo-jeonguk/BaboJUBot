@@ -18,9 +18,18 @@ export function realTimer(
   return handle;
 }
 
+/** 이 시계가 건 타이머. 다른 값은 풀 것이 없다. */
+const ownTimers = new WeakMap<object, ReturnType<typeof setTimeout>>();
+
 export const realClock: Clock = {
   now: () => Date.now(),
-  setTimeout: (callback, ms, use) => realTimer(setTimeout, callback, ms, use),
-  clearTimeout: (handle) =>
-    clearTimeout(handle as ReturnType<typeof setTimeout>),
+  setTimeout: (callback, ms, use) => {
+    const timer = realTimer(setTimeout, callback, ms, use);
+    ownTimers.set(timer, timer);
+    return timer;
+  },
+  clearTimeout: (handle) => {
+    if (typeof handle === "object" && handle !== null)
+      clearTimeout(ownTimers.get(handle));
+  },
 };

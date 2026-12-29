@@ -10,13 +10,13 @@ import {
   symlink,
 } from "node:fs/promises";
 import path from "node:path";
-import { continueAfterFailure } from "@babojubot/contracts";
+import { continueAfterFailure, hasErrorCode } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { oneAtATime } from "./one-at-a-time.ts";
 
 const warned = new Set<string>();
 /** 권한 없는 Windows는 EPERM, 링크를 모르는 파일 시스템은 ENOTSUP·EOPNOTSUPP다. */
-const noLinks = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP"]);
+const cannotLink = hasErrorCode("EPERM", "ENOTSUP", "EOPNOTSUPP");
 /** 없으면 `undefined`. 링크는 따라가지 않는다. */
 const entryAt = (place: string) =>
   lstat(place).catch((error: NodeJS.ErrnoException) => {
@@ -87,7 +87,7 @@ async function linkLogin(
   try {
     await symlink(original, temporary, "file");
   } catch (error) {
-    if (noLinks.has((error as NodeJS.ErrnoException).code ?? "")) {
+    if (cannotLink(error)) {
       if (!warned.has(label)) {
         warned.add(label);
         diagnostic(

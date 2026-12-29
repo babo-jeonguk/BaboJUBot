@@ -73,7 +73,7 @@ export type Outcome =
   | {
       code: "OPENCODE_EXIT";
       exitCode: number | null;
-      signal: NodeJS.Signals | null;
+      signal: TreeExit["signal"];
     };
 
 export interface AttemptResult {

@@ -2,7 +2,7 @@ import { mkdir, realpath } from "node:fs/promises";
 import os from "node:os";
 import { z } from "zod";
 import type { ModelOption, RunRequest, RunResult } from "@babojubot/contracts";
-import { modelIdSchema } from "@babojubot/contracts";
+import { modelIdSchema, fieldsOf } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
 import { openAcpConnection } from "./acp-connection.ts";
@@ -16,7 +16,6 @@ import {
 import { ModelListFailure } from "./model-list-failure.ts";
 import { probeTimeoutMs, startupLimitMs } from "./process.ts";
 import { readModelList, refuseCancelled } from "./read-model-list.ts";
-import { record } from "./record.ts";
 
 const jsonRpcInvalidParams = -32602;
 
@@ -42,7 +41,7 @@ const acpIdSchema = z.string().refine((id) => id.trim().length > 0);
 
 function findModelConfigId(configOptions: unknown): string | undefined {
   if (!Array.isArray(configOptions)) return undefined;
-  const entries = configOptions.map(record);
+  const entries = configOptions.map(fieldsOf);
   for (const rule of modelConfigRules)
     for (const entry of entries) {
       const id = acpIdSchema.safeParse(entry.id);
@@ -120,7 +119,7 @@ function modelsFromAvailableModels(modelsField: unknown): ModelListParseResult {
     return { status: "absent" };
   if (typeof modelsField !== "object" || Array.isArray(modelsField))
     return { status: "invalid" };
-  const state = record(modelsField);
+  const state = fieldsOf(modelsField);
   if (state.availableModels === undefined || state.availableModels === null)
     return { status: "absent" };
   const available = acpAvailableModelsSchema.safeParse(state.availableModels);
@@ -278,7 +277,7 @@ export async function runAcpSession(
       clock,
       clientCapabilityMeta: options.clientCapabilityMeta,
       onSessionUpdate: (params) => {
-        const update = record(params.update);
+        const update = fieldsOf(params.update);
         if (
           update.sessionUpdate === "config_option_update" &&
           Array.isArray(update.configOptions) &&
@@ -372,7 +371,7 @@ export async function runAcpSession(
       else {
         const initialized = await conn.initialize();
         const canLoadSession =
-          record(initialized.agentCapabilities).loadSession !== false;
+          fieldsOf(initialized.agentCapabilities).loadSession !== false;
         if (previous && canLoadSession)
           try {
             const loaded = await conn.request("session/load", {
@@ -488,7 +487,7 @@ export async function probeAcpModels(
         clock,
         clientCapabilityMeta: options.clientCapabilityMeta,
         onSessionUpdate: (params) => {
-          const update = record(params.update);
+          const update = fieldsOf(params.update);
           if (
             update.sessionUpdate === "config_option_update" &&
             typeof params.sessionId === "string"

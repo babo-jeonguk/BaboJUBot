@@ -1,4 +1,5 @@
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import type { TreeSignal } from "@babojubot/process";
 
 /** 끝까지 받은 출력. */
 type Printed = { stdout: string; stderr: string };
@@ -8,11 +9,11 @@ const noOutput: Printed = { stdout: "", stderr: "" };
 /** 띄운 프로그램이 끝난 모양. */
 export type ProbeEnd =
   | { code: "EXITED"; exitCode: number }
-  | { code: "SIGNALLED"; signal: NodeJS.Signals | null }
+  | { code: "SIGNALLED"; signal: TreeSignal | null }
   | {
       code: "STOPPED";
       stopped: "limit" | "aborted" | "output";
-      signal: NodeJS.Signals | null;
+      signal: TreeSignal | null;
     };
 
 export type ProbeFailureDetail =

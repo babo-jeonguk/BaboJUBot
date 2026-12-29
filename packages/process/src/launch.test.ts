@@ -8,7 +8,13 @@ import {
   unnamedStart,
   type FakeSupervisor,
 } from "./fake-supervisor-support.ts";
-import { launchTree, prepareSupervisor, runTree } from "./launch.ts";
+import { settled } from "@babojubot/contracts";
+import {
+  launchTree,
+  prepareSupervisor,
+  runTree,
+  type TreeStdio,
+} from "./launch.ts";
 import { supervisorBuild } from "./supervisor.ts";
 import {
   acquireLifelines,
@@ -74,10 +80,32 @@ declare module "./within-support.ts" {
 
 // 강제 종료 신호가 실행기에 닿지 않는 길: 무장한 호출이 띄운 자식만, 실제 자식은 그대로 두고 kill을 받지 않는 얼굴로 넘긴다.
 const unkillable = callArming<{ refused: number }>();
+/** 실행기를 띄우는 호출이 만드는 통로의 결함. `none-opened`는 Node가 핸들이 모자라 띄우지 못했을 때처럼 통로를 하나도 만들지 않는다. */
+const brokenPipes = callArming<{ kind: "none-opened" | "no-control" }>();
 vi.mock("node:child_process", async (original) => {
   const real = await original<typeof import("node:child_process")>();
   const spawn = (...args: unknown[]) => {
+    if (brokenPipes.current()?.kind === "none-opened") {
+      const unstarted = new real.ChildProcess();
+      process.nextTick(() =>
+        unstarted.emit(
+          "error",
+          Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" })
+        )
+      );
+      return unstarted;
+    }
     const child = (real.spawn as (...a: unknown[]) => ChildProcess)(...args);
+    if (brokenPipes.current()?.kind === "no-control")
+      return new Proxy(child, {
+        get(target, key) {
+          if (key === "stdio") return target.stdio.slice(0, 3);
+          const value: unknown = Reflect.get(target, key, target);
+          return typeof value === "function"
+            ? (value.bind(target) as unknown)
+            : value;
+        },
+      });
     const arming = unkillable.current();
     if (!arming) return child;
     return new Proxy(child, {
@@ -640,6 +668,99 @@ describe("launchTree", () => {
     ).toMatchObject({ code: 0 });
     await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
       cap: treeStopCapMs,
+    });
+  });
+});
+
+describe("the pipes of a launched tree", () => {
+  const options = {
+    command: [process.execPath, "-e", ""] as [string, ...string[]],
+    args: [],
+    cwd: process.cwd(),
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+  };
+  const shapes: { stdio: TreeStdio; open: boolean[] }[] = [
+    { stdio: "pipe", open: [true, true, true] },
+    { stdio: ["ignore", "pipe", "pipe"], open: [false, true, true] },
+    { stdio: ["ignore", "pipe", "ignore"], open: [false, true, false] },
+  ];
+
+  it.each(shapes)("opens only what $stdio asked for", async (shape) => {
+    const tree = ownedTree({ ...options, stdio: shape.stdio });
+    expect(
+      [tree.stdin, tree.stdout, tree.stderr].map((pipe) => pipe !== null)
+    ).toEqual(shape.open);
+    await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+      cap: treeStopCapMs,
+    });
+  });
+
+  // Node는 이때 오류를 던지지 않고 통로 없는 자식과 오류 이벤트를 준다.
+  it.each(shapes)(
+    "reports a program that did not start when no pipe could be opened for $stdio",
+    async (shape) => {
+      const tree = brokenPipes.run(
+        { kind: "none-opened" },
+        () => ownedTree({ ...options, stdio: shape.stdio }),
+        owner
+      );
+      expect(
+        await owner.wait(
+          owner.observe(tree.started, "the tree's start"),
+          "LAUNCH_TREE_STARTED"
+        )
+      ).toMatchObject({
+        kind: "not-started",
+        failure: { code: "SUPERVISOR_SPAWN_FAILED", failure: "EMFILE" },
+      });
+      expect(
+        [tree.stdin, tree.stdout, tree.stderr].map((pipe) => pipe !== null)
+      ).toEqual(shape.open);
+      await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+        cap: treeStopCapMs,
+      });
+    }
+  );
+
+  it("ends a supervisor it cannot talk to, and does not call its tree ended", async () => {
+    const tree = brokenPipes.run(
+      { kind: "no-control" },
+      () =>
+        owner.acquire(
+          () => launchTree({ ...options, stdio: "pipe" }),
+          async (launched, deadline) => {
+            await deadline.within(
+              settled(launched.stop()),
+              "LAUNCH_TREE_RELEASE"
+            );
+          },
+          "a tree without its control channel",
+          { releaseCap: treeStopCapMs }
+        ),
+      owner
+    );
+    expect(
+      await owner.wait(
+        owner.observe(tree.started, "the tree's start"),
+        "LAUNCH_TREE_STARTED"
+      )
+    ).toMatchObject({
+      kind: "start-unknown",
+      failure: { code: "SUPERVISOR_ENDED" },
+    });
+    expect(
+      await owner.rejection(
+        owner.acquire(
+          () => tree.stop(),
+          "ends by itself",
+          "the stop of a tree without its control channel",
+          { cap: treeStopCapMs }
+        ),
+        "LAUNCH_TREE_STOP"
+      )
+    ).toMatchObject({
+      code: "TREE_END_UNCONFIRMED",
+      controlFailure: "TREE_PIPE_UNAVAILABLE",
     });
   });
 });

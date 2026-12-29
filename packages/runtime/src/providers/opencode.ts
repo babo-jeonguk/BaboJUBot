@@ -23,6 +23,8 @@ import {
   orIfUnreadable,
   subtractUsage,
   usageAmount,
+  fieldsOf,
+  isRecord,
 } from "@babojubot/contracts";
 import {
   openRegularFile,
@@ -65,7 +67,6 @@ import {
 } from "./credential-relay.ts";
 import { providerDestinations } from "./destinations.ts";
 import { connectionFolders } from "./folders.ts";
-import { record } from "./record.ts";
 import { attemptFolder } from "./attempt-folder.ts";
 import { AskAgain, EventFeed, EventStreamEnded } from "./opencode-events.ts";
 import { makeFolder } from "./owned-folder.ts";
@@ -126,7 +127,7 @@ const httpFailure = (status: number) =>
   );
 /** 원문 `message`·`response.body`는 모델 서비스의 응답·연구 내용·비밀값을 담을 수 있어 옮기지 않는다. */
 function failedExecution(error: unknown): RunResult {
-  const { type, status } = record(error);
+  const { type, status } = fieldsOf(error);
   const http = httpNote(status);
   if (typeof type !== "string")
     return failedWith(
@@ -252,8 +253,6 @@ function failureFor(error: unknown): RunResult {
   return failure();
 }
 // OpenCode 답은 종류마다 아래 판독 하나로만 읽고, 제품이 아는 모양이 아니면 빈 값·기본값으로 접지 않고 `UnreadableAnswer`로 실패한다.
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 /** 목록이 아니면 빈 목록으로 치지 않는다. */
 function listIn(answer: Record<string, unknown>, what: string): unknown[] {
   if (!Array.isArray(answer.data)) throw new UnreadableAnswer(what);
@@ -264,7 +263,7 @@ function objectsIn(
   what: string
 ): Record<string, unknown>[] {
   return listIn(answer, what).map((item) => {
-    if (!isObject(item)) throw new UnreadableAnswer(what);
+    if (!isRecord(item)) throw new UnreadableAnswer(what);
     return item;
   });
 }
@@ -273,11 +272,11 @@ function pluginsIn(answer: Record<string, unknown>): Record<string, unknown>[] {
   return objectsIn(answer, "the plugin list").map((item) => {
     const { source, state, features } = item;
     if (
-      !isObject(source) ||
+      !isRecord(source) ||
       typeof source.type !== "string" ||
-      !isObject(state) ||
+      !isRecord(state) ||
       typeof state.status !== "string" ||
-      !isObject(features)
+      !isRecord(features)
     )
       throw new UnreadableAnswer("the plugin list");
     return item;
@@ -292,7 +291,7 @@ function sessionIn(
 ): ListedSession {
   const { data } = answer;
   if (
-    !isObject(data) ||
+    !isRecord(data) ||
     typeof data.id !== "string" ||
     (expected !== undefined && data.id !== expected)
   )
@@ -314,7 +313,7 @@ function modelsIn(answer: Record<string, unknown>): ListedModel[] {
  * 이 모양만 "준비 중"으로 보고, 그 밖의 실패 답은 실패다.
  */
 const pluginsActivating = (body: unknown) => {
-  const answer = record(body);
+  const answer = fieldsOf(body);
   return (
     answer._tag === "ServiceUnavailableError" && answer.service === "plugin"
   );
@@ -396,7 +395,7 @@ function goKey(dataHome: string): string | undefined {
       .get() as { value?: unknown } | undefined;
     if (typeof row?.value !== "string") return undefined;
     const stored = row.value;
-    const value = orIfUnreadable(() => record(JSON.parse(stored)), undefined);
+    const value = orIfUnreadable(() => fieldsOf(JSON.parse(stored)), undefined);
     return value?.type === "key" && typeof value.key === "string" && value.key
       ? value.key
       : undefined;
@@ -761,10 +760,7 @@ export function createOpenCodeProvider(options: {
   ) => {
     const ahead = startups.get(folder);
     const previous = ahead ?? Promise.resolve();
-    let release!: () => void;
-    const done = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: done, resolve: release } = Promise.withResolvers<void>();
     const turn = previous.then(() => done);
     startups.set(folder, turn);
     void turn.then(() => {
@@ -860,10 +856,8 @@ export function createOpenCodeProvider(options: {
       signal.addEventListener("abort", abort, { once: true });
       listening = true;
       if (signal.aborted) abort();
-      let resolveUrl!: (url: string) => void;
-      const ready = new Promise<string>((resolve) => {
-        resolveUrl = resolve;
-      });
+      const { promise: ready, resolve: resolveUrl } =
+        Promise.withResolvers<string>();
       const started = attempt.usedBy(() =>
         startProcess({
           record: { home, folders: [attempt.recorded] },
@@ -882,7 +876,7 @@ export function createOpenCodeProvider(options: {
           // 이벤트의 처리도 실행이 받은 것이라, 끝나기 전에는 서버를 다 쓴 것이 아니다.
           alsoHandling: () => feed,
           onFrame: async (raw) => {
-            const url = record(raw).url;
+            const url = fieldsOf(raw).url;
             if (typeof url === "string") {
               if (container) {
                 const parsed = orIfUnreadable(() => new URL(url), undefined);
@@ -927,7 +921,7 @@ export function createOpenCodeProvider(options: {
         new Promise<never>((_, reject) =>
           lifetime.signal.addEventListener(
             "abort",
-            () => reject(lifetime.signal.reason as Error),
+            () => reject(lifetime.signal.reason),
             { once: true }
           )
         ),
@@ -1056,7 +1050,7 @@ export function createOpenCodeProvider(options: {
       const json = (route: string, call: RequestOptions = {}) =>
         exchange(route, call, async (response) => {
           const value = await parsedBody(response, route);
-          if (!isObject(value))
+          if (!isRecord(value))
             throw new UnreadableAnswer(`${call.method ?? "GET"} ${route}`);
           return value;
         });
@@ -1496,12 +1490,9 @@ export function createOpenCodeProvider(options: {
         finished = false,
         success = false,
         failedError: unknown;
-      let end!: () => void;
-      const ended = new Promise<void>((resolve) => {
-        end = resolve;
-      });
+      const { promise: ended, resolve: end } = Promise.withResolvers<void>();
       const events = feed.follow(async (event) => {
-        const payload = record(event.data);
+        const payload = fieldsOf(event.data);
         if (payload.sessionID !== id) return "more";
         if (event.type === "session.execution.started") {
           began = true;
@@ -1654,7 +1645,7 @@ function isFree(model: Record<string, unknown>) {
     Array.isArray(model.cost) &&
     model.cost.length > 0 &&
     model.cost.every(
-      (item) => record(item).input === 0 && record(item).output === 0
+      (item) => fieldsOf(item).input === 0 && fieldsOf(item).output === 0
     )
   );
 }
@@ -1669,10 +1660,10 @@ function sessionUsage(
   before: Record<string, unknown>,
   after: Record<string, unknown>
 ): Usage {
-  const b = record(before.tokens),
-    a = record(after.tokens),
-    bc = record(b.cache),
-    ac = record(a.cache);
+  const b = fieldsOf(before.tokens),
+    a = fieldsOf(after.tokens),
+    bc = fieldsOf(b.cache),
+    ac = fieldsOf(a.cache);
   return providerUsage(provider, {
     inputTokens: usageSince("tokens", a.input, b.input),
     outputTokens: usageSince("tokens", a.output, b.output),

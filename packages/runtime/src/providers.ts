@@ -88,6 +88,7 @@ const readableModels = (rows: readonly ModelOption[]): ModelOption[] =>
 
 async function refreshModels(
   connection: ProviderConnection,
+  fetchModels: NonNullable<ProviderConnection["listModels"]>,
   state: ModelListState,
   fetchLimitMs: number,
   clock: Clock
@@ -96,7 +97,7 @@ async function refreshModels(
   let timer: unknown;
   try {
     const fetched = await Promise.race([
-      connection.listModels!(controller.signal),
+      fetchModels.call(connection, controller.signal),
       new Promise<never>((_, reject) => {
         // 뒤에서 받는 목록의 시한이 서버가 끝나는 것을 붙잡지 않게 한다.
         timer = clock.setTimeout(
@@ -156,7 +157,8 @@ export async function listProviderModels(
 ): Promise<ListedProviderModels> {
   const fixed = someModels(connection.models);
   // 물어볼 길이 없으면 비었는지 확인한 것이 아니다.
-  if (!connection.listModels)
+  const { listModels } = connection;
+  if (!listModels)
     return fixed ? { kind: "listed", models: fixed } : { kind: "unavailable" };
   let state = modelLists.get(connection);
   if (!state) {
@@ -175,6 +177,7 @@ export async function listProviderModels(
   const known = fresh ? undefined : current.models;
   current.refreshing ??= refreshModels(
     connection,
+    listModels,
     current,
     fetchLimitMs,
     clock

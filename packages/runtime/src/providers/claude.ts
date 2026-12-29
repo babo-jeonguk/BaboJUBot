@@ -16,6 +16,7 @@ import type {
   UsageField,
 } from "@babojubot/contracts";
 import {
+  fieldsOf,
   addUsage,
   continueAfterFailure,
   hasErrorCode,
@@ -480,8 +481,7 @@ async function executeClaude(
         container: launch,
         clock,
         onFrame: async (raw) => {
-          if (!raw || typeof raw !== "object") return;
-          const frame = raw as Record<string, unknown>;
+          const frame = fieldsOf(raw);
           if (
             frame.type === "system" &&
             frame.subtype === "compact_boundary" &&
@@ -509,23 +509,20 @@ async function executeClaude(
             Array.isArray(frame.tasks)
           )
             background = frame.tasks.filter(
-              (task) =>
-                !task ||
-                typeof task !== "object" ||
-                (task as Record<string, unknown>).ambient !== true
+              (task) => fieldsOf(task).ambient !== true
             ).length;
           if (frame.type !== "result") return;
           // result 프레임의 세션 ID가 init보다 우선한다.
           if (typeof frame.session_id === "string")
             sessionId = frame.session_id;
-          const usage = frame.usage as Record<string, unknown> | undefined;
+          const usage = fieldsOf(frame.usage);
           // 스트리밍 입력 모드에서 usage는 턴마다이고 total_cost_usd는 이어 간 세션까지 포함한 누계다.
           const sessionBaseline = baseline();
           for (const [field, key] of tokenKeys)
             reported[field] = addUsage(
               "tokens",
               reported[field],
-              usageAmount("tokens", usage?.[key])
+              usageAmount("tokens", usage[key])
             );
           reported.costUsd = subtractUsage(
             "usd",

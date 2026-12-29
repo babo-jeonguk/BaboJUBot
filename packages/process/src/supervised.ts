@@ -1,9 +1,14 @@
 import spawn from "cross-spawn";
-import { spawn as spawnChild } from "node:child_process";
+import { spawn as spawnChild, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { Readable, Writable, Duplex } from "node:stream";
-import { failureCode, failureMessage, settled } from "@babojubot/contracts";
+import { Duplex, Readable, Writable } from "node:stream";
+import {
+  failureCode,
+  failureMessage,
+  invariantBroken,
+  settled,
+} from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { leaseEnvironment } from "./lease.ts";
 import { within } from "./within.ts";
@@ -12,13 +17,8 @@ import type { SupervisorProblem } from "./supervisor.ts";
 /** 실행기 `protocol.rs`의 `PROTOCOL`과 같아야 한다. */
 export const supervisorProtocol = 7;
 
-export type TreeStdio =
-  | "pipe"
-  | readonly [
-      "ignore" | "pipe" | number,
-      "ignore" | "pipe" | number,
-      "ignore" | "pipe" | number,
-    ];
+type Port = "ignore" | "pipe" | number;
+export type TreeStdio = "pipe" | readonly [Port, Port, Port];
 
 export type TreeLaunch = {
   command: readonly [string, ...string[]];
@@ -116,7 +116,9 @@ export type TreeStart =
       failure: StartUnknown;
     };
 
-export type TreeExit = { code: number | null; signal: NodeJS.Signals | null };
+/** 실행기가 적은 신호의 이름 그대로다. Node가 모르는 이름일 수 있다(실행기가 이름을 모르는 신호는 `SIGUNKNOWN`). */
+export type TreeSignal = `SIG${string}`;
+export type TreeExit = { code: number | null; signal: TreeSignal | null };
 
 export type TreeStopCode =
   | "TREE_LEFT" // `left`에 실행기의 답
@@ -246,13 +248,17 @@ export function stopProblemOf(failure: TreeStopFailure): TreeStopProblem {
   return problem;
 }
 
-export type LaunchedTree<In = Writable | null, Out = Readable | null> = {
+/** 실제로 열린 통로. 띄우지 못했으면 하나도 없다. */
+export type TreeStreams = {
+  stdin?: Writable | undefined;
+  stdout?: Readable | undefined;
+  stderr?: Readable | undefined;
+};
+
+export type SupervisedTree = {
   /** 프로그램이 아니라 감독 실행기의 번호다. 실행기를 띄우지 못했으면 없다. */
   pid: number | undefined;
   lease: string;
-  stdin: In;
-  stdout: Out;
-  stderr: Out;
   started: Promise<TreeStart>;
   /**
    * 감독 실행기가 첫 메시지로 알린 자기 시작 시각. 알리지 못했거나 띄우지 못했으면 `undefined`다.
@@ -348,7 +354,7 @@ export type SupervisorMessage =
   | { kind: "ok"; pid: number }
   | { kind: "failed"; reason: string }
   | { kind: "not-started"; code: string; reason: string }
-  | { kind: "exit"; code: number | null; signal: NodeJS.Signals | null }
+  | { kind: "exit"; code: number | null; signal: TreeSignal | null }
   | EndedMessage
   | ({ kind: "left-program" } & LeftProgram)
   | LeftMessage;
@@ -428,9 +434,9 @@ function firstMessage(
 ): SupervisorMessage | undefined {
   if (protocol !== supervisorProtocol)
     return { kind: "other-protocol", protocol };
-  const cells = helloCells.exec(rest);
-  return cells
-    ? { kind: "hello", start: readTold(cells[1]!), boot: readTold(cells[2]!) }
+  const [, start, boot] = helloCells.exec(rest) ?? [];
+  return start !== undefined && boot !== undefined
+    ? { kind: "hello", start: readTold(start), boot: readTold(boot) }
     : undefined;
 }
 
@@ -446,39 +452,80 @@ function endedAnswer(named: string, detail: string): EndedMessage | undefined {
 /** 끄기의 답. `undefined`면 답 없이 통로가 닫혔다. */
 type EndAnswer = EndedMessage | LeftMessage;
 
+type LineReader = (line: string) => SupervisorMessage | undefined;
+
+/** 메시지마다 하나다. 한 줄에 맞는 모양은 많아야 하나라 차례는 뜻이 없다. */
+const lineReaders: readonly LineReader[] = [
+  (line) => {
+    const [, protocol, rest = ""] =
+      /^babojubot-supervisor (\d+)( .*)?$/.exec(line) ?? [];
+    return protocol === undefined
+      ? undefined
+      : firstMessage(Number(protocol), rest);
+  },
+  (line) => {
+    const [, pid] = /^ok (\d+)$/.exec(line) ?? [];
+    return pid === undefined ? undefined : { kind: "ok", pid: Number(pid) };
+  },
+  (line) => {
+    const [, reason] = /^failed: (.*)$/.exec(line) ?? [];
+    return reason === undefined ? undefined : { kind: "failed", reason };
+  },
+  (line) => {
+    const [, code, reason] = /^not-started ([A-Z0-9]+): (.*)$/.exec(line) ?? [];
+    return code === undefined || reason === undefined
+      ? undefined
+      : { kind: "not-started", code, reason };
+  },
+  (line) => {
+    const [, code] = /^exit (-?\d+)$/.exec(line) ?? [];
+    return code === undefined
+      ? undefined
+      : { kind: "exit", code: Number(code), signal: null };
+  },
+  (line) => {
+    const [, name] = /^exit-signal SIG([A-Z0-9]+)$/.exec(line) ?? [];
+    return name === undefined
+      ? undefined
+      : { kind: "exit", code: null, signal: `SIG${name}` };
+  },
+  (line) => (line === "ended" ? { kind: "ended" } : undefined),
+  (line) => {
+    const [, steps, detail] =
+      /^ended ([A-Z_]+(?:,[A-Z_]+)*): (.*)$/.exec(line) ?? [];
+    return steps === undefined || detail === undefined
+      ? undefined
+      : endedAnswer(steps, detail);
+  },
+  (line) => {
+    const [, place, pid, name] =
+      /^left-program (group|outside) (\d+)(?: (.+))?$/s.exec(line) ?? [];
+    return pid === undefined
+      ? undefined
+      : {
+          kind: "left-program",
+          place: place === "group" ? "group" : "outside",
+          pid: Number(pid),
+          ...(name !== undefined && { name }),
+        };
+  },
+  (line) => {
+    const [, reason, counts, detail] =
+      /^left ([A-Z_]+)((?: \d+)*): (.*)$/.exec(line) ?? [];
+    return reason === undefined || counts === undefined || detail === undefined
+      ? undefined
+      : leftAnswer(reason, counts.split(" ").slice(1).map(Number), detail);
+  },
+];
+
 export function readSupervisorLine(
   text: string
 ): SupervisorMessage | undefined {
   const line = text.trimEnd();
-  let match: RegExpExecArray | null;
-  if ((match = /^babojubot-supervisor (\d+)( .*)?$/.exec(line)))
-    return firstMessage(Number(match[1]), match[2] ?? "");
-  if ((match = /^ok (\d+)$/.exec(line)))
-    return { kind: "ok", pid: Number(match[1]) };
-  if ((match = /^failed: (.*)$/.exec(line)))
-    return { kind: "failed", reason: match[1]! };
-  if ((match = /^not-started ([A-Z0-9]+): (.*)$/.exec(line)))
-    return { kind: "not-started", code: match[1]!, reason: match[2]! };
-  if ((match = /^exit (-?\d+)$/.exec(line)))
-    return { kind: "exit", code: Number(match[1]), signal: null };
-  if ((match = /^exit-signal (SIG[A-Z0-9]+)$/.exec(line)))
-    return { kind: "exit", code: null, signal: match[1] as NodeJS.Signals };
-  if (line === "ended") return { kind: "ended" };
-  if ((match = /^ended ([A-Z_]+(?:,[A-Z_]+)*): (.*)$/.exec(line)))
-    return endedAnswer(match[1]!, match[2]!);
-  if ((match = /^left-program (group|outside) (\d+)(?: (.+))?$/s.exec(line)))
-    return {
-      kind: "left-program",
-      place: match[1] === "group" ? "group" : "outside",
-      pid: Number(match[2]),
-      ...(match[3] !== undefined && { name: match[3] }),
-    };
-  if ((match = /^left ([A-Z_]+)((?: \d+)*): (.*)$/.exec(line)))
-    return leftAnswer(
-      match[1]!,
-      match[2]!.split(" ").slice(1).map(Number),
-      match[3]!
-    );
+  for (const read of lineReaders) {
+    const message = read(line);
+    if (message) return message;
+  }
   return undefined;
 }
 
@@ -586,13 +633,10 @@ export class MessageReader {
     const messages: string[] = [];
     const limitDigits = String(messageLimit).length;
     for (;;) {
-      let digits = 0;
-      while (
-        digits < this.pending.length &&
-        this.pending[digits]! >= 0x30 &&
-        this.pending[digits]! <= 0x39
-      )
-        digits++;
+      const afterDigits = this.pending.findIndex(
+        (byte) => byte < 0x30 || byte > 0x39
+      );
+      const digits = afterDigits < 0 ? this.pending.length : afterDigits;
       if (digits > limitDigits)
         throw new ControlMessageMalformed("LENGTH_OVER_LIMIT");
       if (digits === this.pending.length) return messages;
@@ -619,19 +663,73 @@ export class MessageReader {
   }
 }
 
-const transitions = new Map<string, string>(
+/** 이 패키지가 가진 전이 표가 깨졌다. 실행기가 보낸 것이 아니다. */
+export class SupervisorProtocolDefinitionError extends Error {
+  override readonly name = "SupervisorProtocolDefinitionError";
+  readonly code = "SUPERVISOR_PROTOCOL_INVALID";
+  readonly line: number;
+  constructor(line: number) {
+    super(`line ${line} of the supervisor's transitions is not a transition`);
+    this.line = line;
+  }
+}
+
+/** `transition <단계> <사건> <다음 단계>` 줄만 읽는다. 다른 종류의 줄은 시험의 자료다. */
+export function readTransitions(text: string): ReadonlyMap<string, string> {
+  const read = new Map<string, string>();
+  for (const [index, line] of text.split("\n").entries()) {
+    const [kind, phase, event, next, ...more] = line.trim().split(/\s+/);
+    if (kind !== "transition") continue;
+    if (
+      phase === undefined ||
+      event === undefined ||
+      next === undefined ||
+      more.length > 0
+    )
+      throw new SupervisorProtocolDefinitionError(index + 1);
+    read.set(`${phase} ${event}`, next);
+  }
+  return read;
+}
+
+const transitions = readTransitions(
   readFileSync(
     new URL("../supervisor/protocol-transitions.txt", import.meta.url),
     "utf8"
   )
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/))
-    .filter((row) => row[0] === "transition")
-    .map(([, phase, event, next]) => [`${phase} ${event}`, next!])
 );
 
 export function nextPhase(phase: string, event: string): string | undefined {
   return transitions.get(`${phase} ${event}`);
+}
+
+/** 정리만 청한 실행기는 첫 메시지 다음에 정리의 답만 쓴다. */
+const cleaningPhase =
+  nextPhase("starting", "clean") ??
+  invariantBroken("the supervisor's transitions have no cleaning phase");
+
+/** 실행기를 띄웠는데 청한 통로가 없다. 띄우지 못한 것과 다르다. */
+export class TreePipeError extends Error {
+  override readonly name = "TreePipeError";
+  readonly code = "TREE_PIPE_UNAVAILABLE";
+  readonly port: keyof TreeStreams | "control";
+  constructor(port: keyof TreeStreams | "control") {
+    super(`the supervisor was started without its ${port} pipe`);
+    this.port = port;
+  }
+}
+
+/** 띄우지 못하면(EMFILE 등) Node는 통로를 하나도 만들지 않아, 형과 달리 `stdio`가 없다. */
+function openedPipes({ stdio = [] }: { stdio?: ChildProcess["stdio"] | [] }) {
+  const [stdin, stdout, stderr, control] = stdio;
+  return {
+    streams: {
+      stdin: stdin instanceof Writable ? stdin : undefined,
+      stdout: stdout instanceof Readable ? stdout : undefined,
+      stderr: stderr instanceof Readable ? stderr : undefined,
+    },
+    control: control instanceof Duplex ? control : undefined,
+  };
 }
 
 /** 기록된 실행기의 번호와, 그 실행기가 스스로 알린 시작 시각. */
@@ -651,7 +749,8 @@ export function superviseTree(
     clean?: RecordedSupervisor;
   } = {}
 ): {
-  tree: LaunchedTree;
+  tree: SupervisedTree;
+  streams: TreeStreams;
   /** 실행기가 알린 이 부팅의 식별자. 없거나 읽지 못한 체제면 `undefined`다. */
   boot: Promise<string | undefined>;
   abandon: () => Promise<void>;
@@ -661,50 +760,37 @@ export function superviseTree(
   const { env, leases } = clean
     ? { env: options.env, leases: [] }
     : leaseEnvironment(options.env, lease, inherited);
-  const stdio =
-    options.stdio === "pipe"
-      ? (["pipe", "pipe", "pipe"] as const)
-      : options.stdio;
+  const [stdin, stdout, stderr]: Exclude<TreeStdio, "pipe"> =
+    options.stdio === "pipe" ? ["pipe", "pipe", "pipe"] : options.stdio;
   // Linux·macOS의 실행기는 자기 세션에서 돌아 터미널의 중단(Ctrl-C)을 받지 않고 통로가 끝날 때 트리를 끈다.
   // Windows의 실행기는 Node.js의 묶음 안에 두어 서버 프로세스가 어떻게 끝나든 함께 끝난다.
   const child = spawnChild(command.file, command.args, {
     ...command.options,
     cwd: options.cwd,
     env,
-    stdio: [...stdio, "pipe"],
+    stdio: [stdin, stdout, stderr, "pipe"],
     windowsHide: true,
     detached: !windows(),
   });
-  const control = (child.stdio[3] ?? undefined) as Duplex | undefined;
+  const { streams, control } = openedPipes(child);
   const pid = child.pid;
 
-  let reportStart!: (start: TreeStart) => void;
-  const started = new Promise<TreeStart>((resolve) => {
-    let done = false;
-    reportStart = (start) => {
-      if (done) return;
-      done = true;
-      resolve(start);
-    };
-  });
-  let reportSupervisorStart!: (start: string | undefined) => void;
-  const supervisorStart = new Promise<string | undefined>((resolve) => {
-    reportSupervisorStart = resolve;
-  });
-  let reportBoot!: (boot: string | undefined) => void;
-  const boot = new Promise<string | undefined>((resolve) => {
-    reportBoot = resolve;
-  });
+  // 넷 다 처음 알린 것이 남는다.
+  const { promise: started, resolve: reportStart } =
+    Promise.withResolvers<TreeStart>();
+  const { promise: supervisorStart, resolve: reportSupervisorStart } =
+    Promise.withResolvers<string | undefined>();
+  const { promise: boot, resolve: reportBoot } = Promise.withResolvers<
+    string | undefined
+  >();
+  const { promise: exited, resolve: resolveExit } =
+    Promise.withResolvers<TreeExit>();
   const programsLeft: LeftProgram[] = [];
   let leaderDone = false;
-  let reportExit!: (exit: TreeExit) => void;
-  const exited = new Promise<TreeExit>((resolve) => {
-    reportExit = (exit) => {
-      if (leaderDone) return;
-      leaderDone = true;
-      resolve(exit);
-    };
-  });
+  const reportExit = (exit: TreeExit) => {
+    leaderDone = true;
+    resolveExit(exit);
+  };
   child.on("error", (error) => {
     // 띄운 뒤의 오류(신호를 보내지 못함 등)는 끝남이 아니다. 끝났는지는 stop()이 확인한다.
     if (pid !== undefined) {
@@ -726,15 +812,9 @@ export function superviseTree(
   });
 
   /** `undefined`는 답 없이 통로가 닫혔다는 뜻이다. */
-  let reportEnd!: (end: EndAnswer | undefined) => void;
-  const ended = new Promise<EndAnswer | undefined>((resolve) => {
-    let done = false;
-    reportEnd = (end) => {
-      if (done) return;
-      done = true;
-      resolve(end);
-    };
-  });
+  const { promise: ended, resolve: reportEnd } = Promise.withResolvers<
+    EndAnswer | undefined
+  >();
   let supervisorExit: TreeExit | undefined;
   let controlFailure: string | undefined;
   let protocolFailure: string | undefined;
@@ -756,8 +836,7 @@ export function superviseTree(
   const forceEnd = async () => {
     child.kill("SIGKILL");
     control?.destroy();
-    for (const stream of [child.stdin, child.stdout, child.stderr])
-      stream?.destroy();
+    for (const stream of Object.values(streams)) stream?.destroy();
     try {
       await within(
         supervisorGone,
@@ -891,8 +970,7 @@ export function superviseTree(
           reportBoot(identity.boot);
           if (options.record && pid !== undefined)
             startAfterRecord(options.record, pid, identity);
-          // 정리만 청한 실행기는 판 다음에 정리의 답만 쓴다. 정리 요청도 표의 사건이다(끄기와 같다).
-          if (clean) phase = nextPhase(phase, "clean")!;
+          if (clean) phase = cleaningPhase;
           break;
         }
         case "ok":
@@ -956,6 +1034,27 @@ export function superviseTree(
     reportExit({ code: null, signal: null });
     reportEnd(undefined);
   });
+  const missing = (
+    [
+      ["stdin", stdin === "pipe" && !streams.stdin],
+      ["stdout", stdout === "pipe" && !streams.stdout],
+      ["stderr", stderr === "pipe" && !streams.stderr],
+      ["control", !control],
+    ] as const
+  ).find(([, absent]) => absent);
+  // 띄운 뒤라 던지지 않는다. 실행기를 끝내면 시작도 끝도 확인하지 못한 것으로 알려지고, `stop()`이 이 원인으로 거절한다.
+  if (pid !== undefined && missing) {
+    const problem = new TreePipeError(missing[0]);
+    controlFailure = problem.code;
+    diagnostic(
+      "error",
+      "process.supervisor-pipe-unavailable",
+      "a supervisor was started without a pipe it needs; it is ended",
+      { fields: { port: problem.port }, cause: problem }
+    );
+    child.kill("SIGKILL");
+    control?.destroy();
+  }
   const send = (message: string) => {
     if (control && !control.destroyed && control.writable)
       control.write(encodeMessage(message));
@@ -1112,12 +1211,9 @@ export function superviseTree(
   };
   let stopping: Promise<void> | undefined;
 
-  const tree: LaunchedTree = {
+  const tree: SupervisedTree = {
     pid,
     lease,
-    stdin: child.stdin,
-    stdout: child.stdout,
-    stderr: child.stderr,
     started,
     supervisorStart,
     exited,
@@ -1136,5 +1232,5 @@ export function superviseTree(
       return stopping;
     },
   };
-  return { tree, boot, abandon: forceEnd, answered };
+  return { tree, streams, boot, abandon: forceEnd, answered };
 }

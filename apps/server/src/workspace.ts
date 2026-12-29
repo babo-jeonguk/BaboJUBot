@@ -20,7 +20,7 @@ import {
   type Database,
 } from "@babojubot/db";
 import { openRegularFile, publishFile } from "@babojubot/files";
-import { runForAnswer } from "@babojubot/process";
+import { runForAnswer, type TreeSignal } from "@babojubot/process";
 import { acceptQueryLeft } from "@babojubot/runtime";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import {
@@ -99,11 +99,11 @@ type PinnedReaderDetail =
   | {
       code: "STOPPED";
       stoppedBy: "limit" | "aborted" | "output";
-      signal: NodeJS.Signals | null;
+      signal: TreeSignal | null;
     }
   | { code: "READER_NOT_STARTED"; reason: string }
   | { code: "READER_HEADER_INVALID" }
-  | { code: "READER_SIGNALLED"; signal: NodeJS.Signals | null }
+  | { code: "READER_SIGNALLED"; signal: TreeSignal | null }
   | { code: "READER_FAILED"; exitCode: number };
 
 function readerMessage(detail: PinnedReaderDetail) {
