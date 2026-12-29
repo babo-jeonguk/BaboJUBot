@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { EventEmitter } from "node:events";
 import { expect, it } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
@@ -95,7 +96,11 @@ const preparing = () => {
       "the suite cluster"
     );
   };
-  return { released, prepare, kept: () => kept! };
+  return {
+    released,
+    prepare,
+    kept: () => present(kept, "the owner of the suite setup"),
+  };
 };
 
 it("keeps what the suite setup got past every body limit and releases it once when torn down twice", async () => {

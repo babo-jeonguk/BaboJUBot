@@ -1,3 +1,5 @@
+import { listeningAddress } from "./listening-address.ts";
+import { present } from "@babojubot/contracts/testing";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
@@ -52,14 +54,24 @@ const gating = vi.hoisted(() => ({
 }));
 vi.mock("node:net", async (original) => {
   const actual = await original<typeof import("node:net")>();
-  const createServer = ((...args: Parameters<typeof actual.createServer>) => {
+  const { TestEvidenceFailure } = await import("@babojubot/contracts/testing");
+  type Taken = (socket: import("node:net").Socket) => void;
+  const createServer: typeof actual.createServer = (
+    first?: import("node:net").ServerOpts | Taken,
+    taken?: Taken
+  ) => {
     const next = gating.next;
     gating.next = undefined;
-    if (!next) return actual.createServer(...args);
-    if (args.length)
-      throw new Error("the armed server is made without arguments");
-    return next;
-  }) as typeof actual.createServer;
+    if (next && first !== undefined)
+      throw new TestEvidenceFailure({
+        code: "UNEXPECTED_CALL",
+        what: "an argument for the armed server",
+      });
+    if (next) return next;
+    return typeof first === "function"
+      ? actual.createServer(first)
+      : actual.createServer(first, taken);
+  };
   return { ...actual, createServer, default: { ...actual, createServer } };
 });
 beforeEach(() => {
@@ -239,8 +251,10 @@ test("follows each program that shares a name reserved for many", async () => {
   await second.hears("ok");
   const [one, two] = lifelines.arrivedAs("server");
   first.socket.end();
-  await lifelines.closed(one!);
-  const answered = awaitedLater(lifelines.answers(two!));
+  await lifelines.closed(present(one, "the name of the first program"));
+  const answered = awaitedLater(
+    lifelines.answers(present(two, "the name of the second program"))
+  );
   await second.hears("ping 1");
   second.say("pong 1");
   await answered;
@@ -358,7 +372,11 @@ test("does not take a connection the test cut as the program's end", async () =>
   const watched: { lifelines?: TieredLifelineWatch } = {};
   let seen: unknown;
   rounds.owner.own(async (deadline) => {
-    seen = await lifelineClosed(watched.lifelines!, "program", deadline).then(
+    seen = await lifelineClosed(
+      present(watched.lifelines, "the lifelines of the round"),
+      "program",
+      deadline
+    ).then(
       () => "ended",
       (failure: unknown) => failure
     );
@@ -380,7 +398,7 @@ test("does not take a connection the test cut as the program's end", async () =>
 
 test("carries any other connection error to the one waiting for the end", async () => {
   const taken = Promise.withResolvers<net.Socket>();
-  const server = net.createServer((socket) => taken.resolve(socket));
+  const server = net.createServer(taken.resolve);
   gating.next = server;
   const round = await watchedRound();
   round.lifelines.hold("program");
@@ -471,11 +489,9 @@ async function refusingPort(resources: TieredOwner) {
     { port: 0, host: "127.0.0.1" },
     "the probe server"
   );
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the probe server has no port");
+  const { port } = listeningAddress(server);
   await resources.end(server);
-  return address.port;
+  return port;
 }
 
 // 시험의 연결 도움 자체: 연결이 거절되면 그 거절로 실패하고, 처리되지 않은 거절을 남기지 않는다(남기면 러너가 시험 밖의 오류로 알린다).

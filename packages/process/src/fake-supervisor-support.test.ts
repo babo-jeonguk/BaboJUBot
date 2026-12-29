@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import type { Duplex } from "node:stream";
-import { expect, it } from "vitest";
+import { Duplex } from "node:stream";
+import { expect, it, assert } from "vitest";
 import {
   fakeSupervisorProgram,
   protocolBreakExit,
@@ -41,7 +41,8 @@ async function talk(config: FakeSupervisor, sent: readonly Buffer[]) {
       stdio: ["ignore", "ignore", "inherit", "overlapped"],
     })
   );
-  const control = child.stdio[3] as Duplex;
+  const control = child.stdio[3];
+  assert(control instanceof Duplex);
   const reader = new MessageReader();
   const heard: string[] = [];
   control.on("data", (chunk: Buffer) => heard.push(...reader.push(chunk)));

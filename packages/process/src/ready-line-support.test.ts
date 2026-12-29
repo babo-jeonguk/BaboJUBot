@@ -1,3 +1,4 @@
+import { listeningAddress } from "./listening-address.ts";
 import {
   lineMatching,
   OutputLines,
@@ -7,7 +8,8 @@ import {
 } from "./ready-line-support.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createServer, Socket, type AddressInfo } from "node:net";
+import { createServer, Socket } from "node:net";
+import type { Readable } from "node:stream";
 import { isDisconnect } from "@babojubot/contracts";
 import { expect, it, vi } from "vitest";
 import { StageTimeout } from "./stage-timeout-support.ts";
@@ -43,13 +45,13 @@ const owner = testFolders({ tier: "process" });
  * 자손은 떼어 띄운다: Windows의 libuv는 떼지 않은 자식을 부모와 함께 끝나는 묶음에 넣는다.
  */
 function sharingOutput(
-  owner: TieredOwner,
+  resources: TieredOwner,
   lifelines: TieredLifelineWatch,
   { descendant, then }: { descendant: string; then: string }
 ) {
   // 자손의 일은 생명선이 이름을 받은 뒤에 시작한다. 먼저 끝나면 그 끝을 볼 연결이 없다.
   const held = lifelineHolder(lifelines, "descendant", descendant);
-  const child = owner.ownChild(() =>
+  const child = resources.ownChild(() =>
     spawn(
       process.execPath,
       [
@@ -60,7 +62,7 @@ function sharingOutput(
     )
   );
   // 나중에 맡긴 것을 먼저 놓는다: 자손이 먼저 끝나야 물려준 출력이 닫혀 프로그램의 놓기가 끝난다.
-  owner.own((deadline) => held.end(deadline), "the descendant");
+  resources.own((deadline) => held.end(deadline), "the descendant");
   // 읽는 쪽이 없어도 출력의 끝이 알려지게 한다.
   child.stdout.resume();
   return child;
@@ -114,16 +116,16 @@ it("still reads a ready line written just before the program exits", async () =>
 });
 
 /** 시험이 띄운 프로그램과 그 출력에 지금 붙은 듣기(기다림이 붙이는 사건만). */
-const listenersOn = (child: ChildProcess) => ({
+const listenersOn = (child: ChildProcess & { stdout: Readable }) => ({
   exit: child.listeners("exit"),
   error: child.listeners("error"),
-  data: child.stdout!.listeners("data"),
-  end: child.stdout!.listeners("end"),
+  data: child.stdout.listeners("data"),
+  end: child.stdout.listeners("end"),
 });
 /** `before` 뒤에 붙어 아직 남은 듣기. 스스로 떨어지는 다른 듣기(`once`)가 사라져도 남은 것만 본다. */
 const addedSince = (
   before: ReturnType<typeof listenersOn>,
-  child: ChildProcess
+  child: ChildProcess & { stdout: Readable }
 ) => {
   const now = listenersOn(child);
   return {
@@ -160,7 +162,7 @@ it("leaves no listener on the lines once it took the ready line, and none on the
   expect([lines.listenerCount("line"), lines.listenerCount("end")]).toEqual([
     0, 0,
   ]);
-  child.stdin!.end();
+  child.stdin.end();
   await owner.wait(closed, "PROCESS_SUPPORT_PROGRAM_EXIT");
   expect(addedSince(before, child)).toEqual(noListeners);
 });
@@ -194,7 +196,7 @@ it("leaves no listener once the timed entry took the ready line, also after the 
     await owner.step("PROCESS_SUPPORT_READY_LINE", () => readyLine(child))
   ).toBe("ready");
   expect(addedSince(before, child)).toEqual(noListeners);
-  child.stdin!.end();
+  child.stdin.end();
   await owner.wait(exited, "PROCESS_SUPPORT_PROGRAM_EXIT");
   expect(addedSince(before, child)).toEqual(noListeners);
 });
@@ -323,59 +325,58 @@ it("cleans up a descendant that connects and never answers, and fails only for t
  * 끝 뒤에 그 연결로 시킨다(자식의 입력은 자식이 끝날 때 Node가 닫아 통로가 되지 못한다).
  */
 async function lateReadyLine(
-  owner: TieredOwner,
+  resources: TieredOwner,
   descendant: (port: number) => string,
   readyCapMs: number = stageTierMs.step
 ) {
   // 상대가 끊은 것(자손이 끝남)은 답이다. 그 밖의 연결 오류는 정리의 마지막에 알린다(연결은 자손의 것 하나다).
-  let socketFailure: unknown;
+  let socketFailure: Error | undefined;
   // (a) 맨 먼저 맡긴다: 정리 사슬의 마지막에, 다른 정리가 모두 끝난 뒤에 연결 오류를 판정한다.
-  owner.own(async () => {
-    if (socketFailure !== undefined)
-      throw new Error("the connection with the descendant failed", {
-        cause: socketFailure,
-      });
+  resources.own(async () => {
+    if (socketFailure) throw socketFailure;
   }, "the connection with the descendant");
   // (b) 받은 연결은 받는 즉시 정리 대상이다. 서버는 듣기를 시작하기 전에 소유자에 맡겨지고, 놓기는 받은 연결을 끊고 닫는다.
   const server = await acquireListener(
-    owner,
+    resources,
     () => {
-      const server = createServer();
-      server.on("connection", (socket: Socket) => {
+      const created = createServer();
+      created.on("connection", (socket: Socket) => {
         socket.on("error", (error) => {
           if (!isDisconnect(error)) socketFailure ??= error;
         });
       });
-      return server;
+      return created;
     },
     { port: 0, host: "127.0.0.1" },
     "the test's server"
   );
   // 연결하는 쪽(자손)은 아래에서 띄우므로, 듣기 시작한 뒤에 연결을 기다려도 놓치지 않는다.
-  const connected = owner.observe(server, "connection", {
+  const connected = resources.observe(server, "connection", {
     until: (args): args is [Socket] => args[0] instanceof Socket,
   });
-  const { port } = server.address() as AddressInfo;
+  const { port } = listeningAddress(server);
   // (c) 자손의 끝은 시키는 연결과 별개인 생명선으로 본다.
-  const lifelines = await acquireLifelines(owner);
-  const child = sharingOutput(owner, lifelines, {
+  const lifelines = await acquireLifelines(resources);
+  const child = sharingOutput(resources, lifelines, {
     descendant: descendant(port),
     then: 'process.stdin.once("data", () => process.exit(0));',
   });
-  const [output] = await owner.wait(
+  const [output] = await resources.wait(
     connected,
     "PROCESS_SUPPORT_DESCENDANT_CONNECT"
   );
   // (d) 줄 대상은 시간을 재지 않아 프로그램이 끝난 뒤에도 출력이 끝나기 전까지 읽는다.
   const lines = new OutputLines(child);
-  const ready = owner.observe(lines, "line", { until: lineMatching("ready") });
-  const outputEnded = owner.observe(lines, "end");
-  const exited = owner.observe(child, "exit");
-  child.stdin!.write("exit\n");
-  await owner.wait(exited, "PROCESS_SUPPORT_PROGRAM_END");
+  const ready = resources.observe(lines, "line", {
+    until: lineMatching("ready"),
+  });
+  const outputEnded = resources.observe(lines, "end");
+  const exited = resources.observe(child, "exit");
+  child.stdin.write("exit\n");
+  await resources.wait(exited, "PROCESS_SUPPORT_PROGRAM_END");
   output.write("go");
   // 준비 줄의 끝은 자손을 끄는 정리에 달려 있어 획득으로 두지 않고 그 도착만 기다린다.
-  await owner.wait(ready, "PROCESS_SUPPORT_READY_LINE", {
+  await resources.wait(ready, "PROCESS_SUPPORT_READY_LINE", {
     cap: readyCapMs,
     unless: outputEnded,
   });

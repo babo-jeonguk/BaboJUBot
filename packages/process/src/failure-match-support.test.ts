@@ -9,7 +9,7 @@ import {
 } from "./failure-match-support.ts";
 
 class Refused extends Error {
-  override readonly name = "Refused";
+  override readonly name: string = "Refused";
   readonly code: string;
   readonly detail: { path: string };
   constructor(code: string, path: string) {
@@ -19,7 +19,9 @@ class Refused extends Error {
   }
 }
 
-class Inherited extends Refused {}
+class Inherited extends Refused {
+  override readonly name = "Inherited";
+}
 Object.defineProperty(Inherited.prototype, "shared", {
   value: "on the prototype",
 });

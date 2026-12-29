@@ -1,8 +1,9 @@
+import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { combinedParts } from "@babojubot/contracts";
-import { expect, test } from "vitest";
+import { expect, test, assert } from "vitest";
 import { readCommand } from "./bounded-command.ts";
 import { realClock } from "./clock.ts";
 import { failureOf } from "./failure-of-support.ts";
@@ -218,7 +219,7 @@ for (const [shape, { source, code, origin, cause }] of Object.entries(
     expect(end.code).toBe(code);
     expect(end.failures).toEqual([broken(code, origin)]);
     const [failure] = end.failures;
-    if (!(failure instanceof FakeProgramBroken)) throw new Error("no failure");
+    assert(failure instanceof FakeProgramBroken);
     if (cause === undefined) expect(failure.cause).toBeUndefined();
     else expect(failure.cause).toMatchObject(cause);
   });
@@ -398,8 +399,7 @@ test(
 test("fake programs of one test share one record folder that its cleanup removes", async () => {
   const rounds = testedRoundsOn(owner, realClock, "process");
   const watched = (command: readonly string[]) => {
-    const url = command[2];
-    if (url === undefined) throw new Error("no watching module");
+    const url = present(command[2], "the module that watches the fake program");
     return new URL(url).searchParams.get("to");
   };
   const fake = fakePrograms(rounds.owner);

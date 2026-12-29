@@ -72,18 +72,19 @@ it("starts the program only once its record is saved, with what the supervisor t
       "LAUNCH_RECORD_EXITED"
     )
   ).toEqual({ code: 0, signal: null });
+  const startedAt = await tree.supervisorStart;
   expect(saved).toEqual([
     {
       pid: tree.pid,
       lease: tree.lease,
-      start: await tree.supervisorStart,
+      start: startedAt,
       boot:
         process.platform === "win32"
           ? undefined
           : expect.stringMatching(bootIdPattern),
     },
   ]);
-  expect(saved[0]!.start).toMatch(/^\d+$/);
+  expect(startedAt).toMatch(/^\d+$/);
   expect(entryState(path.join(folder, "ran"))).toBe("present");
 });
 

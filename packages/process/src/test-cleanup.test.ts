@@ -1,4 +1,4 @@
-import { failureOf } from "./failure-of-support.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
@@ -55,16 +55,17 @@ describe("attemptAll", () => {
   it("fails with every failure together when several steps fail", async () => {
     const stop = new Error("did not stop");
     const remove = new Error("folder is locked");
-    const outcome = await attemptAll([
+    const outcome = attemptAll([
       async () => {
         throw stop;
       },
       () => {
         throw remove;
       },
-    ]).catch((error: unknown) => error);
-    expect(outcome).toBeInstanceOf(AggregateError);
-    expect((outcome as AggregateError).errors).toEqual([stop, remove]);
+    ]);
+    await expect(outcome).rejects.toEqual(
+      failureOf(AggregateError, { errors: [sameAs(stop), sameAs(remove)] })
+    );
   });
 });
 

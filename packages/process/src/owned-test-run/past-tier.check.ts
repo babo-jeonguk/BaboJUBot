@@ -11,6 +11,7 @@ declare module "../within-support.ts" {
 // 바깥 시험(../owned-test.test.ts)이 node:test로 돌린다. 본문이 시계를 옮겨 티어를 실제로 기다리지 않는다. 정리와 늦은 실패는 한 줄씩
 // 알려 바깥 시험이 본다.
 const clock = manualClock();
+const afterItsTier = new Error("failed after its tier");
 const lateFailure = (failure: Error) => {
   process.stdout.write(`late: ${failure.name}\n`);
 };
@@ -35,7 +36,7 @@ ownedTestOn(
   "quick",
   async () => {
     clock.advance(60_000);
-    throw new Error("failed after its tier");
+    throw afterItsTier;
   },
   { lateFailure }
 );

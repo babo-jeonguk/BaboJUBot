@@ -70,11 +70,10 @@ it("waits for what uses the folder to finish before removing it", async () => {
   const order: string[] = [];
   // 맡긴 것은 시험이 풀어 줄 때까지 끝나지 않는다.
   const stopping = outer.signal();
-  let finish!: () => void;
-  const finished = new Promise<void>((resolve) => (finish = resolve));
+  const finished = Promise.withResolvers<void>();
   owner.own(async () => {
     stopping.fire();
-    await finished;
+    await finished.promise;
     order.push(
       entryState(root) === "present" ? "stopped with folder" : "folder gone"
     );
@@ -83,7 +82,7 @@ it("waits for what uses the folder to finish before removing it", async () => {
   await outer.wait(stopping.arrived, "TEST_FOLDERS_STOP_ARRIVED");
   // 멈춤이 끝나지 않은 동안에는 지우기를 부르지 않는다.
   expect(removals).toEqual([]);
-  finish();
+  finished.resolve();
   await cleaning;
   expect(order).toEqual(["stopped with folder"]);
   expect(removals).toEqual([root]);
@@ -127,7 +126,7 @@ it("stops a program still running in the folder and waits until it has ended and
   await owner.wait(spawned, "TEST_FOLDERS_PROGRAM_SPAWN");
   await rounds.finish("passed");
   expect(child.signalCode ?? child.exitCode).not.toBeNull();
-  expect(child.stdout!.destroyed && child.stderr!.destroyed).toBe(true);
+  expect(child.stdout.destroyed && child.stderr.destroyed).toBe(true);
   expect(entryState(root)).toBe("absent");
 });
 
@@ -479,10 +478,14 @@ it("waits on one acquisition at a time, and reports the later failure of the one
   const owner = rounds.owner;
   const gate = Promise.withResolvers<void>();
   const failure = new Error("the second call failed");
+  const first = owner.acquire(
+    async () => "first",
+    "ends by itself",
+    "the first call",
+    { cap: 50 }
+  );
   const calls = [
-    owner.acquire(async () => "first", "ends by itself", "the first call", {
-      cap: 50,
-    }),
+    first,
     owner.acquire(
       async () => {
         await gate.promise;
@@ -506,7 +509,7 @@ it("waits on one acquisition at a time, and reports the later failure of the one
     })
   );
   // @ts-expect-error -- 소유자의 상한 있는 기다림은 다른 Promise를 대신 기다리지 않는다(셋째 인수가 없다).
-  await owner.within(calls[0]!, "TEST_FOLDERS_ACQUIRED", calls[0]);
+  await owner.within(first, "TEST_FOLDERS_ACQUIRED", first);
   gate.resolve();
   // 정리는 단계마다 제 상한이 있어 바깥 시한으로 감싸지 않는다(모은 실패를 그 시한이 버리지 않게).
   await expect(rounds.finish("passed")).rejects.toEqual(
@@ -634,16 +637,10 @@ it("reports a failure the cleanup caused even when a wait the body left behind t
   const rounds = opened();
   const owner = rounds.owner;
   const failure = new Error("the call was cut off by the cleanup");
-  let cutOff!: (failure: Error) => void;
-  const call = owner.acquire(
-    () =>
-      new Promise<never>((_, reject) => {
-        cutOff = reject;
-      }),
-    "ends by itself",
-    "the call"
-  );
-  owner.atClose(() => cutOff(failure));
+  const held = Promise.withResolvers<never>();
+  const cutOff = awaitedLater(held.promise);
+  const call = owner.acquire(() => cutOff, "ends by itself", "the call");
+  owner.atClose(() => held.reject(failure));
   // 본문은 기대한 거절을 기다리다 버려진다(러너 시한).
   const left = awaitedLater(owner.rejection(call, "TEST_FOLDERS_REFUSED"));
   await expect(rounds.finish("passed")).rejects.toEqual(
@@ -1049,7 +1046,7 @@ it("judges a failed start after releasing everything, including what was acquire
 it("reports a judged start that fails after the cleanup stopped waiting for it", async () => {
   const late = new EventEmitter();
   const rounds = opened({
-    lateFailure: (failure: Error) => late.emit("reported", failure),
+    lateFailure: (after: Error) => late.emit("reported", after),
   });
   const owner = rounds.owner;
   const reported = outer.observe(late, "reported");

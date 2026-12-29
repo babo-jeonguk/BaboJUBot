@@ -1,3 +1,4 @@
+import { listeningAddress } from "./listening-address.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -37,10 +38,11 @@ import { realMonotonicClock, type StageCode } from "./within-support.ts";
 const dials = vi.hoisted(() => ({ to: [] as unknown[] }));
 vi.mock("node:net", async (original) => {
   const real = await original<typeof import("node:net")>();
-  const connect = ((...args: Parameters<typeof real.connect>) => {
-    dials.to.push(args[0]);
-    return real.connect(...args);
-  }) as typeof real.connect;
+  const { beforeCall } = await import("@babojubot/contracts/testing");
+  const connect = beforeCall(real.connect, ([to]) => {
+    dials.to.push(to);
+    return undefined;
+  });
   return { ...real, connect, default: { ...real, connect } };
 });
 
@@ -104,7 +106,7 @@ it("listens through a tiered owner, and its cleanup ends the connections the ser
     "a tiered server"
   );
   expect(server.listening).toBe(true);
-  const { port } = server.address() as net.AddressInfo;
+  const { port } = listeningAddress(server);
   const accepted = outer.observe(server, "connection");
   // 클라이언트는 바깥 소유자가 쥔다: 회차의 소유자가 쥐면 듣기의 놓기가 받은 연결을 끊지 않아도 닫혀 보인다.
   const client = acquireClosable(
@@ -615,7 +617,7 @@ it("rejects a tiered listen with the listen failure, releases nothing for it, an
     { port: 0, host: "127.0.0.1" },
     "the port holder"
   );
-  const { port } = held.address() as net.AddressInfo;
+  const { port } = listeningAddress(held);
   const second = new CountedClose();
   await expect(
     acquireListener(

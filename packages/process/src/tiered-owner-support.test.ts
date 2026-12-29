@@ -1,3 +1,4 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -419,7 +420,8 @@ it("names the awaited arrival when the test's budget ends a wait for a named arr
 
 it("reports the failure of a step's work, and of the work an arrival waited on, that fails after the cap ended the wait", async () => {
   const { clock, owner, finish } = opened();
-  let failWork!: (failure: Error) => void;
+  const work = Promise.withResolvers<never>();
+  const workEnd = awaitedLater(work.promise);
   const slow = Promise.withResolvers<never>();
   const slowEnd = awaitedLater(slow.promise);
   const slowWork = owner.acquire(
@@ -434,14 +436,7 @@ it("reports the failure of a step's work, and of the work an arrival waited on, 
     })
   );
   const stepping = awaitedLater(
-    owner.step(
-      "TIERED_STEP",
-      () =>
-        new Promise<void>((_, reject) => {
-          failWork = reject;
-        }),
-      { cap: 1_000 }
-    )
+    owner.step("TIERED_STEP", () => workEnd, { cap: 1_000 })
   );
   clock.advance(1_000);
   await expect(stepping).rejects.toEqual(
@@ -451,7 +446,7 @@ it("reports the failure of a step's work, and of the work an arrival waited on, 
     failureOf(StageTimeout, { stage: "TIERED_ARRIVAL" })
   );
   const late = new Error("the work failed late");
-  failWork(late);
+  work.reject(late);
   const slowLate = new Error("the slow work failed late");
   slow.reject(slowLate);
   const unreceived = (what: string, cause: Error) =>
@@ -1423,6 +1418,7 @@ it("counts the judgement of a start still starting after an independent release 
 it("runs only the judgement of a refused start and only the release of an acquired one", async () => {
   const { owner, finish } = opened();
   const calls: string[] = [];
+  const failure = new Error("did not start");
   const declared = (name: string) => ({
     failedStart: async () => {
       calls.push(`judge the ${name}`);
@@ -1430,7 +1426,7 @@ it("runs only the judgement of a refused start and only the release of an acquir
   });
   const refused = owner.acquire(
     async () => {
-      throw new Error("did not start");
+      throw failure;
     },
     async () => {
       calls.push("release the refused start");
@@ -1460,6 +1456,7 @@ it("runs only the judgement of a refused start and only the release of an acquir
 it("counts the judgement of a start that is still starting or was refused", async () => {
   const { owner, finish } = opened();
   const judged = { failedStart: async () => undefined };
+  const failure = new Error("did not start");
   // 정리가 멈출 때까지 시작 중이다: 기대가 어긋나도 정리가 그 끝을 기다리다 멈추지 않는다.
   const stillStarting = owner.acquire(
     (signal) =>
@@ -1474,7 +1471,7 @@ it("counts the judgement of a start that is still starting or was refused", asyn
   );
   const refused = owner.acquire(
     async () => {
-      throw new Error("did not start");
+      throw failure;
     },
     "ends by itself",
     "a refused start",
@@ -1959,16 +1956,17 @@ it("ends two acquisitions of one promise each by its own release", async () => {
   const { owner, finish } = opened();
   const starting = awaitedLater(Promise.resolve({ name: "a server" }));
   const releases: string[] = [];
-  const [first] = ["first", "second"].map((which) =>
+  const acquired = (which: string) =>
     owner.acquire(
       () => starting,
       async ({ name }) => {
         releases.push(`${which}: ${name}`);
       },
       which
-    )
-  );
-  await owner.end(first!);
+    );
+  const first = acquired("first");
+  acquired("second");
+  await owner.end(first);
   expect(releases).toEqual(["first: a server"]);
   await finish("passed");
   expect(releases).toEqual(["first: a server", "second: a server"]);
@@ -1978,10 +1976,11 @@ it("takes the refusal of one of two acquisitions of one promise, and its cleanup
   const { owner, finish } = opened();
   const failure = new Error("the start failed");
   const starting = awaitedLater(Promise.reject(failure));
-  const [first] = ["first", "second"].map((which) =>
-    owner.acquire(() => starting, "ends by itself", which)
-  );
-  expect(await owner.rejection(first!, "TIERED_ACQUIRED")).toBe(failure);
+  const acquired = (which: string) =>
+    owner.acquire(() => starting, "ends by itself", which);
+  const first = acquired("first");
+  acquired("second");
+  expect(await owner.rejection(first, "TIERED_ACQUIRED")).toBe(failure);
   await expect(finish("passed")).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: { code: "UNRECEIVED_FAILURE", what: "second" },
@@ -2130,9 +2129,10 @@ it("fails a release after the end that does not end within its release cap", asy
 it("counts a refused start's judgement by its own cap and a start still starting by the longer of its release and judgement", async () => {
   const { owner, finish } = opened("process");
   const release = async () => undefined;
+  const failure = new Error("did not start");
   const refused = owner.acquire(
     async () => {
-      throw new Error("did not start");
+      throw failure;
     },
     release,
     "a refused start",
@@ -2886,11 +2886,8 @@ const watched = (folders: readonly string[] = []) => {
       { signal: outer.signal(), end: Promise.withResolvers<void>() },
     ])
   );
-  const removal = (folder: string) => {
-    const found = removals.get(folder);
-    if (!found) throw new Error(`${folder} is not a folder of this test`);
-    return found;
-  };
+  const removal = (folder: string) =>
+    present(removals.get(folder), `the removal of ${folder}`);
   const rounds = testedRoundsOn(outer, clock, "quick", {
     lateFailure: (failure) => {
       late(failure);
@@ -2951,11 +2948,11 @@ it("fails a folder removal past its limit with what is in progress, and sends it
   );
   expect(caught).toEqual(passed);
   assert(caught instanceof StageTimeout);
-  const afterwards = new Error("removed after its limit");
-  removalEnd("adopted").reject(afterwards);
+  const refusal = new Error("removed after its limit");
+  removalEnd("adopted").reject(refusal);
   await lateArrived();
   expect(late.mock.calls).toEqual([
-    [failureOf(LateStageFailure, { expired: caught, cause: afterwards })],
+    [failureOf(LateStageFailure, { expired: caught, cause: refusal })],
   ]);
 });
 
@@ -3051,7 +3048,7 @@ it("fails a folder removal that keeps failing for a passing reason at its limit,
 
 it("sends a passing failure of a try that was still running at the limit to the late failures", async () => {
   const first = failedWith("EBUSY", 1);
-  const afterwards = failedWith("EBUSY", 2);
+  const last = failedWith("EBUSY", 2);
   const second = Promise.withResolvers<void>();
   const held = awaitedLater(second.promise);
   const tried = outer.signal();
@@ -3080,13 +3077,13 @@ it("sends a passing failure of a try that was still running at the limit to the 
     })
   );
   assert(caught instanceof StageTimeout);
-  second.reject(afterwards);
+  second.reject(last);
   await lateArrived();
   expect(late.mock.calls).toEqual([
     [
       failureOf(LateStageFailure, {
         expired: caught,
-        cause: sameAs(afterwards),
+        cause: sameAs(last),
       }),
     ],
   ]);
@@ -3287,7 +3284,10 @@ it.each([
     const { clock, late, owner, finish, lateArrived } = watched();
     const control = {
       end: (_failure?: Error): void => {
-        throw new Error("the start did not run");
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_CALL",
+          what: "the end of a start that did not run",
+        });
       },
     };
     const kept = owner.acquire(
