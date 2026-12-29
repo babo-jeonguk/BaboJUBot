@@ -1484,13 +1484,13 @@ const noIgnoredCloseError = {
     type: "problem",
     docs: {
       description:
-        "disallow fulfilling a Promise with the error of a Node server's close in tests",
+        "disallow fulfilling a Promise with the error of a Node server's close",
       requiresTypeChecking: true,
     },
     schema: [],
     messages: {
       dropped:
-        "서버 닫기의 실패를 버립니다. Node 서버의 close는 실패(이미 닫힘·열린 적 없음)를 콜백의 첫 인수로 알리는데, 그 콜백이 resolve이거나 오류를 읽지 않고 resolve를 부르면 Promise가 이행해 정리 실패가 보고되지 않습니다. close((error) => (error ? reject(error) : resolve()))로 거절하세요. 서버 여러 개를 닫으면 하나가 실패해도 나머지를 닫게 attemptAll(@babojubot/contracts)의 단계로 나누거나 서버마다 시험의 소유자로 얻습니다.",
+        "서버 닫기의 실패를 버립니다. Node 서버의 close는 실패(이미 닫힘·열린 적 없음)를 콜백의 첫 인수로 알리는데, 그 콜백이 resolve이거나 오류를 읽지 않고 resolve를 부르면 Promise가 이행해 정리 실패가 보고되지 않습니다. close((error) => (error ? reject(error) : resolve()))로 거절하세요. 서버 여러 개를 닫으면 하나가 실패해도 나머지를 닫게 attemptAll(@babojubot/contracts)의 단계로 나눕니다(시험에서는 서버마다 소유자로 얻어도 됩니다).",
     },
   },
   create(context) {
@@ -2499,11 +2499,11 @@ const noProcessEnvChange = {
   meta: {
     /** @type {"problem"} */
     type: "problem",
-    docs: { description: "disallow changing process.env in tests" },
+    docs: { description: "disallow changing process.env" },
     schema: [],
     messages: {
       change:
-        '시험이 process.env를 직접 바꾸면 원래 값을 잃고(대입·delete), 복원을 빠뜨리거나 다른 정리 뒤에 두면 뒤 시험·같은 프로세스의 다른 파일이 그 값을 물려받습니다. `vi.stubEnv(name, value)`로 바꾸고 되돌리기는 바꾸기 전에 소유자에 맡기세요(`owner.restore(() => { vi.unstubAllEnvs(); }, "the environment")`). 자식 프로세스에 줄 환경은 `{ ...process.env, NAME: value }`처럼 새 객체로 만들어 넘기고, Vitest globalSetup이 시험에 넘길 값은 `provide`·`inject`로, Playwright globalSetup은 파일로 넘깁니다.',
+        'process.env는 프로세스 하나가 함께 읽는 값이라, 직접 바꾸면 원래 값을 잃고 그 뒤에 도는 코드와 띄우는 자식 프로세스가 모두 바뀐 값을 물려받습니다. 자식 프로세스에 줄 환경은 `{ ...process.env, NAME: value }`처럼 새 객체로 만들어 넘기고, 같은 프로세스의 코드에 줄 값은 인자로 넘깁니다. 시험이 제품이 읽는 값을 바꿀 때는 `vi.stubEnv(name, value)`로 바꾸고 되돌리기는 바꾸기 전에 소유자에 맡깁니다(`owner.restore(() => { vi.unstubAllEnvs(); }, "the environment")`). Vitest globalSetup이 시험에 넘길 값은 `provide`·`inject`로, Playwright globalSetup은 파일로 넘깁니다.',
     },
   },
   create(context) {
