@@ -541,6 +541,24 @@ it("fails a run attempt registered as a call by name when it reports broken", as
   ]);
 });
 
+it("fails with the reason of a run attempt that could not start before anything else", async () => {
+  const rounds = testedRoundsOn(outer, manualClock(), "quick");
+  const owned = providerOwnership(rounds.owner);
+  const notStarted = new Error("the program could not be launched");
+  const start = (): ReturnType<typeof heldRun>["run"] => {
+    throw notStarted;
+  };
+  expect(() => owned.ownStoppableRun(start, stageTierMs.step)).toThrow(
+    sameAs(notStarted)
+  );
+  expect(await rounds.settle()).toEqual([
+    failureOf(TestResourceFailure, {
+      detail: { code: "UNRECEIVED_FAILURE", what: "run attempt" },
+      cause: sameAs(notStarted),
+    }),
+  ]);
+});
+
 const treeStopLimitMs = reportAfter(treeStopMs);
 const treeStop = { stopMs: treeStopLimitMs, TreeStopFailure };
 

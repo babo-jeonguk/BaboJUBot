@@ -500,11 +500,20 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       cap?: number;
     } = {}
   ) => {
-    let started: T | undefined;
+    let begun: { run: T } | { failure: unknown } | undefined;
+    const begin = () => {
+      try {
+        const run = start();
+        begun = { run };
+        return run;
+      } catch (failure) {
+        begun = { failure };
+        throw failure;
+      }
+    };
     const finished = face.call(
       async (stop) => {
-        const run = start();
-        started = run;
+        const run = begin();
         stop.addEventListener("abort", () => ending(run, clock), {
           once: true,
         });
@@ -514,7 +523,10 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       cap,
       "run attempt"
     );
-    return { run: present(started, "the started run attempt"), finished };
+    const attempt = present(begun, "the run attempt, begun or refused");
+    // 시작하지 못한 까닭은 본문이 바로 받는다: 정리가 알리는 `finished`의 거절보다 먼저 보인다.
+    if ("failure" in attempt) throw attempt.failure;
+    return { run: attempt.run, finished };
   };
   /** `done`은 끝의 증거가 아니므로 판정하지 않고, 트리의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(`treeScene`). 대역이 없는 파일에서는 던진다. */
   const ownBrokenRun = <

@@ -231,9 +231,24 @@ declare const declared: unique symbol;
 /** 글만 받는 러너(node:test의 `skip`, Playwright의 까닭)에 넘기는 기록. 손으로 쓴 글은 이 형이 아니다. */
 export type SkipText = string & { readonly [declared]: true };
 
-export function skipText(record: SkipRecord): SkipText;
-export function skipText(record: SkipRecord): string {
-  return JSON.stringify(record);
+/** 건너뛴 까닭으로 읽히지 않는 기록이다. */
+export class SkipRecordInvalid extends Error {
+  override readonly name = "SkipRecordInvalid";
+  readonly code = "SKIP_RECORD_INVALID";
+  readonly record: SkipRecord;
+  constructor(record: SkipRecord) {
+    super(`not a skip record: ${JSON.stringify(record)}`);
+    this.record = record;
+  }
+}
+
+const isSkipText = (text: string): text is SkipText =>
+  isRecord(readSkipText(text));
+
+export function skipText(record: SkipRecord): SkipText {
+  const text = JSON.stringify(record);
+  if (!isSkipText(text)) throw new SkipRecordInvalid(record);
+  return text;
 }
 
 /** 러너가 넘겨준 글에서 기록을 읽는다. 기록이 아닌 글은 까닭이 없는 것이다. */

@@ -35,6 +35,7 @@ import {
   readSkipText,
   skipProblems,
   skipText,
+  SkipRecordInvalid,
   testSystem,
   testSystems,
   type Need,
@@ -572,6 +573,17 @@ it("reads back only a record from the text a runner passes on", () => {
   expect(readSkipText(skipText(absent))).toEqual(absent);
   for (const text of ["not on Windows", "", true, undefined])
     expect(readSkipText(text)).toBeUndefined();
+});
+
+it("refuses to write a text that would not read back as a record", () => {
+  const unknownNeed: SkipRecord = {
+    // @ts-expect-error 표에 없는 필요조건이다.
+    need: "no such need",
+    system: "windows",
+  };
+  expect(() => skipText(unknownNeed)).toThrow(
+    failureOf(SkipRecordInvalid, { record: unknownNeed })
+  );
 });
 
 it("does not run on a system no table names", () => {
