@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import { entryState } from "@babojubot/process/test-support";
@@ -26,6 +26,7 @@ import { acquireTestDatabase, queuedOn } from "@babojubot/db/testing";
 import { realClock } from "@babojubot/process";
 import { describe, expect, it, vi } from "vitest";
 import {
+  leadOf,
   chatMessages,
   calls,
   goal,
@@ -61,6 +62,20 @@ declare module "@babojubot/process/test-support" {
 }
 
 const owner = testFolders({ tier: "process" });
+
+/** 채널에 남은 그 종류(와 그 기록)의 알림. */
+const messageIn = <M extends { kind: string; sourceId: string }>(
+  messages: readonly M[],
+  kind: string,
+  sourceId?: string
+) =>
+  present(
+    messages.find(
+      (m) =>
+        m.kind === kind && (sourceId === undefined || m.sourceId === sourceId)
+    ),
+    `the ${kind} message of the channel`
+  );
 
 function helpers(t: ServedTest) {
   const served = serverHelpers(() => t);
@@ -103,14 +118,28 @@ function helpers(t: ServedTest) {
     name: string
   ) {
     const org = await served.create(name);
-    const lead = org.agents.find((a) => a.role === "lead")!;
+    const lead = leadOf(org);
     agents.queue(lead.id, leadReplyScript);
-    const [approval] = await approvalsOf(org.id);
-    return { id: org.id, lead, approvalId: approval!.id };
+    const approval = only(await approvalsOf(org.id), "the initial approval");
+    return { id: org.id, lead, approvalId: approval.id };
   }
+
+  /** 하나뿐인 작업이 남긴 하나뿐인 산출물. */
+  const artifactOf = async (orgId: string) => {
+    const task = only(await served.tasksOf(orgId), "the created task");
+    const { artifacts } = await served.taskDetail(orgId, task.id);
+    return only(artifacts, "the recorded artifact");
+  };
+  const addWorkerRequest = async (orgId: string) =>
+    only(
+      (await approvalsOf(orgId)).filter((a) => a.kind === "add_worker"),
+      "the request to add a Worker"
+    );
 
   return {
     ...served,
+    artifactOf,
+    addWorkerRequest,
     outboxOf,
     channelOf,
     inboxOf,
@@ -134,8 +163,7 @@ describe("notification outbox and fake channel", () => {
     const {
       get,
       say,
-      tasksOf,
-      taskDetail,
+      artifactOf,
       researching,
       outboxOf,
       channelOf,
@@ -170,13 +198,12 @@ describe("notification outbox and fake channel", () => {
     );
     await say(org.id, "작업을 맡겨 주세요");
     await t.drain();
-    const [task] = await tasksOf(org.id);
-    const [artifact] = (await taskDetail(org.id, task!.id)).artifacts;
+    const artifact = await artifactOf(org.id);
     agents.queue(
       org.lead.id,
       calls({
         tool: "submit_result",
-        input: { summary: "오류 유형 세 가지", artifactIds: [artifact!.id] },
+        input: { summary: "오류 유형 세 가지", artifactIds: [artifact.id] },
       })
     );
     await say(org.id, "결과를 정리해 주세요");
@@ -184,11 +211,14 @@ describe("notification outbox and fake channel", () => {
     await t.deliverNotifications();
 
     const approvals = await approvalsOf(org.id);
-    const [submission] = await get(
-      `/api/organizations/${org.id}/results`,
-      resultSubmissionSummaryListSchema
+    const submission = only(
+      await get(
+        `/api/organizations/${org.id}/results`,
+        resultSubmissionSummaryListSchema
+      ),
+      "the submitted result"
     );
-    const archived = await tidy(org.id, "result_submission", submission!.id, {
+    const archived = await tidy(org.id, "result_submission", submission.id, {
       archived: true,
     });
     expect({ status: archived.status, body: archived.body }).toEqual({
@@ -196,10 +226,10 @@ describe("notification outbox and fake channel", () => {
       body: { error: { code: "archive_not_allowed" } },
     });
     const failed = (await runsOf(org.id)).filter((r) => r.status === "failed");
+    const failure = only(failed, "the failed run");
     const leadMessages = (await chatMessages(t, org.id)).filter(
       (m) => m.author === "agent"
     );
-    expect(failed).toHaveLength(1);
     expect(leadMessages.length).toBeGreaterThan(0);
 
     const outbox = await outboxOf(org.id);
@@ -212,8 +242,8 @@ describe("notification outbox and fake channel", () => {
       "add_worker",
       "initial_research",
     ]);
-    expect(sourcesOf("result_submission")).toEqual([submission!.id]);
-    expect(sourcesOf("run_failure")).toEqual([failed[0]!.id]);
+    expect(sourcesOf("result_submission")).toEqual([submission.id]);
+    expect(sourcesOf("run_failure")).toEqual([failure.id]);
     // 사용자 메시지는 알리지 않는다.
     expect(sourcesOf("lead_message").sort()).toEqual(
       leadMessages.map((m) => m.id).sort()
@@ -229,17 +259,21 @@ describe("notification outbox and fake channel", () => {
     expect(channel.map((m) => m.notificationId).sort()).toEqual(
       outbox.map((e) => e.id).sort()
     );
-    const recordOf = (kind: string) => channel.find((m) => m.kind === kind)!;
+    const recordOf = (kind: string) =>
+      present(
+        channel.find((m) => m.kind === kind),
+        `the ${kind} message of the channel`
+      );
     const failureRecord = recordOf("run_failure");
     expect(failureRecord.organizationName).toBe("알림 조직");
     expect(failureRecord.title).toBe("실행 시도 실패");
     expect(failureRecord.body).toBe("Research Lead: 가짜 프로바이더 사고");
     expect(failureRecord.link).toBe(
-      `/inbox/${org.id}/run_failure/${failed[0]!.id}`
+      `/inbox/${org.id}/run_failure/${failure.id}`
     );
     expect(recordOf("result_submission")).toMatchObject({
       body: "오류 유형 세 가지",
-      link: `/inbox/${org.id}/result_submission/${submission!.id}`,
+      link: `/inbox/${org.id}/result_submission/${submission.id}`,
     });
     expect(
       channel
@@ -247,14 +281,19 @@ describe("notification outbox and fake channel", () => {
         .map((m) => m.title)
         .sort()
     ).toEqual(["작업자 추가 승인 요청", "초기 연구 승인 요청"]);
-    for (const m of channel.filter((m) => m.kind === "approval_request"))
-      expect(m.link).toBe(`/inbox/${org.id}/approval/${m.sourceId}`);
-    const [chat] = await get(
-      `/api/organizations/${org.id}/conversations`,
-      conversationSummaryListSchema
+    for (const request of channel.filter((m) => m.kind === "approval_request"))
+      expect(request.link).toBe(
+        `/inbox/${org.id}/approval/${request.sourceId}`
+      );
+    const chat = only(
+      await get(
+        `/api/organizations/${org.id}/conversations`,
+        conversationSummaryListSchema
+      ),
+      "the default conversation"
     );
     expect(recordOf("lead_message").link).toBe(
-      `/orgs/${org.id}/chat/${chat!.id}`
+      `/orgs/${org.id}/chat/${chat.id}`
     );
 
     await t.deliverNotifications();
@@ -263,15 +302,15 @@ describe("notification outbox and fake channel", () => {
 
   it("keeps an undelivered notification and retries it after the delay, recording it once", async () => {
     let now = new Date("2026-10-23T09:00:00.000Z");
+    const disconnected = Object.assign(new Error("채널 연결 끊김"), {
+      code: "ECONNRESET",
+    });
     let down = true;
     const delivered: Notification[] = [];
     const flaky: NotificationChannel = {
       name: "flaky",
       async deliver(notification) {
-        if (down)
-          throw Object.assign(new Error("채널 연결 끊김"), {
-            code: "ECONNRESET",
-          });
+        if (down) throw disconnected;
         delivered.push(notification);
       },
       // 보내기만 확인하는 채널이라 받을 답이 없다.
@@ -290,11 +329,11 @@ describe("notification outbox and fake channel", () => {
     const org = await awaitingApproval(agents, "재시도 조직");
     await t.deliverNotifications();
     // 채널이 낸 글은 로그에도 남기지 않는다.
-    const [entry] = await outboxOf(org.id);
+    const entry = only(await outboxOf(org.id), "the undelivered notification");
     expect(warned.seen()).toEqual([
       {
         event: "notifications.delivery-failed",
-        fields: { notificationId: entry!.id },
+        fields: { notificationId: entry.id },
         cause: "ECONNRESET",
       },
     ]);
@@ -315,8 +354,8 @@ describe("notification outbox and fake channel", () => {
     expect(delivered).toEqual([]);
     now = new Date(now.getTime() + 1_000);
     await t.deliverNotifications();
-    expect(delivered.map((n) => n.id)).toEqual([entry!.id]);
-    expect((await outboxOf(org.id))[0]!.delivery).toMatchObject({
+    expect(delivered.map((n) => n.id)).toEqual([entry.id]);
+    expect((await outboxOf(org.id))[0]?.delivery).toMatchObject({
       status: "sent",
       attempts: 2,
       sentAt: now.toISOString(),
@@ -324,13 +363,14 @@ describe("notification outbox and fake channel", () => {
   });
 
   it("delivers after a restart what was stored but never sent", async () => {
+    const off = new Error("꺼짐");
     const agents = scriptedAgents({ created: proposeScript });
     const t = await serveTest(owner, {
       runtime: agents.runtime,
       notificationChannels: [
         {
           name: "off",
-          deliver: () => Promise.reject(new Error("꺼짐")),
+          deliver: () => Promise.reject(off),
           listen: () => {},
           close: async () => {},
         },
@@ -386,9 +426,10 @@ describe("notification outbox and fake channel", () => {
       200,
       approvalSchema
     );
-    const message = (await channelOf(viaChannel.id)).find(
-      (m) => m.kind === "approval_request"
-    )!;
+    const message = messageIn(
+      await channelOf(viaChannel.id),
+      "approval_request"
+    );
     expect(
       answered(
         await reply(message.id, { decision: "approve" }),
@@ -458,7 +499,7 @@ describe("notification outbox and fake channel", () => {
     const {
       researching,
       say,
-      approvalsOf,
+      addWorkerRequest,
       channelOf,
       reply,
       organization,
@@ -479,12 +520,12 @@ describe("notification outbox and fake channel", () => {
     await say(org.id, "작업자를 더 두세요");
     await t.drain();
     await t.deliverNotifications();
-    const request = (await approvalsOf(org.id)).find(
-      (a) => a.kind === "add_worker"
-    )!;
-    const message = (await channelOf(org.id)).find(
-      (m) => m.kind === "approval_request" && m.sourceId === request.id
-    )!;
+    const request = await addWorkerRequest(org.id);
+    const message = messageIn(
+      await channelOf(org.id),
+      "approval_request",
+      request.id
+    );
 
     const notAllowedDecision = await reply(message.id, {
       decision: "request_changes",
@@ -542,8 +583,8 @@ describe("notification outbox and fake channel", () => {
     await t.drain();
     await t.deliverNotifications();
     const records = await channelOf(org.id);
-    const approvalMessage = records.find((m) => m.kind === "approval_request")!;
-    const leadMessage = records.find((m) => m.kind === "lead_message")!;
+    const approvalMessage = messageIn(records, "approval_request");
+    const leadMessage = messageIn(records, "lead_message");
 
     const missingNote = await reply(approvalMessage.id, {
       decision: "reject",
@@ -578,7 +619,7 @@ describe("notification outbox and fake channel", () => {
       body: { error: { code: "not_found" } },
     });
     expect((await organization(org.id)).stage).toBe("awaiting_approval");
-    expect((await approvalsOf(org.id))[0]!.status).toBe("pending");
+    expect((await approvalsOf(org.id))[0]?.status).toBe("pending");
   });
 });
 
@@ -600,11 +641,14 @@ describe("channel replies", () => {
     ).conversation.id;
     await t.drain();
     await t.deliverNotifications();
-    const message = (await channelOf(org.id)).find(
-      (m) =>
-        m.kind === "lead_message" && m.link.endsWith(`/chat/${conversationId}`)
-    )!;
-    expect(message).toBeDefined();
+    const message = present(
+      (await channelOf(org.id)).find(
+        (m) =>
+          m.kind === "lead_message" &&
+          m.link.endsWith(`/chat/${conversationId}`)
+      ),
+      "the Lead's message of the new conversation"
+    );
     return { org, conversationId, message };
   }
 
@@ -654,8 +698,7 @@ describe("channel replies", () => {
     const {
       researching,
       say,
-      tasksOf,
-      taskDetail,
+      artifactOf,
       eventsOf,
       channelOf,
       reply,
@@ -671,21 +714,18 @@ describe("channel replies", () => {
     );
     await say(org.id, "작업을 맡겨 주세요");
     await t.drain();
-    const [task] = await tasksOf(org.id);
-    const [artifact] = (await taskDetail(org.id, task!.id)).artifacts;
+    const artifact = await artifactOf(org.id);
     agents.queue(
       org.lead.id,
       calls({
         tool: "submit_result",
-        input: { summary: "오류 유형 세 가지", artifactIds: [artifact!.id] },
+        input: { summary: "오류 유형 세 가지", artifactIds: [artifact.id] },
       })
     );
     await say(org.id, "결과를 정리해 주세요");
     await t.drain();
     await t.deliverNotifications();
-    const message = (await channelOf(org.id)).find(
-      (m) => m.kind === "result_submission"
-    )!;
+    const message = messageIn(await channelOf(org.id), "result_submission");
     const eventCount = (await eventsOf(org.id)).length;
 
     const textReply = await reply(message.id, { body: "좋아요" });
@@ -720,8 +760,7 @@ describe("channel replies", () => {
     const {
       researching,
       say,
-      tasksOf,
-      taskDetail,
+      artifactOf,
       eventsOf,
       channelOf,
       reply,
@@ -737,21 +776,18 @@ describe("channel replies", () => {
     );
     await say(org.id, "작업을 맡겨 주세요");
     await t.drain();
-    const [task] = await tasksOf(org.id);
-    const [artifact] = (await taskDetail(org.id, task!.id)).artifacts;
+    const artifact = await artifactOf(org.id);
     agents.queue(
       org.lead.id,
       calls({
         tool: "submit_result",
-        input: { summary: "오류 유형 세 가지", artifactIds: [artifact!.id] },
+        input: { summary: "오류 유형 세 가지", artifactIds: [artifact.id] },
       })
     );
     await say(org.id, "결과를 정리해 주세요");
     await t.drain();
     await t.deliverNotifications();
-    const message = (await channelOf(org.id)).find(
-      (m) => m.kind === "result_submission"
-    )!;
+    const message = messageIn(await channelOf(org.id), "result_submission");
     const decideOnDashboard = (body: unknown) =>
       t.request(
         "POST",
@@ -797,9 +833,9 @@ describe("channel replies", () => {
     await t.drain();
     await t.deliverNotifications();
     const records = await channelOf(org.id);
-    const approvalMessage = records.find((m) => m.kind === "approval_request")!;
-    const failureMessage = records.find((m) => m.kind === "run_failure")!;
-    const leadMessage = records.find((m) => m.kind === "lead_message")!;
+    const approvalMessage = messageIn(records, "approval_request");
+    const failureMessage = messageIn(records, "run_failure");
+    const leadMessage = messageIn(records, "lead_message");
     const notAllowed = {
       status: 422,
       body: { error: { code: "reply_not_allowed" } },
@@ -825,7 +861,7 @@ describe("channel replies", () => {
       status: refusedApprovalText.status,
       body: refusedApprovalText.body,
     }).toEqual(notAllowed);
-    expect((await approvalsOf(org.id))[0]!.status).toBe("pending");
+    expect((await approvalsOf(org.id))[0]?.status).toBe("pending");
 
     answered(
       await t.request("POST", `/api/organizations/${org.id}/stop`),
@@ -858,8 +894,14 @@ describe("channel replies", () => {
   it("follows the dashboard's rules in a closed organization: a pending worker request can still be decided", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, approvalsOf, channelOf, reply, organization } =
-      helpers(t);
+    const {
+      researching,
+      say,
+      addWorkerRequest,
+      channelOf,
+      reply,
+      organization,
+    } = helpers(t);
     const org = await researching(agents, "멈춘 작업자 조직");
     answered(
       await t.request("PUT", `/api/organizations/${org.id}/approval-policy`, {
@@ -875,12 +917,12 @@ describe("channel replies", () => {
     await say(org.id, "작업자를 더 두세요");
     await t.drain();
     await t.deliverNotifications();
-    const request = (await approvalsOf(org.id)).find(
-      (a) => a.kind === "add_worker"
-    )!;
-    const message = (await channelOf(org.id)).find(
-      (m) => m.kind === "approval_request" && m.sourceId === request.id
-    )!;
+    const request = await addWorkerRequest(org.id);
+    const message = messageIn(
+      await channelOf(org.id),
+      "approval_request",
+      request.id
+    );
     answered(
       await t.request("POST", `/api/organizations/${org.id}/stop`),
       200,
@@ -921,9 +963,12 @@ describe("channel replies", () => {
     await say(org.id, "진행 상황을 알려 주세요");
     await t.drain();
     await t.deliverNotifications();
-    const approvalNotice = delivered.find(
-      (n) => n.kind === "approval_request" && n.organizationId === org.id
-    )!;
+    const approvalNotice = present(
+      delivered.find(
+        (n) => n.kind === "approval_request" && n.organizationId === org.id
+      ),
+      "the delivered approval request"
+    );
     const leadIndex = delivered.findIndex(
       (n) => n.kind === "lead_message" && n.organizationId === org.id
     );
@@ -934,10 +979,11 @@ describe("channel replies", () => {
       requested.push(`${req.method} ${req.url}`)
     );
     // 기록만 보는 엿보기다(출력을 바꾸지 않는다).
+    const reply = present(inlet, "the inlet handed to the channel");
     const logged = watchDiagnostics(owner, "info");
     expect(
       await owner.step("NOTIFICATIONS_INLET_REPLY", () =>
-        inlet!({
+        reply({
           to: null,
           answer: { kind: "text", input: { body: "아무에게나" } },
         })
@@ -945,7 +991,7 @@ describe("channel replies", () => {
     ).toEqual({ kind: "refused", reason: "reply_not_allowed" });
     expect(
       await owner.step("NOTIFICATIONS_INLET_REPLY", () =>
-        inlet!({
+        reply({
           to: { appMessageId: "m-없음" },
           answer: { kind: "text", input: { body: "누구세요" } },
         })
@@ -954,7 +1000,7 @@ describe("channel replies", () => {
     // 버튼은 값에 넣은 알림 ID로 답한다.
     expect(
       await owner.step("NOTIFICATIONS_INLET_REPLY", () =>
-        inlet!({
+        reply({
           to: { notificationId: approvalNotice.id },
           answer: { kind: "decision", input: { decision: "approve" } },
         })
@@ -966,7 +1012,7 @@ describe("channel replies", () => {
     // 글 답장은 adapter가 돌려준 앱 메시지 번호로 답한다.
     expect(
       await owner.step("NOTIFICATIONS_INLET_REPLY", () =>
-        inlet!({
+        reply({
           to: { appMessageId: `m-${leadIndex + 1}` },
           answer: { kind: "text", input: { body: "비밀스러운 답장" } },
         })
@@ -1006,7 +1052,8 @@ describe("channel replies", () => {
         event: "channel.reply-handled",
         fields: {
           channel: "phone",
-          notificationId: delivered[leadIndex]!.id,
+          notificationId: present(delivered[leadIndex], "the Lead's message")
+            .id,
           answer: "text",
           result: "ok",
         },
@@ -1078,13 +1125,14 @@ describe("channel replies", () => {
   });
 
   it("stops everything it started and closes the channel when the channel fails to start", async () => {
+    const off = new Error("꺼짐");
     const agents = scriptedAgents({ created: proposeScript });
     const t = await serveTest(owner, {
       runtime: agents.runtime,
       notificationChannels: [
         {
           name: "off",
-          deliver: () => Promise.reject(new Error("꺼짐")),
+          deliver: () => Promise.reject(off),
           listen: () => {},
           close: async () => {},
         },
@@ -1105,7 +1153,7 @@ describe("channel replies", () => {
       name: "broken",
       async deliver() {
         attempts++;
-        throw new Error("꺼짐");
+        throw off;
       },
       listen: () => {
         throw tokenRefused;
@@ -1184,8 +1232,11 @@ describe("channel replies", () => {
         stopFailure: sameAs(refused),
       })
     );
-    expect(heard).toHaveLength(1);
-    await confirmPortRefuses(driven, heard[0]!, "the failed start");
+    await confirmPortRefuses(
+      driven,
+      only(heard, "the address heard"),
+      "the failed start"
+    );
     await expect(cleanup("passed")()).rejects.toEqual(
       failureOf(TestResourceFailure, {
         detail: {
@@ -1252,7 +1303,7 @@ describe("Inbox", () => {
       kind: "organization",
       organizationId: org.id,
     });
-    const first = failed[0]!.id;
+    const first = present(failed[0], "a failed run").id;
     expect(await tidy(org.id, "run_failure", first, { read: true })).toEqual({
       status: 200,
       body: { read: true, archived: false },
@@ -1284,7 +1335,7 @@ describe("Inbox", () => {
     );
     expect(archived).toMatchObject({ read: true, archived: true });
     expect(unread).toMatchObject({ read: false, archived: false });
-    expect((await runsOf(org.id)).find((r) => r.id === first)!.status).toBe(
+    expect((await runsOf(org.id)).find((r) => r.id === first)?.status).toBe(
       "failed"
     );
 
@@ -1295,9 +1346,10 @@ describe("Inbox", () => {
       status: 404,
       body: { error: { code: "not_found" } },
     });
-    const completed = (await runsOf(org.id)).find(
-      (r) => r.status === "completed"
-    )!;
+    const completed = present(
+      (await runsOf(org.id)).find((r) => r.status === "completed"),
+      "a completed run"
+    );
     const completedTidy = await tidy(org.id, "run_failure", completed.id, {
       read: true,
     });
@@ -1412,7 +1464,7 @@ describe("Inbox", () => {
       archived: false,
       approval: { id: org.approvalId, status: "approved" },
     });
-    expect(needsAttention(decided!)).toBe(false);
+    expect(needsAttention(present(decided, "the decided item"))).toBe(false);
 
     expect(
       await tidy(org.id, "approval", org.approvalId, { archived: true })
