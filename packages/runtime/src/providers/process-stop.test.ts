@@ -1,4 +1,4 @@
-import { createLateWork, TreeStopFailure } from "@babojubot/process";
+import { createLateWork, type TreeStopFailure } from "@babojubot/process";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -13,10 +13,13 @@ import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { startProcess } from "./start-process.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
-import { providerOwnership } from "./test-folders.ts";
+import { providerOwnership, type TreeScene } from "./test-folders.ts";
+import {
+  programsLeft,
+  supervisorSilent,
+  uncheckedLeft,
+} from "./tree-stop-failures-support.ts";
 import { runEndMs } from "./end-limits-support.ts";
-import { dockerCommandLimitMs } from "./container.ts";
-import { relayCloseLimitMs } from "./run-limits.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -99,11 +102,11 @@ describe("stopping a tree", () => {
     "an isolated attempt whose stop was not confirmed",
     needs("docker-isolation"),
     () => {
-      /** 가짜 docker는 첫 시도에 없어졌다고 답하므로, 컨테이너 지우기는 두 명령이다. */
-      const isolatedEndMs =
-        runEndMs + relayCloseLimitMs + 2 * dockerCommandLimitMs;
-      /** 그 끄기의 답으로 끝난 격리 실행의 끝, 낸 docker 명령, 남은 실행 기록의 수. */
-      async function endedWith(stopFailure: TreeStopFailure) {
+      /** 그 끄기의 답으로 끝난 격리 실행의 끝, 낸 docker 명령, 끄기 전 그 실행의 기록과 끝난 뒤 남은 기록 전부. */
+      async function endedWith(
+        failProductStop: NonNullable<TreeScene["failProductStop"]>,
+        stopFailure: TreeStopFailure
+      ) {
         watchDiagnostics(folders, "error");
         const root = await folders.within(
           folders.make("babojubot-launch-stop-"),
@@ -112,14 +115,20 @@ describe("stopping a tree", () => {
         await folders.step("PROCESS_STOP_IO", () =>
           writeFile(path.join(root, "calls.jsonl"), "")
         );
+        const recorded = () =>
+          folders.step("PROCESS_STOP_IO", () =>
+            readdir(path.join(root, "processes"))
+          );
+        const lifelines = await acquireLifelines(folders);
+        const program = holder(lifelines, "isolated-attempt");
         const attempt = providers.treeScene(
-          { failProductStop: "after-stopping", stopFailure },
+          { failProductStop, stopFailure },
           () =>
             providers.ownBrokenRun(
               () =>
                 startProcess({
                   command: ["unused"],
-                  args: ["-e", `process.stdin.resume(); ${keep}`],
+                  args: ["-e", `process.stdin.resume(); ${program.script}`],
                   cwd: root,
                   env: {},
                   record: { home: root, folders: [] },
@@ -146,30 +155,33 @@ describe("stopping a tree", () => {
                   },
                   onFrame: async () => {},
                 }),
-              isolatedEndMs
+              // 대역이 곧바로 답하는 지우기의 상한은 더하지 않는다.
+              runEndMs
             )
         );
+        const done = folders.observe(attempt.done, "the run did not finish");
+        await lifelines.connected(program.name);
+        const own = (await recorded()).filter((name) => name.endsWith(".json"));
+        expect(own).toEqual([expect.any(String)]);
         attempt.end();
-        const exit = await folders.wait(
-          folders.observe(attempt.done, "the run did not finish"),
-          "PROVIDER_RUN_DONE"
+        const exit = await folders.wait(done, "PROVIDER_RUN_DONE");
+        const commands = await folders.step("PROCESS_STOP_IO", async () =>
+          dockerArgsIn(await readFile(path.join(root, "calls.jsonl"), "utf8"))
         );
-        return folders.step("PROCESS_STOP_IO", async () => ({
+        return {
           exit,
-          commands: dockerArgsIn(
-            await readFile(path.join(root, "calls.jsonl"), "utf8")
-          ),
-          records: (await readdir(path.join(root, "processes"))).length,
-        }));
+          commands,
+          own,
+          kept: await recorded(),
+          stillRuns: () => lifelines.answers(program.name),
+        };
       }
 
       // 우리 것으로 아는 프로그램이 모두 끝났으면 컨테이너를 만드는 명령도 끝났다. 남은 것이 폴더를 쓸 수 있어 기록은 둔다.
       it("removes the container and keeps the record when only programs that could not be checked are left", async () => {
-        const { exit, commands, records } = await endedWith(
-          new TreeStopFailure("TREE_LEFT", "left", {
-            leftReason: "UNCHECKED",
-            unchecked: 1,
-          })
+        const { exit, commands, own, kept } = await endedWith(
+          "after-stopping",
+          uncheckedLeft()
         );
         expect(exit).toMatchObject({
           broken: true,
@@ -184,31 +196,38 @@ describe("stopping a tree", () => {
           ["rm", "-f", name],
           ["container", "inspect", name],
         ]);
-        expect(records).toBe(1);
+        expect(kept).toEqual(own);
       });
 
       // 그 밖의 답에서는 만드는 명령이 아직 컨테이너를 만들 수 있어, 지우지 않고 다음 서버 시작에 맡긴다.
-      const left = (group: number, outside: number) =>
-        new TreeStopFailure("TREE_LEFT", "left", {
-          leftReason: "TREE_NOT_ENDED",
-          programs: { group, outside, listed: [] },
-          unchecked: 1,
-        });
       it.each([
-        ["programs of its group are left", left(1, 0)],
-        ["its programs outside the group are left", left(0, 1)],
-        [
-          "its supervisor did not answer",
-          new TreeStopFailure("SUPERVISOR_NO_ANSWER", "no answer"),
-        ],
-      ])("keeps the container and the record when %s", async (_what, stop) => {
-        const { exit, commands, records } = await endedWith(stop);
-        expect(exit).toMatchObject({ broken: true, ended: false });
-        expect(exit).not.toHaveProperty("leftOutside");
-        expect(exit.causes).toContain("CREATION_UNCONFIRMED");
-        expect(commands.map(([verb]) => verb)).toEqual(["run"]);
-        expect(records).toBe(1);
-      });
+        ["programs of its group are left", programsLeft(1, 0)],
+        ["its programs outside the group are left", programsLeft(0, 1)],
+        ["its supervisor did not answer", supervisorSilent()],
+      ])(
+        "keeps the container and the record, without waiting for the leader's end, when %s",
+        async (_what, stopFailure) => {
+          const { exit, commands, own, kept, stillRuns } = await endedWith(
+            "without-stopping",
+            stopFailure
+          );
+          expect(exit).toEqual({
+            code: null,
+            signal: null,
+            broken: true,
+            ended: false,
+            causes: [
+              stopFailure.code,
+              "output_not_closed",
+              "CREATION_UNCONFIRMED",
+            ],
+            stderr: "",
+          });
+          expect(commands.map(([verb]) => verb)).toEqual(["run"]);
+          expect(kept).toEqual(own);
+          await stillRuns();
+        }
+      );
     }
   );
 });

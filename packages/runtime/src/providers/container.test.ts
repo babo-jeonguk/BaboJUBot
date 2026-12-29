@@ -22,7 +22,6 @@ import {
   folderHolds,
   OutputOpenAfterEnd,
   TreeLaunchRefused,
-  TreeStopFailure,
   realClock,
   type Clock,
   createLateWork,
@@ -134,6 +133,11 @@ import {
   type CallLimits,
   type OwnedProvider,
 } from "./test-folders.ts";
+import {
+  programsLeft,
+  supervisorSilent,
+  uncheckedLeft,
+} from "./tree-stop-failures-support.ts";
 import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { grantsOf } from "./issued-grants-support.ts";
 import { slowPoint, stoodFor } from "./slow-program-support.ts";
@@ -3949,10 +3953,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     {
       how: "ended and only programs that could not be checked are left",
       failure: "not-confirmed-stopped" as const,
-      cause: new TreeStopFailure("TREE_LEFT", "left", {
-        leftReason: "UNCHECKED",
-        unchecked: 1,
-      }),
+      cause: uncheckedLeft(),
     },
   ])(
     "removes the probe's container and still fails when its docker client $how",
@@ -4022,20 +4023,11 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     }
   );
 
-  const clientLeft = (group: number, outside: number) =>
-    new TreeStopFailure("TREE_LEFT", "left", {
-      leftReason: "TREE_NOT_ENDED",
-      programs: { group, outside, listed: [] },
-      unchecked: 1,
-    });
   it.each([
     ["an unknown failure", new Error("the docker client was left")],
-    ["programs of its group left", clientLeft(1, 0)],
-    ["its programs outside the group left", clientLeft(0, 1)],
-    [
-      "no answer of its supervisor",
-      new TreeStopFailure("SUPERVISOR_NO_ANSWER", "no answer"),
-    ],
+    ["programs of its group left", programsLeft(1, 0)],
+    ["its programs outside the group left", programsLeft(0, 1)],
+    ["no answer of its supervisor", supervisorSilent()],
   ])(
     "keeps the probe's container and fails with the original error as the cause of both failures when its docker client was not confirmed stopped: %s",
     async (_what, left) => {
@@ -4076,7 +4068,9 @@ describe("the isolation probe", needs("docker-isolation"), () => {
           ],
         })
       );
-      expect(stub.ran).toHaveLength(1);
+      expect(
+        (stub.ran as [{ args: string[] }][]).map(([{ args }]) => args[0])
+      ).toEqual(["run"]);
     }
   );
 
