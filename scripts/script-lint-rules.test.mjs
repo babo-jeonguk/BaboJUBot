@@ -144,18 +144,18 @@ test("development scripts do not drop the error an error listener receives", asy
 });
 
 const chainRule = ["product/no-cleanup-chain"];
+const browserTestPlace = "apps/web/e2e/home.spec.ts";
 const chainPlaces = [
   "apps/server/src/app.ts",
   "packages/runtime/src/providers/claude.ts",
   "packages/db/src/client.test.ts",
   "packages/runtime/src/providers/process.test.ts",
   "packages/process/src/test-cleanup.ts",
+  browserTestPlace,
   ...scriptPlaces,
   ...scriptTestPlaces,
   ...fakePlaces,
 ];
-// 여기 시험은 시험 전용 정리 규칙만 받는다.
-const chainTestPlaces = ["apps/web/e2e/home.spec.ts"];
 
 const chains = {
   "awaited cleanups in a finally": `export async function run(server, db) {\n  try {\n    await server.listen();\n  } finally {\n    await server.close();\n    await db.close();\n  }\n}\n`,
@@ -209,13 +209,6 @@ test("cleanup chains in finally and catch blocks are reported in product code, s
         `${place}: ${code}`
       );
   }
-  for (const place of chainTestPlaces)
-    for (const code of Object.values(chains))
-      assert.deepEqual(
-        await lint(code, place, chainRule),
-        [],
-        `${place}: ${code}`
-      );
 });
 
 // 한계: 실패 경로가 아닌 곳에서 앞 정리의 실패가 뒤 정리를 건너뛰는 것은 리뷰가 본다.
@@ -311,7 +304,7 @@ test("long-running children are launched only through the shared launch", async 
     "packages/process/src/supervised.ts",
     "packages/process/src/bounded-command.ts",
     "packages/runtime/src/providers/container.ts",
-    ...chainTestPlaces,
+    browserTestPlace,
     ...fakePlaces,
   ])
     for (const code of Object.values(directLaunches).filter(
@@ -622,7 +615,7 @@ test("signalling a process by its number and searching for one are left to the s
     "packages/process/src/lease.ts",
     ...scriptPlaces,
     ...fakePlaces,
-    ...chainTestPlaces,
+    browserTestPlace,
     "apps/web/e2e/support/server-process.ts",
     "packages/process/src/test-cleanup.ts",
   ]) {
@@ -735,7 +728,7 @@ test("launch owners end short commands at their time limit", async () => {
       );
   }
   // 실행 소유 파일 밖은 직접 띄우기 규칙(product/no-direct-launch)이 막는다.
-  for (const place of ["apps/server/src/app.ts", ...chainTestPlaces])
+  for (const place of ["apps/server/src/app.ts", browserTestPlace])
     for (const code of Object.values(softCommands))
       assert.deepEqual(
         await lint(code, place, boundedRule),

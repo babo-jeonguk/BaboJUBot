@@ -240,56 +240,79 @@ test("every development script names its failures, and tests may make bare ones 
     assert.ok(!isError((await rulesOf(file))["product/no-bare-error"]), file);
 });
 
-test("every test file of the checked folders gets the asserted type and failure rules", async () => {
-  const folders = [
-    ".agents/",
-    "apps/server/",
-    "apps/web/src/",
-    "apps/web/test/",
-    "packages/contracts/",
-    "packages/core/",
-    "packages/db/",
-    "packages/files/",
-    "packages/process/",
-    "packages/runtime/",
-    "scripts/",
-  ];
-  const rules = [
-    "@typescript-eslint/no-unsafe-type-assertion",
-    "@typescript-eslint/no-unnecessary-type-assertion",
-    "@typescript-eslint/no-non-null-assertion",
-    "@typescript-eslint/no-shadow",
-    "@typescript-eslint/no-deprecated",
-    "product/no-definite-assignment",
-    "product/named-failure",
-    "product/no-absent-call-as-empty",
-    "product/no-chained-settled",
-    "product/no-io-in-unreadable",
-    "product/no-silent-exit-status",
-    "product/no-cleanup-chain",
-    "product/no-hand-poll",
-    "tests/no-bare-thrown-error",
-    "eqeqeq",
-  ];
-  const checked = codeInRepository().filter(
-    (file) =>
-      isTestFile(file) &&
-      !matches(file, fakePrograms) &&
-      folders.some((folder) => file.startsWith(folder))
+/** 시험이 확인한 만큼만 말하고 실패에 이름을 붙이게 하는 규칙. 형 정보가 있어야 하는 것이 섞여 있어 디스크에 있는 파일로 본다. */
+const checkedTestRules = [
+  "@typescript-eslint/consistent-type-assertions",
+  "@typescript-eslint/no-unsafe-type-assertion",
+  "@typescript-eslint/no-unnecessary-type-assertion",
+  "@typescript-eslint/no-non-null-assertion",
+  "@typescript-eslint/no-shadow",
+  "@typescript-eslint/no-deprecated",
+  "@typescript-eslint/switch-exhaustiveness-check",
+  "product/no-folded-union-branch",
+  "product/no-definite-assignment",
+  "product/named-failure",
+  "product/no-absent-call-as-empty",
+  "product/no-chained-settled",
+  "product/no-io-in-unreadable",
+  "product/no-silent-exit-status",
+  "product/no-cleanup-chain",
+  "product/no-hand-poll",
+  "tests/no-bare-thrown-error",
+  "eqeqeq",
+];
+
+test("every test file gets the asserted type and failure rules, wherever it lies", async () => {
+  // 가짜 프로그램은 시험이 아니라 프로그램이라 스크립트의 규칙을 받는다.
+  const tests = codeInRepository().filter(
+    (file) => isTestFile(file) && !matches(file, fakePrograms)
   );
-  for (const folder of folders)
-    assert.ok(
-      checked.some((file) => file.startsWith(folder)),
-      `${folder} has no test file`
-    );
+  assert.ok(tests.length > 0);
   const gaps = [];
-  for (const file of checked) {
+  for (const file of tests) {
     const set = await rulesOf(file);
-    for (const rule of rules)
+    for (const rule of checkedTestRules)
       if (!isError(set[rule])) gaps.push(`${file} ${rule}`);
   }
   assert.deepEqual(gaps, []);
 });
+
+ownedTest(
+  "a test file in a folder the settings never heard of gets the same rules",
+  "quick",
+  async (owner) => {
+    const tests = [
+      "packages/fresh/src/a.test.ts",
+      "apps/fresh/test/a.spec.mjs",
+      "tools/deep/er/a.test.mts",
+      ".agents/fresh/deep/a.test.js",
+    ];
+    const root = await sampleRepository(owner, {
+      ...Object.fromEntries(tests.map((file) => [file, "export {};\n"])),
+      // 설정은 이런 파일을 찾아 블록을 만든다. 하나도 없는 저장소는 빈 블록이라 거절된다.
+      "packages/fresh/vitest.config.ts": `export default { test: { setupFiles: ["./setup.ts"] } };\n`,
+      "packages/fresh/setup.ts": "export {};\n",
+      "packages/fresh/test-fixtures/fake.ts": "export {};\n",
+    });
+    // 설정은 자기 폴더를 저장소로 보므로 잇지 않고 옮긴다.
+    for (const own of ["eslint.config.js", "package.json"])
+      copyFileSync(path.join(repository, own), path.join(root, own));
+    for (const shared of ["scripts", "node_modules"])
+      symlinkSync(
+        path.join(repository, shared),
+        path.join(root, shared),
+        "junction"
+      );
+    const fresh = new ESLint({ cwd: root });
+    const gaps = [];
+    for (const file of tests) {
+      const { rules } = await fresh.calculateConfigForFile(file);
+      for (const rule of checkedTestRules)
+        if (!isError(rules[rule])) gaps.push(`${file} ${rule}`);
+    }
+    assert.deepEqual(gaps, []);
+  }
+);
 
 const matches = (file, patterns) =>
   patterns.some((pattern) => path.matchesGlob(file, pattern));
