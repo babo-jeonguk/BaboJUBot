@@ -136,8 +136,12 @@ const isStack = (value: unknown): value is Layer[] =>
   );
 
 /** 하위 router는 함수이면서 자기 층을 갖는다. */
-const nestedStack = (handle: Layer["handle"]) =>
-  "stack" in handle && isStack(handle.stack) ? handle.stack : undefined;
+function nestedStack(handle: Layer["handle"]) {
+  if (!("stack" in handle)) return undefined;
+  if (!isStack(handle.stack))
+    invariantBroken("a mounted router keeps its handlers in another shape");
+  return handle.stack;
+}
 
 /** 앱 둘이 같은 router를 달아도 한 번만 센다. 한 stack은 한 장부에만 올린다. */
 const watched = new WeakSet<Layer[]>();
