@@ -115,18 +115,19 @@ describe("trackHandlers", () => {
   );
 
   it("keeps error handlers registered before and after tracking as error handlers", async () => {
+    const failures = { before: new Error("before"), after: new Error("after") };
     const work = createServerWork();
     const app = express();
     const caught: express.ErrorRequestHandler = (error, _req, res, _next) => {
-      res.status(500).json({ caught: (error as Error).message });
+      res.status(500).json({ caught: error instanceof Error && error.message });
     };
     app.get("/before", () => {
-      throw new Error("before");
+      throw failures.before;
     });
     app.use("/before", caught);
     trackHandlers(app, work);
     app.get("/after", () => {
-      throw new Error("after");
+      throw failures.after;
     });
     app.use("/after", caught);
     const url = await serve(app);
@@ -150,11 +151,12 @@ describe("stopping while a request fails", () => {
     const app = express();
     trackHandlers(app, work);
     const entered = owner.signal();
+    const injected = new Error("the handler failed");
     const fail = owner.gate();
     app.get("/fails", async () => {
       entered.fire();
       await fail.wait(neverAborted);
-      throw new Error("the handler failed");
+      throw injected;
     });
     const caught: express.ErrorRequestHandler = (_error, _req, res, _next) => {
       res.status(500).json({ error: "failed" });

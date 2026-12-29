@@ -29,9 +29,9 @@ import {
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
-import { ReplyFailure } from "@babojubot/contracts/testing";
+import { present, ReplyFailure } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
+import { WebSocketServer, WebSocket } from "ws";
 import {
   acquireServer,
   acquireTreeCall,
@@ -740,9 +740,11 @@ describe("an Event stream subscription", () => {
       ),
       "SUPPORT_WAIT_ENDED"
     );
-    const [peer] = (await owner.wait(connected, "SUPPORT_PEER_CONNECTED")) as [
-      WebSocket,
-    ];
+    const [connection] = await owner.wait(connected, "SUPPORT_PEER_CONNECTED");
+    const peer = present(
+      connection instanceof WebSocket ? connection : undefined,
+      "the connected peer"
+    );
     return { subscription, peer };
   }
 

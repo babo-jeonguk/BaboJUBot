@@ -63,13 +63,14 @@ const fakes = () => {
 describe("applyAfterCommit", () => {
   it("preserves committed results and delivers events and wakes when workspace preparation fails", async () => {
     const f = fakes();
+    const injected = new Error("disk unavailable");
     const errors = watchDiagnostics(owner, "error");
     const result = await owner.step("AFTER_COMMIT_COMPLETE", () =>
       completeStored(
         {
           ...f.deps,
           ensureWorkspace: async () => {
-            throw new Error("disk unavailable");
+            throw injected;
           },
         },
         stored({ id: "saved" }, { events: [event(1)], woken: ["lead"] })
@@ -199,10 +200,11 @@ describe("applyAfterCommit when an effect fails", () => {
     async (_name, failing, reported) => {
       const f = fakes();
       f.release();
+      const injected = new Error("effect failed");
       const errors = watchDiagnostics(owner, "error");
       const fail = (call: string) => {
         f.calls.push(call);
-        if (call === failing) throw new Error("effect failed");
+        if (call === failing) throw injected;
       };
       const deps = {
         hub: {

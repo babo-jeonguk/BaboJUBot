@@ -34,11 +34,12 @@ describe("EventHub", () => {
   });
 
   it("stops delivering after unsubscribe and isolates a failing subscriber", () => {
+    const injected = new Error("broken socket");
     const hub = new EventHub();
     const got: number[] = [];
     const off = hub.subscribe({ kind: "all" }, (e) => got.push(e.id));
     hub.subscribe({ kind: "all" }, () => {
-      throw new Error("broken socket");
+      throw injected;
     });
 
     hub.publish(event(1, "A"));

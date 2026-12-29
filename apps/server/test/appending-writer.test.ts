@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { realClock } from "@babojubot/process";
 import {
   manualClock,
@@ -47,7 +48,10 @@ function heldAppend(gates: Pick<TieredOwner, "gate" | "wait">, fail?: Error) {
     append: async (file: string, text: string) => {
       // 도움이 받은 파일과 글을 그대로 넘기는지 본다. 다른 입력은 쓰기 실패로 나간다.
       if (file !== "run.log" || text !== "더\n")
-        throw new Error(`unexpected append to ${file}`);
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_CALL",
+          what: `an append of ${JSON.stringify(text)} to ${file}`,
+        });
       calls++;
       await gate.wait(neverAborted);
       if (fail) throw fail;

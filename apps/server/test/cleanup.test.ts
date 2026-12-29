@@ -62,7 +62,7 @@ it("tells of what is left with the settings, signals each change, and drops it w
   ]);
 
   const unknown = await recheck();
-  expect(unknown.unconfirmed).toEqual([told[0]!.id]);
+  expect(unknown.unconfirmed).toEqual(told.map(({ id }) => id));
   expect(unknown.settings.cleanup).toEqual(told);
 
   const still = await recheck();

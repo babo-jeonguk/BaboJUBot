@@ -164,7 +164,7 @@ async function closedByStopping(
     "STOP_STREAM_CLOSED"
   );
   expect(ended).toBeInstanceOf(EventStreamFailure);
-  expect((ended as EventStreamFailure).detail).toEqual({
+  expect(ended).toHaveProperty("detail", {
     code: "CLOSED_BY_PEER",
     closeCode: 1006,
     reason: "",

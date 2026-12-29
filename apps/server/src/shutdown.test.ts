@@ -1,3 +1,4 @@
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { watchDiagnostics } from "@babojubot/process/test-support";
@@ -141,10 +142,12 @@ describe("closeStarted", () => {
     const started = awaitedLater(startup.promise);
     // 본문이 시작을 알리기 전에 실패해도 정리가 시작을 기다리며 멈추지 않는다.
     owner.atClose(() =>
-      startup.reject(new Error("the test ended before the start"))
+      startup.reject(
+        new TestEvidenceFailure({ code: "SETUP_FAILED", what: "the start" })
+      )
     );
     const closing = owner.acquire(
-      () => closeStarted(started, report, (describe) => (where = describe)),
+      () => closeStarted(started, report, (tell) => (where = tell)),
       "ends by itself",
       "closing what started"
     );

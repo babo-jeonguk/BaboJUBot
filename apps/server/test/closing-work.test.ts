@@ -59,12 +59,14 @@ vi.mock("@babojubot/db", async (original) => {
   const passing = async (script: Script, call: Script["heldCall"]) => {
     if (script.heldCall === call) await script.held.wait(neverAborted);
   };
+  const databaseDown = new Error("the database is down");
+  const lookupFailed = new Error("the lookup failed once");
   const ended = async (db: unknown) => {
     const { script: current } = doubles;
     const script = own(current, db);
     script.saves++;
     await passing(script, "run_end");
-    if (script.savesFail) throw new Error("the database is down");
+    if (script.savesFail) throw databaseDown;
     return real.stored("ended" as const, { events: [] });
   };
   return {
@@ -76,7 +78,7 @@ vi.mock("@babojubot/db", async (original) => {
       const { script: current } = doubles;
       const script = own(current, db);
       if (!filter) return script.claimed ? [script.claimed.run.agentId] : [];
-      if (++script.lookups === 1) throw new Error("the lookup failed once");
+      if (++script.lookups === 1) throw lookupFailed;
       await passing(script, "wake_lookup");
       return [];
     },

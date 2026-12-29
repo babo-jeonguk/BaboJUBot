@@ -1,4 +1,5 @@
 import { invariantBroken } from "@babojubot/contracts/failure";
+import { only } from "@babojubot/contracts/testing";
 import { insertOrganizationCreation, type Database } from "@babojubot/db";
 import { unusedDatabase } from "@babojubot/db/testing";
 import { realClock } from "@babojubot/process";
@@ -80,7 +81,7 @@ describe("draining a test server", () => {
     const round = testedRound(owner, realClock, "process");
     const t = await serveTest(round.owner, { runtime: agents.runtime });
     const creation = unkickedCreation(1);
-    const lead = creation.agents[0]!.id;
+    const lead = only(creation.agents, "the created Lead").id;
     await owner.step("WATCHED_WORK_STATE_WRITE", () =>
       insertOrganizationCreation(t.db, creation)
     );

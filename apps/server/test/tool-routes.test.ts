@@ -8,7 +8,7 @@ import {
   approvalSummaryListSchema,
   organizationDetailSchema,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
@@ -100,11 +100,9 @@ it("serves each organization tool at its method and path, and nothing else there
 
   const ids: Record<string, string> = {};
   const pathOf = (tool: OrgToolName) =>
-    orgTools[tool].path.replace(/:(\w+)/g, (_, name: string) => {
-      const id = ids[name];
-      if (!id) throw new Error(`${tool}: no ${name} yet`);
-      return id;
-    });
+    orgTools[tool].path.replace(/:(\w+)/g, (_, name: string) =>
+      present(ids[name], `${tool}'s ${name}`)
+    );
   const send = (
     method: string,
     path: string,
@@ -157,20 +155,23 @@ it("serves each organization tool at its method and path, and nothing else there
   const read = async (tool: OrgToolName) => {
     expect([tool, await idOf(call(tool))]).toEqual([
       tool,
-      ids[orgTools[tool].params[0]!],
+      ids[present(orgTools[tool].params[0], `the path parameter of ${tool}`)],
     ]);
   };
 
   await call("record_goal", goal);
   await call("request_initial_approval", initialRequest);
-  const [approval] = await get(
-    `/api/organizations/${org.id}/approvals`,
-    approvalSummaryListSchema
+  const approval = only(
+    await get(
+      `/api/organizations/${org.id}/approvals`,
+      approvalSummaryListSchema
+    ),
+    "the initial approval"
   );
   answered(
     await t.request(
       "POST",
-      `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
+      `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
       { decision: "approve" }
     ),
     200,
@@ -181,7 +182,10 @@ it("serves each organization tool at its method and path, and nothing else there
     organizationDetailSchema
   );
   expect(detail.stage).toBe("researching");
-  const worker = detail.agents.find((a) => a.role === "worker")!;
+  const worker = present(
+    detail.agents.find((a) => a.role === "worker"),
+    "a Worker of the approved team"
+  );
 
   ids.messageId = await idOf(call("send_message", { body: "시작합니다" }));
   await call("write_memory", { scope: "organization", content: "기준선" });

@@ -6,6 +6,7 @@ import {
   eventStreamPath,
   type Event,
 } from "@babojubot/contracts";
+import { TestEvidenceFailure, present } from "@babojubot/contracts/testing";
 import { listeningAddress } from "@babojubot/process";
 import {
   acquireListener,
@@ -22,7 +23,7 @@ import {
   testFolders,
 } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
+import { WebSocketServer, WebSocket } from "ws";
 import {
   organizationState,
   StreamLeftOpen,
@@ -75,11 +76,19 @@ async function streamServer() {
     url: `http://127.0.0.1:${port}`,
     /** 구독의 연결. 연결과 답은 구독하는 일(`ended`)이 내므로, 그것이 먼저 끝나면 그 끝으로 실패한다. */
     peer: async (ended: Acquiring<unknown> | Observation<unknown>) => {
-      const [socket, request] = (await owner.wait(
+      const [socket, request] = await owner.wait(
         connected,
         "ORGANIZATION_PEER_CONNECTED",
         { unless: ended }
-      )) as [WebSocket, http.IncomingMessage];
+      );
+      if (
+        !(socket instanceof WebSocket) ||
+        !(request instanceof http.IncomingMessage)
+      )
+        throw new TestEvidenceFailure({
+          code: "VALUE_MISSING",
+          what: "the subscription's connection and its request",
+        });
       return {
         path: request.url,
         socket,
@@ -125,7 +134,7 @@ describe("reading an organization's state on its Events", () => {
     const values = ["not yet", "not yet", "done"];
     const ended = waiting(server.url, async () => {
       order.push("read");
-      return values.shift()!;
+      return present(values.shift(), "the next value to read");
     });
     const peer = await server.peer(ended);
     expect(peer.path).toBe(
@@ -397,7 +406,7 @@ describe("reading an organization's state on its Events", () => {
         { signal: stop.signal, timers: clock }
       ).then(
         () => "ended without a failure",
-        (failure: unknown) => failure
+        (reason: unknown) => reason
       ),
       "the tool's wait"
     );

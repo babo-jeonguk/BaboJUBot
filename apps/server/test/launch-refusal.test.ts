@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { present, answered } from "@babojubot/contracts/testing";
 import { runSummaryListSchema } from "@babojubot/contracts";
 import { TreeLaunchRefused } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
@@ -36,11 +36,14 @@ it("fails the run with the reason when the program is refused for want of a supe
   });
   const { researching, say } = serverHelpers(() => t);
   const latestRun = async (id: string) =>
-    answered(
-      await t.request("GET", `/api/organizations/${id}/runs`),
-      200,
-      runSummaryListSchema
-    )[0]!;
+    present(
+      answered(
+        await t.request("GET", `/api/organizations/${id}/runs`),
+        200,
+        runSummaryListSchema
+      )[0],
+      "the latest run"
+    );
   const org = await researching(agents, "감독 실행기 없음");
 
   refuse = true;
