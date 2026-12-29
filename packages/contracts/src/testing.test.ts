@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   answered,
   beforeCall,
+  ofKind,
   only,
   present,
   refused,
@@ -259,6 +260,34 @@ describe("only", () => {
     const run = { id: "a" };
     expect(only([run], "the run")).toBe(run);
     expect(only([0], "the count")).toBe(0);
+  });
+});
+
+describe("ofKind", () => {
+  type Plan = { kind: "edit"; id: string } | { kind: "linked"; linkId: string };
+  const planned = (kind: Plan["kind"]): Plan =>
+    kind === "edit" ? { kind, id: "a" } : { kind, linkId: "b" };
+
+  it("gives back the value itself with the type of that kind", () => {
+    const plan = planned("edit");
+    const edit = ofKind(plan, "edit", "the plan");
+    expect(edit).toBe(plan);
+    expectTypeOf(edit).toEqualTypeOf<{ kind: "edit"; id: string }>();
+  });
+
+  it("refuses another kind and names both", () => {
+    expect(
+      evidenceOf(() => ofKind(planned("linked"), "edit", "the plan"))
+    ).toEqual({
+      code: "UNEXPECTED_KIND",
+      what: "the plan",
+      expected: "edit",
+      actual: "linked",
+    });
+    // @ts-expect-error 없는 갈래의 이름은 받지 않는다.
+    expect(() => ofKind(planned("edit"), "gone", "the plan")).toThrow(
+      TestEvidenceFailure
+    );
   });
 });
 

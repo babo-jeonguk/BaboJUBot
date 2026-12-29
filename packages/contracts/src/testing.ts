@@ -171,6 +171,23 @@ export function only<T>(values: readonly T[], what: string): NonNullable<T> {
   return present(values[0], what);
 }
 
+/** 갈래가 있는 값 가운데 이 시험이 이어 갈 갈래. 어느 갈래인지가 제품의 답이면 이것 대신 그 답을 비교한다. */
+export function ofKind<T extends { kind: string }, K extends T["kind"]>(
+  value: T,
+  kind: K,
+  what: string
+): Extract<T, { kind: K }> {
+  const matches = (given: T): given is Extract<T, { kind: K }> =>
+    given.kind === kind;
+  if (matches(value)) return value;
+  throw new TestEvidenceFailure({
+    code: "UNEXPECTED_KIND",
+    what,
+    expected: kind,
+    actual: value.kind,
+  });
+}
+
 /**
  * 진짜 함수를 부르기 직전에 인수를 본다. `before`는 답을 바꾸지 못하고, 동기로 던지면 진짜 함수를 부르지 않는다.
  * `new`로 부르는 것과 전용 `promisify`가 있는 함수(`exec`, `execFile`)를 그렇게 바꾼 것에는 닿지 않는다.
