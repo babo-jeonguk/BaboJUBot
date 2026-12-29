@@ -568,9 +568,9 @@ describe("startProcess on Windows", needs("windows-job"), () => {
   describe("finds and starts the same program as cross-spawn", () => {
     // 두 길 모두 이 프로세스의 PATHEXT로 확장자를 고른다. 컴퓨터마다 다른 차례에 기대값이 걸리지 않게 정해 둔다.
     beforeEach(() => {
-      owner.atClose(() => {
+      owner.restore(() => {
         vi.unstubAllEnvs();
-      });
+      }, "restoring the environment");
       vi.stubEnv("PATHEXT", ".COM;.EXE;.BAT;.CMD");
     });
 
