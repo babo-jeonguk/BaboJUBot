@@ -1,6 +1,7 @@
 import { realClock, type Clock } from "@babojubot/process";
 import { z } from "zod";
 import { fieldsOf } from "@babojubot/contracts";
+import { saysLoginProblem } from "./process.ts";
 import { startProcess } from "./start-process.ts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 
@@ -29,6 +30,11 @@ export class ProtocolRejection extends Error {
     return test(this.#peerMessage);
   }
 }
+
+/** 어느 요청이든 로그인 때문에 거절했으면 실행 시도는 로그인이 필요하다. */
+export const refusedForLogin = (error: unknown): boolean =>
+  error instanceof ProtocolRejection &&
+  error.peerMessageMatches(saysLoginProblem);
 
 /** 거절도 성공도 아니다. 연결은 그대로이며 닫을지는 부르는 쪽이 정한다. */
 export class ProtocolTimeout extends Error {

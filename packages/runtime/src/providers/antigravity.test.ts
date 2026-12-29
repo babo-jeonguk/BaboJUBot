@@ -77,7 +77,7 @@ const opening = [
 ];
 async function run(
   steps: Record<string, unknown>[],
-  options: { model?: string } = {}
+  options: { model?: string; previousSession?: { id: string } } = {}
 ) {
   const root = await folders.within(folders.make("agy-acp-"), "AGY_ACP_FOLDER");
   const fixture = path.join(root, "fixture.json");
@@ -98,7 +98,7 @@ async function run(
     }).adapter.execute(
       {
         ...request(),
-        ...(options.model ? { model: options.model } : {}),
+        ...options,
         workspace: { cwd: root, organization: root, personal: root, peers: [] },
       },
       { signal: new AbortController().signal, emit: async () => {} }
@@ -231,22 +231,41 @@ it("does not run on another model when the chosen one cannot be selected", async
   expect(result.error).toContain("모델");
 });
 
-it("reports a run without a login as needing one", async () => {
-  const { result } = await run([
-    { input: { method: "initialize" } },
-    rpc(1, { result: { protocolVersion: 1 } }),
-    { input: { method: "session/new" } },
-    rpc(2, { error: { code: -32000, message: "Authentication required" } }),
-    { inputEnd: true },
-    { exit: 0 },
-  ]);
-  expect(result).toEqual({
-    stopReason: "failed",
-    error: expect.any(String),
-    errorCode: "login_required",
-    summary: null,
-    usage: null,
-    nextSession: null,
+describe("a request the program refuses for the login", () => {
+  const refused = (id: number) =>
+    rpc(id, { error: { code: -32000, message: "Authentication required" } });
+  const initialized = opening.slice(0, 2);
+
+  it.each([
+    ["initialize", [refused(1)], {}],
+    ["session/new", [...initialized, refused(2)], {}],
+    [
+      "session/load",
+      [...initialized, refused(2)],
+      { previousSession: { id: "saved" } },
+    ],
+    ["session/set_model", [...opening, refused(3)], { model: "chosen" }],
+    ["session/prompt", [...opening, refused(3)], {}],
+  ])("needs a login after %s", async (method, steps, options) => {
+    const { result } = await run(
+      [
+        ...steps.slice(0, -1),
+        { input: { method } },
+        ...steps.slice(-1),
+        // 다른 요청을 더 보내지 않고 입력을 닫는다.
+        { inputEnd: true },
+        { exit: 0 },
+      ],
+      options
+    );
+    expect(result).toEqual({
+      stopReason: "failed",
+      error: expect.any(String),
+      errorCode: "login_required",
+      summary: null,
+      usage: null,
+      nextSession: null,
+    });
   });
 });
 

@@ -1303,6 +1303,41 @@ describe("one app-server connection per call", () => {
       });
     });
 
+    describe("when the program refuses a request for the login", () => {
+      const refused = {
+        error: { code: -32600, message: "Authentication required" },
+      };
+      it.each([
+        ["initialize", [], request()],
+        ["thread/start", ["initialized"], request()],
+        ["thread/resume", ["initialized"], resumed()],
+        ["turn/start", ["initialized", "thread/start"], request()],
+      ])("needs a login after %s", async (method, between, asked) => {
+        const t = await scripted({
+          "thread/start": [thread],
+          [method]: [refused],
+        });
+        const result = await folders.within(
+          t.provider.adapter.execute(asked, watch().control()),
+          "PROVIDER_EXECUTE"
+        );
+        expect(result).toEqual({
+          stopReason: "failed",
+          error: expect.any(String),
+          errorCode: "login_required",
+          summary: null,
+          usage: null,
+          nextSession: null,
+        });
+        // 거절된 요청이 마지막이다: 새 세션으로 다시 시작하지 않는다.
+        expect(await t.methods()).toEqual([
+          ...(method === "initialize" ? [] : ["initialize"]),
+          ...between,
+          method,
+        ]);
+      });
+    });
+
     it("tries the new thread only once when it is refused too", async () => {
       const refused = { error: { code: -32600, message: "no" } };
       const t = await scripted({
