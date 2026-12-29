@@ -182,7 +182,7 @@ test("every development script format gets the script rules", async () => {
   );
 });
 
-test("every code file that is not a test gets the failure rules, wherever it lies", async () => {
+test("every code file that is not a test gets the failure and asserted type rules, wherever it lies", async () => {
   const gaps = new Set();
   for (const file of codeInRepository()) {
     if (isTestFile(file) || (await eslint.isPathIgnored(file))) continue;
@@ -193,7 +193,12 @@ test("every code file that is not a test gets the failure rules, wherever it lie
       "product/no-bare-error",
       "product/named-failure",
       "product/sync-command-timeout",
+      "product/no-definite-assignment",
       "@typescript-eslint/no-floating-promises",
+      "@typescript-eslint/no-unsafe-type-assertion",
+      "@typescript-eslint/no-unnecessary-type-assertion",
+      "@typescript-eslint/no-non-null-assertion",
+      "@typescript-eslint/no-shadow",
     ])
       if (!isError(set[rule])) gaps.add(file);
   }

@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { isRecord } from "@babojubot/contracts";
 import { FakeFault } from "@babojubot/process/fake-end";
 import { answerFakeDocker, stateUnreadable } from "./fake-docker-requests.ts";
 
@@ -22,8 +23,6 @@ type State = {
   keepOnRemove?: boolean;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const isRecordOf = <T>(
   value: unknown,
   each: (item: unknown) => item is T
@@ -242,12 +241,19 @@ await answerFakeDocker(
           dockerfile !== state.dockerfile
         )
           return undefined;
-        return { recipe, invocation, dockerfile };
+        const [, base] = /^FROM (.+)$/m.exec(dockerfile) ?? [];
+        if (base === undefined)
+          throw new FakeFault({
+            code: "SCENE_INVALID",
+            scene: "the Dockerfile has no FROM line",
+          });
+        return { recipe, invocation, dockerfile, base };
       },
       reply(request: {
         recipe: string;
         invocation: string;
         dockerfile: string;
+        base: string;
       }) {
         const labels: Labels = {};
         for (const flag of [request.recipe, request.invocation]) {
@@ -257,14 +263,13 @@ await answerFakeDocker(
         for (const [, key, value] of request.dockerfile.matchAll(
           /^LABEL ([^=]+)="([^"]*)"$/gm
         ))
-          labels[key!] = value!;
+          if (key !== undefined && value !== undefined) labels[key] = value;
         const id = `sha256:${createHash("sha256")
           .update(request.dockerfile + JSON.stringify(labels))
           .digest("hex")}`;
         state.images[id] = { labels };
-        const base = /^FROM (.+)$/m.exec(request.dockerfile)![1]!;
         if (state.moveBaseOnBuild !== undefined) {
-          state.tags[base] = state.moveBaseOnBuild;
+          state.tags[request.base] = state.moveBaseOnBuild;
           state.images[state.moveBaseOnBuild] ??= { labels: {} };
         }
         console.log(id);

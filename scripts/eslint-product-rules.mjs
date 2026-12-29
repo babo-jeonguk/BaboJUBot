@@ -148,6 +148,25 @@ const noAssertionOnParsedData = {
   },
 };
 
+const noDefiniteAssignment = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description: "Disallow declaring a value as assigned when it is not",
+    },
+    schema: [],
+    messages: {
+      definite:
+        "`let x!: T`는 아직 넣지 않은 값을 넣은 것으로 읽게 합니다. Promise의 resolve를 밖으로 꺼내는 자리면 `Promise.withResolvers()`를 쓰고, 그 밖에는 값을 얻은 뒤에 선언하세요.",
+    },
+  },
+  create: (context) => ({
+    ":matches(VariableDeclarator, PropertyDefinition, AccessorProperty)[definite=true]":
+      (node) => context.report({ node, messageId: "definite" }),
+  }),
+};
+
 /** `Reflect.has`는 저장소에 쓰는 곳이 없어 보지 않는다. */
 const noComputedIn = {
   meta: {
@@ -3790,6 +3809,7 @@ export default {
     "no-separator-comment": noSeparatorComment,
     "max-comment-lines": maxCommentLinesRule,
     "no-assertion-on-parsed-data": noAssertionOnParsedData,
+    "no-definite-assignment": noDefiniteAssignment,
     "no-computed-in": noComputedIn,
     "no-file-url-pathname": noFileUrlPathname,
     "sync-command-timeout": syncCommandTimeout,

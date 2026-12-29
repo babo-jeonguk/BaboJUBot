@@ -87,7 +87,7 @@ export function quietCreation(
  * 그래서 조직을 만든 응답보다 그 실행 시도가 먼저 시작해도 쌓은 순서가 어긋나지 않는다.
  */
 export function scriptedAgents({
-  created = (request) => defaultScriptSelector(request)!,
+  created = (request) => defaultScriptSelector(request),
 }: { created?: Script | ScriptSelector } = {}) {
   const runs: { request: RunRequest; state: ScriptState }[] = [];
   const queued = new Map<string, (Script | ScriptSelector)[]>();
@@ -97,7 +97,7 @@ export function scriptedAgents({
       : queued.get(request.identity.agentId)?.shift();
     const script =
       (typeof next === "function" ? next(request) : next) ??
-      defaultScriptSelector(request)!;
+      defaultScriptSelector(request);
     return {
       ...script,
       summary: (state) => {

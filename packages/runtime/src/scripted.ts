@@ -906,7 +906,7 @@ export function demoWorkerScript(request: RunRequest): Script {
   };
 }
 
-export const defaultScriptSelector: ScriptSelector = (request) =>
+export const defaultScriptSelector = (request: RunRequest): Script =>
   request.context.agent.role === "lead"
     ? demoLeadScript(request)
     : demoWorkerScript(request);
