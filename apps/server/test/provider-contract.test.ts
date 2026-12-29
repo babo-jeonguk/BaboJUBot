@@ -13,7 +13,7 @@ import {
   type WakeReason,
   conversationSummaryListSchema,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import {
   createFakeProvider,
   defaultFakeUsage,
@@ -25,7 +25,13 @@ import { testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { chatMessages, goal, idle, scriptedAgents } from "./scenarios.ts";
+import {
+  leadOf,
+  chatMessages,
+  goal,
+  idle,
+  scriptedAgents,
+} from "./scenarios.ts";
 import {
   readinessResettled,
   serveTest,
@@ -50,11 +56,24 @@ const get = async <S extends z.ZodType>(
 const settings = (t: ServedTest) =>
   get(t, "/api/providers", providerSettingsSchema);
 const readinessOf = async (t: ServedTest, provider: string) =>
-  (await settings(t)).providers.find((p) => p.id === provider)!.readiness;
+  present(
+    (await settings(t)).providers.find((p) => p.id === provider),
+    "the provider's settings"
+  ).readiness;
 const runsOf = (t: ServedTest, orgId: string) =>
   get(t, `/api/organizations/${orgId}/runs`, runSummaryListSchema);
 const bodies = (reasons: WakeReason[]) =>
   reasons.flatMap((r) => (r.kind === "owner_message" ? [r.body] : []));
+
+/** 조직의 가장 최근 실행 시도의 상세. */
+const newestRunOf = async (t: ServedTest, orgId: string) => {
+  const [newest] = await runsOf(t, orgId);
+  return get(
+    t,
+    `/api/organizations/${orgId}/runs/${present(newest, "the newest run").id}`,
+    runDetailSchema
+  );
+};
 
 /** gate에서 멈췄다가 열리면 받은 깨우기에 답장하는 Lead 시나리오. */
 const holding = (gate: ReturnType<typeof owner.gate>): Script => ({
@@ -77,8 +96,8 @@ async function serverWith({
 } = {}) {
   const agents = scriptedAgents({ created: idle });
   const tokens = new Map<string, string>();
-  const connection = (id: string, settings: FakeProviderSettings) => {
-    const inner = wrap(agents.runtimeWith(settings), id);
+  const connection = (id: string, setup: FakeProviderSettings) => {
+    const inner = wrap(agents.runtimeWith(setup), id);
     return createFakeProvider({
       id,
       label: id,
@@ -109,15 +128,18 @@ async function createOrganization(
   });
   const org = answered(res, 201, organizationDetailSchema);
   await t.drain();
-  const [conversation] = await get(
-    t,
-    `/api/organizations/${org.id}/conversations`,
-    conversationSummaryListSchema
+  const conversation = only(
+    await get(
+      t,
+      `/api/organizations/${org.id}/conversations`,
+      conversationSummaryListSchema
+    ),
+    "the Lead conversation"
   );
   return {
     ...org,
-    lead: org.agents.find((a) => a.role === "lead")!,
-    conversationId: conversation!.id,
+    lead: leadOf(org),
+    conversationId: conversation.id,
   };
 }
 
@@ -154,7 +176,15 @@ async function heldLead(
     );
   const received = () =>
     agents.of(org.lead.id).map((r) => bodies(r.request.wakeReasons));
-  return { org, gate, running: running!, queue, received, tokens, t };
+  return {
+    org,
+    gate,
+    running: present(running, "the held run"),
+    queue,
+    received,
+    tokens,
+    t,
+  };
 }
 
 describe("steering into the running run", () => {
@@ -216,20 +246,24 @@ describe("steering into the running run", () => {
       await send(t, org.id, "안녕하세요");
       await t.drain();
       await t.deliverNotifications();
-      const message = (
-        await get(
-          t,
-          "/api/channels/fake/messages",
-          fakeChannelMessageSchema.array()
-        )
-      ).find((m) => m.organizationId === org.id && m.kind === "lead_message")!;
+      const message = present(
+        (
+          await get(
+            t,
+            "/api/channels/fake/messages",
+            fakeChannelMessageSchema.array()
+          )
+        ).find((m) => m.organizationId === org.id && m.kind === "lead_message"),
+        "the Lead message sent out"
+      );
       const gate = owner.gate();
       agents.queue(org.lead.id, holding(gate));
       await send(t, org.id, "긴 일을 시작해 주세요");
       await owner.wait(gate.arrived, "PROVIDER_CONTRACT_RUN_HELD");
-      const running = (await runsOf(t, org.id)).find(
-        (r) => r.status === "running"
-      )!;
+      const running = present(
+        (await runsOf(t, org.id)).find((r) => r.status === "running"),
+        "the running run"
+      );
 
       const replied = await t.request(
         "POST",
@@ -291,11 +325,15 @@ describe("provider readiness", () => {
     });
     const [fake, fake2] = (await settings(t)).providers;
     expect(fake).toMatchObject({
-      readiness: { status: "ready", reason: null, checking: false },
+      readiness: {
+        status: "ready",
+        reason: null,
+        checking: false,
+        checkedAt: expect.any(String),
+      },
       loginCommand: "babojubot-fake login",
     });
-    expect(fake!.readiness.checkedAt).not.toBeNull();
-    expect(fake2!.readiness).toMatchObject({
+    expect(fake2?.readiness).toMatchObject({
       status: "not_ready",
       reason: "product_login_missing",
     });
@@ -325,7 +363,7 @@ describe("provider readiness", () => {
       "/api/providers/fake-2/readiness"
     );
     expect(
-      answered(rechecked, 200, providerSettingsSchema).providers[1]!.readiness
+      answered(rechecked, 200, providerSettingsSchema).providers[1]?.readiness
     ).toMatchObject({ status: "ready", reason: null, checking: false });
     // 확인을 시작할 때와 끝낼 때 다시 불러오라는 신호가 간다.
     // 이 요청은 확인을 끝낸 뒤 답하므로 두 신호 모두 응답 전에 나갔다.
@@ -369,7 +407,7 @@ describe("provider readiness", () => {
                 if (started < 0) return { status: "ready", reason: null };
                 const n = checks - started;
                 if (n === 1) await older.wait(signal);
-                return results[n - 1]!;
+                return present(results[n - 1], "the result of the check");
               },
             }
           : adapter,
@@ -383,7 +421,7 @@ describe("provider readiness", () => {
     });
     const second = await t.request("POST", "/api/providers/fake-2/readiness");
     expect(
-      answered(second, 200, providerSettingsSchema).providers[1]!.readiness
+      answered(second, 200, providerSettingsSchema).providers[1]?.readiness
     ).toMatchObject({ reason: "credentials_invalid", checking: false });
 
     older.open();
@@ -487,14 +525,7 @@ describe("usage in the run detail", () => {
     });
     const usageOf = async (provider: string) => {
       const org = await createOrganization(t, `사용량 ${provider}`, provider);
-      const [run] = await runsOf(t, org.id);
-      return (
-        await get(
-          t,
-          `/api/organizations/${org.id}/runs/${run!.id}`,
-          runDetailSchema
-        )
-      ).usage;
+      return (await newestRunOf(t, org.id)).usage;
     };
     expect(await usageOf("fake")).toEqual(defaultFakeUsage);
     expect(await usageOf("fake-2")).toEqual({
@@ -535,14 +566,7 @@ describe("usage numbers outside the contract", () => {
     await send(t, bad.id, "잘못된 사용량");
     await send(t, good.id, "정상 사용량");
     await t.drain();
-    const latest = async (orgId: string) => {
-      const [run] = await runsOf(t, orgId);
-      return get(
-        t,
-        `/api/organizations/${orgId}/runs/${run!.id}`,
-        runDetailSchema
-      );
-    };
+    const latest = (orgId: string) => newestRunOf(t, orgId);
     const badRun = await latest(bad.id);
     expect(badRun.status).toBe("completed");
     expect(badRun.error).toBeNull();
@@ -561,11 +585,14 @@ describe("usage numbers outside the contract", () => {
     await send(t, bad.id, "다음 실행");
     await send(t, good.id, "다음 실행");
     await t.drain();
-    expect(previous.get(bad.id)!.at(-1)).toEqual({
+    expect(previous.get(bad.id)?.at(-1)).toEqual({
       id: `session-${badRun.id}`,
     });
-    const goodRun = (await runsOf(t, good.id))[1]!;
-    expect(previous.get(good.id)!.at(-1)).toEqual({
+    const goodRun = present(
+      (await runsOf(t, good.id))[1],
+      "the run before the newest"
+    );
+    expect(previous.get(good.id)?.at(-1)).toEqual({
       id: `session-${goodRun.id}`,
     });
   });
@@ -591,16 +618,16 @@ describe("usage numbers outside the contract", () => {
     const org = await createOrganization(t, "계약 위반 조직");
     await send(t, org.id, "깨진 종료");
     await t.drain();
-    const [run] = await runsOf(t, org.id);
-    expect(run!.status).toBe("failed");
-    expect(run!.error).toBe(
+    const run = await newestRunOf(t, org.id);
+    expect(run.status).toBe("failed");
+    expect(run.error).toBe(
       "프로바이더가 계약 밖의 종료 결과를 돌려주었습니다."
     );
     // 진단에는 프로바이더가 돌려준 값 대신 원인 코드만 남긴다(CODING_STANDARDS.md#product-code).
     expect(error.seen()).toEqual([
       {
         event: "runs.result-invalid",
-        fields: { runId: run!.id },
+        fields: { runId: run.id },
         cause: "ZodError",
       },
     ]);

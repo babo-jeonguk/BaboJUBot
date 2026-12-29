@@ -406,7 +406,7 @@ describe("reading an organization's state on its Events", () => {
         { signal: stop.signal, timers: clock }
       ).then(
         () => "ended without a failure",
-        (reason: unknown) => reason
+        (ended: unknown) => ended
       ),
       "the tool's wait"
     );

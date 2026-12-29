@@ -279,13 +279,13 @@ it.for(units)(
   needs(links),
   async (unit) => {
     const items = unitPlans(unit).flatMap((plan) => [
-      { plan, present: true },
-      { plan, present: false },
+      { plan, hasOutside: true },
+      { plan, hasOutside: false },
     ]);
     const tries = await unitTries();
     const results = await tries(
       items,
-      ({ present }) => present,
+      ({ hasOutside }) => hasOutside,
       ({ plan }, { root, base }) =>
         launch(base, {
           ...plan,

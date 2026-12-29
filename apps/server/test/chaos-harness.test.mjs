@@ -45,8 +45,14 @@ import {
   orIfMissing,
   settled,
 } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
 import { awaitClusterEnd } from "@babojubot/db/admin";
-import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
+import {
+  launchTree,
+  listeningAddress,
+  prepareSupervisor,
+  realClock,
+} from "@babojubot/process";
 import { watchClusterEnd } from "@babojubot/db/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
@@ -260,9 +266,9 @@ describe("chaos harness budget gate", () => {
       },
       { live: true, brief: "brief", wrote: () => {}, ...files }
     );
-    const run = (n, signal = new AbortController().signal) =>
+    const runNth = (n, signal = new AbortController().signal) =>
       connection.adapter.execute(gatedRun(n), { signal, emit: async () => {} });
-    return { dir, run, seen, ledger: createLedger(files.ledgerFile) };
+    return { dir, run: runNth, seen, ledger: createLedger(files.ledgerFile) };
   }
 
   it("starts no live run beyond the total budget and keeps the token in a 0600 file only while it runs", async () => {
@@ -370,6 +376,7 @@ describe("chaos harness budget gate", () => {
       deadlineAt: Date.now() + 60_000,
     });
     const controller = new AbortController();
+    const notStarted = new Error("must not start");
     let executed = false;
     const connection = gateConnection(
       {
@@ -386,7 +393,7 @@ describe("chaos harness budget gate", () => {
           },
           async execute() {
             executed = true;
-            throw new Error("must not start");
+            throw notStarted;
           },
         },
       },
@@ -821,9 +828,12 @@ describe("chaos harness on a fake connection", () => {
       cap: stageTierMs.boot,
       unless: run,
     });
-    if (home === undefined || postgresEnd === undefined)
-      throw new Error("the scene did not run");
-    expect(postgresEnd()).toMatchObject({ why: "held" });
+    const sceneHome = present(home, "the home of the scene");
+    const seenPostgresEnd = present(
+      postgresEnd,
+      "the watch of the scene's Postgres"
+    );
+    expect(seenPostgresEnd()).toMatchObject({ why: "held" });
     clock.advance(limits.sceneMs);
     const { summary } = await owner.within(run, "CHAOS_RUN");
     const [scene] = summary.scenes;
@@ -853,8 +863,8 @@ describe("chaos harness on a fake connection", () => {
       problems: 0,
       failures: [],
     });
-    expect(postgresEnd()).toEqual({ end: "ended" });
-    expect(entryState(home)).toBe("absent");
+    expect(seenPostgresEnd()).toEqual({ end: "ended" });
+    expect(entryState(sceneHome)).toBe("absent");
   });
 
   it("stops new live runs once the budget is used and leaves later scenes not run", async () => {
@@ -962,6 +972,9 @@ describe("chaos harness on a fake connection", () => {
     const reason = new StoppedBySignal("SIGINT");
     const bodyStarted = owner.signal();
     let bodyRunning;
+    const failure = Object.assign(new Error("late"), {
+      code: "SCENE_LATE_FAILURE",
+    });
     const late = {
       id: "a",
       title: "본문 끝",
@@ -976,9 +989,7 @@ describe("chaos harness on a fake connection", () => {
           else ctx.signal.addEventListener("abort", stopped, { once: true });
         });
         bodyRunning = ctx.server.running;
-        throw Object.assign(new Error("late"), {
-          code: "SCENE_LATE_FAILURE",
-        });
+        throw failure;
       },
     };
     const running = chaosRun({
@@ -1019,8 +1030,10 @@ describe("chaos harness on a fake connection", () => {
     const reason = new StoppedBySignal("SIGINT");
     let steerSeen = false;
     let steers = 0;
-    const base = sceneById("g");
-    if (base === undefined) throw new Error("scene g is missing");
+    const base = present(sceneById("g"), "scene g");
+    const late = Object.assign(new Error("late"), {
+      code: "STEER_LATE_FAILURE",
+    });
     const wrapped = (ctx) =>
       Object.create(ctx, {
         api: {
@@ -1033,9 +1046,7 @@ describe("chaos harness on a fake connection", () => {
                 const answer = ctx.api(...request);
                 stop.abort(reason);
                 await settled(answer);
-                throw Object.assign(new Error("late"), {
-                  code: "STEER_LATE_FAILURE",
-                });
+                throw late;
               }
             }
             return ctx.api(...request);
@@ -1073,8 +1084,13 @@ describe("chaos harness on a fake connection", () => {
   it("waits for the steer sent across the kill when the kill fails and records its late failure", async () => {
     let steerSeen = false;
     let steers = 0;
-    const base = sceneById("g");
-    if (base === undefined) throw new Error("scene g is missing");
+    const base = present(sceneById("g"), "scene g");
+    const late = Object.assign(new Error("late"), {
+      code: "STEER_LATE_FAILURE",
+    });
+    const refusedKill = Object.assign(new Error("kill refused"), {
+      code: "KILL_REFUSED",
+    });
     const wrapped = (ctx) => {
       let kills = 0;
       /** @type {PromiseWithResolvers<void>} */
@@ -1085,9 +1101,7 @@ describe("chaos harness on a fake connection", () => {
             kills += 1;
             if (kills === 2) {
               killRefused.resolve();
-              throw Object.assign(new Error("kill refused"), {
-                code: "KILL_REFUSED",
-              });
+              throw refusedKill;
             }
             return ctx.server.kill();
           },
@@ -1105,9 +1119,7 @@ describe("chaos harness on a fake connection", () => {
                 await settled(answer);
                 // 두 번째 kill 전에 장면이 멈추면 kill은 오지 않는다: 그 멈춤으로 끝낸다. 둘 다 정해졌으면 먼저 적은 kill이 이긴다.
                 await Promise.race([killRefused.promise, stopWait(ctx.signal)]);
-                throw Object.assign(new Error("late"), {
-                  code: "STEER_LATE_FAILURE",
-                });
+                throw late;
               }
             }
             return ctx.api(...request);
@@ -1145,8 +1157,7 @@ describe("chaos harness on a fake connection", () => {
 
   /** 두 번째 끼워 넣기를 기다리는 `readOnWrite`에 `around`를 두른 장면 g의 결과. `cut`은 그 요청의 끝을 기다린다. */
   async function steerKillWith({ beforeSteer, around }) {
-    const base = sceneById("g");
-    if (base === undefined) throw new Error("scene g is missing");
+    const base = present(sceneById("g"), "scene g");
     let steers = 0;
     const cut = owner.gate();
     const wrapped = (ctx) =>
@@ -1289,6 +1300,9 @@ describe("chaos harness on a fake connection", () => {
   });
 
   it("keeps a failure of work handed alongside that ends while the scene body still runs", async () => {
+    const early = Object.assign(new Error("early"), {
+      code: "ALONGSIDE_EARLY_FAILURE",
+    });
     const alongsides = {
       id: "a",
       title: "함께 돌린 일의 이른 실패",
@@ -1296,9 +1310,7 @@ describe("chaos harness on a fake connection", () => {
       database: "ephemeral",
       async run(ctx) {
         ctx.alongside(async () => {
-          throw Object.assign(new Error("early"), {
-            code: "ALONGSIDE_EARLY_FAILURE",
-          });
+          throw early;
         });
         await sceneTools.setupOrg(ctx, "Chaos alongside");
         return { checks: [check("body_ran", true)], observations: {} };
@@ -1390,16 +1402,14 @@ describe("chaos harness on a fake connection", () => {
       { port: 0, host: "127.0.0.1" },
       "the server answering text"
     );
-    const address = listener.address();
-    if (address === null || typeof address === "string")
-      throw new Error("the server has no port");
+    const { port } = listeningAddress(listener);
     const answered = (id, status, ask) => ({
       id,
       title: "글로 온 답",
       minLiveRuns: 0,
       database: "ephemeral",
       async run(ctx) {
-        ctx.server.info.url = `http://127.0.0.1:${address.port}/${status}`;
+        ctx.server.info.url = `http://127.0.0.1:${port}/${status}`;
         await ask(ctx);
       },
     });
@@ -1529,8 +1539,7 @@ describe("chaos harness on a fake connection", () => {
       )
     );
     await owner.wait(owner.observe(leader, "exit"), "CHAOS_LEADER_EXIT");
-    const group = leader.pid;
-    if (group === undefined) throw new Error("the leader did not start");
+    const group = present(leader.pid, "the process id of the leader");
     await lifelines.connected("member");
     let home;
     // 남은 구성원은 시험의 작업 폴더에서 돌고 출력도 받지 않아 홈의 파일을 쥐지 않는다. 홈은 장면 서버를 쓰던 harness의 결과를 받은 뒤에만
@@ -1565,25 +1574,22 @@ describe("chaos harness on a fake connection", () => {
       connection: "fake-live",
       scenes: [planted],
     });
-    if (home === undefined) throw new Error("the scene did not run");
+    const madeHome = present(home, "the home of the scene");
     const [scene] = summary.scenes;
     // harness는 장면 서버의 정리(`dispose`)가 거절해도 이행하고 그 결과를 장면의 정리 칸에 적는다. 그래서 홈은 그 칸이 장면 서버의 정지와
     // harness 폴더 지우기(서버·시험용 명령의 끝을 모두 확인했을 때만 지운다)를 보이고, 홈에서 Postgres가 돌지 않음을 그 끝의 증거로도
     // 확인한 뒤에만 넘겨받는다. 확인하지 못하면 홈을 남긴다.
-    if (
-      scene.cleanup.serverStopped !== true ||
-      scene.cleanup.harness !== "removed"
-    )
-      throw new Error(
-        `the scene server using ${home} was not confirmed ended (${JSON.stringify(scene.cleanup)}), so its home is kept`
-      );
+    expect(
+      scene.cleanup,
+      `the scene server using ${madeHome} was not confirmed ended, so its home is kept`
+    ).toMatchObject({ serverStopped: true, harness: "removed" });
     requireHomePostgresEnded(
-      home,
+      madeHome,
       await owner.step("CHAOS_HOME_POSTGRES", () =>
-        awaitClusterEnd(homePostgres(home), 0)
+        awaitClusterEnd(homePostgres(madeHome), 0)
       )
     );
-    owner.adopt(home);
+    owner.adopt(madeHome);
     expect(scene.outcome).toBe("failed");
     expect(scene.cleanup).toEqual({
       serverStopped: true,
@@ -1600,7 +1606,7 @@ describe("chaos harness on a fake connection", () => {
     // 사람이 정리할 수 있게 기록을 지우지 않는다.
     expect(
       entryState(
-        path.join(home, "providers/opencode/processes", `${group}.json`)
+        path.join(madeHome, "providers/opencode/processes", `${group}.json`)
       )
     ).toBe("present");
   });
@@ -1730,8 +1736,7 @@ describe("scene server cleanup", () => {
     /** @type {string | undefined} */
     let removed;
     const { cleanup, harnessDir, home } = await testedScene(async () => {
-      if (removed === undefined) throw new Error("the home was not made");
-      await removeFolderWithin(removed);
+      await removeFolderWithin(present(removed, "the home of the scene"));
       return { home: /** @type {FolderEnd} */ ("removed") };
     });
     removed = home;

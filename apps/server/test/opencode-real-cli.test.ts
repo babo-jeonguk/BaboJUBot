@@ -1,4 +1,4 @@
-import type { z } from "zod";
+import { z } from "zod";
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -13,14 +13,19 @@ import {
   runDetailSchema,
   taskCommentSchema,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import {
+  only,
+  present,
+  TestEvidenceFailure,
+  answered,
+} from "@babojubot/contracts/testing";
 import {
   createFakeProviders,
   createOpenCodeProvider,
 } from "@babojubot/runtime";
 import { intentsOf } from "@babojubot/db/testing";
 import { describe, expect, it } from "vitest";
-import { calls, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import { leadOf, calls, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
   authMarker,
   modelSecret,
@@ -70,9 +75,10 @@ async function versionOf(candidate: string) {
     { cancel: { endMs: stageTierMs.step } }
   );
   if (ran.code !== 0)
-    throw new Error(
-      `${candidate} --version ended with ${ran.code ?? ran.signal}: ${ran.stderr.trim()}`
-    );
+    throw new TestEvidenceFailure({
+      code: "SETUP_FAILED",
+      what: `${candidate} --version (ended with ${ran.code ?? ran.signal}: ${ran.stderr.trim()})`,
+    });
   return ran.stdout.trim();
 }
 
@@ -106,16 +112,22 @@ const opencode = probeEnvironment({
 
 const toolNames = (request: ModelRequest) =>
   (request.body.tools ?? []).map((tool) => tool.function.name);
+const toolPropertiesSchema = z
+  .record(z.string(), z.record(z.string(), z.unknown()))
+  .optional();
 const artifactPath = (request: ModelRequest) =>
-  request.body.tools?.find((tool) =>
-    tool.function.name.endsWith("record_artifact")
-  )?.function.parameters.properties as
-    Record<string, Record<string, unknown>> | undefined;
+  toolPropertiesSchema.parse(
+    request.body.tools?.find((tool) =>
+      tool.function.name.endsWith("record_artifact")
+    )?.function.parameters.properties
+  );
 /** 본 실행(도구가 실린 요청)만. 대화 제목 짓기 요청은 도구가 없다. */
 const mainRequests = (requests: ModelRequest[]) =>
   requests.filter((request) => (request.body.tools ?? []).length > 0);
 const userText = (request: ModelRequest) =>
-  JSON.stringify(request.body.messages?.filter((m) => m.role === "user") ?? []);
+  JSON.stringify(
+    (request.body.messages ?? []).filter((m) => m.role === "user")
+  );
 
 type LocalModel = Awaited<ReturnType<typeof startLocalModel>>;
 type Sending = {
@@ -161,7 +173,7 @@ async function overlapped(model: LocalModel, sendings: readonly Sending[]) {
 }
 
 async function served() {
-  const program = opencode.value!;
+  const program = present(opencode.value, "the OpenCode program");
   console.log(
     `[opencode] 실제 CLI 검사: ${program} ${await versionOf(program)}`
   );
@@ -171,12 +183,15 @@ async function served() {
     owner.make("opencode-real-"),
     "OPENCODE_DATA_FOLDER"
   );
-  const [fake] = createFakeProviders(1, {
-    adapter: () => agents.runtime,
-  });
+  const fake = only(
+    createFakeProviders(1, {
+      adapter: () => agents.runtime,
+    }),
+    "the fake provider"
+  );
   const t = await serveTest(owner, {
     providers: [
-      fake!,
+      fake,
       createOpenCodeProvider({
         dataDir,
         command: [
@@ -252,7 +267,7 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     } = await served();
     // 연구 진행 전: 초기 연구 승인을 기다리는 조직의 Lead가 실제 OpenCode로 돈다.
     const planning = await create("계획 조직");
-    const planningLead = planning.agents.find((a) => a.role === "lead")!;
+    const planningLead = leadOf(planning);
     await useOpenCode(planning.id, planningLead.id);
     await say(planning.id, "계획 단계 확인");
     await t.drain();
@@ -260,11 +275,14 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
       status: "completed",
       error: null,
     });
-    const [planned] = requestsOf(planning.id, []);
-    expect(toolNames(planned!).some((n) => n.endsWith("get_run_context"))).toBe(
+    const planned = present(
+      requestsOf(planning.id, [])[0],
+      "the planning Lead's request"
+    );
+    expect(toolNames(planned).some((n) => n.endsWith("get_run_context"))).toBe(
       true
     );
-    expect(artifactPath(planned!)).toBeUndefined();
+    expect(artifactPath(planned)).toBeUndefined();
 
     const a = await researching(agents, "조직 A");
     const b = await researching(agents, "조직 B");
@@ -278,9 +296,10 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     );
     await say(a.id, "작업 분담");
     await t.drain();
-    const task = (
-      await get(`/api/organizations/${a.id}/tasks`, taskListSchema)
-    )[0]!;
+    const task = only(
+      await get(`/api/organizations/${a.id}/tasks`, taskListSchema),
+      "the task the Lead made"
+    );
     await useOpenCode(a.id, a.lead.id);
     await useOpenCode(a.id, worker.id);
     await useOpenCode(b.id, b.lead.id);
@@ -321,10 +340,12 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
       [b.id, b.lead.id],
     ] as const;
     const runsPerAgent = await allOwned(
-      concurrent.map(([orgId, agentId]) => runsOf(orgId, agentId))
+      concurrent.map(async ([orgId, agentId]) => ({
+        agentId,
+        runs: await runsOf(orgId, agentId),
+      }))
     );
-    for (const [index, runs] of runsPerAgent.entries()) {
-      const agentId = concurrent[index]![1];
+    for (const { agentId, runs } of runsPerAgent) {
       expect(runs).toHaveLength(2);
       for (const run of runs)
         expect(run, agentId).toMatchObject({
@@ -344,19 +365,22 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
       });
       expect(request.raw).not.toContain(refusedPattern);
     }
-    const leadFollowUp = ofA.find((r) =>
-      userText(r).includes("조직 A 후속 질문")
-    )!;
+    const leadFollowUp = present(
+      ofA.find((r) => userText(r).includes("조직 A 후속 질문")),
+      "the Lead's follow-up request"
+    );
     expect(userText(leadFollowUp)).toContain("조직 A 첫 질문");
     expect(userText(leadFollowUp)).not.toContain("작업자");
-    const workerFollowUp = ofA.find((r) =>
-      userText(r).includes("작업자 후속 댓글")
-    )!;
+    const workerFollowUp = present(
+      ofA.find((r) => userText(r).includes("작업자 후속 댓글")),
+      "the worker's follow-up request"
+    );
     expect(userText(workerFollowUp)).toContain("작업자 첫 댓글");
     expect(userText(workerFollowUp)).not.toContain("조직 A 첫 질문");
-    const bFollowUp = ofB.find((r) =>
-      userText(r).includes("조직 B 후속 질문")
-    )!;
+    const bFollowUp = present(
+      ofB.find((r) => userText(r).includes("조직 B 후속 질문")),
+      "the other Lead's follow-up request"
+    );
     expect(userText(bFollowUp)).toContain("조직 B 첫 질문");
 
     for (const orgId of [a.id, b.id])
@@ -379,7 +403,10 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     await useOpenCode(org.id, org.lead.id);
     const marker = "#150-keys";
     const sendName = (request: ModelRequest) =>
-      toolNames(request).find((n) => n.endsWith("send_message"))!;
+      present(
+        toolNames(request).find((n) => n.endsWith("send_message")),
+        "the send_message tool"
+      );
     model.respondWithTools((request) =>
       wakeText(request).includes(marker)
         ? [
@@ -417,7 +444,9 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     for (const intent of intents) {
       expect(intent.key).toMatch(/^oc1:[0-9a-f]{64}$/);
       expect(intent.status).toBe("completed");
-      expect(JSON.parse(intent.request!)).toEqual({
+      expect(
+        JSON.parse(present(intent.request, "the request of the intent"))
+      ).toEqual({
         params: {},
         body: { body: "같은 내용" },
       });
@@ -435,7 +464,7 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     expect(followUps).toHaveLength(2);
     for (const request of followUps)
       expect(
-        request.body.messages!.filter((m) => m.role === "tool").length
+        (request.body.messages ?? []).filter((m) => m.role === "tool").length
       ).toBeGreaterThanOrEqual(2);
   });
 
@@ -447,8 +476,11 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
     const secretInput = "비공개 연구 입력";
     await say(org.id, `${rejectMarker} ${secretInput}`);
     await t.drain();
-    const [refused] = await runsOf(org.id, org.lead.id);
-    expect({ status: refused!.status, error: refused!.error }).toEqual({
+    const refused = present(
+      (await runsOf(org.id, org.lead.id))[0],
+      "the refused run"
+    );
+    expect({ status: refused.status, error: refused.error }).toEqual({
       status: "failed",
       error:
         "모델 서비스가 요청을 거부했습니다(HTTP 400). 도구 정의나 입력이 이 모델과 맞지 않을 수 있습니다.",
@@ -462,24 +494,27 @@ describe("real OpenCode CLI with a local fake model", needs(opencode), () => {
 
     await say(org.id, `${authMarker} ${secretInput}`);
     await t.drain();
-    const [denied] = await runsOf(org.id, org.lead.id);
-    expect({ status: denied!.status, error: denied!.error }).toEqual({
+    const denied = present(
+      (await runsOf(org.id, org.lead.id))[0],
+      "the denied run"
+    );
+    expect({ status: denied.status, error: denied.error }).toEqual({
       status: "failed",
       error:
         "모델 서비스가 인증을 거부했습니다(HTTP 401). 프로바이더 로그인을 확인해 주세요.",
     });
 
     // 원문 오류(합성 비밀값·되돌려 준 연구 입력)는 실행 시도 상세·목록·Event 어디에도 없다.
-    const sent = async (path: string, schema: z.ZodType) =>
-      answered(await t.request("GET", path), 200, schema);
+    const sent = async (route: string, schema: z.ZodType) =>
+      answered(await t.request("GET", route), 200, schema);
     const published = JSON.stringify([
       await sent(`/api/organizations/${org.id}/runs`, runSummaryListSchema),
       await sent(
-        `/api/organizations/${org.id}/runs/${refused!.id}`,
+        `/api/organizations/${org.id}/runs/${refused.id}`,
         runDetailSchema
       ),
       await sent(
-        `/api/organizations/${org.id}/runs/${denied!.id}`,
+        `/api/organizations/${org.id}/runs/${denied.id}`,
         runDetailSchema
       ),
       await sent(`/api/organizations/${org.id}/events`, eventListSchema),

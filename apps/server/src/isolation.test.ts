@@ -61,8 +61,10 @@ declare module "@babojubot/process/test-support" {
 }
 
 /** 권한을 내주는 중계인지. 어댑터의 계약에는 받는 쪽만 있다. */
-const grants = (relay: CredentialRelayEndpoint): relay is CredentialRelay =>
-  "grant" in relay && typeof relay.grant === "function";
+const grants = (
+  endpoint: CredentialRelayEndpoint
+): endpoint is CredentialRelay =>
+  "grant" in endpoint && typeof endpoint.grant === "function";
 
 /**
  * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir) 안에 링크를 만들면 그 오류(`error`)로 거절하고
