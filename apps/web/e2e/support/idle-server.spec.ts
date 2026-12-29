@@ -9,7 +9,7 @@ import {
   type Overview,
   type RunSummary,
 } from "@babojubot/contracts";
-import { ReplyFailure, present, only } from "@babojubot/contracts/testing";
+import { ReplyFailure, present } from "@babojubot/contracts/testing";
 import { realClock } from "@babojubot/process";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
@@ -263,15 +263,16 @@ test("a run that outlives the stop, an unreadable organization and one that ende
     await settled("끝난 조직"),
   ] as const;
   const [{ id: left }, { id: unread }, { id: ended }] = made;
-  const run = only(
-    await readState(
-      page.request,
-      `/api/organizations/${left}/runs`,
-      runSummaryListSchema
-    ),
-    "the first run"
+  const [run] = await readState(
+    page.request,
+    `/api/organizations/${left}/runs`,
+    runSummaryListSchema
   );
-  const stuck: RunSummary = { ...run, status: "running", finishedAt: null };
+  const stuck: RunSummary = {
+    ...present(run, "the first run"),
+    status: "running",
+    finishedAt: null,
+  };
   const readLeft = owner.signal();
   const { request, asked } = standIn(
     page.request,
