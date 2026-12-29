@@ -1,4 +1,10 @@
-import { answered } from "@babojubot/contracts/testing";
+import {
+  only,
+  present,
+  ofKind,
+  TestEvidenceFailure,
+  answered,
+} from "@babojubot/contracts/testing";
 import { createHash } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -41,6 +47,7 @@ import {
   setStoredJson,
 } from "@babojubot/db/testing";
 import { realClock } from "@babojubot/process";
+import type { Script } from "@babojubot/runtime";
 import {
   awaitedLater,
   readOnEvent,
@@ -50,7 +57,13 @@ import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { stageTierMs, watchDiagnostics } from "@babojubot/process/test-support";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
-import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import {
+  leadOf,
+  calls,
+  idle,
+  scriptedAgents,
+  serverHelpers,
+} from "./scenarios.ts";
 import {
   acquireServer,
   acquireTreeCall,
@@ -152,7 +165,7 @@ const workspaceDoubles = vi.hoisted(() => ({
 }));
 vi.mock("../src/workspace.ts", async (original) => {
   const real = await original<typeof import("../src/workspace.ts")>();
-  class Workspaces extends real.Workspaces {
+  class DoubledWorkspaces extends real.Workspaces {
     override forRun(...args: Parameters<ForRun>) {
       const around = workspaceDoubles.forRun;
       const call = () => super.forRun(...args);
@@ -164,7 +177,7 @@ vi.mock("../src/workspace.ts", async (original) => {
       return around ? around(call, args[0], args[1]) : call();
     }
   }
-  return { ...real, Workspaces };
+  return { ...real, Workspaces: DoubledWorkspaces };
 });
 
 const resetDoubles = () => {
@@ -262,8 +275,30 @@ const recoveries = (reasons: WakeReason[]) =>
     (r): r is Extract<WakeReason, { kind: "intent_recovery" }> =>
       r.kind === "intent_recovery"
   );
+/** 실행 시도 하나가 받은 하나뿐인 복구 사유. */
+const recoveryOf = (request: RunRequest) =>
+  only(recoveries(request.wakeReasons), "the recovery the run was given");
 const outcomes = (intents: RecoveredIntent[]) =>
   intents.map((i) => [i.tool, i.outcome.status]);
+
+/** 그 에이전트의 다음 실행 시도에 `reply`를 예약하고, 그 실행 시도가 받은 요청을 읽는 함수를 돌려준다. */
+const queueNext = (
+  agents: ReturnType<typeof scriptedAgents>,
+  agentId: string,
+  reply: Script = idle
+) => {
+  const requests: RunRequest[] = [];
+  agents.queue(agentId, (request) => {
+    requests.push(request);
+    return reply;
+  });
+  return () => only(requests, "the request of the queued run");
+};
+/** 복구 뒤 하나만 더 돈 실행 시도의 요청. */
+const resumedRequest = (runs: { request: RunRequest }[]) =>
+  only(runs, "the run after the recovery").request;
+const folderOf = (request: RunRequest) =>
+  present(request.workspace, "the workspace of the run").cwd;
 
 /** 재시작 뒤 Lead의 복구 상태가 정해지기까지. 막힘은 `agent.recovery_blocked` Event가 알린다. */
 const recoverySettled = async (
@@ -350,35 +385,34 @@ async function heldLead(
   const t = await serveTest(by, { runtime, dataDir: root });
   const { researching, say, tasksOf } = serverHelpers(() => t);
   const withTask = async (orgName: string) => {
-    const org = await researching(agents, orgName);
+    const created = await researching(agents, orgName);
     agents.queue(
-      org.lead.id,
+      created.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "근거 정리", assigneeAgentId: org.workers[0].id },
+        input: { title: "근거 정리", assigneeAgentId: created.workers[0].id },
       })
     );
-    agents.queue(org.workers[0].id, idle);
-    await say(org.id, "작업 만들기");
+    agents.queue(created.workers[0].id, idle);
+    await say(created.id, "작업 만들기");
     await t.drain();
-    return org;
+    return {
+      org: created,
+      task: only(await tasksOf(created.id), "the task the Lead made"),
+    };
   };
   // 다른 조직의 작업: 이 조직의 도구 호출이 가리키면 없는 작업과 같아야 한다.
   const other = otherOrganization ? await withTask("다른 조직") : undefined;
-  const otherTask = other && (await tasksOf(other.id))[0]!;
-  const org = await withTask(name);
+  const { org, task } = await withTask(name);
   const gate = by.gate();
-  let held!: RunRequest;
-  agents.queue(org.lead.id, (request) => {
-    held = request;
-    return { steps: [{ do: "hold", until: gate.wait }] };
+  const heldRequest = queueNext(agents, org.lead.id, {
+    steps: [{ do: "hold", until: gate.wait }],
   });
   await say(org.id, "멈출 실행");
   await by.wait(gate.arrived, "INTENT_RUN_HELD");
   let restarted: OwnedServer | undefined;
   const baseUrl = () => restarted?.url ?? t.baseUrl;
   const api = http(baseUrl, by);
-  const task = (await api.tasks(org.id))[0]!;
   const restart = async (
     between?: () => Promise<void>,
     { drain = true }: { drain?: boolean } = {}
@@ -401,7 +435,7 @@ async function heldLead(
     failBeforeModel,
     org,
     task,
-    held,
+    held: heldRequest(),
     gate,
     api,
     restart,
@@ -410,7 +444,7 @@ async function heldLead(
     current: (): Pick<OwnedServer, "drain" | "tickHeartbeats"> =>
       restarted ?? t,
     baseUrl,
-    other: other && { org: other, task: otherTask! },
+    other,
     db: t.db,
   };
 }
@@ -451,18 +485,16 @@ async function heldOtherOrganization(
     201,
     organizationDetailSchema
   );
-  const lead = created.agents.find((a) => a.role === "lead")!;
+  const lead = leadOf(created);
   await current().drain();
   const gate = owner.gate();
-  let held!: RunRequest;
-  agents.queue(lead.id, (request) => {
-    held = request;
-    return { steps: [{ do: "hold", until: gate.wait }] };
+  const held = queueNext(agents, lead.id, {
+    steps: [{ do: "hold", until: gate.wait }],
   });
   await api.say(created.id, "답장해 줘");
   await owner.wait(gate.arrived, "INTENT_RUN_HELD");
   const reply = await api.tool(
-    held.access.token,
+    held().access.token,
     "/messages",
     { body: "다른 조직 답장" },
     "k-shared"
@@ -492,17 +524,11 @@ describe("execution intent recovery across a server restart", () => {
     const messagesBefore = (await api.events(org.id)).filter(
       (e) => e.type === "message.created" && e.payload.author === "agent"
     ).length;
-    let next!: RunRequest;
-    let nextToken = "";
-    agents.queue(org.lead.id, (request) => {
-      next = request;
-      nextToken = request.access.token;
-      return idle;
-    });
+    const next = queueNext(agents, org.lead.id);
     await restart();
-    const [recovery] = recoveries(next.wakeReasons);
-    expect(recovery).toMatchObject({ interruptedRunId: held.identity.runId });
-    expect(recovery!.intents).toEqual([
+    const recovery = recoveryOf(next());
+    expect(recovery.interruptedRunId).toBe(held.identity.runId);
+    expect(recovery.intents).toEqual([
       {
         intentId: expect.any(String),
         tool: "send_message",
@@ -510,10 +536,11 @@ describe("execution intent recovery across a server restart", () => {
         outcome: { status: "completed", result: first.body },
       },
     ]);
-    expect(next.wakeReasons.map((r) => r.kind).sort()).toEqual([
-      "intent_recovery",
-      "owner_message",
-    ]);
+    expect(
+      next()
+        .wakeReasons.map((r) => r.kind)
+        .sort()
+    ).toEqual(["intent_recovery", "owner_message"]);
     expect(
       (await api.agentReplies(org.id, "보낸 답장")).map((m) => m.body)
     ).toEqual(["보낸 답장"]);
@@ -524,17 +551,15 @@ describe("execution intent recovery across a server restart", () => {
       status: 401,
       body: { error: { code: "invalid_token" } },
     });
-    expect(nextToken).not.toBe(token);
+    expect(next().access.token).not.toBe(token);
     const gate = owner.gate();
-    let third!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      third = request;
-      return { steps: [{ do: "hold", until: gate.wait }] };
+    const third = queueNext(agents, org.lead.id, {
+      steps: [{ do: "hold", until: gate.wait }],
     });
     await api.say(org.id, "다시 확인");
     await owner.wait(gate.arrived, "INTENT_RUN_HELD");
     const again = await api.tool(
-      third.access.token,
+      third().access.token,
       "/messages",
       { body: "보낸 답장" },
       "k-c"
@@ -564,32 +589,22 @@ describe("execution intent recovery across a server restart", () => {
     );
     expect(accepted.kind).toBe("accepted");
     const gate = owner.gate();
-    let second!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      second = request;
-      return { steps: [{ do: "hold", until: gate.wait }] };
+    const second = queueNext(agents, org.lead.id, {
+      steps: [{ do: "hold", until: gate.wait }],
     });
     await restart(undefined, { drain: false });
     await owner.wait(gate.arrived, "INTENT_RUN_HELD");
-    expect(outcomes(recoveries(second.wakeReasons)[0]!.intents)).toEqual([
+    expect(outcomes(recoveryOf(second()).intents)).toEqual([
       ["send_message", "completed"],
     ]);
     expect(
       (await api.agentReplies(org.id, "복구로 보낼 답장")).map((m) => m.body)
     ).toEqual(["복구로 보낼 답장"]);
-    let third!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      third = request;
-      return idle;
-    });
+    const third = queueNext(agents, org.lead.id);
     await restart();
-    const thirdRecoveries = recoveries(third.wakeReasons);
-    expect(thirdRecoveries.map((r) => r.interruptedRunId)).toEqual([
-      held.identity.runId,
-    ]);
-    expect(outcomes(thirdRecoveries[0]!.intents)).toEqual([
-      ["send_message", "completed"],
-    ]);
+    const recovery = recoveryOf(third());
+    expect(recovery.interruptedRunId).toBe(held.identity.runId);
+    expect(outcomes(recovery.intents)).toEqual([["send_message", "completed"]]);
     expect(
       (await api.agentReplies(org.id, "복구로 보낼 답장")).map((m) => m.body)
     ).toEqual(["복구로 보낼 답장"]);
@@ -605,7 +620,7 @@ describe("execution intent recovery across a server restart", () => {
     const { agents, org, task, held, api, restart, db, root, current } =
       await heldLead("파일 원본 조직");
     const workspaces = new Workspaces(root, db);
-    const folder = held.workspace!.cwd;
+    const folder = folderOf(held);
     await owner.step("INTENT_FILE_WRITE", () =>
       writeFile(path.join(folder, "보고서.md"), "# 수락 때 원문")
     );
@@ -627,19 +642,22 @@ describe("execution intent recovery across a server restart", () => {
       )
     );
     // 고정한 원본이 없는 의도(기록 모순으로 원본 자료가 사라짐)도 하나 둔다.
-    const lost = await owner.step("INTENT_STATE_WRITE", () =>
-      acceptIntent(
-        db,
-        { id: held.identity.runId },
-        draft(
-          "record_artifact",
-          { ...input, title: "원본 잃음" },
-          "k-lost",
-          source
+    const lost = ofKind(
+      await owner.step("INTENT_STATE_WRITE", () =>
+        acceptIntent(
+          db,
+          { id: held.identity.runId },
+          draft(
+            "record_artifact",
+            { ...input, title: "원본 잃음" },
+            "k-lost",
+            source
+          )
         )
-      )
+      ),
+      "accepted",
+      "the accepted intent"
     );
-    if (lost.kind !== "accepted") throw new Error("not accepted");
     await owner.step("INTENT_STATE_WRITE", async () => {
       await setIntentSource(db, lost.intent.id, null);
       await writeFile(path.join(folder, "보고서.md"), "# 바뀐 내용");
@@ -698,17 +716,16 @@ describe("execution intent recovery across a server restart", () => {
     answered(await retry(), 200, agentDetailSchema);
     await current().drain();
     expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
-    const resumed = agents.of(org.lead.id).slice(modelRuns);
-    expect(resumed).toHaveLength(1);
-    const [recovery] = recoveries(resumed[0]!.request.wakeReasons);
-    expect(outcomes(recovery!.intents)).toEqual([
+    const resumed = resumedRequest(agents.of(org.lead.id).slice(modelRuns));
+    const recovery = recoveryOf(resumed);
+    expect(outcomes(recovery.intents)).toEqual([
       ["record_artifact", "completed"],
       ["record_artifact", "completed"],
     ]);
     expect(
-      resumed[0]!.request.wakeReasons
-        .filter((r) => r.kind === "owner_message")
-        .map((r) => (r as { body: string }).body)
+      resumed.wakeReasons.flatMap((r) =>
+        r.kind === "owner_message" ? [r.body] : []
+      )
     ).toEqual(["멈출 실행", "막힌 동안 보낸 말"]);
     expect(await artifacts()).toEqual(["보고서", "원본 잃음"]);
     for (const summary of await taskArtifacts()) {
@@ -733,19 +750,22 @@ describe("execution intent recovery across a server restart", () => {
   it("blocks a recovery whose fixed source is broken instead of recording an artifact from it", async () => {
     const { agents, org, task, held, api, restart, db } =
       await heldLead("깨진 원본 조직");
-    const accepted = await owner.step("INTENT_STATE_WRITE", () =>
-      acceptIntent(
-        db,
-        { id: held.identity.runId },
-        draft(
-          "record_artifact",
-          { taskId: task.id, title: "보고서", path: "보고서.md" },
-          "k-broken",
-          null
+    const accepted = ofKind(
+      await owner.step("INTENT_STATE_WRITE", () =>
+        acceptIntent(
+          db,
+          { id: held.identity.runId },
+          draft(
+            "record_artifact",
+            { taskId: task.id, title: "보고서", path: "보고서.md" },
+            "k-broken",
+            null
+          )
         )
-      )
+      ),
+      "accepted",
+      "the accepted intent"
     );
-    if (accepted.kind !== "accepted") throw new Error("not accepted");
     await owner.step("INTENT_STATE_WRITE", () =>
       setIntentSource(db, accepted.intent.id, {
         ok: true,
@@ -852,14 +872,17 @@ describe("execution intent recovery across a server restart", () => {
   it("keeps counting settlement attempts across restarts, and only the owner's retry, not reading or archiving the Inbox item, lets it settle again", async () => {
     const { agents, org, held, api, restart, db, current } =
       await heldLead("재시도 한도 조직");
-    const accepted = await owner.step("INTENT_STATE_WRITE", () =>
-      acceptIntent(
-        db,
-        { id: held.identity.runId },
-        draft("send_message", { body: "한도 뒤 답장" }, "k-limit")
-      )
+    const accepted = ofKind(
+      await owner.step("INTENT_STATE_WRITE", () =>
+        acceptIntent(
+          db,
+          { id: held.identity.runId },
+          draft("send_message", { body: "한도 뒤 답장" }, "k-limit")
+        )
+      ),
+      "accepted",
+      "the accepted intent"
     );
-    if (accepted.kind !== "accepted") throw new Error("not accepted");
     // 앞선 재시작들에서 이미 한도만큼 정산을 시작했다가 멈춘 기록.
     await owner.step("INTENT_STATE_WRITE", () =>
       setIntentSettleAttempts(db, accepted.intent.id, 3)
@@ -878,7 +901,7 @@ describe("execution intent recovery across a server restart", () => {
       answered(
         await api.request(
           "PUT",
-          `/api/organizations/${org.id}/inbox/run_failure/${blockedRun!.id}`,
+          `/api/organizations/${org.id}/inbox/run_failure/${present(blockedRun, "the blocked run").id}`,
           change
         ),
         200,
@@ -927,7 +950,6 @@ describe("execution intent recovery across a server restart", () => {
         same.map((r) => answered(r, 201, orgTools.send_message.output).id)
       ).size
     ).toBe(1);
-    expect(same[0]!.status).toBe(201);
     answered(
       await api.tool(token, "/messages", { body: "같은 의도" }, "k-other"),
       201,
@@ -1013,14 +1035,10 @@ describe("execution intent recovery across a server restart", () => {
         "k-done"
       )
     ).toEqual(created);
-    let next!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      next = request;
-      return idle;
-    });
+    const next = queueNext(agents, org.lead.id);
     await restart();
-    const [recovery] = recoveries(next.wakeReasons);
-    expect(recovery!.intents.map((i) => [i.request?.body, i.outcome])).toEqual([
+    const recovery = recoveryOf(next());
+    expect(recovery.intents.map((i) => [i.request?.body, i.outcome])).toEqual([
       [
         { title: "끝난 쓰기", assigneeAgentId },
         { status: "completed", result: created.body },
@@ -1066,17 +1084,15 @@ describe("execution intent recovery across a server restart", () => {
     const [cancelled] = await api.runs(org.id, org.lead.id);
     expect(cancelled).toMatchObject({ status: "cancelled" });
     const gate = owner.gate();
-    let next!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      next = request;
-      return { steps: [{ do: "hold", until: gate.wait }] };
+    const next = queueNext(agents, org.lead.id, {
+      steps: [{ do: "hold", until: gate.wait }],
     });
     await api.say(org.id, "다음");
     await owner.wait(gate.arrived, "INTENT_RUN_HELD");
-    expect(recoveries(next.wakeReasons)).toEqual([]);
+    expect(recoveries(next().wakeReasons)).toEqual([]);
     expect(
       await api.tool(
-        next.access.token,
+        next().access.token,
         "/messages",
         { body: "취소된 답장" },
         "k-cancel"
@@ -1109,11 +1125,7 @@ describe("execution intent recovery across a server restart", () => {
         intentStatusOf(db, org.lead.id, "k-shared")
       )
     ).toBe("accepted");
-    let next!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      next = request;
-      return idle;
-    });
+    const next = queueNext(agents, org.lead.id);
     answered(
       await api.request(
         "POST",
@@ -1124,7 +1136,7 @@ describe("execution intent recovery across a server restart", () => {
       agentDetailSchema
     );
     await current().drain();
-    expect(outcomes(recoveries(next.wakeReasons)[0]!.intents)).toEqual([
+    expect(outcomes(recoveryOf(next()).intents)).toEqual([
       ["send_message", "completed"],
     ]);
     expect(
@@ -1199,9 +1211,10 @@ describe("recovery delivery and stored records at the edges", () => {
         draft("send_message", { body: "조립 전 답장" }, "k-assemble")
       )
     );
+    const assemblyFailure = new Error("요청 조립 실패");
     let broken = true;
     onLeadAssemble(org.lead.id, (real) =>
-      broken ? Promise.reject(new Error("요청 조립 실패")) : real()
+      broken ? Promise.reject(assemblyFailure) : real()
     );
     const modelRuns = agents.of(org.lead.id).length;
     await restart();
@@ -1225,11 +1238,10 @@ describe("recovery delivery and stored records at the edges", () => {
       agentDetailSchema
     );
     await current().drain();
-    const resumed = agents.of(org.lead.id).slice(modelRuns);
-    expect(resumed).toHaveLength(1);
-    expect(
-      outcomes(recoveries(resumed[0]!.request.wakeReasons)[0]!.intents)
-    ).toEqual([["send_message", "completed"]]);
+    const resumed = resumedRequest(agents.of(org.lead.id).slice(modelRuns));
+    expect(outcomes(recoveryOf(resumed).intents)).toEqual([
+      ["send_message", "completed"],
+    ]);
     expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
     expect(
       (await api.agentReplies(org.id, "조립 전 답장")).map((m) => m.body)
@@ -1271,20 +1283,17 @@ describe("recovery delivery and stored records at the edges", () => {
     assembling.open();
     await current().drain();
     const [after, cancelled] = await api.runs(org.id, org.lead.id);
-    expect([after!.status, cancelled!.status]).toEqual([
+    expect([after?.status, cancelled?.status]).toEqual([
       "completed",
       "cancelled",
     ]);
     expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
-    const resumed = agents.of(org.lead.id).slice(modelRuns);
-    expect(resumed).toHaveLength(1);
-    expect(resumed[0]!.request.identity.runId).toBe(after!.id);
-    expect(resumed[0]!.request.wakeReasons.map((r) => r.kind)).toEqual([
-      "intent_recovery",
+    const resumed = resumedRequest(agents.of(org.lead.id).slice(modelRuns));
+    expect(resumed.identity.runId).toBe(after?.id);
+    expect(resumed.wakeReasons.map((r) => r.kind)).toEqual(["intent_recovery"]);
+    expect(outcomes(recoveryOf(resumed).intents)).toEqual([
+      ["send_message", "completed"],
     ]);
-    expect(
-      outcomes(recoveries(resumed[0]!.request.wakeReasons)[0]!.intents)
-    ).toEqual([["send_message", "completed"]]);
     expect(
       (await api.agentReplies(org.id, "취소 전 답장")).map((m) => m.body)
     ).toEqual(["취소 전 답장"]);
@@ -1300,11 +1309,12 @@ describe("recovery delivery and stored records at the edges", () => {
         draft("send_message", { body: "재시도 전 답장" }, "k-retry-cancel")
       )
     );
+    const assemblyFailure = new Error("요청 조립 실패");
     let mode: "fail" | "hold" = "fail";
     const assembling = owner.gate();
     let armed = false;
     onLeadAssemble(org.lead.id, async (real) => {
-      if (mode === "fail") throw new Error("요청 조립 실패");
+      if (mode === "fail") throw assemblyFailure;
       if (armed) {
         armed = false;
         await assembling.wait(neverAborted);
@@ -1345,7 +1355,7 @@ describe("recovery delivery and stored records at the edges", () => {
     await current().drain();
 
     const [after, cancelled] = await api.runs(org.id, org.lead.id);
-    expect([after!.status, cancelled!.status]).toEqual([
+    expect([after?.status, cancelled?.status]).toEqual([
       "completed",
       "cancelled",
     ]);
@@ -1355,24 +1365,23 @@ describe("recovery delivery and stored records at the edges", () => {
       (e) => e.type === "agent.recovery_resolved"
     );
     const cancelledAt = events.findIndex(
-      (e) => e.type === "run.finished" && e.payload.runId === cancelled!.id
+      (e) => e.type === "run.finished" && e.payload.runId === cancelled?.id
     );
     expect(resolvedAt).toBeGreaterThanOrEqual(0);
     expect(resolvedAt).toBeLessThan(cancelledAt);
-    const cancelledFinish = events[cancelledAt];
-    if (cancelledFinish?.type !== "run.finished")
-      throw new Error("the cancelled run has no run.finished event");
-    expect(cancelledFinish.payload.stopReason).toBe("cancelled");
-    expect(cancelledFinish.payload.requeuedWakeIds?.length).toBeGreaterThan(0);
-    const resumed = agents.of(org.lead.id).slice(modelRuns);
-    expect(resumed).toHaveLength(1);
-    expect(resumed[0]!.request.identity.runId).toBe(after!.id);
-    expect(resumed[0]!.request.wakeReasons.map((r) => r.kind)).toEqual([
-      "intent_recovery",
+    expect(events[cancelledAt]).toMatchObject({
+      type: "run.finished",
+      payload: {
+        stopReason: "cancelled",
+        requeuedWakeIds: expect.arrayContaining([expect.any(String)]),
+      },
+    });
+    const resumed = resumedRequest(agents.of(org.lead.id).slice(modelRuns));
+    expect(resumed.identity.runId).toBe(after?.id);
+    expect(resumed.wakeReasons.map((r) => r.kind)).toEqual(["intent_recovery"]);
+    expect(outcomes(recoveryOf(resumed).intents)).toEqual([
+      ["send_message", "completed"],
     ]);
-    expect(
-      outcomes(recoveries(resumed[0]!.request.wakeReasons)[0]!.intents)
-    ).toEqual([["send_message", "completed"]]);
     expect(
       (await api.agentReplies(org.id, "재시도 전 답장")).map((m) => m.body)
     ).toEqual(["재시도 전 답장"]);
@@ -1392,13 +1401,9 @@ describe("recovery delivery and stored records at the edges", () => {
     await owner.step("INTENT_STATE_WRITE", () =>
       setIntentRequest(db, org.lead.id, "k-legacy", null)
     );
-    let next!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      next = request;
-      return idle;
-    });
+    const next = queueNext(agents, org.lead.id);
     await restart();
-    expect(recoveries(next.wakeReasons)[0]!.intents).toEqual([
+    expect(recoveryOf(next()).intents).toEqual([
       {
         intentId: expect.any(String),
         tool: "send_message",
@@ -1440,10 +1445,14 @@ describe("recovery delivery and stored records at the edges", () => {
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
     expect(await api.agentReplies(org.id, "손상된 답장")).toEqual([]);
     const [blockedRun] = await api.runs(org.id, org.lead.id);
-    const detail = await api.run(org.id, blockedRun!.id);
-    const recovery = detail.wakeReasons.find(
-      (r) => r.kind === "intent_recovery"
-    ) as Extract<WakeReason, { kind: "intent_recovery" }>;
+    const detail = await api.run(
+      org.id,
+      present(blockedRun, "the blocked run").id
+    );
+    const recovery = only(
+      detail.wakeReasons.filter((r) => r.kind === "intent_recovery"),
+      "the recovery the blocked run was given"
+    );
     expect(recovery.intents.map((i) => [i.request, i.outcome.status])).toEqual([
       [null, "completed"],
       [null, "pending"],
@@ -1463,7 +1472,7 @@ describe("recovery delivery and stored records at the edges", () => {
     const stored = await owner.step("INTENT_STATE_READ", () =>
       findIntentByKey(db, org.lead.id, "k-vanish")
     );
-    vanished.ids.add(stored!.id);
+    vanished.ids.add(present(stored, "the accepted intent").id);
     const modelRuns = agents.of(org.lead.id).length;
     await restart(undefined, { drain: false });
     expect(await recoverySettled(baseUrl(), api, org)).toEqual({
@@ -1518,7 +1527,7 @@ describe("recovery delivery and stored records at the edges", () => {
 
   it("returns the first result to a concurrent retransmission whose file read starts before the first acceptance and ends after the file is gone", async () => {
     const { org, task, held, api } = await heldLead("동시 파일 조직");
-    const folder = held.workspace!.cwd;
+    const folder = folderOf(held);
     await owner.step("INTENT_FILE_WRITE", () =>
       writeFile(path.join(folder, "동시.md"), "# 처음 내용")
     );
@@ -1585,17 +1594,13 @@ describe("recovery delivery confirmed by the provider's session and counted acro
     );
     answered(sent, 201, orgTools.send_message.output);
     const { failed } = failBeforeModel(org.lead.id, 1);
-    let next!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      next = request;
-      return idle;
-    });
+    const next = queueNext(agents, org.lead.id);
     await restart();
     expect(failed).toHaveLength(1);
     const [after, failedRun] = await api.runs(org.id, org.lead.id);
-    expect([after!.status, failedRun!.status]).toEqual(["completed", "failed"]);
-    expect(next.identity.runId).toBe(after!.id);
-    expect(outcomes(recoveries(next.wakeReasons)[0]!.intents)).toEqual([
+    expect([after?.status, failedRun?.status]).toEqual(["completed", "failed"]);
+    expect(next().identity.runId).toBe(after?.id);
+    expect(outcomes(recoveryOf(next()).intents)).toEqual([
       ["send_message", "completed"],
     ]);
     expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
@@ -1630,11 +1635,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
     expect(failed).toHaveLength(3);
     expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
     stop();
-    let next!: RunRequest;
-    agents.queue(org.lead.id, (request) => {
-      next = request;
-      return idle;
-    });
+    const next = queueNext(agents, org.lead.id);
     answered(
       await api.request(
         "POST",
@@ -1645,7 +1646,7 @@ describe("recovery delivery confirmed by the provider's session and counted acro
       agentDetailSchema
     );
     await current().drain();
-    expect(outcomes(recoveries(next.wakeReasons)[0]!.intents)).toEqual([
+    expect(outcomes(recoveryOf(next()).intents)).toEqual([
       ["send_message", "completed"],
     ]);
     expect((await api.agent(org.id, org.lead.id)).recovery).toBeNull();
@@ -1666,7 +1667,11 @@ describe("recovery delivery confirmed by the provider's session and counted acro
     );
     await owner.step("INTENT_STATE_WRITE", async () => {
       const intent = await findIntentByKey(db, org.lead.id, "k-settled");
-      await setIntentSettleAttempts(db, intent!.id, 3);
+      await setIntentSettleAttempts(
+        db,
+        present(intent, "the settled intent").id,
+        3
+      );
     });
     const modelRuns = agents.of(org.lead.id).length;
     await restart();
@@ -1757,9 +1762,10 @@ describe("recovery delivery confirmed by the provider's session and counted acro
           },
           async () => {
             const answer = await owner.within(retransmission, "SERVER_REQUEST");
-            throw new Error(
-              `the retransmission answered ${JSON.stringify(answer)}`
-            );
+            throw new TestEvidenceFailure({
+              code: "EXPECTED_FAILURE",
+              what: `the retransmission answered ${answer.status}, so the wait for its lock`,
+            });
           },
         ],
         "the retransmission did not wait on the run's row lock"
@@ -1787,7 +1793,7 @@ describe("file artifact preparation outside the locks and its settlement through
     content: string
   ) => {
     await owner.step("INTENT_FILE_WRITE", () =>
-      writeFile(path.join(held.workspace!.cwd, name), content)
+      writeFile(path.join(folderOf(held), name), content)
     );
     return { taskId, title: name, path: name };
   };
@@ -1828,11 +1834,11 @@ describe("file artifact preparation outside the locks and its settlement through
     return {
       reads,
       /** 붙잡힌 읽기가 모두 닿기를 기다린다. 읽기마다 그 읽기에 닿을 호출(소유자의 획득)이 먼저 끝나면 그 끝으로 실패한다. */
-      arrived: (...calls: HeldCall[]) =>
+      arrived: (...readers: HeldCall[]) =>
         allOwned(
           gates.map((gate, at) =>
             owner.wait(gate.arrived, "INTENT_READ_HELD", {
-              unless: calls[at] ?? calls[0]!,
+              unless: present(readers[at] ?? readers[0], "the call that reads"),
             })
           )
         ),
@@ -1916,13 +1922,14 @@ describe("file artifact preparation outside the locks and its settlement through
     );
     const reads = countReads();
     const notFound = { status: 404, body: { error: { code: "not_found" } } };
+    const foreign = present(other, "the other organization");
     for (const taskId of [
-      other!.task.id,
+      foreign.task.id,
       "00000000-0000-4000-8000-000000000000",
     ]) {
-      const input = await fileOf(held, taskId, "소속.md", "# 소속 확인");
+      const refused = await fileOf(held, taskId, "소속.md", "# 소속 확인");
       expect(
-        await api.tool(held.access.token, "/artifacts", input, `k-${taskId}`)
+        await api.tool(held.access.token, "/artifacts", refused, `k-${taskId}`)
       ).toEqual(notFound);
       expect(
         await owner.step("INTENT_STATE_READ", () =>
@@ -1932,7 +1939,7 @@ describe("file artifact preparation outside the locks and its settlement through
     }
     expect(reads).toEqual([]);
     const workspaces = new Workspaces(root, db);
-    const input = await fileOf(held, other!.task.id, "소속.md", "# 소속 확인");
+    const input = await fileOf(held, foreign.task.id, "소속.md", "# 소속 확인");
     const source = await owner.within(
       acquireTreeCall(
         owner,
@@ -1956,8 +1963,8 @@ describe("file artifact preparation outside the locks and its settlement through
         intentStatusOf(db, org.lead.id, "k-settle-owner")
       )
     ).toBe("refused");
-    expect(await artifactsOf(api, other!.org.id, other!.task.id)).toEqual([]);
-    expect((await api.events(other!.org.id)).map((e) => e.type)).not.toContain(
+    expect(await artifactsOf(api, foreign.org.id, foreign.task.id)).toEqual([]);
+    expect((await api.events(foreign.org.id)).map((e) => e.type)).not.toContain(
       "artifact.recorded"
     );
   });
@@ -1969,12 +1976,13 @@ describe("file artifact preparation outside the locks and its settlement through
   ] as const)(
     "converges a same-key call whose file read ends with %s after another call succeeded on the first result, unless it is an identity error",
     async (ending, blocked) => {
+      const readerCrash = new Error("reader crashed");
       const { org, task, held, api, db } = await heldLead("같은 키 경쟁 조직");
       const input = await fileOf(held, task.id, "경쟁.md", "# 승자 내용");
       const reader = holdReads(async () => {
         switch (ending) {
           case "a general exception":
-            throw new Error("reader crashed");
+            throw readerCrash;
           case "a refusal value":
             return { ok: false, refusal: "file_not_found" };
           case "an organization folder identity error":
@@ -2022,11 +2030,12 @@ describe("file artifact preparation outside the locks and its settlement through
   );
 
   it("keeps the original error without accepting anything when no other call won, never borrows another key's or input's result, and refuses a cancelled run", async () => {
+    const readerCrash = new Error("reader crashed");
     const { org, task, held, api, db } = await heldLead("경쟁 거부 조직");
     const token = held.access.token;
     const input = await fileOf(held, task.id, "거부.md", "# 내용");
     const crash = async (): Promise<ArtifactFileRead> => {
-      throw new Error("reader crashed");
+      throw readerCrash;
     };
     const internal = { status: 500, body: { error: { code: "internal" } } };
     let reader = holdReads(crash);
@@ -2187,21 +2196,23 @@ describe("file artifact preparation outside the locks and its settlement through
     expect(await artifactsOf(api, org.id, task.id)).toEqual([]);
     expect(await artifactEffects(api, org.id)).toEqual([]);
     await owner.step("INTENT_FILE_WRITE", () =>
-      writeFile(path.join(held.workspace!.cwd, "실패.md"), "# 바뀐 내용")
+      writeFile(path.join(folderOf(held), "실패.md"), "# 바뀐 내용")
     );
     const reads = countReads();
     agents.queue(org.lead.id, idle);
-    await restart(() => rm(path.join(held.workspace!.cwd, "실패.md")));
+    await restart(() => rm(path.join(folderOf(held), "실패.md")));
     agents.queue(org.lead.id, idle);
     await restart();
     expect(reads).toEqual([]);
-    const artifacts = await artifactsOf(api, org.id, task.id);
-    expect(artifacts).toHaveLength(1);
+    const artifact = only(
+      await artifactsOf(api, org.id, task.id),
+      "the recorded artifact"
+    );
     expect(
       answered(
         await api.request(
           "GET",
-          `/api/organizations/${org.id}/artifacts/${artifacts[0]!.id}`
+          `/api/organizations/${org.id}/artifacts/${artifact.id}`
         ),
         200,
         artifactSchema
