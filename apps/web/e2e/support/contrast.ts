@@ -45,14 +45,20 @@ function measuredContrast(
   type RGBA = [number, number, number, number];
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1;
-  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (ctx === null) return { unread: "no canvas" };
   const rgba = (css: string): RGBA => {
     ctx.clearRect(0, 0, 1, 1);
     ctx.fillStyle = "#000";
     ctx.fillStyle = css;
     ctx.fillRect(0, 0, 1, 1);
-    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
-    return [r!, g!, b!, a! / 255];
+    const pixel = new DataView(ctx.getImageData(0, 0, 1, 1).data.buffer);
+    return [
+      pixel.getUint8(0),
+      pixel.getUint8(1),
+      pixel.getUint8(2),
+      pixel.getUint8(3) / 255,
+    ];
   };
   const over = (top: RGBA, under: RGBA): RGBA => {
     const a = top[3];
@@ -77,14 +83,25 @@ function measuredContrast(
     return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
   };
   const ratio = (a: RGBA, b: RGBA) => {
-    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-    return (hi! + 0.05) / (lo! + 0.05);
+    const [la, lb] = [luminance(a), luminance(b)];
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
   };
   const rgbText = (c: RGBA) =>
     `rgb(${c
       .slice(0, 3)
       .map((v) => Math.round(v))
       .join(",")})`;
+
+  /** 화면 읽기 프로그램만 읽게 1px로 줄이고 넘친 것을 자른 요소(Tailwind의 `sr-only`, Radix의 VisuallyHidden). */
+  const cutToNothing = (e: Element) => {
+    const { position, overflow } = getComputedStyle(e);
+    const { width, height } = e.getBoundingClientRect();
+    return (
+      position === "absolute" &&
+      overflow === "hidden" &&
+      (width <= 1 || height <= 1)
+    );
+  };
 
   const out = new Map<string, LowContrast>();
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -108,24 +125,24 @@ function measuredContrast(
       styles.some(
         (s) =>
           s.backgroundImage !== "none" ||
-          (s.maskImage && s.maskImage !== "none") ||
-          s.clip === "rect(0px, 0px, 0px, 0px)"
-      )
+          (s.maskImage && s.maskImage !== "none")
+      ) ||
+      chain.some(cutToNothing)
     )
       continue;
-    const backdrop: RGBA[] = [[255, 255, 255, 1]];
-    for (const s of styles)
-      backdrop.push(over(rgba(s.backgroundColor), backdrop.at(-1)!));
-    const own = styles.at(-1)!;
-    let fg = over(rgba(own.color), backdrop.at(-1)!);
-    let bg = backdrop.at(-1)!;
-    for (let i = styles.length - 1; i >= 0; i--) {
-      const o = Number(styles[i]!.opacity);
-      if (o < 1) {
-        fg = mix(fg, backdrop[i]!, o);
-        bg = mix(bg, backdrop[i]!, o);
+    let bg: RGBA = [255, 255, 255, 1];
+    const layers = styles.map((s) => {
+      const behind = bg;
+      bg = over(rgba(s.backgroundColor), behind);
+      return { opacity: Number(s.opacity), behind };
+    });
+    const own = getComputedStyle(el);
+    let fg = over(rgba(own.color), bg);
+    for (const { opacity, behind } of layers.toReversed())
+      if (opacity < 1) {
+        fg = mix(fg, behind, opacity);
+        bg = mix(bg, behind, opacity);
       }
-    }
     const size = parseFloat(own.fontSize);
     const bold = Number(own.fontWeight) >= 700;
     const required = size >= 24 || (bold && size >= 18.66) ? 3 : 4.5;

@@ -11,18 +11,21 @@ export const readCurves = (
   ids: string[]
 ): Promise<Curves[]> =>
   page.evaluate(
-    ({ layer, ids }) =>
-      ids.map((id) => {
+    (asked) =>
+      asked.ids.map((id) => {
         const curve = (selector: string) => {
-          const found = [...document.querySelectorAll(selector)];
-          const drawn = found.length === 1 ? found[0]!.getAttribute("d") : null;
+          const found = document.querySelectorAll(selector);
+          const [path, ...others] = found;
+          const drawn = others.length === 0 ? path?.getAttribute("d") : null;
           return {
             paths: found.length,
-            points: (drawn ?? "").match(/-?[\d.]+/g)?.map(Number) ?? [],
+            points: Array.from((drawn ?? "").matchAll(/-?[\d.]+/g), ([value]) =>
+              Number(value)
+            ),
           };
         };
         return {
-          faint: curve(`svg.${layer} path[data-id="${id}"]`),
+          faint: curve(`svg.${asked.layer} path[data-id="${id}"]`),
           strong: curve(
             `.react-flow__edge[data-id="${id}"] path.react-flow__edge-path`
           ),
@@ -35,7 +38,10 @@ export const readCurves = (
 export const drawnTogether = ({ faint, strong }: Curves) =>
   strong.points.length > 0 &&
   faint.points.length === strong.points.length &&
-  faint.points.every((value, i) => Math.abs(value - strong.points[i]!) < 0.5);
+  faint.points.every((value, i) => {
+    const other = strong.points[i];
+    return other !== undefined && Math.abs(value - other) < 0.5;
+  });
 
 /** 두 경로가 함께 그려질 때까지 기다린다. 그리는 때가 달라 자리 잡을 때까지 둘 다 다시 읽는다. */
 export const expectDrawnTogether = (read: () => Promise<Curves>) =>

@@ -1,5 +1,5 @@
-import assert from "node:assert/strict";
-import { expect } from "@playwright/test";
+import { only } from "@babojubot/contracts/testing";
+import { expect, type Page } from "@playwright/test";
 import {
   drawnTogether,
   expectDrawnTogether,
@@ -13,12 +13,15 @@ const strong =
 const mapOf = (...layer: string[]) =>
   `<svg class="rm-layer">${layer.join("")}</svg><svg>${strong}</svg>`;
 
+const curvesNow = async (page: Page) =>
+  only(await readCurves(page, "rm-layer", ["a"]), "the link's curves");
+
 test("a link is drawn only when each layer has exactly one path for it", async ({
   page,
 }) => {
   const curvesOf = async (...layer: string[]) => {
     await page.setContent(mapOf(...layer));
-    return (await readCurves(page, "rm-layer", ["a"]))[0]!;
+    return curvesNow(page);
   };
   const one = await curvesOf(faint);
   const none = await curvesOf();
@@ -37,8 +40,7 @@ test("the wait for a link to be drawn reads again until each layer has its path"
   const reads: boolean[] = [];
   // 첫 읽기는 그리기 전의 화면을 받고, 그 읽기가 끝난 뒤에 그려진다.
   await expectDrawnTogether(async () => {
-    const [curves] = await readCurves(page, "rm-layer", ["a"]);
-    assert(curves !== undefined);
+    const curves = await curvesNow(page);
     reads.push(drawnTogether(curves));
     await page.setContent(mapOf(faint));
     return curves;

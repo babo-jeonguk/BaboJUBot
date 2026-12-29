@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { expect, type Locator } from "@playwright/test";
 import { briefExpect } from "./brief-expect.ts";
 import { detailOf } from "./failure-of.ts";
@@ -31,8 +32,8 @@ const failure = async <C extends LayoutFailureDetail["code"]>(
   );
 
 const still = async (at: Locator) => ({
-  value: await at.evaluate((el) => ({
-    top: (el as HTMLElement).offsetTop,
+  value: await at.evaluate((el: HTMLElement) => ({
+    top: el.offsetTop,
     applied: document.querySelector("#applied") !== null,
   })),
 });
@@ -144,7 +145,7 @@ test("each way a layout wait ends without a value has its own code", async ({
   expect(many.last).toEqual([[expect.anything(), expect.anything()]]);
   expect(wide.last).toEqual({
     drawn: 5000,
-    window: page.viewportSize()!.width,
+    window: present(page.viewportSize(), "the size of the window").width,
   });
 });
 
@@ -185,19 +186,20 @@ test("a finite effect on the element or its ancestor holds the reading until it 
   const shown = [{ at: page.locator("#elsewhere"), count: 1 }] as const;
   const of = [page.locator("#box")] as const;
   // 시험이 끝낼 때까지 도는 효과다. 도는 동안에는 자리가 100px 아래에 있다.
-  await page.evaluate(() => {
-    const moved = [{ translate: "0 100px" }, { translate: "0 100px" }];
-    const [parent, box, elsewhere] = ["#parent", "#box", "#elsewhere"].map(
-      (id) => document.querySelector(id)!
-    );
-    parent!.animate(moved, { id: "finite", duration: 1e9 });
-    parent!.animate(moved, { duration: 1, delay: 1e9 }).pause();
-    box!.animate([{ opacity: 0 }, { opacity: 1 }], {
+  const moved = [{ translate: "0 100px" }, { translate: "0 100px" }];
+  await page.locator("#parent").evaluate((el, frames) => {
+    el.animate(frames, { id: "finite", duration: 1e9 });
+    el.animate(frames, { duration: 1, delay: 1e9 }).pause();
+  }, moved);
+  await page.locator("#box").evaluate((el) =>
+    el.animate([{ opacity: 0 }, { opacity: 1 }], {
       duration: 1_000,
       iterations: Infinity,
-    });
-    elsewhere!.animate(moved, { duration: 1e9 });
-  });
+    })
+  );
+  await page
+    .locator("#elsewhere")
+    .evaluate((el, frames) => el.animate(frames, { duration: 1e9 }), moved);
   const { unread } = await failure(
     settledBoxes({ shown, of }, briefExpect),
     "UNREADABLE"
@@ -228,10 +230,10 @@ test("a failure other than the wait's own is thrown as it is", async ({
     })
   ).rejects.toBe(broken);
   await closed.close();
-  const error: unknown = await settledBoxes({ shown, of: [at] }).then(
+  const thrown: unknown = await settledBoxes({ shown, of: [at] }).then(
     () => undefined,
     (error: unknown) => error
   );
-  expect(error).toBeInstanceOf(Error);
-  expect(error).not.toBeInstanceOf(LayoutFailure);
+  expect(thrown).toBeInstanceOf(Error);
+  expect(thrown).not.toBeInstanceOf(LayoutFailure);
 });

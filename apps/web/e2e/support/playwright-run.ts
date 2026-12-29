@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -86,6 +87,32 @@ declare module "@babojubot/process/test-support" {
 
 const cli = createRequire(import.meta.url).resolve("@playwright/test/cli");
 
+type InnerRunFailureDetail =
+  | { code: "FOREIGN_KEYS"; prefix: string; keys: string[] }
+  /** `output`은 그때까지 받은 안쪽 실행의 출력이다. */
+  | { code: "NOT_ENDED"; output: string };
+
+function innerRunMessage(detail: InnerRunFailureDetail) {
+  switch (detail.code) {
+    case "FOREIGN_KEYS":
+      return `안쪽 실행의 시험 전용 키는 ${detail.prefix}로 시작한다: ${detail.keys.join(", ")}`;
+    case "NOT_ENDED":
+      return `the inner Playwright run did not run to its end. Output so far:\n${detail.output}`;
+  }
+}
+
+/** 안쪽 Playwright 실행을 띄우지 못했거나, 보고서를 읽을 때까지 가지 못했다. */
+export class InnerRunFailure extends Error {
+  override readonly name = "InnerRunFailure";
+  readonly code: InnerRunFailureDetail["code"];
+  readonly detail: InnerRunFailureDetail;
+  constructor(detail: InnerRunFailureDetail, options?: ErrorOptions) {
+    super(innerRunMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * 안쪽 실행의 환경. 바깥 Playwright의 실행 설정(`TEST_`·`PW_`)과 안쪽 실행이 읽는 시험 전용 키(`prefix`로 시작하는 것)는
  * 부모에서 물려받지 않는다. 시험 전용 키는 `env`에 준 것만 있으므로, 부모 셸에 남은 실패 스위치가 성공 실행을 실패시키지 않는다.
@@ -93,9 +120,7 @@ const cli = createRequire(import.meta.url).resolve("@playwright/test/cli");
 export function runEnv(prefix: string, env: Record<string, string>) {
   const outside = Object.keys(env).filter((name) => !name.startsWith(prefix));
   if (outside.length > 0)
-    throw new Error(
-      `안쪽 실행의 시험 전용 키는 ${prefix}로 시작한다: ${outside.join(", ")}`
-    );
+    throw new InnerRunFailure({ code: "FOREIGN_KEYS", prefix, keys: outside });
   const inherited: Record<string, string> = {};
   for (const [name, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
@@ -147,12 +172,12 @@ export async function runPlaywright(
     await owner.step("PLAYWRIGHT_CHILD_FOLDER", () =>
       writeFile(script, `${step.command} "$@"\n`)
     );
-  const [program, ...first] =
+  const { program, first } =
     step === undefined
-      ? [process.execPath, cli, "test"]
-      : ["bash", "-e", script];
+      ? { program: process.execPath, first: [cli, "test"] }
+      : { program: "bash", first: ["-e", script] };
   const child = owner.ownChild(() =>
-    spawn(program!, [...first, "--config", config, ...args], {
+    spawn(program, [...first, "--config", config, ...args], {
       cwd: step?.cwd ?? path.dirname(config),
       env: runEnv(prefix, {
         ...env(folder),
@@ -203,8 +228,8 @@ export async function runPlaywright(
     );
     return { code, output, folder, report, reportFile };
   } catch (failure) {
-    throw new Error(
-      `the inner Playwright run did not run to its end. Output so far:\n${output}`,
+    throw new InnerRunFailure(
+      { code: "NOT_ENDED", output },
       { cause: failure }
     );
   }
@@ -231,6 +256,8 @@ export const cleanupFailures = ({ annotations }: ReportedResult) =>
     .parse(
       annotations
         .filter(({ type }) => type === "test-round")
-        .map(({ description }): unknown => JSON.parse(description!))
+        .map(({ description }): unknown =>
+          JSON.parse(present(description, "the record of the inner round"))
+        )
     )
     .flatMap(({ failures }) => failures);

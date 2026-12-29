@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { readFileSync, writeFileSync } from "node:fs";
 import { failureNodes } from "@babojubot/process/test-support";
 import {
@@ -29,7 +30,8 @@ export class SharedRunFailure extends Error {
   }
 }
 
-export const stateFile = () => process.env.SHARED_SERVER_RUN_STATE!;
+export const stateFile = () =>
+  present(process.env.SHARED_SERVER_RUN_STATE, "SHARED_SERVER_RUN_STATE");
 
 export function writeState(state: SharedRunState) {
   writeFileSync(stateFile(), JSON.stringify(state));

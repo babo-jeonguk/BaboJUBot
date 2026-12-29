@@ -14,6 +14,7 @@ import {
   openWithLiveEvents,
 } from "./live-events.ts";
 import { test } from "./owner.ts";
+import { listenersOn } from "./page-listeners.ts";
 import { routeWork } from "./route-work.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -23,11 +24,8 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-/** helper가 page에 남긴 listener 수. Playwright `Page`는 EventEmitter지만 타입에 `listenerCount`를 드러내지 않는다. */
-const listeners = (page: Page) => {
-  const emitter = page as Page & { listenerCount(event: string): number };
-  return emitter.listenerCount("websocket") + emitter.listenerCount("close");
-};
+/** helper가 page에 남긴 듣기 수. */
+const listeners = (page: Page) => listenersOn(page, ["websocket", "close"]);
 
 /** 없는 조직의 구독 주소. 서버가 연결을 거부한다. */
 const refusedStream = `${eventStreamPath}?organizationId=00000000-0000-0000-0000-000000000000`;
@@ -54,7 +52,7 @@ test("opening the same page again and again leaves no listener behind", async ({
   const before = listeners(page);
   for (const path of ["/", "/inbox", "/"])
     await openWithLiveEvents(owner, page, path);
-  expect(listeners(page)).toBe(before);
+  expect(listeners(page)).toEqual(before);
 });
 
 test("a page whose stream never sends ready fails within the deadline, naming what it waited for", async ({
@@ -76,7 +74,7 @@ test("a page whose stream never sends ready fails within the deadline, naming wh
   await expect(opened).rejects.toBeFailureOf(LiveEventsFailure, {
     detail: { code: "NO_READY", path: "/", ms: stageTierMs.step },
   });
-  expect(listeners(page)).toBe(before);
+  expect(listeners(page)).toEqual(before);
 });
 
 test("a stream the server refuses fails at once as a socket error on its path", async ({
@@ -104,7 +102,7 @@ test("a stream the server refuses fails at once as a socket error on its path", 
     "SOCKET_ERROR"
   );
   expect(refusedDetail).toEqual({ code: "SOCKET_ERROR", path: "/" });
-  expect(listeners(page)).toBe(before);
+  expect(listeners(page)).toEqual(before);
 });
 
 test("a subscription lost before the navigation also fails is reported with it", async ({
@@ -134,13 +132,16 @@ test("a subscription lost before the navigation also fails is reported with it",
   const moves: Promise<unknown>[] = [];
   const watched = new Proxy(page, {
     get(target, key) {
+      if (key === "goto")
+        return (...args: Parameters<Page["goto"]>) => {
+          const moving = target.goto(...args);
+          moves.push(rejectionOf(moving));
+          return moving;
+        };
       const value: unknown = Reflect.get(target, key, target);
       if (typeof value !== "function") return value;
-      return (...args: unknown[]) => {
-        const result: unknown = Reflect.apply(value, target, args);
-        if (key === "goto") moves.push(rejectionOf(result as Promise<unknown>));
-        return result;
-      };
+      return (...args: unknown[]): unknown =>
+        Reflect.apply(value, target, args);
     },
   });
   const opened = awaitedLater(openWithLiveEvents(owner, watched, "/"));

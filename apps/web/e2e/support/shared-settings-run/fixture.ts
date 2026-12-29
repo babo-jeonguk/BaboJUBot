@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { appendFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
@@ -75,7 +76,7 @@ export const entriesOf = (log: string) =>
 
 export function record(entry: Entry) {
   appendFileSync(
-    process.env.SHARED_SETTINGS_RUN_LOG!,
+    present(process.env.SHARED_SETTINGS_RUN_LOG, "SHARED_SETTINGS_RUN_LOG"),
     `${JSON.stringify(entry)}\n`
   );
 }
@@ -179,7 +180,7 @@ export async function sendFromPage(page: Page) {
         body: JSON.stringify(change),
         signal: AbortSignal.timeout(ms),
       }).then(
-        (response) => response.status,
+        ({ status }) => status,
         (error: unknown) => String(error)
       ),
     { target: path, change: { isolated: !isolated }, ms: stageTierMs.step }

@@ -77,7 +77,7 @@ export async function replyToPost(
   let sent: Request | undefined;
   const unanswered = () => new UnansweredRequest(path, sent);
   const reply = async (stopped: AbortSignal) => {
-    const answered = Promise.withResolvers<Response>();
+    const arrival = Promise.withResolvers<Response>();
     const onRequest = (request: Request) => {
       if (
         sent === undefined &&
@@ -87,18 +87,18 @@ export async function replyToPost(
         sent = request;
     };
     const onResponse = (response: Response) => {
-      if (response.request() === sent) answered.resolve(response);
+      if (response.request() === sent) arrival.resolve(response);
     };
     const onFailed = (request: Request) => {
-      if (request === sent) answered.reject(unanswered());
+      if (request === sent) arrival.reject(unanswered());
     };
-    const onStop = () => answered.reject(stopped.reason);
+    const onStop = () => arrival.reject(stopped.reason);
     page.on("request", onRequest);
     page.on("response", onResponse);
     page.on("requestfailed", onFailed);
     stopped.addEventListener("abort", onStop);
     try {
-      return await answered.promise;
+      return await arrival.promise;
     } finally {
       page.off("request", onRequest);
       page.off("response", onResponse);

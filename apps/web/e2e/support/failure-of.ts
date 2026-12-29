@@ -1,3 +1,4 @@
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { inspect, isDeepStrictEqual } from "node:util";
 import { expect as playwrightExpect, type Expect } from "@playwright/test";
 import {
@@ -65,8 +66,13 @@ export function detailOf<D extends CodedDetail, C extends D["code"]>(
 ): Extract<D, { code: C }> {
   if (received instanceof kind && hasCode(received.detail, code))
     return received.detail;
-  throw new Error(
-    `Expected: a ${kind.name} with detail.code ${JSON.stringify(code)}\nReceived: ${inspect(failureShape(received), { depth: 4 })}`,
+  throw new TestEvidenceFailure(
+    {
+      code: "UNEXPECTED_KIND",
+      what: "the failure",
+      expected: `a ${kind.name} with detail.code ${code}`,
+      actual: inspect(failureShape(received), { depth: 4 }),
+    },
     { cause: received }
   );
 }

@@ -141,11 +141,11 @@ test("a clock server records and cuts days by the time the test sets, not the wa
       200,
       organizationDashboardSchema
     );
-  expect((await dashboard()).days.at(-1)!.date).toBe("2026-03-10");
+  expect((await dashboard()).days.at(-1)?.date).toBe("2026-03-10");
   await server.setNow("2026-03-10T15:00:01.000Z");
   const after = await dashboard();
   expect(after.asOf).toBe("2026-03-10T15:00:01.000Z");
-  expect(after.days.at(-1)!.date).toBe("2026-03-11");
+  expect(after.days.at(-1)?.date).toBe("2026-03-11");
   await expect(server.setNow("어제")).rejects.toBeFailureOf(ClockSetFailure, {
     detail: { code: "REFUSED", iso: "어제", reason: "NOT_A_TIME" },
   });

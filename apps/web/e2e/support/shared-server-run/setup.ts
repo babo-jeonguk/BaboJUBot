@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { runSuiteSetup } from "@babojubot/process/test-runner-adapter";
 import { startSharedServer } from "../../global-setup.ts";
 import {
@@ -41,7 +42,7 @@ export default async function setup() {
       );
     throw error;
   }
-  const look = lookAfter!;
+  const look = () => present(lookAfter, "what sees the server's end")();
   return async () => {
     try {
       await teardown();

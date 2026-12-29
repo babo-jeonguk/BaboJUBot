@@ -1,3 +1,4 @@
+import { listenersOn } from "./page-listeners.ts";
 import {
   conversationMessageListSchema,
   conversationMessageSchema,
@@ -153,7 +154,7 @@ test("a sent message is the one its own action posted to its conversation, whate
       if (route.request().method() !== "POST") return route.fallback();
       const { id, held } = sentBodySchema.parse(route.request().postDataJSON());
       if (held) await earlier.released();
-      const message = conversationMessage(id, conversationId);
+      const stored = conversationMessage(id, conversationId);
       if (new URL(route.request().url()).pathname.endsWith("/conversations"))
         await fulfillJson(
           route,
@@ -164,14 +165,14 @@ test("a sent message is the one its own action posted to its conversation, whate
               organizationId,
               title: "새 대화",
               isDefault: false,
-              createdAt: message.createdAt,
+              createdAt: stored.createdAt,
             },
-            message,
+            message: stored,
           },
           { status: 201 }
         );
       else
-        await fulfillJson(route, conversationMessageSchema, message, {
+        await fulfillJson(route, conversationMessageSchema, stored, {
           status: 201,
         });
     })
@@ -234,13 +235,9 @@ test("a sent message is the one its own action posted to its conversation, whate
   }
 });
 
-/** 답을 기다리는 도움이 page에 남긴 듣기 수. Playwright `Page`는 EventEmitter지만 타입에 `listenerCount`를 드러내지 않는다. */
-const listeners = (page: Page) => {
-  const emitter = page as Page & { listenerCount(event: string): number };
-  return ["request", "response", "requestfailed"].map((event) =>
-    emitter.listenerCount(event)
-  );
-};
+/** 답을 기다리는 도움이 page에 남긴 듣기 수. */
+const listeners = (page: Page) =>
+  listenersOn(page, ["request", "response", "requestfailed"]);
 
 test("a post without a reply fails at one deadline that says whether it was sent, and leaves nothing listening", async ({
   page,
