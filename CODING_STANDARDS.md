@@ -39,6 +39,8 @@ Assertions must fail when the unit under test breaks.
 - **Separate rejections from normal values:** Assert rejections and normal return values separately. When delivery is the contract, verify what the receiving peer (fake program or server) actually observed.
 - **Verify intentional failures by exit code and stable identifier:** Run intentional failure cases in isolation, assert the exit code, and verify that the only failure reported matches the expected stable identifier (`apps/web/e2e/support/shared-settings.spec.ts`), so an earlier setup error or extra failure does not pass as the expected failure.
 - **Verify presence before inequality:** Before asserting two optional values differ, assert each value is present.
+- **Compare first, take a value out only for the next step:** Compare the whole answer, because a failed comparison already shows what is missing. Take a value out through a check that names it (`present`) when the next action needs it, and never as a substitute for a wait.
+- **Name the part of the scene that broke:** A failure the test or its support throws identifies by class and `code` which preparation or observation went wrong, so it does not read as a product defect.
 - **Assert expected items, not counts:** Compare concrete expected entries (order-independently when order is not part of the contract) rather than lengths alone.
 - **Prove ordering with gates:** When ordering is a contract, hold the earlier step with a gate to verify the later step has not started, and verify rejected steps produce no downstream effect.
 - **Exercise HTTP routes through the server boundary:** Assert method, status, and body via real HTTP requests (`apps/server/test/tool-routes.test.ts`), not framework internals such as Express `router.stack`.
@@ -57,11 +59,11 @@ Assertions must fail when the unit under test breaks.
 
 ## Test Data
 
-Incomplete test doubles cast onto real types silently miss contract changes.
+A type in a test claims only what the test checked. Incomplete test doubles made to pass as real types silently miss contract changes.
 
 - **Construct complete, type-checked values:** Build realistic data verified with `satisfies T` or explicit type annotations, reusing shared fixtures and builders (`fakeDeclarations`, `createScriptedRuntime`). Extract a shared builder whenever the same shape recurs across test files.
 - **Narrow parameter types instead of fabricating fields:** When a function genuinely reads only a subset of fields, narrow its parameter type (`Pick<T, …>` or an existing narrow deps type) and let typecheck verify all callers.
-- **Keep the unit under test real:** Replace only what the unit under test calls, because a double in its own place tests the double.
+- **Keep the unit under test real:** Replace only what the unit under test calls, because a double in its own place tests the double. A double keeps the type of what it replaces, so a changed signature fails at the double.
 - **Make an untouched dependency fail by name:** Supply a value of the real type whose use fails with a named failure (`unusedDatabase()` for the database), so a path that starts using it points at that dependency.
 - **Isolate intentional contract violations:** Seed legacy database shapes via SQL as they actually arrive. Break one field of an otherwise type-checked value and expect the type error at that field, so the compiler keeps checking the rest.
 - **Tell an acted end from a broken fake:** An end that a fake program acts out and a failure of the fake itself must surface separately. The owner that launches and cleans up the fake checks this, not the test body.
@@ -130,7 +132,7 @@ Incomplete cleanup locks folders on Windows and leaves orphan processes that int
 - **Auto-release gates and isolate module-boundary doubles per test:**
   - Create gates via `owner.gate()` (or `holds.gate()`) so teardown releases them in its first synchronous step (`atClose`), and wait with `owner.wait` and its `unless` acquisition so peer rejections unblock the wait. (Only tests specifically exercising a closed gate during teardown manage release in the body's success and failure paths; *review check*.)
   - Pass the test's holding owner (`holdingTest(folders)`) explicitly through test context into callbacks and helpers instead of adding a "find the currently open owner" lookup (which lets a late callback from an earlier test register onto the next test's owner).
-  - Capture hoisted/module state in test doubles before the first `await`, replace recording containers on reset instead of mutating them in place, keep timeouts outside product/double callbacks (a timeout rejection inside a callback gets folded into product failure handling), and pre-acquire resources in the test body rather than inside policy/event callbacks (*review check* for imported fault containers, helper calls after `await`, callback timeouts, and callback resource allocation). Shared double files must export only double factory functions—never bare double functions, double objects, or double classes (*review check*).
+  - Capture hoisted/module state in test doubles before the first `await`, replace recording containers on reset instead of mutating them in place, keep timeouts and checks outside product/double callbacks (a failure inside a callback gets folded into product failure handling, so the callback records what came and the test body checks it), and pre-acquire resources in the test body rather than inside policy/event callbacks (*review check* for imported fault containers, helper calls after `await`, callback timeouts and checks, and callback resource allocation). Shared double files must export only double factory functions—never bare double functions, double objects, or double classes (*review check*).
   - Scope injected faults to test-unique paths (`@babojubot/process/fs-swap`) or per-call async context via `callArming` (`@babojubot/process/call-arming`) / `callAttribution` rather than ambient global state, and assert that the injected fault actually fired.
 
 ---
