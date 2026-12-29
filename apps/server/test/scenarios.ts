@@ -234,6 +234,14 @@ export const ok = (record: ToolCallRecord | undefined): unknown => {
     });
   return call.output;
 };
+/** 이 실행 시도가 할당받은 작업의 ID. `title`을 주면 그 제목의 작업이다. */
+export const assignedTaskId = ({ request }: ScriptState, title?: string) =>
+  present(
+    request.wakeReasons
+      .flatMap((r) => (r.kind === "task_assigned" ? [r] : []))
+      .find((r) => title === undefined || r.title === title),
+    "the task the run was assigned"
+  ).taskId;
 /** 기록 하나를 담은 답에서 그 기록의 ID. */
 export const recordId = (answer: unknown) =>
   z.object({ id: z.string() }).parse(answer).id;
@@ -313,6 +321,9 @@ export function serverHelpers(t: () => TestServerClient) {
     );
   const tasksOf = (orgId: string) =>
     get(`/api/organizations/${orgId}/tasks`, taskListSchema);
+  /** 작업이 하나뿐인 조직의 그 작업. */
+  const onlyTask = async (orgId: string) =>
+    only(await tasksOf(orgId), "the organization's only task");
   const taskDetail = (orgId: string, taskId: string) =>
     get(`/api/organizations/${orgId}/tasks/${taskId}`, taskDetailSchema);
   const eventsOf = (orgId: string) =>
@@ -391,6 +402,7 @@ export function serverHelpers(t: () => TestServerClient) {
     create,
     say,
     tasksOf,
+    onlyTask,
     taskDetail,
     eventsOf,
     researching,

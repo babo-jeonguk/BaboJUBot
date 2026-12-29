@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import {
   inboxSchema,
   needsAttention,
@@ -57,7 +57,7 @@ function requestBody(method: OrgToolMethod, body: unknown) {
 const changesRequested = (runs: { request: { wakeReasons: WakeReason[] } }[]) =>
   reasons(runs).filter((r) => r.kind === "result_changes_requested");
 function helpers(t: ServedTest) {
-  const { get, say, taskDetail, tasksOf, eventsOf, researching } =
+  const { get, say, taskDetail, tasksOf, onlyTask, eventsOf, researching } =
     serverHelpers(() => t);
 
   const organization = (orgId: string) =>
@@ -88,7 +88,7 @@ function helpers(t: ServedTest) {
         submission: expect.objectContaining({ id: submissionId, status }),
       }),
     ]);
-    expect(needsAttention(items[0]!)).toBe(false);
+    expect(items.map(needsAttention)).toEqual([false]);
   }
   const decide = (
     orgId: string,
@@ -118,9 +118,9 @@ function helpers(t: ServedTest) {
     );
     await say(org.id, "작업을 맡겨 주세요");
     await t.drain();
-    const [task] = await tasksOf(org.id);
-    const [artifact] = (await taskDetail(org.id, task!.id)).artifacts;
-    return { ...org, task: task!, artifact: artifact! };
+    const task = await onlyTask(org.id);
+    const { artifacts } = await taskDetail(org.id, task.id);
+    return { ...org, task, artifact: only(artifacts, "the task's artifact") };
   }
 
   /** Lead가 근거 산출물과 함께 결과를 제출해 결과 검토 중인 조직. */
@@ -141,9 +141,9 @@ function helpers(t: ServedTest) {
     );
     await say(org.id, "결과를 정리해 주세요");
     await t.drain();
-    const [pending] = await submissions(org.id);
-    expect(pending).toMatchObject({ status: "pending" });
-    return { ...org, submissionId: pending!.id };
+    const pending = only(await submissions(org.id), "the submitted result");
+    expect(pending.status).toBe("pending");
+    return { ...org, submissionId: pending.id };
   }
 
   return {
@@ -196,7 +196,7 @@ describe("result submission and final completion", () => {
     await say(org.id, "결과를 정리해 주세요");
     await t.drain();
 
-    const leadRun = agents.of(org.lead.id).at(-1)!;
+    const leadRun = agents.latest(org.lead.id);
     const output = resultSubmissionSchema.parse(ok(leadRun.state.calls[0]));
     expect((await organization(org.id)).stage).toBe("result_review");
     const detail = await submission(org.id, output.id);
@@ -373,7 +373,10 @@ describe("result submission and final completion", () => {
       status: 409,
       body: { error: { code: "already_decided" } },
     });
-    expect((await submission(org.id, latest!.id)).status).toBe("pending");
+    expect(
+      (await submission(org.id, present(latest, "the new submission").id))
+        .status
+    ).toBe("pending");
     expect((await organization(org.id)).stage).toBe("result_review");
   });
 
@@ -500,7 +503,7 @@ describe("result submission and final completion", () => {
     gate.open();
     await t.drain();
 
-    const held = agents.of(org.lead.id).at(-1)!;
+    const held = agents.latest(org.lead.id);
     expect(held.state.calls).toEqual([
       { tool: "create_task", ok: false, status: 409, code: "stage_closed" },
     ]);
@@ -568,30 +571,30 @@ describe("result submission and final completion", () => {
     );
     await say(org.id, "결과 제출을 시도해 주세요");
     await t.drain();
-    expect(
-      agents.of(org.lead.id).at(-1)!.state.calls.map(toolCallOutcome)
-    ).toEqual([
-      {
-        tool: "submit_result",
-        ok: false,
-        status: 422,
-        code: "invalid_input",
-      },
-      {
-        tool: "submit_result",
-        ok: false,
-        status: 422,
-        code: "invalid_input",
-      },
-      {
-        tool: "submit_result",
-        ok: false,
-        status: 422,
-        code: "invalid_input",
-      },
-      { tool: "message_agent", ok: true },
-    ]);
-    expect(agents.of(w1.id).at(-1)!.state.calls.map(toolCallOutcome)).toEqual([
+    expect(agents.latest(org.lead.id).state.calls.map(toolCallOutcome)).toEqual(
+      [
+        {
+          tool: "submit_result",
+          ok: false,
+          status: 422,
+          code: "invalid_input",
+        },
+        {
+          tool: "submit_result",
+          ok: false,
+          status: 422,
+          code: "invalid_input",
+        },
+        {
+          tool: "submit_result",
+          ok: false,
+          status: 422,
+          code: "invalid_input",
+        },
+        { tool: "message_agent", ok: true },
+      ]
+    );
+    expect(agents.latest(w1.id).state.calls.map(toolCallOutcome)).toEqual([
       { tool: "submit_result", ok: false, status: 403, code: "forbidden" },
     ]);
     expect(await submissions(org.id)).toEqual([]);
@@ -607,7 +610,7 @@ describe("result submission and final completion", () => {
     );
     await say(org.id, "제출해 주세요");
     await t.drain();
-    const [pending] = await submissions(org.id);
+    const pending = only(await submissions(org.id), "the submitted result");
     const gate = owner.gate();
     agents.queue(org.lead.id, { steps: [{ do: "hold", until: gate.wait }] });
     await say(org.id, "잠시 기다려 주세요");
@@ -628,7 +631,7 @@ describe("result submission and final completion", () => {
       stage: "completed",
       approvalPolicy: {},
     };
-    const id = pending!.id;
+    const id = pending.id;
     // 아래 두 확인 묶음은 도구마다·경로마다 서로 독립이다(차례는 시험의 주제가 아니다). 묶음마다 소유한 요청을 함께 보내고 한 단계로
     // 기다리며, 답마다 도구 이름이나 메서드·경로를 붙여 비교한다.
     const toolAnswers = await allOwned(
@@ -747,7 +750,7 @@ describe("result submission and final completion", () => {
     );
     await say(org.id, "또 제출해 주세요");
     await t.drain();
-    expect(agents.of(org.lead.id).at(-1)!.state.calls[0]).toEqual({
+    expect(agents.latest(org.lead.id).state.calls[0]).toEqual({
       tool: "submit_result",
       ok: false,
       status: 409,
@@ -882,13 +885,13 @@ describe("demo Lead result submission", () => {
 
     await say(org.id, "결과 제출 부탁해요");
     await t.drain();
-    const [first] = await submissions(org.id);
-    const detail = await submission(org.id, first!.id);
+    const first = only(await submissions(org.id), "the submitted result");
+    const detail = await submission(org.id, first.id);
     expect(detail.artifacts.map((x) => x.id)).toEqual([org.artifact.id]);
     expect(detail.summary).toContain("오류 유형 분류");
 
     answered(
-      await decide(org.id, first!.id, {
+      await decide(org.id, first.id, {
         decision: "request_changes",
         note: "한계도 적어 주세요",
       }),
@@ -896,12 +899,13 @@ describe("demo Lead result submission", () => {
       resultSubmissionSchema
     );
     await t.drain();
-    const [second] = await submissions(org.id);
+    const [newest] = await submissions(org.id);
+    const second = present(newest, "the resubmitted result");
     expect(second).toMatchObject({
       status: "pending",
-      previousSubmissionId: first!.id,
+      previousSubmissionId: first.id,
     });
-    expect((await submission(org.id, second!.id)).summary).toContain(
+    expect((await submission(org.id, second.id)).summary).toContain(
       "한계도 적어 주세요"
     );
     expect((await organization(org.id)).stage).toBe("result_review");
@@ -916,7 +920,7 @@ describe("demo Lead result submission", () => {
     await t.drain();
     expect(await submissions(org.id)).toEqual([]);
     expect((await organization(org.id)).stage).toBe("researching");
-    expect(agents.of(org.lead.id).at(-1)!.state.sent).toEqual([
+    expect(agents.latest(org.lead.id).state.sent).toEqual([
       expect.objectContaining({
         body: expect.stringContaining("산출물이 없어"),
       }),
