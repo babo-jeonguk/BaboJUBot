@@ -97,6 +97,7 @@ import {
   runs,
   toolOperations,
 } from "./schema.ts";
+import * as schema from "./schema.ts";
 import {
   entryState,
   isListOf,
@@ -1380,6 +1381,36 @@ export async function queuedOn(
     end.status === "fulfilled" ? [end.value] : []
   );
 }
+
+/** 연결해 달라는 부름을 모두 이름 있는 실패로 거절하는 풀. */
+class UnusedPool extends pg.Pool {
+  override connect(): Promise<pg.PoolClient>;
+  override connect(
+    callback: (
+      error: Error | undefined,
+      client: pg.PoolClient | undefined,
+      done: () => void
+    ) => void
+  ): void;
+  override connect(
+    callback?: (
+      error: Error | undefined,
+      client: pg.PoolClient | undefined,
+      done: () => void
+    ) => void
+  ): Promise<pg.PoolClient> | void {
+    const failure = new TestEvidenceFailure({
+      code: "UNEXPECTED_CALL",
+      what: "the database",
+    });
+    if (!callback) return Promise.reject(failure);
+    callback(failure, undefined, () => {});
+  }
+}
+
+/** 이 시험이 쓰지 않는 DB. 질의하면 이름 있는 실패로 거절된다. 만들기만 하고 기다리지 않은 질의는 연결을 찾지 않아 알리지 못한다. */
+export const unusedDatabase = (): Database =>
+  drizzle(new UnusedPool(), { schema });
 
 /** 끊은 backend가 연결 목록에서 사라지기까지. 물을 때마다 그 DB에 새 연결을 연다: 풀의 연결은 끊긴 것일 수 있다. */
 export function backendGone(
