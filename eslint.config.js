@@ -494,6 +494,12 @@ export default defineConfig([
     rules: { "tests/owned-test-shape": "error" },
   },
   {
+    // 시험과 그 지원 모듈이 띄우는 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
+    files: testFiles,
+    plugins: { tests: testRules },
+    rules: { "tests/launch-through-own-child": "error" },
+  },
+  {
     files: [
       `packages/db/src/**/*.{test,check}.${codeFormats}`,
       `packages/runtime/src/**/*.{test,check}.${codeFormats}`,
@@ -502,29 +508,26 @@ export default defineConfig([
     ],
     plugins: { tests: testRules },
     rules: {
-      "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
   },
   {
-    // server 시험의 지원 모듈과 fixtures도 같은 기다림·띄우기 규칙을 받는다.
+    // server 시험의 지원 모듈과 fixtures도 같은 기다림 규칙을 받는다.
     files: [`apps/server/test/**/*.${codeFormats}`],
     ignores: [`apps/server/test/**/*.test.${codeFormats}`],
     plugins: { tests: testRules },
     rules: {
-      "tests/launch-through-own-child": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
   },
   {
-    // web의 단위 시험과 Playwright 시험(안쪽 실행의 check 포함)도 같은 기다림·띄우기·등록 규칙을 받는다.
+    // web의 단위 시험과 Playwright 시험(안쪽 실행의 check 포함)도 같은 기다림·등록 규칙을 받는다.
     files: webTests,
     plugins: { tests: testRules },
     rules: {
-      "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
@@ -535,7 +538,6 @@ export default defineConfig([
     files: webSupport,
     plugins: { tests: testRules },
     rules: {
-      "tests/launch-through-own-child": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
@@ -579,15 +581,6 @@ export default defineConfig([
     files: [...testFiles, ...webSupport],
     plugins: { tests: testRules },
     rules: { "tests/no-monkey-patch": "error" },
-  },
-  {
-    // 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
-    files: [
-      `scripts/**/*.test.${codeFormats}`,
-      `.agents/**/*.test.${codeFormats}`,
-    ],
-    plugins: { tests: testRules },
-    rules: { "tests/launch-through-own-child": "error" },
   },
   {
     // web의 시험은 Playwright에 시한을 넘기지 않고, 지원 모듈과 설정은 티어 모듈이 준 값만 넘긴다.

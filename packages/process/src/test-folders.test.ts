@@ -4,7 +4,7 @@ import {
   TestResourceMisuse,
 } from "./resource-owner-failure-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
-import { spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { EventEmitter, once } from "node:events";
 import { tmpdir } from "node:os";
@@ -195,7 +195,7 @@ it("does not start an acquisition or a program once its cleanup began", async ()
   expect(() =>
     owner.ownChild(() => {
       started.push("program");
-      return spawn(process.execPath, ["-e", ""]);
+      return new ChildProcess();
     })
   ).toThrow(closed);
   expect(started).toEqual([]);

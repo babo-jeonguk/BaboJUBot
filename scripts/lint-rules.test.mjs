@@ -5147,6 +5147,114 @@ const ownedLaunchShapes = {
     `import { vi } from "vitest";\nconst cp = await vi.importActual("node:child_process");\nexport const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
     [],
   ],
+  "a mock that hands the product's launch to the real one": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const spawn = (...args) => real.spawn(...args);\n  return { ...real, spawn, default: { ...real, spawn } };\n});\n`,
+    [],
+  ],
+  "a mock whose launch sits in the object it gives back": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  return { ...real, spawn: (...args) => (real.spawn as Launch)(...args) };\n});\n`,
+    [],
+  ],
+  "a mock that also makes an unstarted child": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const spawn = () => new real.ChildProcess();\n  return { ...real, spawn };\n});\n`,
+    [],
+  ],
+  "a mock that launches while it is made": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const child = real.spawn("x");\n  return { ...real, spawn: () => child };\n});\n`,
+    [untracked],
+  ],
+  "a mock that calls its own launching function while it is made": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const spawn = (...args) => real.spawn(...args);\n  spawn("x");\n  return { ...real, spawn };\n});\n`,
+    [untracked],
+  ],
+  "a mock that runs a launching function in place": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const child = (() => real.spawn("x"))();\n  return { ...real, spawn: () => child };\n});\n`,
+    [untracked],
+  ],
+  "a mock that hands its launching function on": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const spawn = (...args) => real.spawn(...args);\n  return { ...real, spawn: wrapped(spawn) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that hands the original module on": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  return { ...real, spawn: launching(real) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that takes the real launch out as a value": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const { spawn: launch } = real;\n  return { ...real, spawn: (...args) => launch(...args) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that gives the real launch another name": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const launch = real.spawn;\n  return { ...real, spawn: (...args) => launch(...args) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that reads the real launch by a computed name": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const name = "spawn";\n  return { ...real, spawn: (...args) => real[name](...args) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that loads the original more than once": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const again = original;\n  return { ...real, spawn: () => again() };\n});\n`,
+    [untracked],
+  ],
+  "a mock factory kept outside the call": [
+    `import { vi } from "vitest";\nconst double = async (original) => ({ ...(await original()) });\nvi.mock("node:child_process", double);\n`,
+    [untracked],
+  ],
+  "cross-spawn called": [
+    `import crossSpawn from "cross-spawn";\ncrossSpawn("x");\n`,
+    [unowned],
+  ],
+  "the launch of cross-spawn": [
+    `import crossSpawn from "cross-spawn";\ncrossSpawn.spawn("x");\n`,
+    [unowned],
+  ],
+  "the named launch of cross-spawn": [
+    `import { spawn } from "cross-spawn";\nspawn("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn through its namespace": [
+    `import * as cross from "cross-spawn";\ncross.default("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn required and called": [
+    `const crossSpawn = require("cross-spawn");\ncrossSpawn("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn called where it is required": [
+    `require("cross-spawn")("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn imported dynamically": [
+    `const { default: crossSpawn } = await import("cross-spawn");\ncrossSpawn("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn handed on as a value": [
+    `import crossSpawn from "cross-spawn";\nlaunching(crossSpawn);\n`,
+    [unowned],
+  ],
+  "cross-spawn read by a computed name": [
+    `import crossSpawn from "cross-spawn";\nconst name = "spawn";\ncrossSpawn[name]("x");\n`,
+    [untracked],
+  ],
+  "cross-spawn exported": [
+    `export { default } from "cross-spawn";\n`,
+    [untracked],
+  ],
+  "cross-spawn replaced by a factory": [
+    `import { vi } from "vitest";\nvi.mock("cross-spawn", async (original) => ({ ...(await original()) }));\n`,
+    [untracked],
+  ],
+  "cross-spawn returned to ownChild": [
+    `import crossSpawn from "cross-spawn";\nexport const run = (owner) => owner.ownChild(() => crossSpawn("x"));\n`,
+    [],
+  ],
+  "the launch of a required cross-spawn returned to ownChild": [
+    `const { spawn } = require("cross-spawn");\nexport const run = (owner) => owner.ownChild(() => spawn("x"));\n`,
+    [],
+  ],
+  "the synchronous run of cross-spawn": [
+    `import crossSpawn from "cross-spawn";\ncrossSpawn.sync("x", { timeout: 1000, killSignal: "SIGKILL" });\n`,
+    [],
+  ],
   "a vitest mock without a factory": [
     `import { vi } from "vitest";\nvi.mock("node:child_process");\n`,
     [],

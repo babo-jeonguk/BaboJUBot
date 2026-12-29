@@ -2,9 +2,10 @@ import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { chmod, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  fakeSupervisorProgram,
   unnamedStart,
   type FakeSupervisor,
 } from "./fake-supervisor-support.ts";
@@ -891,14 +892,11 @@ describe("launchTree without a supervisor", () => {
     await owner.step("LAUNCH_SCRIPT_MODE", () => chmod(file, 0o755));
     return file;
   }
-  const fakeProgram = fileURLToPath(
-    new URL("./fake-supervisor-support.ts", import.meta.url)
-  );
   /** 통로를 읽고 답하는 가짜 실행기: 공용 가짜를 그 설정으로 띄운다(셸은 넷째 핸들을 그대로 두고 그 프로그램으로 바뀐다). */
   const answeringSupervisor = (name: string, config: FakeSupervisor) =>
     fakeSupervisor(
       name,
-      `exec ${quote(process.execPath)} ${quote(fakeProgram)} ${quote(JSON.stringify(config))}\n`
+      `exec ${quote(process.execPath)} ${quote(fakeSupervisorProgram)} ${quote(JSON.stringify(config))}\n`
     );
   /** 셸이 띄울, 연결을 쥐는 Node 프로그램. */
   async function shellHolder(label: string) {

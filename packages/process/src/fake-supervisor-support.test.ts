@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import type { Duplex } from "node:stream";
-import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import {
+  fakeSupervisorProgram,
   protocolBreakExit,
   unnamedStart,
   type FakeSupervisor,
@@ -22,9 +22,6 @@ declare module "./within-support.ts" {
 }
 
 const owner = testFolders({ tier: "process" });
-const program = fileURLToPath(
-  new URL("./fake-supervisor-support.ts", import.meta.url)
-);
 const hello = `babojubot-supervisor ${supervisorProtocol} - -`;
 const answering: FakeSupervisor = {
   answers: ["ok PID"],
@@ -40,7 +37,7 @@ const answering: FakeSupervisor = {
 async function talk(config: FakeSupervisor, sent: readonly Buffer[]) {
   const child = owner.ownChild(() =>
     // Windows의 "pipe"는 자식 쪽이 동기 핸들이라 가짜의 쓰기가 다음 입력이 올 때까지 끝나지 않는다. 다른 OS에서는 둘이 같다.
-    spawn(process.execPath, [program, JSON.stringify(config)], {
+    spawn(process.execPath, [fakeSupervisorProgram, JSON.stringify(config)], {
       stdio: ["ignore", "ignore", "inherit", "overlapped"],
     })
   );

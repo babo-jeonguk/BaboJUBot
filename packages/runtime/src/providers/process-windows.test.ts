@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import crossSpawn from "cross-spawn";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { combinedFailure, hasErrorCode } from "@babojubot/contracts";
 import {
   prepareSupervisor,
@@ -213,58 +215,36 @@ async function throughSupervisor(launch: Launch): Promise<LaunchEnd> {
   };
 }
 
-/** cross-spawn은 찾지 못한 프로그램의 `exit`를 `error`로 바꾼다. 끝은 어느 쪽에나 오는 `close`로 본다. */
-function crossSpawnEnd(
-  launch: Launch,
-  signal: AbortSignal
-): Promise<LaunchEnd> {
-  return new Promise((resolve, reject) => {
-    const child = crossSpawn(launch.command, launch.args ?? [], {
-      cwd: launch.cwd,
-      env: launchEnvironment(launch),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
-    let failed: { failure: unknown } | undefined;
-    child.on("error", (error) => {
-      failed = {
-        failure: failed
-          ? combinedFailure([failed.failure, error], "the program failed")
-          : error,
-      };
-    });
-    child.once("close", (code, endSignal) => {
-      if (!failed)
-        resolve({
-          kind: "ended",
-          code,
-          signal: endSignal,
-          stdout: Buffer.concat(stdout).toString("utf8"),
-          stderr: Buffer.concat(stderr).toString("utf8"),
-        });
-      else if (isMissingProgram(failed.failure)) resolve({ kind: "missing" });
-      else reject(failed.failure);
-    });
-    signal.addEventListener("abort", () => child.kill("SIGKILL"), {
-      once: true,
-    });
-  });
-}
+const crossSpawnProgram = fileURLToPath(
+  new URL("../../test-fixtures/cross-spawn-end.ts", import.meta.url)
+);
+const crossSpawnEnd = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("missing") }),
+  z.strictObject({
+    kind: z.literal("ended"),
+    code: z.number().nullable(),
+    signal: z.string().nullable(),
+    stdout: z.string(),
+    stderr: z.string(),
+  }),
+]);
 
 /** cross-spawn의 공개된 `spawn`이 띄운 결과. 프로그램을 찾고 명령줄을 만드는 규칙의 기준이다. */
-const throughCrossSpawn = (launch: Launch) =>
-  owner.within(
-    acquireRun(
-      owner,
-      (signal) => crossSpawnEnd(launch, signal),
-      "the program started through cross-spawn",
-      { cap: stageTierMs.step, endMs: stageTierMs.step }
-    ),
-    "PROCESS_WINDOWS_CROSS_SPAWN_END"
+async function throughCrossSpawn(launch: Launch): Promise<LaunchEnd> {
+  const { command, args = [], cwd } = launch;
+  const asked = { command, args, cwd, env: launchEnvironment(launch) };
+  const child = owner.ownChild(() =>
+    spawn(process.execPath, [crossSpawnProgram, JSON.stringify(asked)], {
+      stdio: ["ignore", "pipe", "inherit"],
+    })
   );
+  const closed = owner.observe(child, "close");
+  const told: Buffer[] = [];
+  child.stdout.on("data", (chunk: Buffer) => told.push(chunk));
+  const [code] = await owner.wait(closed, "PROCESS_WINDOWS_CROSS_SPAWN_END");
+  expect(code).toBe(0);
+  return crossSpawnEnd.parse(JSON.parse(Buffer.concat(told).toString("utf8")));
+}
 
 /** 두 길의 끝을 한 값으로 견준다. 어긋나면 종료 코드와 출력의 전문이 둘 다 보인다. */
 const bothEnds = async (launch: Launch) => ({

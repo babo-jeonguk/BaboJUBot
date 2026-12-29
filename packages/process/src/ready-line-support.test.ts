@@ -9,15 +9,9 @@ import { failureOf } from "./failure-of-support.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer, Socket, type AddressInfo } from "node:net";
 import { isDisconnect } from "@babojubot/contracts";
-import { once } from "node:events";
-import { finished } from "node:stream/promises";
 import { expect, it, vi } from "vitest";
 import { StageTimeout } from "./stage-timeout-support.ts";
-import {
-  acquireListener,
-  awaitedLater,
-  lifelineHolder,
-} from "./test-cleanup.ts";
+import { acquireListener, lifelineHolder } from "./test-cleanup.ts";
 import { TestResourceFailure } from "./resource-owner-failure-support.ts";
 import {
   acquireLifelines,
@@ -26,14 +20,9 @@ import {
 import { stageTierMs } from "./test-tiers.ts";
 import { testFolders } from "./test-folders.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
-import type { StageDeadline } from "./within-support.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
-    /** 시험이 띄운 프로그램이 끝나기를 기다리는 단계. */
-    PROCESS_SUPPORT_END_CHILD: Record<string, never>;
-    /** 자손이 쥔 출력이 끝나기를 기다리는 단계. */
-    PROCESS_SUPPORT_DESCENDANT_OUTPUT_END: Record<string, never>;
     /** 자손이 시험의 서버에 연결하기를 기다리는 단계. */
     PROCESS_SUPPORT_DESCENDANT_CONNECT: Record<string, never>;
     /** 늦은 준비 줄을 기다리는 단계. */
@@ -49,13 +38,6 @@ declare module "./within-support.ts" {
 
 const owner = testFolders({ tier: "process" });
 
-/** Node는 끝을 본 자식에는 신호하지 않아, 번호가 다시 주어져도 다른 프로그램에 가지 않는다. */
-async function endProgram(child: ChildProcess, deadline: StageDeadline) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  child.kill("SIGKILL");
-  await deadline.within(once(child, "exit"), "PROCESS_SUPPORT_END_CHILD");
-}
-
 /**
  * 출력을 자손에게 물려주고 그 뒤 `then`을 하는 프로그램. 자손의 끝은 생명선으로, 그 뒤 출력의 끝으로 본다.
  * 자손은 떼어 띄운다: Windows의 libuv는 떼지 않은 자식을 부모와 함께 끝나는 묶음에 넣는다.
@@ -67,36 +49,26 @@ function sharingOutput(
 ) {
   // 자손의 일은 생명선이 이름을 받은 뒤에 시작한다. 먼저 끝나면 그 끝을 볼 연결이 없다.
   const held = lifelineHolder(lifelines, "descendant", descendant);
-  return owner.acquire(
-    () => {
-      const child = spawn(
-        process.execPath,
-        [
-          "-e",
-          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held.code)}], { stdio: ["ignore", "inherit", "ignore"], detached: true, windowsHide: true }).unref(); ${then}`,
-        ],
-        { stdio: ["pipe", "pipe", "ignore"] }
-      );
-      const outputEnded = awaitedLater(finished(child.stdout));
-      // 읽는 쪽이 없어도 출력의 끝이 알려지게 한다.
-      child.stdout.resume();
-      return { child, outputEnded };
-    },
-    async ({ child, outputEnded }, deadline) => {
-      await endProgram(child, deadline);
-      await held.end(deadline);
-      await deadline.within(
-        outputEnded,
-        "PROCESS_SUPPORT_DESCENDANT_OUTPUT_END"
-      );
-    },
-    "the program and its descendant"
+  const child = owner.ownChild(() =>
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(held.code)}], { stdio: ["ignore", "inherit", "ignore"], detached: true, windowsHide: true }).unref(); ${then}`,
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] }
+    )
   );
+  // 나중에 맡긴 것을 먼저 놓는다: 자손이 먼저 끝나야 물려준 출력이 닫혀 프로그램의 놓기가 끝난다.
+  owner.own((deadline) => held.end(deadline), "the descendant");
+  // 읽는 쪽이 없어도 출력의 끝이 알려지게 한다.
+  child.stdout.resume();
+  return child;
 }
 
 // 준비 줄 없이 끝난 프로그램을 전체 시한까지 기다리지 않는다. 출력을 물려받은 자손이 남으면 출력 끝 상한(여기서는 500ms)에서 끝을 확인하지 못했다고 실패한다.
 it("fails soon after the program exits without its ready line, even while a descendant holds its output", async () => {
-  const { child } = sharingOutput(owner, await acquireLifelines(owner), {
+  const child = sharingOutput(owner, await acquireLifelines(owner), {
     descendant: "setInterval(() => {}, 1000);",
     then: "process.exit(0);",
   });
@@ -386,7 +358,7 @@ async function lateReadyLine(
   const { port } = server.address() as AddressInfo;
   // (c) 자손의 끝은 시키는 연결과 별개인 생명선으로 본다.
   const lifelines = await acquireLifelines(owner);
-  const { child } = sharingOutput(owner, lifelines, {
+  const child = sharingOutput(owner, lifelines, {
     descendant: descendant(port),
     then: 'process.stdin.once("data", () => process.exit(0));',
   });

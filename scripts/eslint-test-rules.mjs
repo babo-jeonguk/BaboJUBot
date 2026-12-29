@@ -5255,6 +5255,103 @@ const noMonkeyPatch = {
   },
 };
 
+const typeWrappers = new Set([
+  "TSAsExpression",
+  "TSTypeAssertion",
+  "TSNonNullExpression",
+  "TSSatisfiesExpression",
+]);
+const outsideTypes = (node) =>
+  typeWrappers.has(node.parent.type) ? outsideTypes(node.parent) : node;
+
+/**
+ * 제품이 부른 띄우기를 진짜로 넘겨주기만 하는 factory인가. 그 자식은 제품을 부른 자리의 소유자가 갖는다. 원본을
+ * `const real = await original()`로만 받고, 원본의 띄우기를 돌려주는 객체의 함수 안에서 바로 부르는 모양만 받는다.
+ */
+function passesLaunchOn(sourceCode, factory) {
+  if (!isFunction(factory) || factory.params.length !== 1) return false;
+  const [original] = factory.params;
+  if (original.type !== "Identifier") return false;
+  const usesOf = (declaration, name) =>
+    sourceCode
+      .getDeclaredVariables(declaration)
+      .filter((variable) => variable.name === name.name)
+      .flatMap(({ references }) => references)
+      .filter(({ init }) => !init)
+      .map(({ identifier }) => identifier);
+  /** factory가 돌려주는 객체의 칸이나 거기 펼친 값. */
+  const givenBack = (node) => {
+    const { parent } = node;
+    if (parent.type === "Property" && parent.value === node)
+      return givenBack(parent.parent);
+    if (parent.type === "SpreadElement") return givenBack(parent.parent);
+    return (
+      node.type === "ObjectExpression" &&
+      parent.type === "ReturnStatement" &&
+      functionAround(node) === factory
+    );
+  };
+  /** factory 몸이 부르지 않고 돌려주기만 하는 함수. */
+  const onlyGivenBack = (fn) => {
+    const { parent } = fn;
+    if (parent.type !== "VariableDeclarator") return givenBack(fn);
+    return (
+      parent.id.type === "Identifier" &&
+      parent.parent.kind === "const" &&
+      usesOf(parent, parent.id).every(givenBack)
+    );
+  };
+  const calledForProduct = (launcher) => {
+    const callee = outsideTypes(launcher);
+    if (callee.parent.type !== "CallExpression") return false;
+    if (callee.parent.callee !== callee) return false;
+    let fn = functionAround(launcher);
+    if (fn === factory) return false;
+    while (functionAround(fn) !== factory) fn = functionAround(fn);
+    return onlyGivenBack(fn);
+  };
+  const keepsLaunch = (real) => {
+    const { parent } = real;
+    if (parent.type === "TSQualifiedName" || parent.type === "TSTypeQuery")
+      return true;
+    if (parent.type === "SpreadElement") return givenBack(real);
+    if (parent.type !== "MemberExpression") return false;
+    const name = propertyName(parent);
+    if (name === undefined || name === "default") return false;
+    return !asyncLaunchers.has(name) || calledForProduct(parent);
+  };
+  const uses = usesOf(factory, original);
+  return (
+    uses.length === 1 &&
+    uses.every((use) => {
+      const awaited = use.parent.parent;
+      const declared = awaited.parent;
+      return (
+        use.parent.type === "CallExpression" &&
+        use.parent.callee === use &&
+        awaited.type === "AwaitExpression" &&
+        declared.type === "VariableDeclarator" &&
+        declared.id.type === "Identifier" &&
+        declared.parent.kind === "const" &&
+        functionAround(use) === factory &&
+        usesOf(declared, declared.id).every(keepsLaunch)
+      );
+    })
+  );
+}
+
+const launchModules = new Set(["child_process", "cross-spawn"]);
+/** 값이 비동기 띄우기면 그 이름. cross-spawn은 모듈 값(ESM에서는 `default`)이 곧 띄우기다. */
+const launcherNamed = ({ module, path }) => {
+  if (module === "child_process")
+    return path.length === 1 && asyncLaunchers.has(path[0])
+      ? path[0]
+      : undefined;
+  const [name, ...rest] = path[0] === "default" ? path.slice(1) : path;
+  if (name === undefined) return "crossSpawn";
+  return name === "spawn" && rest.length === 0 ? "crossSpawn.spawn" : undefined;
+};
+
 /** 아는 모양만 통과: 비동기 띄우기는 ownChild 첫 인자 화살표가 곧바로 돌려주는 호출, 모듈 객체는 이 파일 안에서 이름 해석이 이어지는 자리. */
 const launchThroughOwnChild = {
   meta: {
@@ -5269,7 +5366,7 @@ const launchThroughOwnChild = {
       unowned:
         "{{name}}: 시험이 비동기로 띄우는 자식은 owner.ownChild(() => {{name}}(…))처럼 ownChild에 넘긴 화살표가 곧바로 돌려주는 호출로만 띄웁니다. 그래야 소유자가 놓을 때 SIGKILL을 보내고 close까지 끝을 확인합니다. 다른 자리에서 부르거나 값으로 넘기면(promisify, 별칭, 내보내기) 취소가 신호만 보내고 끝을 확인하지 않습니다.",
       untracked:
-        "child_process 모듈을 lint가 이름을 따라갈 수 없는 모양(값으로 넘김, 나머지 구조 분해, 계산한 이름, 곧바로 await하지 않은 약속 불러오기, vi.mock factory, 내보내기)으로 씁니다. 이름으로 가져오거나 모듈 객체에서 정해진 이름으로 읽고, 비동기 띄우기는 owner.ownChild(() => spawn(…)) 안에서만 쓰세요.",
+        "child_process나 cross-spawn 모듈을 lint가 이름을 따라갈 수 없는 모양(값으로 넘김, 나머지 구조 분해, 계산한 이름, 곧바로 await하지 않은 약속 불러오기, vi.mock factory, 내보내기)으로 씁니다. 이름으로 가져오거나 모듈 객체에서 정해진 이름으로 읽고, 비동기 띄우기는 owner.ownChild(() => spawn(…)) 안에서만 쓰세요. child_process의 factory는 원본을 `const real = await original()`로 받아, 돌려주는 객체의 함수 안에서만 그 띄우기를 부르면 됩니다.",
     },
   },
   create(context) {
@@ -5307,34 +5404,45 @@ const launchThroughOwnChild = {
     };
     const judge = (node) => {
       const found = origin(node);
-      if (found?.module !== "child_process") return;
-      const [name] = found.path;
-      if (found.path.length === 1 && asyncLaunchers.has(name)) {
-        if (!ownChildLaunch(node))
-          context.report({ node, messageId: "unowned", data: { name } });
-        return;
-      }
-      if (found.path.length !== 0) return;
+      if (!launchModules.has(found?.module)) return;
       const value = !loadsPromise(sourceCode.getScope(node), node)
         ? node
         : node.parent?.type === "AwaitExpression" &&
             node.parent.argument === node
           ? node.parent
           : undefined;
-      if (!value || !tracked(value))
-        context.report({ node, messageId: "untracked" });
+      const name = launcherNamed(found);
+      const called =
+        value?.parent.type === "CallExpression" &&
+        value.parent.callee === value;
+      const readByName =
+        found.module === "cross-spawn" &&
+        value?.parent.type === "MemberExpression" &&
+        value.parent.object === value;
+      if (found.path.length === 0 || (name !== undefined && readByName)) {
+        if (value && tracked(value)) return;
+        if (name === undefined || !called) {
+          context.report({ node, messageId: "untracked" });
+          return;
+        }
+      }
+      if (name !== undefined && !ownChildLaunch(value))
+        context.report({ node, messageId: "unowned", data: { name } });
     };
     const sites = importSites(context, (site) => {
+      const source = moduleName(site.source);
       // vi.mock factory는 원래 모듈을 매개변수(importOriginal)로 받아 이름을 따라갈 수 없다.
+      const factory = mockLoaders.has(site.loader)
+        ? site.node.arguments[1]
+        : undefined;
+      const followed =
+        factory === undefined ||
+        (source === "child_process" && passesLaunchOn(sourceCode, factory));
       const untrackable =
         site.kind === "export" ||
         site.node.parent?.type === "ExportNamedDeclaration" ||
-        (mockLoaders.has(site.loader) && site.node.arguments.length > 1);
-      if (
-        untrackable &&
-        !site.typeOnly &&
-        moduleName(site.source) === "child_process"
-      )
+        !followed;
+      if (untrackable && !site.typeOnly && launchModules.has(source))
         context.report({ node: site.node, messageId: "untracked" });
     });
     return combineVisitors(sites, {

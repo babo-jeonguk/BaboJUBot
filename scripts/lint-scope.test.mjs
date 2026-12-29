@@ -55,6 +55,8 @@ const testPlaces = [
   "apps/server/test/sample-support",
   // 따로 실행하는 시험 묶음(설정과 그 시험)은 그 폴더째 시험 코드다.
   "packages/process/src/sample-run/sample.check",
+  "packages/process/src/sample-support",
+  "packages/process/src/sample.test",
   "apps/web/src/sample.test",
   "apps/web/e2e/sample.spec",
   "apps/web/e2e/support/sample",
@@ -118,6 +120,7 @@ async function missing(places, rules) {
 test("every test file format a runner collects gets the test rules", async () => {
   assert.deepEqual(
     await missing(testPlaces, [
+      "tests/launch-through-own-child",
       "tests/no-fixed-time-wait",
       "tests/no-skipped-cleanup",
     ]),
