@@ -99,8 +99,6 @@ type OrgToolLine<
   params: PathNames<P>;
   /** 사용자 HTTP와 같은 계약에 경로 변수를 더하고, 칸마다 모델이 읽을 설명(뜻, 형식, 선택 칸을 채우는 조건)을 붙인다. */
   input: z.ZodObject<S, C>;
-  /** 사용자가 읽는 칸. 설명을 `forOwner`로 적는다. */
-  ownerFacing?: readonly (keyof S & string)[];
   output: O;
   /** 지난 판이 저장한 결과에 없는 칸이 있으면 적는다. */
   recorded?: R;
@@ -114,7 +112,7 @@ function orgTool<
   C extends z.core.$ZodObjectConfig,
   O extends z.ZodType,
   R extends z.ZodType = O,
->({ ownerFacing = [], recorded, ...line }: OrgToolLine<P, S, C, O, R>) {
+>({ recorded, ...line }: OrgToolLine<P, S, C, O, R>) {
   const params: readonly string[] = line.params;
   return {
     ...line,
@@ -122,7 +120,6 @@ function orgTool<
       (name) => !params.includes(name)
     ),
     recorded: recorded ?? line.output,
-    ownerFacing,
   };
 }
 
@@ -210,7 +207,6 @@ const definitions = {
         "ID of the conversation to reply in, from `conversations` in the run context. Required when this run received Owner messages from more than one conversation."
       ),
     }),
-    ownerFacing: ["body"],
     output: conversationMessageSchema,
     recorded: recordedMessageSchema,
     roles: leadOnly,
@@ -266,7 +262,6 @@ const definitions = {
           )
         ),
     }),
-    ownerFacing: ["goal", "completionCriteria"],
     output: organizationSchema,
     recorded: recordedOrganizationSchema,
     roles: leadOnly,
@@ -302,7 +297,6 @@ const definitions = {
         "Name of the research flow template in the harness library."
       ),
     }),
-    ownerFacing: ["plan", "completionCriteria", "environment"],
     output: approvalSchema,
     recorded: recordedApprovalSchema,
     roles: leadOnly,
@@ -331,7 +325,6 @@ const definitions = {
         "ID of the research node this task works on."
       ),
     }),
-    ownerFacing: ["title", "description"],
     output: taskSchema,
     roles: everyone,
     stages: researching,
@@ -383,7 +376,6 @@ const definitions = {
       ),
       ...taskIdPath,
     }),
-    ownerFacing: ["summary"],
     output: taskSchema,
     roles: everyone,
     stages: researching,
@@ -400,7 +392,6 @@ const definitions = {
       ),
       ...taskIdPath,
     }),
-    ownerFacing: ["body"],
     output: taskCommentSchema,
     roles: everyone,
     stages: researching,
@@ -428,7 +419,6 @@ const definitions = {
         "Path of an existing regular file in your working directory (where your shell starts), relative to it or absolute (max 10 MiB). Registers an immutable copy. Links are followed while they stay inside the working directory. Omit format and content when using path."
       ),
     }),
-    ownerFacing: ["title", "content"],
     output: artifactSchema,
     roles: everyone,
     stages: researching,
@@ -527,7 +517,6 @@ const definitions = {
         "ID of the primary parent node."
       ),
     }),
-    ownerFacing: ["title", "body"],
     output: researchNodeSchema,
     roles: everyone,
     stages: researching,
@@ -550,7 +539,6 @@ const definitions = {
       ),
       ...nodeIdPath,
     }),
-    ownerFacing: ["title", "body"],
     output: researchNodeSchema,
     roles: everyone,
     stages: researching,
@@ -693,7 +681,6 @@ const definitions = {
         "IDs of the evidence artifacts of this organization, in the order to show them, each at most once."
       ),
     }),
-    ownerFacing: ["summary"],
     output: resultSubmissionSchema,
     roles: leadOnly,
     stages: researching,
@@ -768,7 +755,6 @@ type OrgToolContract<T extends OrgToolName> = {
   recorded: z.ZodType<OrgToolRecordedOutput<T>>;
   roles: readonly AgentRole[];
   stages: OrgToolStages;
-  ownerFacing: readonly string[];
 };
 /** 이름을 형 변수로 받는 코드에서도 그 도구의 입력과 결과가 짝지어진다. */
 export const orgTools: { readonly [T in OrgToolName]: OrgToolContract<T> } =

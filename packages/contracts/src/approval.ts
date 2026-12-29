@@ -222,7 +222,6 @@ export const approvalSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 export type Approval = z.infer<typeof approvalSchema>;
-export type ApprovalProposal = Approval["proposal"];
 
 /** `ordinal`은 그 Role 안의 순번(1부터)이다. */
 export type ProposedWorker = {
@@ -259,4 +258,3 @@ export const addWorkerResultSchema = z.discriminatedUnion("status", [
     approval: approvalSummarySchema,
   }),
 ]);
-export type AddWorkerResult = z.infer<typeof addWorkerResultSchema>;
