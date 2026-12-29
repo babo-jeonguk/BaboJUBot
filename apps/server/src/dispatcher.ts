@@ -26,6 +26,7 @@ import {
   listIntentsToSettle,
   loadRunWakeReasons,
   resolveAgentRecovery,
+  StoredContractError,
   findRunCancelReason,
   finishRun,
   interruptRun,
@@ -474,6 +475,9 @@ export class RunDispatcher {
         if (signal.aborted) return { kind: "run_finished" };
         return { kind: "ok", request };
       } catch (error) {
+        // 깨진 기록은 다시 읽어도 깨져 있다. 어느 행인지는 읽은 곳이 이미 남겼다.
+        if (error instanceof StoredContractError)
+          return { kind: "blocked", reason: "inconsistent_record" };
         diagnostic(
           "error",
           "runs.intent-recovery-failed",

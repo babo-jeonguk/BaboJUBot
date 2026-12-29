@@ -6,6 +6,8 @@ import {
   agentDetailSchema,
   artifactSchema,
   eventListSchema,
+  flowTemplateCopySchema,
+  researchMapSchema,
   runDetailSchema,
   runSummaryListSchema,
   taskDetailSchema,
@@ -41,6 +43,7 @@ import {
   whileHoldingRun,
   setIntentSettleAttempts,
   setIntentSource,
+  setStoredJson,
 } from "@babojubot/db/testing";
 import { realClock } from "@babojubot/process";
 import {
@@ -50,7 +53,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { stageTierMs, watchDiagnostics } from "@babojubot/process/test-support";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
 import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 import {
@@ -201,6 +204,7 @@ const http = (base: () => string, by: TieredOwner = owner) => {
     answered(await request("GET", route), 200, schema);
   return {
     request,
+    get,
     tool: (token: string, route: string, body: unknown, key?: string) =>
       request(...toolRequest(token, route, body, key)),
     sendTool: (token: string, route: string, body: unknown, key?: string) =>
@@ -242,7 +246,8 @@ const http = (base: () => string, by: TieredOwner = owner) => {
 
 /** 실행 의도가 고정하는 입력 표기(경로 변수와 본문)와 그 digest. 도구 경로가 쓰는 것과 같다. */
 const draft = (
-  tool: "send_message" | "record_artifact" | "create_task",
+  tool:
+    "send_message" | "record_artifact" | "create_task" | "create_research_node",
   body: unknown,
   key: string | null,
   source: unknown = null
@@ -413,6 +418,27 @@ async function heldLead(
     other: other && { org: other, task: otherTask! },
     db: t.db as Database,
   };
+}
+
+/** 다시 해도 같은 까닭으로 막힐 기록을 남긴 Lead. 막히면 첫 시도에서 끝나고 모델은 부르지 않는다. */
+async function brokenRecovery(name: string) {
+  const lead = await heldLead(name);
+  const { org, agents, api, restart } = lead;
+  const blockedAtOnce = async () => {
+    const modelRuns = agents.of(org.lead.id).length;
+    const watched = watchDiagnostics(owner, "error");
+    await restart();
+    expect((await api.agent(org.id, org.lead.id)).recovery).toEqual({
+      state: "blocked",
+      reason: "inconsistent_record",
+      since: expect.any(String),
+    });
+    expect(
+      watched.seen().filter((d) => d.event === "runs.intent-recovery-failed")
+    ).toEqual([]);
+    expect(agents.of(org.lead.id)).toHaveLength(modelRuns);
+  };
+  return { ...lead, blockedAtOnce };
 }
 
 /** 같은 서버에 조직을 하나 더 만들어 그 Lead가 같은 키 문자열로 답장한다. */
@@ -749,6 +775,83 @@ describe("execution intent recovery across a server restart", () => {
         taskDetailSchema
       ).artifacts
     ).toEqual([]);
+  });
+
+  it("blocks a recovery at once when the text artifact it left was given a fixed file, instead of trying it again", async () => {
+    const { org, held, task, blockedAtOnce, api, db } =
+      await brokenRecovery("글 산출물 조직");
+    const accepted = await owner.step("INTENT_STATE_WRITE", () =>
+      acceptIntent(
+        db,
+        { id: held.identity.runId },
+        draft(
+          "record_artifact",
+          {
+            taskId: task.id,
+            title: "글 보고서",
+            format: "text",
+            content: "본문",
+          },
+          "k-text",
+          {
+            ok: true,
+            snapshot: {
+              format: "text",
+              content: "파일 내용",
+              file: {
+                name: "파일.txt",
+                path: "파일.txt",
+                mediaType: "text/plain",
+                size: 13,
+              },
+              bytes: Buffer.from("파일 내용").toString("base64"),
+            },
+          } satisfies ArtifactFileRead
+        )
+      )
+    );
+    expect(accepted.kind).toBe("accepted");
+    await blockedAtOnce();
+    expect(
+      (
+        await api.get(
+          `/api/organizations/${org.id}/tasks/${task.id}`,
+          taskDetailSchema
+        )
+      ).artifacts
+    ).toEqual([]);
+  });
+
+  it("blocks a recovery at once when a record its command reads is broken, instead of trying it again", async () => {
+    const { org, held, blockedAtOnce, api, db } =
+      await brokenRecovery("깨진 템플릿 조직");
+    const map = `/api/organizations/${org.id}/research-map`;
+    const before = await api.get(map, researchMapSchema);
+    const accepted = await owner.step("INTENT_STATE_WRITE", () =>
+      acceptIntent(
+        db,
+        { id: held.identity.runId },
+        draft(
+          "create_research_node",
+          { kind: "idea", title: "남은 생각", body: "" },
+          "k-node"
+        )
+      )
+    );
+    expect(accepted.kind).toBe("accepted");
+    const template = await api.get(
+      `/api/organizations/${org.id}/flow-template`,
+      flowTemplateCopySchema
+    );
+    await owner.step("INTENT_STATE_WRITE", () =>
+      setStoredJson(
+        db,
+        { table: "flow_templates", id: template.id, column: "node_kinds" },
+        { note: "종류가 아님" }
+      )
+    );
+    await blockedAtOnce();
+    expect(await api.get(map, researchMapSchema)).toEqual(before);
   });
 
   it("keeps counting settlement attempts across restarts, and only the owner's retry, not reading or archiving the Inbox item, lets it settle again", async () => {

@@ -67,7 +67,6 @@ import {
   type ToolValue,
   type ToolWrite,
   artifactSourceOf,
-  StoredContractError,
 } from "@babojubot/db";
 import express from "express";
 import { mcpRoutes, requestCallers } from "./mcp.ts";
@@ -689,25 +688,21 @@ export function orgToolsRouter({
   ): Promise<AgentRecoveryBlockReason | undefined> => {
     const input = intentInput(name, request);
     if (input === undefined) return "inconsistent_record";
-    if (intent.source === null && sourcePreparation[name]?.needsSource(input))
-      return "missing_source";
+    const needsSource = sourcePreparation[name]?.needsSource(input) ?? false;
+    if (needsSource && intent.source === null) return "missing_source";
+    if (!needsSource && intent.source !== null) return "inconsistent_record";
     try {
       await handle(name, run, input, intent);
       return undefined;
     } catch (error) {
-      if (
-        error instanceof IntentMismatchError ||
-        (error instanceof StoredContractError &&
-          error.site.table === "tool_operations")
-      )
-        return "inconsistent_record";
+      if (error instanceof IntentMismatchError) return "inconsistent_record";
       throw error;
     }
   };
 
   /**
    * 정산 뒤 다시 읽은 의도 기록이 없거나 아직 수락 상태인데 실행 시도가 진행 중이면 `inconsistent_record`이며 정산의 효과가 이미 남았을 수 있다.
-   * 일시적 오류는 던지고 호출자가 다시 시도한다.
+   * 그 밖의 오류는 던진다. 깨진 기록은 호출자가 바로 막고 나머지는 다시 시도한다.
    */
   const settle: IntentSettler = async (intent, run) => {
     const tool = orgToolNameSchema.safeParse(intent.tool);
