@@ -19,6 +19,7 @@ import {
 import {
   acquireRun,
   lifelineClosed,
+  ownedTreeRun,
   ownedTreeRunCapMs,
   ownedTreeRunEndMs,
   preparingProcessMs,
@@ -55,8 +56,6 @@ declare module "@babojubot/process/test-support" {
     PROCESS_WINDOWS_MARKER: Record<string, never>;
     /** 프로그램이 남긴 자식을 알리기까지. */
     PROCESS_WINDOWS_CHILD: Record<string, never>;
-    /** cross-spawn으로 띄운 프로그램이 끝나고 출력이 닫히기까지. */
-    PROCESS_WINDOWS_CROSS_SPAWN_END: Record<string, never>;
     /** 따로 띄운 서버가 첫 자식 frame을 알리기까지. */
     PROCESS_WINDOWS_SERVER_FRAME: Record<string, never>;
     /** 강제로 끝낸 서버가 끝나기까지. */
@@ -219,6 +218,12 @@ const crossSpawnProgram = fileURLToPath(
 const crossSpawnEnd = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("missing") }),
   z.strictObject({
+    kind: z.literal("failed"),
+    failures: z.array(
+      z.strictObject({ code: z.string().optional(), message: z.string() })
+    ),
+  }),
+  z.strictObject({
     kind: z.literal("ended"),
     code: z.number().nullable(),
     signal: z.string().nullable(),
@@ -227,21 +232,56 @@ const crossSpawnEnd = z.discriminatedUnion("kind", [
   }),
 ]);
 
-/** cross-spawn의 공개된 `spawn`이 띄운 결과. 프로그램을 찾고 명령줄을 만드는 규칙의 기준이다. */
+type BaselineDetail =
+  | {
+      code: "NOT_LAUNCHED";
+      failures: Extract<
+        z.infer<typeof crossSpawnEnd>,
+        { kind: "failed" }
+      >["failures"];
+    }
+  | { code: "NOT_TOLD"; exit: number | null; stderr: string };
+
+/** 기준을 얻지 못했다: cross-spawn이 없는 프로그램과 다른 까닭으로 띄우지 못했거나, 기준 프로그램이 끝을 알리지 못했다. */
+class BaselineFailure extends Error {
+  override readonly name = "BaselineFailure";
+  readonly code: BaselineDetail["code"];
+  readonly detail: BaselineDetail;
+  constructor(detail: BaselineDetail) {
+    super(`cross-spawn gave no end to compare: ${JSON.stringify(detail)}`);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/**
+ * cross-spawn의 공개된 `spawn`이 띄운 결과. 프로그램을 찾고 명령줄을 만드는 규칙의 기준이다. 무엇을 띄울지는 그 규칙을 타지 않는 글자로
+ * 건넨다.
+ */
 async function throughCrossSpawn(launch: Launch): Promise<LaunchEnd> {
   const { command, args = [], cwd } = launch;
   const asked = { command, args, cwd, env: launchEnvironment(launch) };
-  const child = owner.ownChild(() =>
-    spawn(process.execPath, [crossSpawnProgram, JSON.stringify(asked)], {
-      stdio: ["ignore", "pipe", "inherit"],
-    })
+  const ran = await ownedTreeRun(
+    owner,
+    {
+      command: [process.execPath, crossSpawnProgram],
+      args: [Buffer.from(JSON.stringify(asked)).toString("base64")],
+      cwd: process.cwd(),
+      env: process.env,
+      limitMs: stageTierMs.step,
+    },
+    "the program started through cross-spawn"
   );
-  const closed = owner.observe(child, "close");
-  const told: Buffer[] = [];
-  child.stdout.on("data", (chunk: Buffer) => told.push(chunk));
-  const [code] = await owner.wait(closed, "PROCESS_WINDOWS_CROSS_SPAWN_END");
-  expect(code).toBe(0);
-  return crossSpawnEnd.parse(JSON.parse(Buffer.concat(told).toString("utf8")));
+  if (ran.code !== 0)
+    throw new BaselineFailure({
+      code: "NOT_TOLD",
+      exit: ran.code,
+      stderr: ran.stderr,
+    });
+  const end = crossSpawnEnd.parse(JSON.parse(ran.stdout));
+  if (end.kind === "failed")
+    throw new BaselineFailure({ code: "NOT_LAUNCHED", failures: end.failures });
+  return end;
 }
 
 /** 두 길의 끝을 한 값으로 견준다. 어긋나면 종료 코드와 출력의 전문이 둘 다 보인다. */
