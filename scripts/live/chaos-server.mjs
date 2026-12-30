@@ -433,9 +433,9 @@ export function chaosServer({
             `recovering the scene's provider process records failed (${failureCode(error)})`,
           async () => {
             leftovers.providerRecordsFound = recordsLeft(home).pids.length;
-            await recoverProviderProcesses(home);
+            await recoverProviderProcesses(home, realClock);
             // 장면은 컨테이너를 쓰지 않는다.
-            await collectRunFolders(home, "unchecked");
+            await collectRunFolders(home, "unchecked", realClock);
             const { pids, folders } = recordsLeft(home);
             leftovers.providerRecordsLeft = pids.length + folders;
           }
@@ -679,7 +679,7 @@ async function runChild(configFile) {
   };
   const live =
     config.connection === "opencode"
-      ? runtime.createOpenCodeProvider({ dataDir: home })
+      ? runtime.createOpenCodeProvider({ dataDir: home, clock: realClock })
       : runtime.createFakeProvider({
           id: "fake-live",
           label: "가짜 실제 연결",
@@ -696,8 +696,9 @@ async function runChild(configFile) {
   try {
     server = await startServer({
       db: handle.db,
-      work: createServerWork(),
+      work: createServerWork({ clock: realClock }),
       lateWork: createLateWork({ clock: realClock }),
+      clock: realClock,
       server: http.createServer(),
       dataDir: home,
       port: 0,

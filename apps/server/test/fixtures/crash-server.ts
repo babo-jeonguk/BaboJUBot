@@ -23,7 +23,7 @@ if (!url || !stopAfter)
 const handle = await openDatabase({ url });
 const server = await startServer({
   db: handle.db,
-  work: createServerWork(),
+  work: createServerWork({ clock: realClock }),
   lateWork: createLateWork({ clock: realClock }),
   server: http.createServer(),
   port: 0,
@@ -34,5 +34,6 @@ const server = await startServer({
         return new Promise<void>(() => {});
       }),
   }),
+  clock: realClock,
 });
 process.stdout.write(`${JSON.stringify({ url: server.url })}\n`);

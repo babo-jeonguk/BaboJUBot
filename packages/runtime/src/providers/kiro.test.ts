@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -130,7 +131,7 @@ describe("Kiro ACP", () => {
       folders.make("kiro-meta-"),
       "KIRO_FOLDER"
     );
-    const provider = createKiroProvider({ dataDir: root });
+    const provider = createKiroProvider({ dataDir: root, clock: realClock });
     expect(provider.isolatable).toBe(true);
     expect(provider.credentialRelay).toBeUndefined();
     expect(provider.models).toEqual([]);
@@ -219,6 +220,7 @@ describe("Kiro ACP", () => {
       createKiroProvider({
         dataDir: root,
         command: fake.written(script),
+        clock: realClock,
       }).adapter.execute(
         {
           ...request(),
@@ -258,6 +260,7 @@ describe("Kiro readiness and models", () => {
     const provider = createKiroProvider({
       dataDir: root,
       command: [...fake.written(program), "ready"],
+      clock: realClock,
     });
     expect(
       await folders.within(
@@ -289,6 +292,7 @@ describe("Kiro readiness and models", () => {
       dataDir: root,
       id: "kiro-legacy",
       command: [...fake.written(program), "legacy-cli"],
+      clock: realClock,
     });
     expect(
       await folders.within(
@@ -309,6 +313,7 @@ describe("Kiro readiness and models", () => {
       dataDir: root,
       id: "kiro-legacy-warn",
       command: [...fake.written(program), "legacy-stderr-warn"],
+      clock: realClock,
     });
     expect(
       await folders.within(warned.adapter.checkReadiness(signal), "KIRO_READY")
@@ -370,6 +375,7 @@ describe("Kiro readiness and models", () => {
         dataDir: root,
         id,
         command: [...fake.written(program), mode],
+        clock: realClock,
       });
       expect(
         await folders.within(
@@ -401,6 +407,7 @@ describe("Kiro readiness and models", () => {
         dataDir: root,
         id,
         command: [...fake.written(program), mode],
+        clock: realClock,
       });
       expect(
         await folders.within(
@@ -427,6 +434,7 @@ describe("Kiro readiness and models", () => {
       dataDir: root,
       id: "kiro-empty",
       command: [...fake.written(program), "empty-models"],
+      clock: realClock,
     });
     expect(await modelRefusal(emptyModels.listModels(signal))).toEqual(
       failureOf(ModelListFailure, { code: "NO_MODELS" })
@@ -435,6 +443,7 @@ describe("Kiro readiness and models", () => {
       dataDir: root,
       id: "kiro-missing",
       command: [path.join(root, "missing-kiro")],
+      clock: realClock,
     });
     expect(
       await folders.within(missing.adapter.checkReadiness(signal), "KIRO_READY")

@@ -1,4 +1,4 @@
-import { createLateWork, realClock } from "@babojubot/process";
+import { createLateWork } from "@babojubot/process";
 import type {
   ProviderConnection,
   ProviderReadinessCheck,
@@ -6,11 +6,11 @@ import type {
 import { TestEvidenceFailure, present } from "@babojubot/contracts/testing";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { testFolders } from "@babojubot/process/testing";
-import { describe, expect, it, vi } from "vitest";
-import { ReadinessMonitor } from "./readiness.ts";
+import { describe, expect, it } from "vitest";
+import { ReadinessMonitor, readinessCheckTimeoutMs } from "./readiness.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
-import { fakeClock, neverAborted } from "../test/support.ts";
+import { neverAborted } from "../test/support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -22,6 +22,8 @@ declare module "@babojubot/process/test-support" {
     READINESS_SAVE_HELD: Record<string, never>;
     /** 다른 연결의 저장이 시작되기까지. */
     READINESS_OTHER_SAVING: Record<string, never>;
+    /** 연결 확인의 시한이 걸리기까지. */
+    READINESS_LIMIT_ARMED: Record<string, never>;
     /** 격리 안전 확인이나 연결 확인이 시작되기까지. */
     READINESS_SAFETY_STARTED: Record<string, never>;
     /** 결과를 정한 뒤의 실패가 로그에 남기까지. */
@@ -30,6 +32,11 @@ declare module "@babojubot/process/test-support" {
 }
 
 const owner = testFolders({ tier: "quick" });
+
+const limitArmed = (clock: ReturnType<typeof manualClock>) =>
+  owner.step("READINESS_LIMIT_ARMED", () =>
+    clock.whenScheduled(readinessCheckTimeoutMs)
+  );
 
 const ready: ProviderReadinessCheck = { status: "ready", reason: null };
 const notReady: ProviderReadinessCheck = {
@@ -93,12 +100,14 @@ const fakes = () => {
 describe("ReadinessMonitor", () => {
   it("saves the latest started check last even when an older check's save is slow", async () => {
     const f = fakes();
+    const clock = manualClock();
     const monitor = new ReadinessMonitor({
       save: f.save,
       connections: f.connections,
       hub: { publishSettingsChanged() {} },
-      lateWork: createLateWork({ clock: realClock }),
+      lateWork: createLateWork({ clock }),
       now: () => new Date("2026-10-31T00:00:00.000Z"),
+      clock,
     });
 
     const a = awaitedLater(
@@ -131,8 +140,6 @@ describe("ReadinessMonitor", () => {
 });
 
 describe("ReadinessMonitor with the isolation safety check", () => {
-  /** 연결 하나의 확인 시한(제품 입력). */
-  const checkMs = 20;
   const unavailable: ProviderReadinessCheck = {
     status: "not_ready",
     reason: "isolation_unavailable",
@@ -146,6 +153,8 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       ready
   ) => {
     const stored = new Map<string, ProviderReadinessCheck>();
+    // 시한은 시험이 움직일 때만 온다. 남은 일의 장부가 거는 시한과 섞이지 않게 시계를 나눈다.
+    const clock = manualClock();
     const lateWork = createLateWork({ clock: manualClock() });
     const connection: ProviderConnection = {
       id: "p",
@@ -165,18 +174,17 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       hub: { publishSettingsChanged() {} },
       lateWork,
       now: () => new Date("2026-11-06T00:00:00.000Z"),
-      timeoutMs: checkMs,
       before,
+      clock,
     });
-    return { monitor, stored, lateWork };
+    return { monitor, stored, lateWork, clock };
   };
 
   it("saves the safety check's own result even when it takes longer than a connection's check may", async () => {
     // 안전 확인은 자기 시한 안에 결과(통과·경계 열림·환경 없음)를 정한다. 연결의 확인 시한은 그 결과를 알수없음으로 바꾸지 않는다.
-    fakeClock(owner);
     const entered = owner.signal();
     const result = owner.gate();
-    const { monitor, stored } = monitorWith(() => {
+    const { monitor, stored, clock } = monitorWith(() => {
       entered.fire();
       return result.wait(neverAborted).then(() => unavailable);
     });
@@ -185,18 +193,23 @@ describe("ReadinessMonitor with the isolation safety check", () => {
     );
     await owner.wait(entered.arrived, "READINESS_SAFETY_STARTED");
     // 연결의 확인 시한을 넘긴 뒤에 안전 확인이 결과를 낸다.
-    vi.advanceTimersByTime(checkMs + 1);
+    clock.advance(readinessCheckTimeoutMs + 1);
     result.open();
     await checking;
     expect(stored.get("p")).toEqual(unavailable);
   });
 
   it("still limits the connection's own check after the safety check passes", async () => {
-    const { monitor, stored } = monitorWith(
+    const { monitor, stored, clock } = monitorWith(
       async () => null,
       () => new Promise(() => {})
     );
-    await owner.step("READINESS_CHECK", () => monitor.check("p"));
+    const check = awaitedLater(
+      owner.step("READINESS_CHECK", () => monitor.check("p"))
+    );
+    await limitArmed(clock);
+    clock.advance(readinessCheckTimeoutMs);
+    await check;
     expect(stored.get("p")).toEqual({
       status: "unknown",
       reason: "check_timeout",
@@ -209,8 +222,6 @@ describe("ReadinessMonitor with the isolation safety check", () => {
     { left: "a safety check", by: "the server starts to close" },
     { left: "a connection's own check", by: "the server starts to close" },
   ])("leaves $left that is still running when $by", async ({ left, by }) => {
-    // 연결의 확인 시한이 대신 끝내 주지 않게 시계를 멈춘다.
-    fakeClock(owner);
     const running = owner.signal();
     const result = owner.gate();
     let stopped: AbortSignal | undefined;
@@ -219,7 +230,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       running.fire();
       await result.wait(neverAborted);
     };
-    const { monitor, stored, lateWork } =
+    const { monitor, stored, lateWork, clock } =
       left === "a safety check"
         ? monitorWith(async (_connection, signal) => {
             await held(signal);
@@ -236,6 +247,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       owner.step("READINESS_CHECK", () => monitor.check("p"))
     );
     await owner.wait(running.arrived, "READINESS_SAFETY_STARTED");
+    if (left === "a connection's own check") await limitArmed(clock);
     if (by === "it closes")
       await owner.step("READINESS_CLOSE", () => monitor.close());
     else lateWork.beginClose();
@@ -258,7 +270,6 @@ describe("ReadinessMonitor with the isolation safety check", () => {
   });
 
   it("does not call it a failure when a check it left ends for that reason", async () => {
-    fakeClock(owner);
     const running = owner.signal();
     const warned = watchDiagnostics(owner, "warn");
     const errors = watchDiagnostics(owner, "error");
@@ -297,7 +308,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       };
       const warned = watchDiagnostics(owner, "warn");
       const safety = late.startsWith("safety");
-      const { monitor } = safety
+      const { monitor, clock } = safety
         ? monitorWith(fail)
         : monitorWith(async () => null, fail);
       const check = awaitedLater(
@@ -305,6 +316,10 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       );
       await owner.wait(running.arrived, "READINESS_SAFETY_STARTED");
       if (safety) await owner.step("READINESS_CLOSE", () => monitor.close());
+      else {
+        await limitArmed(clock);
+        clock.advance(readinessCheckTimeoutMs);
+      }
       await check;
       expect(warned.seen()).toEqual([]);
       const written = warned.next();

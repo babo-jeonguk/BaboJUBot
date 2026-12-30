@@ -79,7 +79,7 @@ const stop = () => {
     endLate().catch(breakFake);
   }, deadlineMs);
   // 서버와 DB를 제품 진입점과 같은 순서로 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 실패 코드로 끝낸다.
-  void closeStarted(startup, reportFailedStep).then(
+  void closeStarted(startup, realClock, reportFailedStep).then(
     async (ok) => process.exit(await afterOutput(ok ? 0 : 1)),
     async (error: unknown) => {
       console.error("[clock-server] shutdown failed", error);
@@ -95,7 +95,7 @@ const startup = (async () => {
   try {
     const started = await startServer({
       db: handle.db,
-      work: createServerWork(),
+      work: createServerWork({ clock: realClock }),
       lateWork: createLateWork({ clock: realClock }),
       server: http.createServer(),
       port: Number(env.PORT ?? 0),
@@ -105,6 +105,7 @@ const startup = (async () => {
       ),
       now: () => new Date(clock),
       webDistDir: path.join(repoRoot, "apps/web/dist"),
+      clock: realClock,
     });
     return { handle, server: started };
   } catch (error) {

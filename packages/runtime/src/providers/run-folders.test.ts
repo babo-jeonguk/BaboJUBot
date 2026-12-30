@@ -79,7 +79,13 @@ async function connection() {
     home,
     records,
     make: (container = false) =>
-      makeFolder({ home, parent: root, name: "babojubot-attempt", container }),
+      makeFolder({
+        home,
+        parent: root,
+        name: "babojubot-attempt",
+        container,
+        clock: realClock,
+      }),
   };
 }
 const collecting = (
@@ -87,7 +93,7 @@ const collecting = (
   containers: Parameters<typeof collectRunFolders>[1]
 ) =>
   folders.step("RUN_FOLDERS_COLLECT", () =>
-    collectRunFolders(root, containers)
+    collectRunFolders(root, containers, realClock)
   );
 const collect = (root: string) => collecting(root, "confirmed");
 const quietWarnings = () => {
@@ -141,7 +147,7 @@ it("collects a folder only once this server let go of it and no run record names
   await collect(root);
   expect(entryState(folder.path)).toBe("present");
 
-  const record = runRecord(home, [folder]);
+  const record = runRecord(home, [folder], realClock);
   const run = earlierRun([]);
   record.save(run);
   folder.abandon();
@@ -163,6 +169,7 @@ it("keeps every folder of a connection with a run record it cannot read, and col
     parent: root,
     name: "babojubot-attempt",
     container: false,
+    clock: realClock,
   });
   kept.abandon();
   other.abandon();
@@ -277,7 +284,7 @@ it("does not read a folder record as a run's", async () => {
   const folder = make();
   expect(runsLeft(root)).toEqual({ state: "left", pids: [], folders: 1 });
   await folders.step("RUN_FOLDERS_RECOVER", () =>
-    recoverProviderProcesses(root)
+    recoverProviderProcesses(root, realClock)
   );
   expect(entryState(folder.path)).toBe("present");
 });
@@ -303,8 +310,9 @@ it(
        const supervisor = await prepareSupervisor({ clock: realClock });
        if (!supervisor.ok) throw supervisor;
        const home = ${JSON.stringify(home)};
-       const folder = makeFolder({ home, parent: ${JSON.stringify(root)}, name: "babojubot-attempt", container: false });
+       const folder = makeFolder({ home, parent: ${JSON.stringify(root)}, name: "babojubot-attempt", container: false, clock: realClock });
        startProcess({
+         clock: realClock,
          record: { home, folders: [folder] },
          command: [process.execPath, "-e", ${JSON.stringify(`${held.code} setInterval(() => {}, 1000);`)}],
          args: [],
@@ -349,7 +357,7 @@ it(
     server.kill("SIGKILL");
     await folders.step(
       "RUN_FOLDERS_RECOVER",
-      () => recoverProviderProcesses(root),
+      () => recoverProviderProcesses(root, realClock),
       { cap: recoveryMs }
     );
     await lifelines.closed(program);

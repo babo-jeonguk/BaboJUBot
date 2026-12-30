@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import {
   cp,
   link,
@@ -101,7 +102,11 @@ async function folder() {
 const acquiredRead = (root: string, relative: string) =>
   acquireTreeCall(
     folders,
-    () => new Workspaces(root, unusedDatabase()).readArtifact(org, relative),
+    () =>
+      new Workspaces(root, unusedDatabase(), realClock).readArtifact(
+        org,
+        relative
+      ),
     "a read of the data folder"
   );
 const read = (root: string, relative: string) =>
@@ -121,7 +126,11 @@ const readsTaking = <T>(
       () =>
         allOwned(
           requests.map(async (requested) => {
-            const workspaces = new Workspaces(root, unusedDatabase());
+            const workspaces = new Workspaces(
+              root,
+              unusedDatabase(),
+              realClock
+            );
             const result = await workspaces.readArtifact(org, requested);
             return [requested, take(requested, result)] as const;
           })

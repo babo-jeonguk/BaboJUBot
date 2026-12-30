@@ -133,6 +133,7 @@ function run(
             reported.fire();
           }
         },
+        clock: realClock,
       }),
     runEndMs
   );
@@ -792,6 +793,7 @@ describe("startProcess on Windows", needs("windows-job"), () => {
          `${lifelines.hold(programName, `console.log(JSON.stringify({ program: ${JSON.stringify(programName)} }));`)} ${left.script} setInterval(() => {}, 1000);`
        )};
        startProcess({
+         clock: realClock,
          command: [process.execPath, "-e", program],
          args: [],
          cwd: process.cwd(),

@@ -82,6 +82,7 @@ async function run(stopFails: boolean) {
       cwd: process.cwd(),
       env: { PATH: process.env.PATH },
       onFrame: async () => {},
+      clock: realClock,
     });
   // 끄기가 실패로 답하는 실행 시도는 그 끝이 `broken`이라 `ownBrokenRun`에 맡긴다.
   const attempt = stopFails
@@ -131,7 +132,7 @@ it("reports the run as broken but keeps the record when it could not be stopped"
   ]);
 });
 
-const brokenRun = (home: string, fault: Fault, clock?: Clock) =>
+const brokenRun = (home: string, fault: Fault, clock: Clock = realClock) =>
   faults.run(
     fault,
     () =>
@@ -256,6 +257,7 @@ it("does not start the program when its record cannot be saved", async () => {
         cwd: stateDir,
         env: { PATH: process.env.PATH },
         onFrame: async () => {},
+        clock: realClock,
       }),
     runEndMs
   );

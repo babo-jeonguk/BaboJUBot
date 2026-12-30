@@ -177,6 +177,8 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     command: dumper,
     container,
     relay: { upstream, verified: true },
+    clock: realClock,
+    now: () => new Date(),
   });
   const provider = providers.ownProvider(created, connection.limits);
   const relay = present(

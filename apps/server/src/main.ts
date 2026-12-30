@@ -38,6 +38,8 @@ import {
 } from "./shutdown.ts";
 import { onStopRequest } from "./stop-request.ts";
 
+/** 이 프로그램의 시한을 모두 재는 시계. 여기서만 고르고 나머지는 받는다. */
+const clock = realClock;
 const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../../.."
@@ -52,7 +54,7 @@ const shutdownDeadlineMs = readShutdownDeadline(
 const publicOrigins = readPublicOrigins(env.BABOJUBOT_PUBLIC_ORIGINS);
 // 종료 시한이 짧으면 남은 일을 기다리는 시간도 줄여, DB를 닫을 시간을 남긴다.
 const lateWork = createLateWork({
-  clock: realClock,
+  clock,
   limitMs: Math.min(lateWorkLimitMs, shutdownDeadlineMs / 3),
 });
 const containerSettings: ContainerSettings = {
@@ -61,6 +63,7 @@ const containerSettings: ContainerSettings = {
   image: env.BABOJUBOT_CONTAINER_IMAGE || "babojubot-runner",
   // 연결이 없는 격리 안전 확인의 폴더도 다음 시작이 거두게 제품 폴더에 적는다.
   relay: createRelayHub({
+    clock,
     recordHome: path.join(productHome, "providers", "isolation-probe"),
   }),
   destinations: z
@@ -78,6 +81,8 @@ const realProviders = [...new Set(enabled)].map((name) =>
   createConnection(name, {
     dataDir: productHome,
     container: containerSettings,
+    clock,
+    now: () => new Date(),
   })
 );
 
@@ -92,7 +97,7 @@ async function openConfiguredDatabase(): Promise<{
     };
   if (env.BABOJUBOT_EPHEMERAL_DB === "1")
     return {
-      handle: await openEphemeralDatabase(realClock),
+      handle: await openEphemeralDatabase(clock),
       label: "ephemeral embedded Postgres",
     };
   const dataDir = path.join(productHome, "postgres");
@@ -104,7 +109,7 @@ async function openConfiguredDatabase(): Promise<{
         port: configuredPort === 0 ? undefined : configuredPort,
         persistent: true,
       },
-      clock: realClock,
+      clock,
     }),
     label: `embedded Postgres ${dataDir}`,
   };
@@ -148,8 +153,9 @@ async function start() {
   try {
     const running = await startServer({
       db: database.handle.db,
-      work: createServerWork(),
+      work: createServerWork({ clock }),
       lateWork,
+      clock,
       server: http.createServer(),
       dataDir: productHome,
       port: Number(env.PORT ?? 3100),
@@ -157,7 +163,7 @@ async function start() {
       publicOrigins,
       // 컨테이너에서 이 컴퓨터의 DB 포트에 닿지 않는지도 안전 확인에서 본다.
       isolation: {
-        docker: createDockerEnvironment(containerSettings),
+        docker: createDockerEnvironment(containerSettings, clock),
         protectedPorts: [Number(new URL(database.handle.url).port) || 5432],
       },
       providers: [
@@ -200,12 +206,13 @@ async function shutdown(reason: string): Promise<never> {
         },
       }
     );
-    process.exit(await afterOutput(1, { urgent: realClock }));
+    process.exit(await afterOutput(1, { urgent: clock }));
   };
   // 프로세스를 붙든다: 닫기가 손잡이 없이 멈춰도 진단 없이 0으로 끝나지 않는다.
-  setTimeout(() => void endLate(), shutdownDeadlineMs);
+  clock.setTimeout(() => void endLate(), shutdownDeadlineMs);
   const ok = await closeStarted(
     startup,
+    clock,
     // 진단에는 오류 문구 대신 원인 코드를 남긴다. 문구에는 바깥 출력(내장 Postgres가 시작 전에 끝나면 그 로그 끝)이 섞인다.
     (step, error) => {
       if (error instanceof FailedStartCleanup) {

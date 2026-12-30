@@ -4,14 +4,16 @@ import {
   createOpenCodeProvider,
   prepareRunSupervisor,
 } from "@babojubot/runtime";
+import { realClock } from "@babojubot/process";
 import { afterOutput } from "@babojubot/process/after-output";
 
 const [home, limitMs] = process.argv.slice(2);
 if (home === undefined || limitMs === undefined)
   invariantBroken("usage: chaos-readiness <home> <limit in ms>");
-await prepareRunSupervisor();
+await prepareRunSupervisor(realClock);
 const readiness = await createOpenCodeProvider({
   dataDir: home,
+  clock: realClock,
 }).adapter.checkReadiness(AbortSignal.timeout(Number(limitMs)));
 console.log(JSON.stringify(readiness));
 process.exit(await afterOutput(0));

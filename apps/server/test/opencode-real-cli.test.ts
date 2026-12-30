@@ -200,6 +200,7 @@ async function served() {
           program,
           model.url,
         ],
+        clock: realClock,
       }),
     ],
   });

@@ -1,4 +1,4 @@
-import type { Clock } from "./clock.ts";
+import type { Clock, TimerUse } from "./clock.ts";
 
 export type Timers = Pick<Clock, "setTimeout" | "clearTimeout">;
 
@@ -49,4 +49,26 @@ export function pauseOn(timers: Timers, ms: number, signal?: AbortSignal) {
     const timer = timers.setTimeout(done, ms);
     signal?.addEventListener("abort", done, { once: true });
   });
+}
+
+/** `ms`마다 `run`을 부르고, 멈추는 함수를 돌려준다. `run`이 던져도 다음 차례는 온다. */
+export function repeatOn(
+  timers: Timers,
+  ms: number,
+  run: () => void,
+  use?: TimerUse
+): () => void {
+  let timer: unknown;
+  const wait = () => {
+    timer = timers.setTimeout(
+      () => {
+        wait();
+        run();
+      },
+      ms,
+      use
+    );
+  };
+  wait();
+  return () => timers.clearTimeout(timer);
 }

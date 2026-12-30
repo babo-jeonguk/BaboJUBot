@@ -9,14 +9,9 @@ import {
 } from "@babojubot/contracts";
 import { toolListReplySchema, toolRefusalReplySchema } from "./mcp-replies.ts";
 import { only, present, answered } from "@babojubot/contracts/testing";
-import { expect, it, vi } from "vitest";
-import {
-  answerOf,
-  acquireServer,
-  fakeClock,
-  neverAborted,
-  serveTest,
-} from "./support.ts";
+import { manualClock } from "@babojubot/process/test-support";
+import { expect, it } from "vitest";
+import { answerOf, acquireServer, neverAborted, serveTest } from "./support.ts";
 import { listCompactionCandidates } from "@babojubot/db";
 import { setStoredJson } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
@@ -318,11 +313,13 @@ it.each([
       runs = 0,
       resumed: unknown,
       compacting: AbortSignal | undefined;
+    const clock = manualClock();
     const began = owner.signal();
     // 본문은 이 gate를 열지 않는다: 압축은 제품의 시한 멈춤(abort)으로 끝난다.
     const unheld = owner.gate();
     const t = await serveTest(owner, {
       now: () => now,
+      clock,
       runtime: {
         ...inner,
         capabilities: { ...inner.capabilities, precompact: true },
@@ -370,8 +367,6 @@ it.each([
     );
     await t.drain();
     now = new Date("2026-01-01T00:54:00Z");
-    // 압축 시한 확인(250ms 간격의 setInterval)을 시험이 돌린다. 제품에서 setInterval은 주기 확인만 쓰고, 그 밖의 타이머는 실제 시간 그대로다.
-    fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
     const tick = t.startCompactionTick();
     await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
     const lead = await t.watchAgent(leadOf(org).id);
@@ -385,14 +380,14 @@ it.each([
     await lead.handled();
     expect(runs).toBe(1);
     now = new Date("2026-01-01T01:08:59Z");
+    // 압축 시한은 250ms마다 보고, 그 확인은 시험이 서버의 시계를 움직일 때만 돈다.
     // 시한 전 시각을 본 확인은 압축을 멈추지 않는다. 시한 판단은 확인 안에서 바로 하므로 확인을 돌린 직후에 본다.
-    vi.advanceTimersByTime(250);
+    clock.advance(250);
     expect(compacting?.aborted).toBe(false);
     expect(runs).toBe(1);
     now = new Date("2026-01-01T01:09:00Z");
-    vi.advanceTimersByTime(250);
+    clock.advance(250);
     expect(compacting?.aborted).toBe(true);
-    vi.useRealTimers();
     await owner.within(tick, "SERVER_COMPACTION_TICK");
     await t.drain();
     expect(runs).toBe(2);

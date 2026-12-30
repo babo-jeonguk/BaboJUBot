@@ -17,7 +17,6 @@ import { testFolders } from "@babojubot/process/testing";
 import { goal, quietCreation } from "./scenarios.ts";
 import {
   EventStreamFailure,
-  fakeClock,
   neverAborted,
   openEventStream,
   serveTest,
@@ -350,6 +349,8 @@ describe("stopping the server", () => {
     const adapter = quietCreation();
     let checks = 0;
     const t = await serveTest(owner, {
+      // 확인의 시한이 대신 끝내 주지 않게 서버의 시계는 움직이지 않는다.
+      clock: manualClock(),
       lateWork,
       runtime: {
         ...adapter,
@@ -361,8 +362,6 @@ describe("stopping the server", () => {
       },
     });
     const warned = watchDiagnostics(owner, "warn");
-    // 확인의 시한이 대신 끝내 주지 않게 그 타이머를 멈춘다.
-    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
     answered(
       await t.request("POST", "/api/providers/readiness"),
       202,

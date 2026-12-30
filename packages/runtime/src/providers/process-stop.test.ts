@@ -79,6 +79,7 @@ describe("stopping a tree", () => {
               cwd: process.cwd(),
               env: { PATH: process.env.PATH },
               onFrame: async () => {},
+              clock: realClock,
             }),
           runEndMs
         )
@@ -158,6 +159,7 @@ describe("stopping a tree", () => {
                     },
                   },
                   onFrame: async () => {},
+                  clock: realClock,
                 }),
               // 대역이 곧바로 답하는 지우기의 상한은 더하지 않는다.
               runEndMs

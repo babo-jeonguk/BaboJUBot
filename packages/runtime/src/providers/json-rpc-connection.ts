@@ -1,4 +1,4 @@
-import { realClock, type Clock } from "@babojubot/process";
+import type { Clock } from "@babojubot/process";
 import { z } from "zod";
 import { fieldsOf } from "@babojubot/contracts";
 import { isAuthProblem } from "./host-cli.ts";
@@ -189,10 +189,7 @@ function classify(raw: unknown, header: Header): Frame {
   };
 }
 
-export type JsonRpcLaunch = Omit<
-  Parameters<typeof startProcess>[0],
-  "onFrame" | "clock"
->;
+export type JsonRpcLaunch = Omit<Parameters<typeof startProcess>[0], "onFrame">;
 
 export type AnswerLimit = { timeoutMs?: number };
 
@@ -207,7 +204,6 @@ export function openJsonRpcConnection({
   header,
   onNotification,
   onRequest,
-  clock = realClock,
   ...launch
 }: JsonRpcLaunch & {
   /** `omitted`는 `jsonrpc` 머리말을 쓰지 않는 상대다. 적어 보내면 "2.0"만 받는다. */
@@ -216,9 +212,8 @@ export function openJsonRpcConnection({
   onNotification?: (message: PeerMessage) => void;
   /** 답의 `result`를 돌려준다. `undefined`면 지원하지 않는 요청이라고 답한다. 넘기지 않으면 상대의 요청에 답하지 않는다. */
   onRequest?: (message: PeerMessage) => Record<string, unknown> | undefined;
-  /** 요청의 시한만 잰다. 프로세스 정리 타이머에는 넘기지 않는다. */
-  clock?: Clock;
 }) {
+  const { clock } = launch;
   const pending = new Map<
     number,
     {

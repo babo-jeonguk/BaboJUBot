@@ -94,7 +94,7 @@ async function organization() {
   const folder = path.join(root, "organizations", org.id);
   const preparing = () =>
     owner.acquire(
-      () => new Workspaces(root, database.db).ensure(org.id),
+      () => new Workspaces(root, database.db, realClock).ensure(org.id),
       "ends by itself",
       "preparing the organization folder"
     );

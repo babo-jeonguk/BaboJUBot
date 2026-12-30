@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { orIfUnreadable } from "@babojubot/contracts";
-import { realClock, runForAnswer } from "@babojubot/process";
+import { runForAnswer, type Clock } from "@babojubot/process";
 import {
   cleanupReasons,
   type ScriptCleanupReason,
@@ -99,7 +99,7 @@ export function readCleanupReasons(
 /** 넘는 부분은 버리고 스크립트는 끝까지 돈다(도중에 끄면 옮긴 파일을 되돌리지 못한다). */
 const outputLimit = 64 * 1024;
 
-async function run(cwd: string) {
+async function run(cwd: string, clock: Clock) {
   const result = await runForAnswer(
     {
       command: [process.execPath],
@@ -110,9 +110,9 @@ async function run(cwd: string) {
       limitMs: 30_000,
       maxOutputBytes: outputLimit,
       overflow: "truncate",
-      clock: realClock,
+      clock,
     },
-    acceptQueryLeft
+    acceptQueryLeft(clock)
   );
   if (!result.started)
     throw new RuntimeFailure(
@@ -143,6 +143,6 @@ async function run(cwd: string) {
   );
 }
 
-export async function clearOwnedConfig(cwd: string) {
-  await run(cwd);
+export async function clearOwnedConfig(cwd: string, clock: Clock) {
+  await run(cwd, clock);
 }

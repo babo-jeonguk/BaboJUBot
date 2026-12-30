@@ -23,6 +23,9 @@ const entryAt = (place: string) =>
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
+/** 치운 때로 줄 세워지는 이름. Windows의 파일 이름에는 `:`를 쓸 수 없다. */
+const setAsideName = (from: string) =>
+  `${new Date().toISOString().replaceAll(":", "-")}-${randomUUID()}-${path.basename(from)}`;
 /** 원본을 옮기면 이미 있는 링크가 원본을 잃으므로, 이 자리로 로그인을 읽을 수 있으면 아무것도 옮기지 않는다. */
 async function keepAtFallback(
   original: string,
@@ -42,13 +45,7 @@ async function keepAtFallback(
     if (fallbackEntry.isFile()) {
       if ((await entryAt(original))?.isFile()) {
         await mkdir(setAside, { recursive: true, mode: 0o700 });
-        await rename(
-          original,
-          path.join(
-            setAside,
-            `${Date.now()}-${randomUUID()}-${path.basename(original)}`
-          )
-        );
+        await rename(original, path.join(setAside, setAsideName(original)));
         diagnostic(
           "warn",
           "login.spare-login-set-aside",
@@ -109,13 +106,7 @@ async function linkLogin(
       if (at === fallback) await rename(at, original);
       else {
         await mkdir(setAside, { recursive: true, mode: 0o700 });
-        await rename(
-          at,
-          path.join(
-            setAside,
-            `${Date.now()}-${randomUUID()}-${path.basename(at)}`
-          )
-        );
+        await rename(at, path.join(setAside, setAsideName(at)));
         diagnostic(
           "warn",
           "login.organization-login-set-aside",

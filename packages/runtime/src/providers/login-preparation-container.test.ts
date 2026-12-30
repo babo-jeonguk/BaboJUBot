@@ -198,6 +198,8 @@ async function isolatedSetup(connection: (typeof connections)[number]) {
     dataDir: env.root,
     command: env.dumper,
     container: env.container,
+    clock: realClock,
+    now: () => new Date(),
   });
   const provider = providers.ownProvider(created, connection.limits);
   return { ...env, provider };
@@ -226,6 +228,8 @@ async function relayedSetup(connection: (typeof connections)[number]) {
     command: env.dumper,
     container: env.container,
     relay: { upstream, verified: true },
+    clock: realClock,
+    now: () => new Date(),
   });
   const provider = providers.ownProvider(created, connection.limits);
   const relay = present(provider.credentialRelay, "the credential relay");

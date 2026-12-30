@@ -127,7 +127,7 @@ async function world() {
     await mkdir(path.join(root, "outside-dir"));
     await writeFile(path.join(root, "outside-dir", "a.md"), outsideBytes);
   });
-  const workspaces = new Workspaces(root, unusedDatabase());
+  const workspaces = new Workspaces(root, unusedDatabase(), realClock);
   const checkSecret = (requested: string, result: ArtifactFileRead) => {
     if (result.ok)
       expect(
@@ -1819,7 +1819,7 @@ it("C36 matches the working folder part with its exact case and names inside the
         acquireTreeCall(
           folders,
           () =>
-            new Workspaces(parent, unusedDatabase()).readArtifact(
+            new Workspaces(parent, unusedDatabase(), realClock).readArtifact(
               A,
               path.join(twin, "a.md")
             ),

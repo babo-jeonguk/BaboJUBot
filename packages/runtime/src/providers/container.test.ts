@@ -599,6 +599,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createClaudeProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
     });
     expect(provider.isolatable).toBe(true);
 
@@ -697,6 +698,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createClaudeProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
     });
     const result = await folders.within(
       provider.adapter.execute(env.isolated(), control()),
@@ -786,6 +788,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createAntigravityProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
+      now: () => new Date(),
     });
     const result = await folders.within(
       provider.adapter.execute(env.isolated(), control()),
@@ -818,6 +822,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createAntigravityProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
+      now: () => new Date(),
     });
     await folders.within(
       provider.adapter.execute(env.isolated(), control()),
@@ -839,6 +845,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createClaudeProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
     });
     const controller = new AbortController();
     const result = await folders.within(
@@ -882,6 +889,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
           onFrame: async () => {
             started.write({ go: true });
           },
+          clock: realClock,
         }),
       containerRunEndMs
     );
@@ -958,6 +966,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createClaudeProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
     });
     const controller = new AbortController();
     const result = await folders.within(
@@ -1016,6 +1025,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
           "-e",
           `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`,
         ],
+        clock: realClock,
+        now: () => new Date(),
       });
       expect(provider.isolatable).toBe(true);
       const result = await folders.within(
@@ -1046,6 +1057,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
         ...fake("replay.mjs"),
         fixtureFile("claude-finish.synthetic.json"),
       ],
+      clock: realClock,
     });
     const input: RunRequest = { ...env.isolated(), execution: "host" };
     expect(
@@ -1104,6 +1116,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createClaudeProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
     });
     const result = await folders.within(
       present(provider.adapter.precompact, "the compaction of Claude")(
@@ -1138,6 +1151,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createCodexProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
+      now: () => new Date(),
     });
     expect(provider.isolatable).toBe(true);
     const result = await folders.within(
@@ -1165,6 +1180,8 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     const provider = createCodexProvider({
       dataDir: env.root,
       container: env.container,
+      clock: realClock,
+      now: () => new Date(),
     });
     const input = env.isolated();
     // 실행 시도 폴더는 공유 임시 폴더에 무작위 이름으로 생겨 경로로 가를 수 없어, 지우기 실패를 이 시험이 부른 실행 시도에 묶는다.
@@ -1211,6 +1228,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       // 연결 폴더의 로그인을 읽는 이 컴퓨터의 프로그램도 가짜로 둔다.
       command: fake("opencode-simulator.mjs"),
       container: env.container,
+      clock: realClock,
     });
     expect(provider.isolatable).toBe(true);
     const result = await folders.within(
@@ -1272,6 +1290,7 @@ describe(
         dataDir: env.root,
         command: fake("opencode-simulator.mjs"),
         container: env.container,
+        clock: realClock,
       });
       const result = await folders.within(
         provider.adapter.execute(env.isolated(), control()),
@@ -1327,6 +1346,7 @@ describe(
         dataDir: env.root,
         command: fake("opencode-simulator.mjs"),
         container: env.container,
+        clock: realClock,
       });
       expect(
         await folders.within(
@@ -1362,6 +1382,8 @@ describe(
         const provider = create({
           dataDir: env.root,
           container: env.container,
+          clock: realClock,
+          now: () => new Date(),
         });
         const result = await folders.within(
           provider.adapter.execute(env.isolated(), control()),
@@ -1388,6 +1410,8 @@ describe(
       const provider = createAntigravityProvider({
         dataDir: env.root,
         container: env.container,
+        clock: realClock,
+        now: () => new Date(),
       });
       const result = await folders.within(
         provider.adapter.execute(env.isolated(), control()),
@@ -1455,6 +1479,8 @@ describe(
           dataDir: env.root,
           container: env.container,
           command: program(),
+          clock: realClock,
+          now: () => new Date(),
         });
         await folders.within(
           provider.adapter.execute(
@@ -1529,6 +1555,8 @@ describe(
         const provider = create({
           dataDir: env.root,
           container: env.container,
+          clock: realClock,
+          now: () => new Date(),
         });
         for (const named of [login, beside]) {
           await folders.step("CONTAINER_IO", async () => {
@@ -1672,6 +1700,7 @@ describe(
           dataDir: env.root,
           container: env.container,
           relay: { upstream, verified: true },
+          clock: realClock,
         });
       });
 
@@ -1710,6 +1739,7 @@ describe(
           dataDir: env.root,
           container: env.container,
           relay: { upstream, verified: true },
+          clock: realClock,
         });
       });
 
@@ -1773,6 +1803,7 @@ describe(
         dataDir: env.root,
         container: env.container,
         relay: { verified: true },
+        clock: realClock,
       });
       const result = await folders.within(
         provider.adapter.execute(env.isolated(), control()),
@@ -1804,7 +1835,7 @@ describe(
     async function codexSetup(
       login: string | null = JSON.stringify(realLogin),
       command?: [string, ...string[]],
-      limits: Pick<CodexOptions, "timeouts" | "clock"> = {},
+      limits: Partial<Pick<CodexOptions, "timeouts" | "clock">> = {},
       program: string[] = relayProgram()
     ) {
       const env = await setup({ codex: program });
@@ -1826,6 +1857,8 @@ describe(
             ...fake("replay.mjs"),
             fixtureFile("codex-finish.synthetic.json"),
           ],
+          clock: realClock,
+          now: () => new Date(),
           ...limits,
         });
       });
@@ -1930,7 +1963,7 @@ describe(
         const t = await codexSetup(
           undefined,
           undefined,
-          { timeouts: { request: 2_000 } },
+          { timeouts: { request: 2_000 }, clock: realClock },
           [...fake("codex-relay.mjs"), flag]
         );
 
@@ -2033,7 +2066,7 @@ describe(
       });
     async function refreshSetup(
       mode: "ok" | "slow" | "fail" | "fail-once" | "silent" | "exit" | "stall",
-      limits?: Pick<CodexOptions, "timeouts" | "clock">
+      limits?: Partial<Pick<CodexOptions, "timeouts" | "clock">>
     ) {
       const points = fixturePoints.scene();
       const made = await folders.within(
@@ -2297,6 +2330,7 @@ describe(
             command: fake("opencode-simulator.mjs"),
             container: env.container,
             relay: { upstream, verified: true },
+            clock: realClock,
           });
         },
         { hold }
@@ -2737,7 +2771,7 @@ describe(
       login: unknown = realLogin(),
       {
         command = fake("antigravity-simulator.mjs"),
-        clock,
+        clock = realClock,
       }: { command?: [string, ...string[]]; clock?: Clock } = {}
     ) {
       const env = await setup({ agy: fake("antigravity-simulator.mjs") });
@@ -2757,6 +2791,7 @@ describe(
           // 격리를 끈 실행과 로그인 갱신(`agy models`)은 이 컴퓨터의 프로그램으로 돈다.
           command,
           clock,
+          now: () => new Date(),
         });
       });
       const organization = env.homeOf("antigravity");
@@ -2966,6 +3001,8 @@ describe(
         const provider = create({
           dataDir: env.root,
           container: env.container,
+          clock: realClock,
+          now: () => new Date(),
         });
         expect(provider.credentialRelay?.verified).toBe(true);
       }
@@ -2994,6 +3031,8 @@ describe(
               container: env.container,
               relay: { upstream, verified: true },
               command: fake(connection.program),
+              clock: realClock,
+              now: () => new Date(),
             });
           },
           { hold: true }
@@ -3088,6 +3127,8 @@ describe(
           dataDir: env.root,
           container: { ...env.container, relay: watched },
           relay: { verified: true },
+          clock: realClock,
+          now: () => new Date(),
         });
         await folders.within(
           provider.adapter.execute(env.isolated(), control(stop.signal)),
@@ -3207,6 +3248,8 @@ describe(
           dataDir: env.root,
           container: env.container,
           relay: { upstream, verified: true },
+          clock: realClock,
+          now: () => new Date(),
         });
       });
       const isolated = () => {
@@ -3587,7 +3630,7 @@ describe("docker failures during container cleanup", () => {
       await folders.rejection(
         providers.ownCall(
           neverAborted,
-          () => createDockerEnvironment(failing).removeOrphans(),
+          () => createDockerEnvironment(failing, realClock).removeOrphans(),
           orphansRemoveMs(0)
         ),
         "CONTAINER_DOCKER"
@@ -3610,7 +3653,7 @@ describe("docker failures during container cleanup", () => {
     const result = await folders.within(
       providers.ownCall(
         neverAborted,
-        () => runDocker(silent, ["ps"], silentLimitMs),
+        () => runDocker(silent, ["ps"], realClock, silentLimitMs),
         dockerCommandEndMs(silentLimitMs)
       ),
       "CONTAINER_DOCKER"
@@ -3639,7 +3682,7 @@ describe("docker failures during container cleanup", () => {
         await folders.within(
           providers.ownCall(
             neverAborted,
-            () => runDocker(signalled, ["ps"]),
+            () => runDocker(signalled, ["ps"], realClock),
             dockerCommandEndMs()
           ),
           "CONTAINER_DOCKER"
@@ -3652,7 +3695,7 @@ describe("docker failures during container cleanup", () => {
         await folders.rejection(
           providers.ownCall(
             neverAborted,
-            () => createDockerEnvironment(signalled).removeOrphans(),
+            () => createDockerEnvironment(signalled, realClock).removeOrphans(),
             orphansRemoveMs(0)
           ),
           "CONTAINER_DOCKER"
@@ -3707,7 +3750,7 @@ describe("docker failures during container cleanup", () => {
       await expect(
         treeCalls.run(
           { result, ran: [] },
-          () => createDockerEnvironment(failing).removeOrphans(),
+          () => createDockerEnvironment(failing, realClock).removeOrphans(),
           folders
         )
       ).rejects.toEqual(
@@ -3724,7 +3767,7 @@ describe("docker failures during container cleanup", () => {
     const failing = failingSettings();
     const stub: TreeStub = { result: stoppedBySignal, ran: [] };
     await expect(
-      treeCalls.run(stub, () => runDocker(failing, ["ps"]), folders)
+      treeCalls.run(stub, () => runDocker(failing, ["ps"], realClock), folders)
     ).resolves.toMatchObject({
       code: null,
       stopped: "limit",
@@ -3733,7 +3776,7 @@ describe("docker failures during container cleanup", () => {
     await expect(
       treeCalls.run(
         stub,
-        () => createDockerEnvironment(failing).removeOrphans(),
+        () => createDockerEnvironment(failing, realClock).removeOrphans(),
         folders
       )
     ).rejects.toEqual(
@@ -3776,7 +3819,7 @@ describe("docker failures during container cleanup", () => {
       await folders.rejection(
         providers.ownCall(
           neverAborted,
-          () => createDockerEnvironment(flooding).removeOrphans(),
+          () => createDockerEnvironment(flooding, realClock).removeOrphans(),
           orphansRemoveMs(0)
         ),
         "CONTAINER_DOCKER"
@@ -3929,13 +3972,16 @@ describe("a leftover container that cannot be removed", () => {
         }
       },
     };
-    const environment = createDockerEnvironment({
-      docker: ["docker"],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-      lateWork: createLateWork({ clock: realClock }),
-    });
+    const environment = createDockerEnvironment(
+      {
+        docker: ["docker"],
+        image,
+        owner: "owner-test",
+        relay: relayHub,
+        lateWork: createLateWork({ clock: realClock }),
+      },
+      realClock
+    );
     const own = <T>(call: () => Promise<T>) =>
       providers.ownCall(
         neverAborted,
@@ -4027,13 +4073,16 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         },
         ran: [],
       };
-      const environment = createDockerEnvironment({
-        docker: ["docker"],
-        image,
-        owner: "owner-test",
-        relay: relayHub,
-        lateWork: createLateWork({ clock: realClock }),
-      });
+      const environment = createDockerEnvironment(
+        {
+          docker: ["docker"],
+          image,
+          owner: "owner-test",
+          relay: relayHub,
+          lateWork: createLateWork({ clock: realClock }),
+        },
+        realClock
+      );
       const probed = providers.ownCall(
         neverAborted,
         (signal) =>
@@ -4073,13 +4122,16 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     "keeps the probe's container and fails with the original error as the cause of both failures when its docker client was not confirmed stopped: %s",
     async (_what, left) => {
       const stub: TreeStub = { ran: [], result: () => Promise.reject(left) };
-      const environment = createDockerEnvironment({
-        docker: ["docker"],
-        image,
-        owner: "owner-test",
-        relay: relayHub,
-        lateWork: createLateWork({ clock: realClock }),
-      });
+      const environment = createDockerEnvironment(
+        {
+          docker: ["docker"],
+          image,
+          owner: "owner-test",
+          relay: relayHub,
+          lateWork: createLateWork({ clock: realClock }),
+        },
+        realClock
+      );
       const probed = providers.ownCall(
         neverAborted,
         (signal) =>
@@ -4142,17 +4194,20 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         )});\n`
       )
     );
-    const environment = createDockerEnvironment({
-      docker: [
-        ...fake("fake-docker.mjs"),
-        root,
-        JSON.stringify({ node: fake.written(answer) }),
-      ],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-      lateWork: createLateWork({ clock: realClock }),
-    });
+    const environment = createDockerEnvironment(
+      {
+        docker: [
+          ...fake("fake-docker.mjs"),
+          root,
+          JSON.stringify({ node: fake.written(answer) }),
+        ],
+        image,
+        owner: "owner-test",
+        relay: relayHub,
+        lateWork: createLateWork({ clock: realClock }),
+      },
+      realClock
+    );
     expect(
       await folders.within(
         probe(environment, { blocked: [], forbidden: [] }),
@@ -4209,17 +4264,20 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         )});\n`
       );
     });
-    const environment = createDockerEnvironment({
-      docker: [
-        ...fake("fake-docker.mjs"),
-        root,
-        JSON.stringify({ node: fake.written(answer) }),
-      ],
-      image,
-      owner: "owner-test",
-      relay: attachedRelayHub(folders),
-      lateWork: createLateWork({ clock: realClock }),
-    });
+    const environment = createDockerEnvironment(
+      {
+        docker: [
+          ...fake("fake-docker.mjs"),
+          root,
+          JSON.stringify({ node: fake.written(answer) }),
+        ],
+        image,
+        owner: "owner-test",
+        relay: attachedRelayHub(folders),
+        lateWork: createLateWork({ clock: realClock }),
+      },
+      realClock
+    );
     const removals = async () =>
       (await dockerCalls(root)).filter((call) => call.args[0] === "rm");
     return { environment, removals };
@@ -4294,17 +4352,20 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         `${actedEndImport}\nprocess.stderr.write("probe broke"); await endActed(3);\n`
       );
     });
-    const environment = createDockerEnvironment({
-      docker: [
-        ...fake("fake-docker.mjs"),
-        root,
-        JSON.stringify({ node: fake.written(broken) }),
-      ],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-      lateWork: createLateWork({ clock: realClock }),
-    });
+    const environment = createDockerEnvironment(
+      {
+        docker: [
+          ...fake("fake-docker.mjs"),
+          root,
+          JSON.stringify({ node: fake.written(broken) }),
+        ],
+        image,
+        owner: "owner-test",
+        relay: relayHub,
+        lateWork: createLateWork({ clock: realClock }),
+      },
+      realClock
+    );
     const failure = await folders.rejection(
       probe(environment, { blocked: [], forbidden: [] }),
       "CONTAINER_PROBE"
@@ -4397,19 +4458,22 @@ describe(
       await folders.step("CONTAINER_IO", () =>
         writeFile(path.join(root, "network.json"), JSON.stringify(network))
       );
-      const environment = createDockerEnvironment({
-        docker: [
-          ...fake("fake-docker.mjs"),
-          root,
-          JSON.stringify({
-            node: insideContainer(root),
-          }),
-        ],
-        image,
-        owner: "owner-test",
-        relay,
-        lateWork: createLateWork({ clock: realClock }),
-      });
+      const environment = createDockerEnvironment(
+        {
+          docker: [
+            ...fake("fake-docker.mjs"),
+            root,
+            JSON.stringify({
+              node: insideContainer(root),
+            }),
+          ],
+          image,
+          owner: "owner-test",
+          relay,
+          lateWork: createLateWork({ clock: realClock }),
+        },
+        realClock
+      );
       return { root, environment };
     }
 
@@ -4439,17 +4503,20 @@ describe(
             `await new Promise((resolve) => process.stdout.write(${JSON.stringify(line + "\n")}, resolve)); process.exit(0);\n`
           )
         );
-        const environment = createDockerEnvironment({
-          docker: [
-            ...fake("fake-docker.mjs"),
-            root,
-            JSON.stringify({ node: [process.execPath, "--import", printer] }),
-          ],
-          image,
-          owner: "owner-test",
-          relay: relayHub,
-          lateWork: createLateWork({ clock: realClock }),
-        });
+        const environment = createDockerEnvironment(
+          {
+            docker: [
+              ...fake("fake-docker.mjs"),
+              root,
+              JSON.stringify({ node: [process.execPath, "--import", printer] }),
+            ],
+            image,
+            owner: "owner-test",
+            relay: relayHub,
+            lateWork: createLateWork({ clock: realClock }),
+          },
+          realClock
+        );
         expect(
           await folders.rejection(
             probe(environment, { blocked: [], forbidden: [] }),
@@ -4714,13 +4781,16 @@ describe("the Docker engine check", () => {
       for (const [name, value] of Object.entries(files))
         await writeFile(path.join(root, name), value);
     });
-    const environment = createDockerEnvironment({
-      docker: [...fake("fake-docker.mjs"), root, "{}"],
-      image,
-      owner: "owner-test",
-      relay: relayHub,
-      lateWork: createLateWork({ clock: realClock }),
-    });
+    const environment = createDockerEnvironment(
+      {
+        docker: [...fake("fake-docker.mjs"), root, "{}"],
+        image,
+        owner: "owner-test",
+        relay: relayHub,
+        lateWork: createLateWork({ clock: realClock }),
+      },
+      realClock
+    );
     const calls = async () =>
       (await dockerCalls(root)).map((call) => call.args);
     return { environment, calls };

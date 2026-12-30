@@ -7,7 +7,7 @@ import { invariantBroken } from "@babojubot/contracts/failure";
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import type { claimCompaction, ClaimedRun, Database } from "@babojubot/db";
 import { unusedDatabase } from "@babojubot/db/testing";
-import { watchDiagnostics } from "@babojubot/process/test-support";
+import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { createScriptedRuntime } from "@babojubot/runtime";
 import { describe, expect, it, vi } from "vitest";
@@ -21,6 +21,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 대역 DB의 조회나 저장이 시험의 붙잡기(gate)에 닿기까지. */
     CLOSING_CALL_HELD: Record<string, never>;
+    /** 압축의 자격 확인이 걸리기까지. */
+    CLOSING_LEASE_CHECK_ARMED: Record<string, never>;
     /** 닫는 대상을 시작하기까지. */
     CLOSING_STARTED: Record<string, never>;
     /** 붙잡은 일을 놓은 뒤 닫기가 끝나기까지. */
@@ -33,6 +35,7 @@ declare module "@babojubot/process/test-support" {
 const owner = testFolders({ tier: "quick" });
 
 type Gate = ReturnType<typeof owner.gate>;
+type ManualClock = ReturnType<typeof manualClock>;
 /** 한 시험의 대역 DB 상태. 다른 db로 온 호출은 다루지 않는다. */
 type Script = {
   db: Database;
@@ -237,7 +240,7 @@ const acquireClosing = <T extends { close(): Promise<void> }>(make: () => T) =>
     "the scheduler being closed"
   );
 
-const acquireDispatcher = (script: Script) =>
+const acquireDispatcher = (script: Script, clock: ManualClock) =>
   acquireClosing(
     () =>
       new RunDispatcher({
@@ -245,39 +248,41 @@ const acquireDispatcher = (script: Script) =>
         hub: new EventHub(),
         providers: new Map<string, RuntimeAdapter>(),
         now,
-        work: createServerWork(),
+        work: createServerWork({ clock }),
         assemble: async (_claimed, _token, progress) => {
           progress?.("요청을 준비하고 있습니다.");
           return runRequest();
         },
         settleIntent: async () => ({ kind: "run_finished" }),
+        clock,
       })
   );
 
 /** 붙잡은 일이 있는 동안 닫기가 끝나지 않고, 놓으면 끝나는지 본다. */
 async function expectCloseWaits(
   script: Script,
-  closing: { close(): Promise<void> }
+  closing: { close(): Promise<void> },
+  clock: ManualClock
 ) {
   await owner.wait(script.held.arrived, "CLOSING_CALL_HELD");
   const closed = closing.close();
   const observed = owner.observe(closed, "the close");
-  expect(await outcomeAfterDrain(closed)).toBe("pending");
+  expect(await outcomeAfterDrain(closed, clock)).toBe("pending");
   script.held.open();
   await owner.wait(observed, "CLOSING_CLOSED");
 }
 
 describe("closing the dispatcher", () => {
   it("waits for the lookup of waiting agents it is trying again", async () => {
-    // 재시도 사이의 기다림(`node:timers/promises`)은 실제 시계로 지난다.
-    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    fakeClock(owner);
+    const clock = manualClock();
     const script = scripted("wake_lookup");
-    const dispatcher = acquireDispatcher(script);
+    const dispatcher = acquireDispatcher(script, clock);
     await owner.step("CLOSING_STARTED", () => dispatcher.start());
     await owner.step("CLOSING_STARTED", () =>
       dispatcher.kickOrganization("org")
     );
-    await expectCloseWaits(script, dispatcher);
+    await expectCloseWaits(script, dispatcher, clock);
     expect(script.lookups).toBe(2);
   });
 
@@ -299,25 +304,26 @@ describe("closing the dispatcher", () => {
       ]),
     ],
   ])("waits for the progress text %s", async (_name, claimed) => {
-    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    fakeClock(owner);
+    const clock = manualClock();
     const script = scripted("run_activity", claimed);
-    const dispatcher = acquireDispatcher(script);
+    const dispatcher = acquireDispatcher(script, clock);
     await owner.step("CLOSING_STARTED", () => dispatcher.start());
-    await expectCloseWaits(script, dispatcher);
+    await expectCloseWaits(script, dispatcher, clock);
   });
 });
 
 describe("a run whose end cannot be saved while closing", () => {
   // 시계를 움직이지 않는다: 닫기는 시도 사이의 쉼만 깨우고 시도 횟수는 줄이지 않는다.
   it("tries to save it as often as ever, without the pauses between", async () => {
-    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    const clock = manualClock();
     const errors = watchDiagnostics(owner, "error");
     const script = scripted(
       "run_end",
       claimedRun([{ kind: "heartbeat", wakeId: "wake" }])
     );
     script.savesFail = true;
-    const dispatcher = acquireDispatcher(script);
+    const dispatcher = acquireDispatcher(script, clock);
     await owner.step("CLOSING_STARTED", () => dispatcher.start());
     await owner.wait(script.held.arrived, "CLOSING_CALL_HELD");
     const closed = owner.observe(dispatcher.close(), "the close");
@@ -338,9 +344,8 @@ describe("a run whose end cannot be saved while closing", () => {
 
 describe("closing the compactions", () => {
   it("waits for the lease check of a compaction it stopped", async () => {
-    fakeClock(owner, {
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
-    });
+    fakeClock(owner);
+    const clock = manualClock();
     const script = scripted("lease_check");
     const compactions = acquireClosing(
       () =>
@@ -357,7 +362,7 @@ describe("closing the compactions", () => {
             kickProvider: uncalled("dispatcher.kickProvider"),
           },
           now,
-          work: createServerWork(),
+          work: createServerWork({ clock }),
           place: async () => ({
             execution: "host",
             toolsBaseUrl: "http://127.0.0.1:1",
@@ -378,12 +383,16 @@ describe("closing the compactions", () => {
               } satisfies RuntimeAdapter,
             ],
           ]),
+          clock,
         })
     );
     compactions.start();
     // 정기 확인이 압축을 시작한 뒤, 그 압축의 자격 확인이 한 번 돈다.
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.advanceTimersByTimeAsync(250);
-    await expectCloseWaits(script, compactions);
+    clock.advance(1_000);
+    await owner.step("CLOSING_LEASE_CHECK_ARMED", () =>
+      clock.whenScheduled(250)
+    );
+    clock.advance(250);
+    await expectCloseWaits(script, compactions, clock);
   });
 });

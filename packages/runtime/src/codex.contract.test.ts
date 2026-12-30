@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
 import { runtimeFakes } from "./providers/fake-programs-support.ts";
 import { saying, codexCallLimits } from "./providers/test-support.ts";
@@ -41,6 +42,8 @@ for (const recorded of [false, true])
                 ]
               : []),
           ],
+          clock: realClock,
+          now: () => new Date(),
         }).adapter,
       finishes: saying("진행 상황을 알려 주세요"),
       worksUntilCancelled: saying("실행 유지 연습"),

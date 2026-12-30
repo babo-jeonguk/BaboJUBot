@@ -72,6 +72,7 @@ function run(
         onFrame: async (frame) => {
           frames.push(frame);
         },
+        clock: realClock,
       }),
     runEndMs
   );

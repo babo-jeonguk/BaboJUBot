@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { expect, it, vi } from "vitest";
 import type { prepareSupervisor, SupervisorProblem } from "@babojubot/process";
 import { cleanupList } from "./cleanup-list.ts";
@@ -21,7 +22,7 @@ it("tells of a supervisor that cannot be used until it can", async () => {
     unusable({ code: "TRIAL_THREW", failure: "EACCES" }),
     { ok: true, file: "/built" } satisfies Prepared
   );
-  await prepareRunSupervisor();
+  await prepareRunSupervisor(realClock);
   const [told] = cleanupList.notices();
   expect(told).toEqual({
     id: expect.any(String),
@@ -36,6 +37,6 @@ it("tells of a supervisor that cannot be used until it can", async () => {
 
 it("tells nothing of a supervisor that works", async () => {
   answers.push({ ok: true, file: "/built" } satisfies Prepared);
-  await prepareRunSupervisor();
+  await prepareRunSupervisor(realClock);
   expect(cleanupList.notices()).toEqual([]);
 });

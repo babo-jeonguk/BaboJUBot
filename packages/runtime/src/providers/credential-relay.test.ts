@@ -1,4 +1,4 @@
-import { listeningAddress } from "@babojubot/process";
+import { listeningAddress, realClock } from "@babojubot/process";
 import { only, present } from "@babojubot/contracts/testing";
 import http from "node:http";
 import type { ReadableStreamReadResult } from "node:stream/web";
@@ -27,6 +27,7 @@ import {
   watchDiagnostics,
   unreadableByMode,
   stageTierMs,
+  manualClock,
 } from "@babojubot/process/test-support";
 import { failureOf, testFolders, needs } from "@babojubot/process/testing";
 import {
@@ -388,6 +389,7 @@ async function setup(
       reads++;
       return options.credential ? options.credential() : "real-account-secret";
     },
+    clock: realClock,
   });
   const { url, server, whenNoConnections } = await listen((req, res) =>
     relay.handle(req, res)
@@ -933,6 +935,7 @@ describe("the credential relay", () => {
       profile: profile(before.up.url),
       verified: true,
       credential: async () => "real-account-secret",
+      clock: realClock,
     });
     const { url } = await listen((req, res) => after.handle(req, res));
     expect((await answered(url, kept.token)).status).toBe(401);
@@ -940,16 +943,16 @@ describe("the credential relay", () => {
 
   it("refuses an expired grant", async () => {
     const up = await upstream();
-    let time = 0;
+    const clock = manualClock();
     const relay = createCredentialRelay({
       profile: profile(up.url),
       verified: true,
       credential: async () => "real-account-secret",
-      now: () => time,
+      clock,
     });
     const { url } = await listen((req, res) => relay.handle(req, res));
     const grant = relay.grant(scope());
-    time = 13 * 60 * 60 * 1000;
+    clock.advance(13 * 60 * 60 * 1000);
     expect((await answered(url, grant.token)).status).toBe(401);
     expect(up.seen).toHaveLength(0);
   });
@@ -1431,6 +1434,7 @@ describe("the credential relay and the run identity the Relay adds", () => {
       profile: profile("http://127.0.0.1:1"),
       verified: true,
       credential: async () => "real-account-secret",
+      clock: realClock,
     });
     const grant = relay.grant({
       ...scope(),

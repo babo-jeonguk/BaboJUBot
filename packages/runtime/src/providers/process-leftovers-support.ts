@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { only } from "@babojubot/contracts/testing";
 import { z } from "zod";
 import { spawn } from "node:child_process";
@@ -98,6 +99,7 @@ ${keep};
                 frames.push(frame);
                 reported.fire();
               },
+              clock: realClock,
             })
           )
       );

@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { PassThrough, Writable } from "node:stream";
 import { inspect } from "node:util";
 import { describe, expect, it, vi, assert } from "vitest";
@@ -128,6 +129,7 @@ function open(
             else notified.push(message);
           },
           onRequest: options.onRequest,
+          clock: realClock,
         });
         return {
           connection: opened,

@@ -1,5 +1,6 @@
 import { relayIdentityHeaders } from "@babojubot/runtime";
 import { completeStored, type AfterCommitDeps } from "./after-commit.ts";
+import { repeatOn, type Clock } from "@babojubot/process";
 import express from "express";
 import {
   type OrgToolName,
@@ -67,6 +68,7 @@ export class CompactionScheduler {
     now: () => Date;
     place: (provider: string) => Promise<Placement>;
     work: ServerWork;
+    clock: Clock;
   };
   constructor(options: CompactionScheduler["options"]) {
     this.options = options;
@@ -155,7 +157,7 @@ export class CompactionScheduler {
   private async execute(
     lease: NonNullable<Awaited<ReturnType<typeof claimCompaction>>>
   ) {
-    const { db, providers, place, now, work } = this.options;
+    const { db, providers, place, now, work, clock } = this.options;
     const leaseCheck = { kind: "lease_check", leaseId: lease.id } as const;
     const deadline = now().getTime() + compactionTimeLimitMs;
     const { token, digest } = issueRunToken(),
@@ -166,7 +168,7 @@ export class CompactionScheduler {
       organizationId: lease.organizationId,
     });
     this.controllers.set(lease.id, controller);
-    const check = setInterval(() => {
+    const stopChecking = repeatOn(clock, 250, () => {
       if (now().getTime() >= deadline) {
         controller.abort();
         return;
@@ -186,7 +188,7 @@ export class CompactionScheduler {
             controller.abort();
           })
       );
-    }, 250);
+    });
     let result: { ok: boolean; nextSession: SessionState | null } = {
       ok: false,
       nextSession: null,
@@ -233,7 +235,7 @@ export class CompactionScheduler {
       );
       /* Provider failures stay out of Run activity; the server log keeps only the failure code. */
     } finally {
-      clearInterval(check);
+      stopChecking();
       this.tokens.delete(digest);
       this.controllers.delete(lease.id);
     }

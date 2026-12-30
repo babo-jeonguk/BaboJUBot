@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { present } from "@babojubot/contracts/testing";
 import { once } from "node:events";
 import { mkdir, readFile, stat } from "node:fs/promises";
@@ -60,6 +61,7 @@ it("runs the login with the connection's environment and saves a pasted token pr
       "-e",
       `require("node:fs").writeFileSync(${JSON.stringify(seen)}, process.env.HOME)`,
     ],
+    clock: realClock,
   });
   const input = new PassThrough();
   const { output, prompt } = recordedOutput(false);

@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { type TieredOwner } from "@babojubot/process/test-cleanup";
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -77,7 +78,7 @@ it("does not mistake a mark just written by another preparation for a missing on
     });
     return inserted;
   });
-  const workspaces = new Workspaces(root, database.db);
+  const workspaces = new Workspaces(root, database.db, realClock);
 
   const gate = owner.gate();
   const hold: Hold = {

@@ -45,7 +45,7 @@ export {
 } from "./bounded-command.ts";
 export { realClock, type Clock } from "./clock.ts";
 export { folderHolds } from "./folder-holds.ts";
-export { TimeoutFailure, pauseOn, withinOn } from "./within.ts";
+export { TimeoutFailure, pauseOn, repeatOn, withinOn } from "./within.ts";
 export {
   createLateWork,
   lateWorkLimitMs,

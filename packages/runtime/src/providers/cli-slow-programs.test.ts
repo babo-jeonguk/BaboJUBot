@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { present } from "@babojubot/contracts/testing";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -129,6 +130,8 @@ describe("slow programs", () => {
       unownedCodexProvider({
         dataDir: await createCliHome(folders),
         command: quirky(fake, "codex", "ignores-steer"),
+        clock: realClock,
+        now: () => new Date(),
       }),
       codexCallLimits
     );

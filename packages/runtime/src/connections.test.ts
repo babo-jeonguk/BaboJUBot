@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { describe, expect, it } from "vitest";
 import { createConnection } from "./index.ts";
 import { RuntimeFailure } from "./providers/runtime-failure.ts";
@@ -9,7 +10,13 @@ describe("createConnection", () => {
   it.each(["constructor", "toString", "constructor:work", "nobody"])(
     "refuses the unknown connection %s",
     (name) => {
-      expect(() => createConnection(name, { dataDir: "/unused" })).toThrow(
+      expect(() =>
+        createConnection(name, {
+          dataDir: "/unused",
+          clock: realClock,
+          now: () => new Date(),
+        })
+      ).toThrow(
         failureOf(RuntimeFailure, { code: "UNKNOWN_PROVIDER_CONNECTION" })
       );
     }

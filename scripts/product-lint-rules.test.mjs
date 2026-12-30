@@ -2018,22 +2018,6 @@ test("a provider times nothing on a global timer, however it takes the timer", a
   assert.deepEqual(wrong, []);
 });
 
-test("the timer rule judges the product code that times its work, and leaves the clock itself alone", async () => {
-  const code = `setTimeout(() => {}, 5);\n`;
-  for (const [place, expected] of /** @type {const} */ ([
-    ["packages/runtime/src/providers.ts", [globalTimer]],
-    ["packages/runtime/src/providers/relay.ts", [globalTimer]],
-    ["packages/runtime/src/providers/relay.test.ts", []],
-    ["packages/runtime/src/providers/test-folders.ts", []],
-    ["packages/db/src/embedded.ts", [globalTimer]],
-    ["packages/db/src/cluster-use-support.ts", []],
-    ["packages/process/src/launch.ts", [globalTimer]],
-    ["packages/process/src/launch.test.ts", []],
-    ["packages/process/src/clock.ts", []],
-  ]))
-    await reportedAs(code, place, timerRules, [...expected], place);
-});
-
 const ownClockRules = ["product/no-own-clock"];
 const clockRead = diagnostic("product/no-own-clock", "read");
 const idleTimer = diagnostic("product/no-own-clock", "idle");
@@ -2041,6 +2025,20 @@ const chosenClock = diagnostic("product/no-own-clock", "chosen");
 const clockPlaces = [
   "packages/db/src/embedded.ts",
   "packages/process/src/launch.ts",
+  "packages/runtime/src/providers.ts",
+  "packages/runtime/src/providers/relay.ts",
+  "apps/server/src/dispatcher.ts",
+  "apps/server/src/main.ts",
+];
+/** 시계를 만드는 자리와 시험 쪽 파일. */
+const clocklessPlaces = [
+  "packages/process/src/clock.ts",
+  "packages/process/src/launch.test.ts",
+  "packages/db/src/cluster-use-support.ts",
+  "packages/runtime/src/providers/relay.test.ts",
+  "packages/runtime/src/providers/test-folders.ts",
+  "apps/server/src/readiness.test.ts",
+  "apps/server/test/support.ts",
 ];
 /** 어긋난 사례를 모아 한 번에 보인다. */
 const ownClockCases = () => {
@@ -2160,16 +2158,43 @@ test("product code sets no idle limit of Node's own on a connection", async () =
   assert.deepEqual(wrong, []);
 });
 
-test("the clock rule judges both packages' product code and leaves the clock itself alone", async () => {
-  const code = `export const started = performance.now();\n`;
-  for (const place of clockPlaces)
-    await reportedAs(code, place, ownClockRules, [clockRead], place);
-  for (const place of [
-    "packages/db/src/cluster-use-support.ts",
-    "packages/process/src/launch.test.ts",
-    "packages/process/src/clock.ts",
-  ])
-    await reportedAs(code, place, ownClockRules, [], place);
+test("a program that nobody imports chooses the real clock only at its own top level", async () => {
+  const { wrong, check } = ownClockCases();
+  const place = "apps/server/src/main.ts";
+  const taken = `import { createLateWork, realClock } from "@babojubot/process";\n`;
+  for (const [shape, code] of Object.entries({
+    "a clock kept for all its parts": `${taken}const clock = realClock;\ncreateLateWork({ clock });\n`,
+    "a clock handed on at once": `${taken}createLateWork({ clock: realClock });\n`,
+  }))
+    await check(code, place, [], shape);
+  for (const [shape, code] of Object.entries({
+    "a file that exports": `${taken}export const work = createLateWork({ clock: realClock });\n`,
+    "a file that exports what it has": `${taken}const work = createLateWork({ clock: realClock });\nexport { work };\n`,
+    "a file that exports by default": `${taken}export default createLateWork({ clock: realClock });\n`,
+    "a default of a function": `${taken}const make = (clock = realClock) => createLateWork({ clock });\nmake();\n`,
+    "a clock chosen inside a function": `${taken}const make = () => createLateWork({ clock: realClock });\nmake();\n`,
+    "a clock chosen for want of another": `${taken}declare const given: typeof realClock | undefined;\ncreateLateWork({ clock: given ?? realClock });\n`,
+  }))
+    await check(code, place, [chosenClock], shape);
+  await check(
+    `setTimeout(() => {}, 5);\n`,
+    place,
+    [],
+    "a timer, which the other rule judges"
+  );
+  assert.deepEqual(wrong, []);
+});
+
+test("both clock rules judge every package that times its work, and leave the clock itself alone", async () => {
+  for (const [code, rules, found] of /** @type {const} */ ([
+    [`setTimeout(() => {}, 5);\n`, timerRules, globalTimer],
+    [`export const started = performance.now();\n`, ownClockRules, clockRead],
+  ])) {
+    for (const place of clockPlaces)
+      await reportedAs(code, place, rules, [found], place);
+    for (const place of clocklessPlaces)
+      await reportedAs(code, place, rules, [], place);
+  }
 });
 
 const failureNameRules = ["product/named-failure"];

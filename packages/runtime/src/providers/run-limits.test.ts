@@ -111,6 +111,7 @@ async function container({
       cwd: root,
       env: {},
       onFrame: async () => {},
+      clock: realClock,
       container: {
         settings,
         mounts,
@@ -255,6 +256,7 @@ it("ends as failed when asking what else it received throws", async () => {
         alsoHandling: () => {
           throw feedBroke;
         },
+        clock: realClock,
       }),
     runEndMs
   );

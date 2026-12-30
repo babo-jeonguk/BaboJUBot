@@ -184,9 +184,13 @@ beforeEach(() => {
 });
 // 구성원이 살아 있는 동안 그룹 번호는 다른 그룹에 쓰이지 않는다.
 const recover = (dataDir: string) =>
-  folders.step("RECOVERY_RUN", () => recoverProviderProcesses(dataDir), {
-    cap: reportAfter(recoveryMs),
-  });
+  folders.step(
+    "RECOVERY_RUN",
+    () => recoverProviderProcesses(dataDir, realClock),
+    {
+      cap: reportAfter(recoveryMs),
+    }
+  );
 let members = 0;
 /** `leader`는 구성원을 자기 그룹에 띄우고, 구성원이 연결을 쥐었다고 알린 뒤 끝나는 대표의 문장이다. */
 function leavingMember(lifelines: TieredLifelineWatch) {
@@ -297,6 +301,7 @@ it("forgets a run whose supervisor is gone, and leaves a folder it cannot remove
     parent: root,
     name: "babojubot-attempt",
     container: false,
+    clock: realClock,
   });
   folder.abandon();
   const value = crypto.randomUUID();
@@ -315,7 +320,7 @@ it("forgets a run whose supervisor is gone, and leaves a folder it cannot remove
   const start = async () => {
     await recover(root);
     await folders.step("RECOVERY_RUN", () =>
-      collectRunFolders(root, "confirmed")
+      collectRunFolders(root, "confirmed", realClock)
     );
   };
   const warned = quietWarnings();
@@ -434,7 +439,7 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
        cwd: process.cwd(),
        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
        stdio: ["ignore", "pipe", "ignore"],
-       record: runRecord(home, []),
+       record: runRecord(home, [], realClock),
      });
      tree.stdout.pipe(process.stdout);`
   );
@@ -926,9 +931,9 @@ describe("what recovery could not settle", () => {
       start: testStart(),
       boot: supervisorBoot(),
     };
-    runRecord(path.join(root, "providers/claude"), []).save(run);
+    runRecord(path.join(root, "providers/claude"), [], realClock).save(run);
     // 실행기가 시작 시각을 읽지 못했다.
-    runRecord(path.join(root, "providers/codex"), []).save({
+    runRecord(path.join(root, "providers/codex"), [], realClock).save({
       ...run,
       start: undefined,
     });
@@ -1012,9 +1017,17 @@ describe("what recovery could not settle", () => {
       boot: supervisorBoot(),
     }));
     for (const run of runs) {
-      runRecord(home, []).save(run);
-      acceptLeftRun(await leftRun(run, leaves(run.pid)), recorded(home));
-      acceptLeftRun(await leftRun(run, leaves(run.pid)), recorded(home));
+      runRecord(home, [], realClock).save(run);
+      acceptLeftRun(
+        await leftRun(run, leaves(run.pid)),
+        realClock,
+        recorded(home)
+      );
+      acceptLeftRun(
+        await leftRun(run, leaves(run.pid)),
+        realClock,
+        recorded(home)
+      );
     }
     const mine = () =>
       cleanupList
@@ -1030,7 +1043,7 @@ describe("what recovery could not settle", () => {
       ...present(runs[1], "the second run"),
       lease: crypto.randomUUID(),
     };
-    runRecord(home, []).save(reused);
+    runRecord(home, [], realClock).save(reused);
     await recheck();
     expect(mine()).toEqual([]);
     expect(askedLeases()).toEqual(runs.map((run) => run.lease));
@@ -1046,6 +1059,7 @@ describe("what recovery could not settle", () => {
       parent: root,
       name: "babojubot-attempt",
       container: false,
+      clock: realClock,
     });
     const run = {
       pid: await finishedPid(),
@@ -1053,11 +1067,11 @@ describe("what recovery could not settle", () => {
       start: testStart(),
       boot: supervisorBoot(),
     };
-    runRecord(home, [folder]).save(run);
+    runRecord(home, [folder], realClock).save(run);
     folder.abandon();
     const left = await leftRun(run, leaves(process.pid));
     let restEnded = false;
-    acceptLeftRun(left, { home, restEnded: () => restEnded });
+    acceptLeftRun(left, realClock, { home, restEnded: () => restEnded });
     await recheck();
     expect(programsNotice(process.pid)).toBeUndefined();
     expect((await list(directory)).sort()).toEqual(
@@ -1067,7 +1081,7 @@ describe("what recovery could not settle", () => {
 
     // 같은 실행이 나머지까지 끝난 뒤에는 기록과 폴더가 함께 없어진다.
     restEnded = true;
-    acceptLeftRun(left, { home, restEnded: () => restEnded });
+    acceptLeftRun(left, realClock, { home, restEnded: () => restEnded });
     await recheck();
     expect(await list(directory)).toEqual([]);
     expect(entryState(folder.path)).toBe("absent");
@@ -1079,7 +1093,8 @@ describe("what recovery could not settle", () => {
       await leftRun(
         { pid: process.pid, lease: crypto.randomUUID() },
         uncheckedLeft()
-      )
+      ),
+      realClock
     );
     expect(cleanupList.notices()).toEqual(before);
   });
@@ -1104,6 +1119,7 @@ describe("what recovery could not settle", () => {
       if (startedHere)
         acceptLeftRun(
           await leftRun(run, fails.failure),
+          realClock,
           recorded(path.join(root, "providers/claude"))
         );
       else await recover(root);

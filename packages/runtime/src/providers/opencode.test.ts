@@ -6,7 +6,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { listeningAddress, type Clock } from "@babojubot/process";
+import { listeningAddress, type Clock, realClock } from "@babojubot/process";
 import {
   acquireListener,
   awaitedLater,
@@ -100,6 +100,7 @@ it("runs an isolated v2 server per attempt, uses a free model, and stops it afte
   const provider = createOpenCodeProvider({
     dataDir: root,
     command: fake("opencode-simulator.mjs"),
+    clock: realClock,
   });
   expect(
     await folders.within(
@@ -174,6 +175,7 @@ describe("usage numbers outside the contract", () => {
       createOpenCodeProvider({
         dataDir: root,
         command: [...fake("opencode-simulator.mjs"), "--usage", file],
+        clock: realClock,
       }).adapter.execute(request(), {
         signal: new AbortController().signal,
         emit: async () => {},
@@ -274,6 +276,7 @@ describe("failed executions", () => {
       createOpenCodeProvider({
         dataDir: root,
         command: [...fake("opencode-simulator.mjs"), "--fail", file],
+        clock: realClock,
       }).adapter.execute(input, {
         signal: new AbortController().signal,
         emit: async (activity) => {
@@ -428,6 +431,7 @@ describe("one organization folder", () => {
         "--startup-race",
         pointsFile,
       ],
+      clock: realClock,
     }).adapter;
     const atGate = (stop: { run: Acquiring<RunResult> }) =>
       p.reached("opencode:startup", "OPENCODE_GATE_REACHED", {
@@ -600,7 +604,7 @@ describe("plugins still activating", () => {
     then?: "hold" | "endless-503";
     notify?: string;
   };
-  async function start(scene: Scene, clock?: Clock) {
+  async function start(scene: Scene, clock: Clock = realClock) {
     // 경고는 그대로 내보내고 기록만 한다. 엿보기는 그 시험의 첫 획득(폴더)보다 먼저 맡긴다.
     const warn = watchDiagnostics(folders, "warn");
     const root = await folders.within(
@@ -618,7 +622,7 @@ describe("plugins still activating", () => {
         "--plugins-activating",
         file,
       ],
-      ...(clock ? { clock } : {}),
+      clock,
     }).adapter.execute(request(), {
       signal: new AbortController().signal,
       emit: async () => {},
@@ -765,7 +769,7 @@ describe("the model list while OpenCode activates", () => {
   const unreadable =
     "OpenCode가 보낸 응답을 읽을 수 없어 실행을 끝냈습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.";
 
-  async function connect(scene: Scene, clock?: Clock) {
+  async function connect(scene: Scene, clock: Clock = realClock) {
     const root = await folders.within(
       folders.make("opencode-catalog-"),
       "OPENCODE_FOLDER"
@@ -777,7 +781,7 @@ describe("the model list while OpenCode activates", () => {
     const provider = createOpenCodeProvider({
       dataDir: root,
       command: [...fake("opencode-simulator.mjs"), "--catalog", file],
-      ...(clock ? { clock } : {}),
+      clock,
     });
     return {
       root,
@@ -1235,7 +1239,10 @@ describe("the model list while OpenCode activates", () => {
 describe("endings and answers the run cannot read", () => {
   async function run(
     args: string[],
-    { previousSession, clock }: { previousSession?: string; clock?: Clock } = {}
+    {
+      previousSession,
+      clock = realClock,
+    }: { previousSession?: string; clock?: Clock } = {}
   ) {
     const root = await folders.within(
       folders.make("opencode-ending-"),
@@ -1247,7 +1254,7 @@ describe("endings and answers the run cannot read", () => {
       createOpenCodeProvider({
         dataDir: root,
         command: [...fake("opencode-simulator.mjs"), ...args],
-        ...(clock ? { clock } : {}),
+        clock,
       }).adapter.execute(input, {
         signal: new AbortController().signal,
         emit: async () => {},
@@ -1372,6 +1379,7 @@ describe("cancelling a run", () => {
     const running = createOpenCodeProvider({
       dataDir: root,
       command: [...fake("opencode-simulator.mjs"), "--refuse-interrupt"],
+      clock: realClock,
     }).adapter.execute(input, {
       signal: controller.signal,
       emit: async (activity) => {
@@ -1414,6 +1422,7 @@ it("ends without the event that is never handled, and keeps the run's folder and
   const running = createOpenCodeProvider({
     dataDir: root,
     command: fake("opencode-simulator.mjs"),
+    clock: realClock,
   }).adapter.execute(input, {
     signal: controller.signal,
     emit: async () => {

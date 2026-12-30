@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import type http from "node:http";
 import path from "node:path";
 import {
@@ -150,7 +151,10 @@ export function fixedPolicyRelayHub(
 ): RelayHub {
   return owner.acquire(
     () => {
-      const hub = createRelayHub({ recordHome: relayRecords() });
+      const hub = createRelayHub({
+        recordHome: relayRecords(),
+        clock: realClock,
+      });
       hub.attach(fixedHooks(policy));
       return hub;
     },

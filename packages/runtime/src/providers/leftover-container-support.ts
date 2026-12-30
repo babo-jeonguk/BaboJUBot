@@ -117,6 +117,7 @@ export function leftoverContainer(
             settings.image,
             "300",
           ],
+          realClock,
           dockerCommandLimitMs,
           signal
         );
@@ -133,7 +134,7 @@ export function leftoverContainer(
       (_id, deadline) =>
         deadline.within(
           owned === "this folder"
-            ? createDockerEnvironment(settings).removeOrphans()
+            ? createDockerEnvironment(settings, realClock).removeOrphans()
             : removedByName(settings, name),
           "LEFTOVER_CONTAINER_REMOVE"
         ),
@@ -170,6 +171,7 @@ export const leftoverList = (
         runDocker(
           settings,
           ["ps", "-aq", "--filter", `label=babojubot.owner=${owner}`],
+          realClock,
           dockerCommandLimitMs,
           signal
         ),

@@ -1,3 +1,4 @@
+import type { Clock } from "@babojubot/process";
 import { z } from "zod";
 import { beforeCall, present } from "@babojubot/contracts/testing";
 import { insideFolder, realPlace } from "@babojubot/process/fs-swap";
@@ -139,6 +140,8 @@ export type CreateOptions = {
   command?: readonly [string, ...string[]];
   container?: ContainerSettings;
   relay?: { upstream?: string; verified?: boolean };
+  clock: Clock;
+  now: () => Date;
 };
 export type Create = (options: CreateOptions) => ProviderConnection;
 

@@ -11,10 +11,10 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   stopProblemOf,
   TreeStopFailure,
+  type Clock,
   type LeftRun,
   type ProgramsLeft,
   type TreeRecord,
-  realClock,
 } from "@babojubot/process";
 import {
   bootIdPattern,
@@ -41,7 +41,8 @@ const recordedHere = new Set<string>();
 /** 실행 하나의 기록. `folders`는 그 실행이 쓰는 폴더이고, `forget`은 실행의 끝을 확인한 뒤 부른다. */
 export function runRecord(
   home: string,
-  folders: readonly RecordedFolder[]
+  folders: readonly RecordedFolder[],
+  clock: Clock
 ): TreeRecord & { forget: () => void } {
   const folder = recordFolder(home);
   const uses = recordsOf(home, folders);
@@ -53,7 +54,7 @@ export function runRecord(
       placeRecord(file, { ...identity, folders: uses });
       recordedHere.add(identity.lease);
       forget = () => {
-        for (const subject of closeOwnRecord(identity.lease, file))
+        for (const subject of closeOwnRecord(identity.lease, file, clock))
           cleanupList.accept(subject);
       };
     },
@@ -61,17 +62,19 @@ export function runRecord(
   };
 }
 /** 이 서버가 적은 실행의 끝을 확인한 뒤의 `closeRecord`다. */
-function closeOwnRecord(lease: string, file: string) {
+function closeOwnRecord(lease: string, file: string, clock: Clock) {
   recordedHere.delete(lease);
-  return closeRecord(file);
+  return closeRecord(file, clock);
 }
 /** 끝을 확인한 실행의 기록을 지운다. 지우지 못하면 그 기록이 남은 것이고, 다시 확인은 지우기만 한다. */
-function closeRecord(file: string): CleanupSubject[] {
+function closeRecord(file: string, clock: Clock): CleanupSubject[] {
   try {
     rmSync(file, { force: true });
     return [];
   } catch (cause) {
-    return [keptRecord(file, cause, async () => closeRecord(file))];
+    return [
+      keptRecord(file, cause, async () => closeRecord(file, clock), clock),
+    ];
   }
 }
 const connectionFolders = (dataDir: string) => path.join(dataDir, "providers");
@@ -103,9 +106,13 @@ const heldFolders = (home: string) =>
     )
   );
 /** 실행 기록을 판정한 뒤 부른다. */
-async function collectFolders(home: string, containers: ContainersCleared) {
+async function collectFolders(
+  home: string,
+  containers: ContainersCleared,
+  clock: Clock
+) {
   await continueAfterFailure(
-    () => collectUnheld(home, containers, () => heldFolders(home)),
+    () => collectUnheld(home, containers, () => heldFolders(home), clock),
     (cause) =>
       diagnostic(
         "warn",
@@ -127,13 +134,14 @@ const homeOf = (file: string) => path.dirname(path.dirname(file));
 /** 지난 실행이 남긴 폴더를 거둔다. 실행 기록의 복구와 남은 컨테이너의 정리 뒤, 새 실행을 시작하기 전에 부른다. */
 export async function collectRunFolders(
   dataDir: string,
-  containers: ContainersCleared
+  containers: ContainersCleared,
+  clock: Clock
 ) {
   await continueAfterFailure(
     () =>
       Promise.all(
         recordFolders(dataDir).map(({ home }) =>
-          collectFolders(home, containers)
+          collectFolders(home, containers, clock)
         )
       ),
     (cause) =>
@@ -176,11 +184,15 @@ export function runsLeft(dataDir: string): RunsLeft {
   }
 }
 /** 폴더나 기록 하나 때문에 서버가 뜨지 못하면 안 된다. 끝났음을 확인하지 못한 기록은 남기고, 사람이 할 일이 있으면 안내한다. */
-export async function recoverProviderProcesses(dataDir: string) {
-  for (const subject of await leftIn(dataDir)) cleanupList.accept(subject);
+export async function recoverProviderProcesses(dataDir: string, clock: Clock) {
+  for (const subject of await leftIn(dataDir, clock))
+    cleanupList.accept(subject);
 }
 /** 풀리지 않은 것만 돌려준다. */
-async function leftIn(dataDir: string): Promise<CleanupSubject[]> {
+async function leftIn(
+  dataDir: string,
+  clock: Clock
+): Promise<CleanupSubject[]> {
   let folders: ReturnType<typeof recordFolders>;
   try {
     folders = recordFolders(dataDir);
@@ -195,15 +207,20 @@ async function leftIn(dataDir: string): Promise<CleanupSubject[]> {
       recordNotice(
         connectionFolders(dataDir),
         "inaccessible",
-        () => leftIn(dataDir),
-        () => collectRunFolders(dataDir, "unchecked")
+        () => leftIn(dataDir, clock),
+        () => collectRunFolders(dataDir, "unchecked", clock)
       ),
     ];
   }
-  return (await Promise.all(folders.map(leftInFolder))).flat();
+  return (
+    await Promise.all(folders.map((folder) => leftInFolder(folder, clock)))
+  ).flat();
 }
 type RecordFolder = ReturnType<typeof recordFolders>[number];
-async function leftInFolder(folder: RecordFolder): Promise<CleanupSubject[]> {
+async function leftInFolder(
+  folder: RecordFolder,
+  clock: Clock
+): Promise<CleanupSubject[]> {
   const { provider, home, directory } = folder;
   let names: string[];
   try {
@@ -219,23 +236,27 @@ async function leftInFolder(folder: RecordFolder): Promise<CleanupSubject[]> {
       recordNotice(
         directory,
         "inaccessible",
-        () => leftInFolder(folder),
-        () => collectFolders(home, "unchecked")
+        () => leftInFolder(folder, clock),
+        () => collectFolders(home, "unchecked", clock)
       ),
     ];
   }
   const left = await Promise.all(
-    names.map((name) => leftOfRecord(path.join(directory, name)))
+    names.map((name) => leftOfRecord(path.join(directory, name), clock))
   );
   return left.flat();
 }
-const leftOfRecord = async (file: string) =>
-  leftBy(file, await judgeRecord(file));
-function leftBy(file: string, verdict: RecordVerdict): CleanupSubject[] {
+const leftOfRecord = async (file: string, clock: Clock) =>
+  leftBy(file, await judgeRecord(file, clock), clock);
+function leftBy(
+  file: string,
+  verdict: RecordVerdict,
+  clock: Clock
+): CleanupSubject[] {
   switch (verdict.kind) {
     case "ended":
     case "supervisor-gone":
-      return closeRecord(file);
+      return closeRecord(file, clock);
     case "of-this-server":
       return [];
     case "unconfirmed": {
@@ -254,11 +275,18 @@ function leftBy(file: string, verdict: RecordVerdict): CleanupSubject[] {
         }
       );
       return [
-        recordedRunSubject(file, lease, stopped ? cause.programs : undefined),
+        recordedRunSubject(
+          file,
+          lease,
+          stopped ? cause.programs : undefined,
+          clock
+        ),
       ];
     }
     case "unusable":
-      return [keptRecord(file, verdict.cause, () => leftOfRecord(file))];
+      return [
+        keptRecord(file, verdict.cause, () => leftOfRecord(file, clock), clock),
+      ];
   }
 }
 const recordFields = (file: string) => ({
@@ -268,7 +296,8 @@ const recordFields = (file: string) => ({
 function keptRecord(
   file: string,
   cause: unknown,
-  look: () => Promise<CleanupSubject[]>
+  look: () => Promise<CleanupSubject[]>,
+  clock: Clock
 ) {
   diagnostic(
     "warn",
@@ -280,7 +309,7 @@ function keptRecord(
     file,
     cause instanceof RuntimeFailure ? "invalid" : "inaccessible",
     look,
-    () => collectFolders(homeOf(file), "unchecked")
+    () => collectFolders(homeOf(file), "unchecked", clock)
   );
 }
 /** 그 자리를 다시 보아 같은 까닭이 없으면 풀렸다. 그때 새로 알게 된 것은 따로 알린다. */
@@ -356,7 +385,7 @@ type RecordVerdict =
   | { kind: "of-this-server" }
   /** 기록으로 아무것도 확인할 수 없다. */
   | { kind: "unusable"; cause: unknown };
-async function judgeRecord(file: string): Promise<RecordVerdict> {
+async function judgeRecord(file: string, clock: Clock): Promise<RecordVerdict> {
   let run: EarlierRun | undefined;
   try {
     const record = readRecord(file);
@@ -365,7 +394,7 @@ async function judgeRecord(file: string): Promise<RecordVerdict> {
   } catch (cause) {
     return { kind: "unusable", cause };
   }
-  return run ? judgeRun(run) : { kind: "of-this-server" };
+  return run ? judgeRun(run, clock) : { kind: "of-this-server" };
 }
 /** 다른 부팅의 기록이 가리키는 프로세스는 이미 없다. */
 function ofAnotherBoot({ boot }: ProcessRecord) {
@@ -401,15 +430,15 @@ const withoutIdentity = (missing: string) =>
   );
 /** 다시 확인은 남은 것을 끄므로 도는 실행은 받지 않는다: 끄기가 거절된 실행과 지난 서버의 실행뿐이다. */
 type EndedRun = LeftRun | EarlierRun;
-async function judgeRun({
-  lease,
-  supervisor: recorded,
-}: EndedRun): Promise<RunVerdict> {
+async function judgeRun(
+  { lease, supervisor: recorded }: EndedRun,
+  clock: Clock
+): Promise<RunVerdict> {
   try {
     if (recorded === undefined)
       throw withoutIdentity("the run's supervisor did not tell its start");
     return {
-      kind: await cleanThroughSupervisor({ lease, recorded, clock: realClock }),
+      kind: await cleanThroughSupervisor({ lease, recorded, clock }),
     };
   } catch (cause) {
     return { kind: "unconfirmed", lease, cause };
@@ -421,15 +450,16 @@ export type RecordedRun = { home: string; restEnded: () => boolean };
 export const leftRunSubject = (
   run: LeftRun,
   programs: ProgramsLeft | undefined,
+  clock: Clock,
   recorded?: RecordedRun
 ): CleanupSubject => ({
   ...programsSubject(run.lease, programs),
   recheck: async () => {
-    const verdict = await judgeRun(run);
+    const verdict = await judgeRun(run, clock);
     switch (verdict.kind) {
       case "unconfirmed":
         return stillLeft(verdict.cause, (now) =>
-          leftRunSubject(run, now, recorded)
+          leftRunSubject(run, now, clock, recorded)
         );
       case "ended":
       case "supervisor-gone":
@@ -439,9 +469,10 @@ export const leftRunSubject = (
     const { home } = recorded;
     const found = closeOwnRecord(
       run.lease,
-      recordFile(recordFolder(home), run.lease)
+      recordFile(recordFolder(home), run.lease),
+      clock
     );
-    await collectFolders(home, "unchecked");
+    await collectFolders(home, "unchecked", clock);
     return { kind: "resolved", found };
   },
 });
@@ -449,25 +480,26 @@ export const leftRunSubject = (
 const recordedRunSubject = (
   file: string,
   lease: string,
-  programs: ProgramsLeft | undefined
+  programs: ProgramsLeft | undefined,
+  clock: Clock
 ): CleanupSubject => ({
   ...programsSubject(lease, programs),
   recheck: thenCollect(
     async () => {
-      const verdict = await judgeRecord(file);
+      const verdict = await judgeRecord(file, clock);
       switch (verdict.kind) {
         case "unconfirmed":
           return stillLeft(verdict.cause, (now) =>
-            recordedRunSubject(file, lease, now)
+            recordedRunSubject(file, lease, now, clock)
           );
         case "ended":
         case "supervisor-gone":
         case "of-this-server":
         case "unusable":
-          return { kind: "resolved", found: leftBy(file, verdict) };
+          return { kind: "resolved", found: leftBy(file, verdict, clock) };
       }
     },
-    () => collectFolders(homeOf(file), "unchecked")
+    () => collectFolders(homeOf(file), "unchecked", clock)
   ),
 });
 /** 우리 것으로 확인된 프로그램이 없으면 사람이 할 일이 없어 안내하지 않는다. */

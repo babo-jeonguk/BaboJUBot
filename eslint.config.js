@@ -64,7 +64,10 @@ const productFiles = [
 ];
 /** 실제 시계를 만드는 단 하나의 자리. 다른 제품 코드는 시계를 받는다. */
 const clockOwner = "packages/process/src/clock.ts";
-const clockReceivers = [`packages/{db,process}/src/**/*.${codeFormats}`];
+const clockReceivers = [
+  `packages/{db,process,runtime}/src/**/*.${codeFormats}`,
+  `apps/server/src/**/*.${codeFormats}`,
+];
 const scriptFiles = [
   `scripts/**/*.${codeFormats}`,
   `.agents/scripts/*.${codeFormats}`,
@@ -1144,19 +1147,13 @@ export default defineConfig([
     rules: { "product/no-pg-ctl-run": "error" },
   },
   {
-    files: [
-      `packages/runtime/src/{providers,providers/**/*}.${codeFormats}`,
-      ...clockReceivers,
-    ],
-    ignores: [clockOwner, ...testFiles],
-    plugins: { product: productRules },
-    rules: { "product/no-global-timer": "error" },
-  },
-  {
     files: clockReceivers,
     ignores: [clockOwner, ...testFiles],
     plugins: { product: productRules },
-    rules: { "product/no-own-clock": "error" },
+    rules: {
+      "product/no-global-timer": "error",
+      "product/no-own-clock": "error",
+    },
   },
   launchBoundary(
     [`packages/runtime/src/**/*.${codeFormats}`],

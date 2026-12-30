@@ -619,7 +619,7 @@ describe("execution intent recovery across a server restart", () => {
   it("registers the bytes fixed at acceptance even after the file changes or disappears, and blocks instead of reading a new file when the fixed source is gone", async () => {
     const { agents, org, task, held, api, restart, db, root, current } =
       await heldLead("파일 원본 조직");
-    const workspaces = new Workspaces(root, db);
+    const workspaces = new Workspaces(root, db, realClock);
     const folder = folderOf(held);
     await owner.step("INTENT_FILE_WRITE", () =>
       writeFile(path.join(folder, "보고서.md"), "# 수락 때 원문")
@@ -1938,7 +1938,7 @@ describe("file artifact preparation outside the locks and its settlement through
       ).toBe(undefined);
     }
     expect(reads).toEqual([]);
-    const workspaces = new Workspaces(root, db);
+    const workspaces = new Workspaces(root, db, realClock);
     const input = await fileOf(held, foreign.task.id, "소속.md", "# 소속 확인");
     const source = await owner.within(
       acquireTreeCall(

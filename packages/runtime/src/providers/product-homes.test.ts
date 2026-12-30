@@ -22,6 +22,7 @@ import {
   folderHolds,
   listeningAddress,
   realClock,
+  type Clock,
 } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { needs, testFolders } from "@babojubot/process/testing";
@@ -80,6 +81,8 @@ type Options = {
   dataDir: string;
   command: readonly [string, ...string[]];
   container: ContainerSettings;
+  clock: Clock;
+  now: () => Date;
 };
 type Connection = {
   id: string;
@@ -288,7 +291,13 @@ async function setup(connection: Connection) {
     const provider = providers.owning(
       connection.create,
       containerCallLimits(connection.limits)
-    )({ dataDir: root, command, container });
+    )({
+      dataDir: root,
+      command,
+      container,
+      clock: realClock,
+      now: () => new Date(),
+    });
     const input = request();
     const asked: RunRequest = {
       ...input,

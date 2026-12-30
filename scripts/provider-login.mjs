@@ -5,6 +5,7 @@ import {
   LoginInputCancelled,
   runLogin,
 } from "@babojubot/runtime";
+import { realClock } from "@babojubot/process";
 import { afterOutput } from "@babojubot/process/after-output";
 
 const [name, flag, value] = process.argv.slice(2);
@@ -19,7 +20,9 @@ if (!name) {
   process.exit(await afterOutput(2));
 }
 try {
-  await runLogin(createConnection(name, { dataDir }));
+  await runLogin(
+    createConnection(name, { dataDir, clock: realClock, now: () => new Date() })
+  );
 } catch (error) {
   if (error instanceof LoginInputCancelled) {
     console.error("Login cancelled.");

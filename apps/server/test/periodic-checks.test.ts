@@ -1,7 +1,9 @@
+import type { Clock } from "@babojubot/process";
 import type { RuntimeAdapter } from "@babojubot/contracts";
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { unusedDatabase } from "@babojubot/db/testing";
 import { createScriptedRuntime } from "@babojubot/runtime";
+import { manualClock } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
 import { CompactionScheduler } from "../src/compaction.ts";
@@ -106,10 +108,11 @@ function holdNext(watched: Watched) {
 const ownedScheduler = (
   kind: keyof typeof schedulers,
   db: Db,
-  work: ServerWork
+  work: ServerWork,
+  clock: Clock
 ) =>
   owner.acquire(
-    () => schedulers[kind](db, work),
+    () => schedulers[kind](db, work, clock),
     (scheduler, deadline) =>
       deadline.within(scheduler.close(), "PERIODIC_SCHEDULER_CLOSE"),
     "the periodic check scheduler"
@@ -124,7 +127,7 @@ const schedulers = {
       now: () => new Date(),
       work,
     }),
-  compactions: (db: Db, work: ServerWork) =>
+  compactions: (db: Db, work: ServerWork, clock: Clock) =>
     new CompactionScheduler({
       db,
       providers: new Map<string, RuntimeAdapter>([
@@ -148,6 +151,7 @@ const schedulers = {
           what: "the placement of a compaction",
         });
       },
+      clock,
     }),
 } as const;
 
@@ -156,8 +160,10 @@ describe.each(["heartbeats", "compactions"] as const)(
   (kind) => {
     it("runs one follow-up check for the intervals that pass during a slow check", async () => {
       const watched = watch();
-      const { work, runCheck } = watchedWork();
-      const scheduler = ownedScheduler(kind, watched.db, work);
+      // 서버가 스스로 도는 간격이 끼어 횟수를 바꾸지 않게, 확인은 시험이 부를 때만 돈다.
+      const clock = manualClock();
+      const { work, runCheck } = watchedWork(clock);
+      const scheduler = ownedScheduler(kind, watched.db, work, clock);
       const { gate, release, heldQueries } = holdNext(watched);
       scheduler.start();
       const first = awaitedLater(

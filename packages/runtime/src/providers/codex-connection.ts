@@ -1,4 +1,3 @@
-import type { Clock } from "@babojubot/process";
 import {
   openJsonRpcConnection,
   ProtocolClosed,
@@ -15,7 +14,6 @@ export type RequestOptions = {
 export function openCodexConnection(
   launch: JsonRpcLaunch & {
     onNotification?: (message: PeerMessage) => void;
-    clock?: Clock;
   }
 ) {
   const connection = openJsonRpcConnection({ ...launch, header: "omitted" });

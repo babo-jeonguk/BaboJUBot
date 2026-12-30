@@ -13,7 +13,6 @@ import {
   knownProgramsEnded,
   launchTree,
   onlyOutsideLeft,
-  realClock,
   requireSupervisor,
   unconfirmedEnd,
   withinOn,
@@ -59,9 +58,9 @@ export function startProcess(options: {
    */
   alsoHandling?: () => { done: Promise<unknown>; letGo(): void } | undefined;
   container?: ContainerLaunch;
-  clock?: Clock;
+  clock: Clock;
 }) {
-  const clock = options.clock ?? realClock;
+  const { clock } = options;
   const maxLineLength = options.maxLineLength ?? defaultMaxLineLength;
   const container = options.container;
   const lease = container
@@ -79,10 +78,11 @@ export function startProcess(options: {
   const launch = () => {
     const record =
       options.record &&
-      runRecord(options.record.home, [
-        ...options.record.folders,
-        ...(relay ? [relay.recorded] : []),
-      ]);
+      runRecord(
+        options.record.home,
+        [...options.record.folders, ...(relay ? [relay.recorded] : [])],
+        clock
+      );
     if (!container || !lease || !relay)
       return {
         record,
@@ -343,6 +343,7 @@ export function startProcess(options: {
                     creationClosed.resolve();
                   acceptLeftRun(
                     left,
+                    clock,
                     options.record && { home: options.record.home, restEnded }
                   );
                   throw left.failure;

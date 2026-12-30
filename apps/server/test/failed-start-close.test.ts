@@ -310,10 +310,11 @@ it("refuses a server that was given to an earlier start, even once that start cl
   await expect(
     startServer({
       db: unusedDatabase(),
-      work: createServerWork(),
+      work: createServerWork({ clock: realClock }),
       lateWork: createLateWork({ clock: realClock }),
       server,
       port: 0,
+      clock: realClock,
     })
   ).rejects.toEqual(inUse);
 });

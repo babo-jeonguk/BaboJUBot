@@ -26,7 +26,6 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   listenAttempt,
   listeningAddress,
-  realClock,
   type Clock,
 } from "@babojubot/process";
 import {
@@ -197,13 +196,14 @@ function splitAuthority(value: string): { host: string; port: number } | null {
 }
 
 /** 목적지 주소 하나에 붙기까지. 넘기면 다음 주소로 간다. */
-const connectLimitMs = 15_000;
+export const connectLimitMs = 15_000;
 
 /** 주소마다 붙기 전에 중계의 수명 신호를 보고, 닫기가 시작됐으면 붙지 않는다. 그 시도의 오류는 다음 시도에 원인으로 넘긴다. */
 function dial(
   addresses: string[],
   port: number,
   signal: AbortSignal,
+  clock: Clock,
   open: (address: string) => net.Socket
 ): Promise<{ socket: net.Socket; address: string; release: () => void }> {
   return new Promise((resolve, reject) => {
@@ -214,18 +214,25 @@ function dial(
           last ?? new RuntimeFailure("RELAY_NO_ADDRESS", "no address")
         );
       const socket = open(address);
-      socket.setTimeout(connectLimitMs, () =>
-        socket.destroy(new RuntimeFailure("RELAY_CONNECT_TIMEOUT", "timeout"))
+      const limit = clock.setTimeout(
+        () =>
+          socket.destroy(
+            new RuntimeFailure("RELAY_CONNECT_TIMEOUT", "timeout")
+          ),
+        connectLimitMs
       );
       let failure: Error | undefined;
       const onError = (error: Error) => {
         failure = error;
       };
-      const onClose = () => next(rest, failure ?? last);
+      const onClose = () => {
+        clock.clearTimeout(limit);
+        next(rest, failure ?? last);
+      };
       socket.once("error", onError);
       socket.once("close", onClose);
       socket.once("connect", () => {
-        socket.setTimeout(0);
+        clock.clearTimeout(limit);
         // 이 시도의 두 처리기만 뗀다(중계가 맡은 `close` 처리기는 남긴다).
         socket.off("error", onError);
         socket.off("close", onClose);
@@ -282,16 +289,16 @@ class RelayServerCloseFailure extends Error {
 
 /**
  * `recordHome`은 실행이 아닌 중계(격리 안전 확인)의 폴더를 적는 자리다. 서버의 제품 폴더 안이어야 다음 시작이 거둔다.
- * `folderBase`는 중계마다 소켓 폴더를 만들 곳이다. `clock`은 컨테이너가 연결을 내놓기를 기다리는 시한을 잰다.
+ * `folderBase`는 중계마다 소켓 폴더를 만들 곳이다. `clock`은 목적지에 붙기까지와 컨테이너가 연결을 내놓기까지의 시한을 잰다.
  */
 export function createRelayHub({
   recordHome: ownHome,
   folderBase = os.tmpdir(),
-  clock = realClock,
+  clock,
 }: {
   recordHome: string;
   folderBase?: string;
-  clock?: Clock;
+  clock: Clock;
 }): RelayHub {
   let hooks: RelayHooks | undefined;
   const relays = new Set<Relay>();
@@ -437,7 +444,7 @@ export function createRelayHub({
       }
       const dialed = await orIfProbeFailed(
         () =>
-          dial(decision.addresses, port, signal, (address) =>
+          dial(decision.addresses, port, signal, clock, (address) =>
             relay.hold(net.connect({ host: address, port }))
           ),
         undefined,
@@ -711,6 +718,7 @@ export function createRelayHub({
         parent: folderBase,
         name: "babojubot-relay",
         container: true,
+        clock,
       });
       const directory = folder.path;
       /** 이 중계의 수명. 닫기의 첫 동기 구간에서 끝나고, 그 뒤 획득은 시작하지 않으며 진행 중인 기다림은 끝난다. */

@@ -239,6 +239,7 @@ function doubleParts(on: Pick<TieredOwner, "acquire"> = owner) {
     () => ({
       hub: createRelayHub({
         recordHome: path.join(testRunFolder(), "relay-records"),
+        clock: realClock,
       }),
       works: record,
     }),
@@ -692,6 +693,7 @@ function realConnection(
     },
     verified: credential.verified,
     credential: async () => "real-account-secret",
+    clock: realClock,
   });
   const received: RunRequest[] = [];
   return {

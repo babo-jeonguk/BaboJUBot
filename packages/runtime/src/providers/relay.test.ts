@@ -5,7 +5,7 @@ import net from "node:net";
 import path from "node:path";
 import { finished } from "node:stream/promises";
 import { describe, expect, it, vi } from "vitest";
-import { listeningAddress, type Clock } from "@babojubot/process";
+import { listeningAddress, type Clock, realClock } from "@babojubot/process";
 import {
   attemptAll,
   destinationSchema,
@@ -54,6 +54,7 @@ import {
 } from "./connect-failure-support.ts";
 import { failingInterfacesDuring } from "./os-failure-support.ts";
 import {
+  connectLimitMs,
   createRelayHub,
   relaySockets,
   type OpenRelay,
@@ -127,6 +128,8 @@ declare module "@babojubot/process/test-support" {
     RELAY_CLOSE_HELD: Record<string, never>;
     /** 중계가 목적지로 연결을 만들기까지. */
     RELAY_CONNECTION: Record<string, never>;
+    /** 목적지에 붙는 시도 하나의 시한이 걸리기까지. */
+    RELAY_CONNECT_LIMIT_ARMED: Record<string, never>;
     /** 연결이 닫히기까지. */
     RELAY_CONNECTION_CLOSED: Record<string, never>;
     /** 닫힌 중계 소켓에 다시 붙는 연결이 거절되기까지. */
@@ -173,7 +176,7 @@ async function fixture(kind: "echo" | "http") {
 function hub(
   overrides: Partial<RelayHooks> = {},
   owner: Pick<typeof folders, "acquire"> = folders,
-  { folderBase, clock }: { folderBase?: string; clock?: Clock } = {}
+  { folderBase, clock = realClock }: { folderBase?: string; clock?: Clock } = {}
 ) {
   const refused: { host: string; port: number; reason: string }[] = [];
   let research: Destination[] = [];
@@ -1935,6 +1938,11 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     };
   };
 
+  const connectLimitArmed = (clock: ReturnType<typeof manualClock>) =>
+    folders.step("RELAY_CONNECT_LIMIT_ARMED", () =>
+      clock.whenScheduled(connectLimitMs)
+    );
+
   // 목적지가 IP 문자열이라 이름 풀이(스레드풀 I/O)를 거치지 않아, 조회 뒤 판정·연결이 모두 microtask로 이어진다.
   // 그래서 연결이 서버 닫기 콜백(nextTick 이후)보다 먼저 시작될 수 있다.
   holdsTest.for(kinds)(
@@ -1986,7 +1994,9 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     async (kind) => {
       const warned = watchDiagnostics(folders, "warn");
       const { port, holding } = await heldDestination();
-      const { relays, setResearch } = hub();
+      // 붙잡은 연결이 제 시한에 끝나지 않게 시계는 움직이지 않는다.
+      const clock = manualClock();
+      const { relays, setResearch } = hub({}, folders, { clock });
       setResearch([
         destination({ host: "127.0.0.1", port, addresses: ["127.0.0.1"] }),
       ]);
@@ -1998,20 +2008,60 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       await ready(relay);
       ask(relay, kind, `127.0.0.1:${port}`);
       const socket = await connection(1);
+      await connectLimitArmed(clock);
       const closing = closingOf(relay, "the relay's close");
       expect(socket.destroyed).toBe(true);
       await folders.within(closing, "RELAY_CLOSE");
       expect(held).toEqual([socket]);
+      expect(clock.scheduled()).toEqual([]);
       expect(warned.seen()).toEqual([]);
     }
   );
+
+  it("goes on to the next address once one is not connected within its limit", async () => {
+    const { port, holding } = await heldDestination();
+    const clock = manualClock();
+    const { relays, setResearch } = hub({}, folders, { clock });
+    setResearch([
+      destination({ host: "relay-slow.test", port, addresses: ["127.0.0.1"] }),
+    ]);
+    const { onHeld, connection } = heldConnects();
+    let passed: Promise<void> | undefined;
+    const {
+      result: { held, result: relay },
+    } = answeringNamesDuring(
+      folders,
+      { host: "relay-slow.test", addresses: ["127.0.0.1", "127.0.0.1"] },
+      () =>
+        holding(
+          () => relays.open({ identity, required: [] }),
+          (socket) => {
+            onHeld(socket);
+            // 첫 주소의 시한은 붙잡은 자리(이 시험이 연 중계의 호출 문맥)에서 지나게 해야 다음 주소 시도도 붙잡기에 걸린다.
+            passed ??= connectLimitArmed(clock).then(() =>
+              clock.advance(connectLimitMs)
+            );
+          }
+        )
+    );
+    await ready(relay);
+    ask(relay, "CONNECT", `relay-slow.test:${port}`);
+    const first = await connection(1);
+    await present(passed, "the passing of the first limit");
+    const second = await connection(2);
+    expect(first.destroyed).toBe(true);
+    expect(second.destroyed).toBe(false);
+    expect(held).toEqual([first, second]);
+  });
 
   // 이름을 주소 셋으로 풀어, 둘째 주소를 붙잡은 사이 닫기가 시작돼도 남은 셋째 주소가 있게 한다.
   // 주소가 둘이면 남은 주소가 없어 "더 시도하지 않음"을 볼 수 없다.
   it("tries no further address of a destination once its close began", async () => {
     const warned = watchDiagnostics(folders, "warn");
     const { port, holding } = await heldDestination();
-    const { relays, setResearch } = hub();
+    // 붙잡은 연결이 제 시한에 끝나 셋째 주소로 가지 않게 시계는 움직이지 않는다.
+    const clock = manualClock();
+    const { relays, setResearch } = hub({}, folders, { clock });
     setResearch([
       destination({ host: "relay-retry.test", port, addresses: ["127.0.0.1"] }),
     ]);
@@ -2047,10 +2097,12 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     ask(relay, "CONNECT", `relay-retry.test:${port}`);
     const first = await connection(1);
     const second = await connection(2);
+    await connectLimitArmed(clock);
     const closing = closingOf(relay, "the relay's close");
     expect(second.destroyed).toBe(true);
     await folders.within(closing, "RELAY_CLOSE");
     expect(held).toEqual([first, second]);
+    expect(clock.scheduled()).toEqual([]);
     expect(looked).toEqual([
       ["relay-retry.test", { all: true, verbatim: true }],
     ]);
@@ -2433,7 +2485,10 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   );
 
   it("does not open a relay before the server attached its policy", () => {
-    const relays = createRelayHub({ recordHome: relayRecords() });
+    const relays = createRelayHub({
+      recordHome: relayRecords(),
+      clock: realClock,
+    });
     expect(() => relays.open({ identity, required: [] })).toThrow(
       failureOf(RuntimeFailure, { code: "relay_not_ready" })
     );

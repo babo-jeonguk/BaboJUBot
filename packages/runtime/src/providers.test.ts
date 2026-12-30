@@ -1,9 +1,13 @@
+import { realClock } from "@babojubot/process";
 import type { ModelOption } from "@babojubot/contracts";
 import { describe, expect, it } from "vitest";
 import {
   createFakeProvider,
   createFakeProviders,
   listProviderModels,
+  modelListFetchLimitMs,
+  modelListFreshMs,
+  modelListWaitMs,
 } from "./providers.ts";
 import { testFolders } from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
@@ -30,7 +34,9 @@ declare module "@babojubot/process/test-support" {
 const owner = testFolders({ tier: "quick" });
 
 const fetchModels = (connection: Parameters<typeof listProviderModels>[0]) =>
-  owner.step("PROVIDER_MODELS", () => listProviderModels(connection));
+  owner.step("PROVIDER_MODELS", () =>
+    listProviderModels(connection, { clock: realClock })
+  );
 
 describe("fake provider connections", () => {
   it("names each connection apart and gives each its own fixed models", () => {
@@ -69,20 +75,26 @@ describe("listProviderModels", () => {
     const fetched = [{ id: "live-1", label: "받아 온 모델" }];
     expect(
       await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels({ ...base, listModels: async () => fetched })
+        listProviderModels(
+          { ...base, listModels: async () => fetched },
+          { clock: realClock }
+        )
       )
     ).toEqual(listed(fetched));
     expect(await fetchModels(base)).toEqual(listed(fixed));
     const attempts: string[] = [];
     expect(
       await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels({
-          ...base,
-          listModels: async () => {
-            attempts.push("failed");
-            return failingFetch();
+        listProviderModels(
+          {
+            ...base,
+            listModels: async () => {
+              attempts.push("failed");
+              return failingFetch();
+            },
           },
-        })
+          { clock: realClock }
+        )
       )
     ).toEqual(listed(fixed));
     let empty = true;
@@ -97,7 +109,7 @@ describe("listProviderModels", () => {
     empty = false;
     expect(
       await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels(connection, { fresh: true })
+        listProviderModels(connection, { fresh: true, clock: realClock })
       )
     ).toEqual(listed(fetched));
     expect(attempts).toEqual(["failed", "empty", "filled"]);
@@ -131,14 +143,14 @@ describe("listProviderModels", () => {
               return [];
             },
           },
-          { clock, timeoutMs: 100, fetchLimitMs: 1_000 }
+          { clock }
         )
       )
     );
     await owner.step("PROVIDER_MODELS_WAIT_LIMIT", () =>
-      clock.whenScheduled(100)
+      clock.whenScheduled(modelListWaitMs)
     );
-    clock.advance(100);
+    clock.advance(modelListWaitMs);
     expect(await listing).toEqual({ kind: "unavailable" });
     late.open();
   });
@@ -157,7 +169,7 @@ describe("listProviderModels", () => {
     await fetchModels(connection);
     expect(
       await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels(connection, { fresh: true })
+        listProviderModels(connection, { fresh: true, clock: realClock })
       )
     ).toEqual(listed(fetched));
     expect(calls).toBe(2);
@@ -165,14 +177,17 @@ describe("listProviderModels", () => {
 
   it("shows the ID when a program gives a model no usable name, so one row cannot break the whole list", async () => {
     const models = await owner.step("PROVIDER_MODELS", () =>
-      listProviderModels({
-        ...base,
-        listModels: async () => [
-          { id: "empty", label: "" },
-          { id: "blank", label: "   " },
-          { id: "named", label: "이름 있음" },
-        ],
-      })
+      listProviderModels(
+        {
+          ...base,
+          listModels: async () => [
+            { id: "empty", label: "" },
+            { id: "blank", label: "   " },
+            { id: "named", label: "이름 있음" },
+          ],
+        },
+        { clock: realClock }
+      )
     );
     expect(models).toEqual(
       listed([
@@ -236,22 +251,21 @@ describe("listProviderModels", () => {
       },
     };
     const clock = manualClock();
-    const limits = { clock, timeoutMs: 100, fetchLimitMs: 1_000 };
     const first = awaitedLater(
       owner.step("PROVIDER_MODELS", () =>
-        listProviderModels(connection, limits)
+        listProviderModels(connection, { clock })
       )
     );
     await owner.step("PROVIDER_MODELS_WAIT_LIMIT", () =>
-      clock.whenScheduled(100)
+      clock.whenScheduled(modelListWaitMs)
     );
-    clock.advance(100);
+    clock.advance(modelListWaitMs);
     expect(await first).toEqual(listed(fixed));
     late.open();
     // 받은 목록의 신선함도 같은 시계로 잰다.
     const later = () =>
       owner.step("PROVIDER_MODELS", () =>
-        listProviderModels(connection, limits)
+        listProviderModels(connection, { clock })
       );
     expect(await later()).toEqual(listed(fetched));
     expect(await later()).toEqual(listed(fetched));
@@ -290,28 +304,22 @@ describe("listProviderModels", () => {
           .then(() => [{ id: `live-${version}`, label: "모델" }]);
       },
     };
-    const options = { maxAgeMs: 0 };
-    expect(
-      await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels(connection, options)
-      )
-    ).toEqual(listed([{ id: "live-1", label: "모델" }]));
+    // 붙잡은 받기가 제 시한에 끝나지 않게 시계는 목록이 낡을 만큼만 움직인다.
+    const clock = manualClock();
+    const models = (fresh = false) =>
+      owner.step("PROVIDER_MODELS", () =>
+        listProviderModels(connection, { fresh, clock })
+      );
+    expect(await models()).toEqual(listed([{ id: "live-1", label: "모델" }]));
+    clock.advance(modelListFreshMs);
     version = 2;
-    expect(
-      await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels(connection, options)
-      )
-    ).toEqual(listed([{ id: "live-1", label: "모델" }]));
+    expect(await models()).toEqual(listed([{ id: "live-1", label: "모델" }]));
     await owner.wait(started.arrived, "PROVIDER_MODELS_REFRESH");
     released.open();
-    expect(
-      await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels(connection, { fresh: true })
-      )
-    ).toEqual(listed([{ id: "live-2", label: "모델" }]));
-    expect(await fetchModels(connection)).toEqual(
+    expect(await models(true)).toEqual(
       listed([{ id: "live-2", label: "모델" }])
     );
+    expect(await models()).toEqual(listed([{ id: "live-2", label: "모델" }]));
     expect(calls).toBe(2);
   });
 
@@ -328,7 +336,7 @@ describe("listProviderModels", () => {
     );
     expect(
       await owner.step("PROVIDER_MODELS", () =>
-        listProviderModels(connection, { fresh: true })
+        listProviderModels(connection, { fresh: true, clock: realClock })
       )
     ).toEqual(listed([{ id: "live-2", label: "모델" }]));
     expect(await fetchModels(connection)).toEqual(
@@ -358,20 +366,18 @@ describe("listProviderModels", () => {
       owner.step("PROVIDER_MODELS", () =>
         listProviderModels(connection, {
           clock,
-          timeoutMs: 100,
-          fetchLimitMs: 1_000,
         })
       )
     );
     expect(started).toBe(true);
     // 답을 기다리는 시한이 먼저 지나 고정 목록으로 답하고, 받기는 제 시한까지 돈다.
     await owner.step("PROVIDER_MODELS_LIMITS_SET", () =>
-      clock.whenOnlyScheduled(1_000, 100)
+      clock.whenOnlyScheduled(modelListFetchLimitMs, modelListWaitMs)
     );
-    clock.advance(100);
+    clock.advance(modelListWaitMs);
     expect(await listing).toEqual(listed(fixed));
     const logged = warned.next();
-    clock.advance(900);
+    clock.advance(modelListFetchLimitMs - modelListWaitMs);
     await owner.wait(aborted.arrived, "PROVIDER_MODELS_ABORTED");
     await owner.wait(logged, "PROVIDER_MODELS_LOGGED");
     expect(warned.seen()).toEqual([

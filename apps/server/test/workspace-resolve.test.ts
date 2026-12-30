@@ -13,7 +13,7 @@ import { Workspaces } from "../src/workspace.ts";
 import { acquireTreeCall } from "./support.ts";
 import { present } from "@babojubot/contracts/testing";
 import { unusedDatabase } from "@babojubot/db/testing";
-import { folderHolds } from "@babojubot/process";
+import { folderHolds, realClock } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
 
 declare module "@babojubot/process/test-support" {
@@ -120,7 +120,11 @@ async function read(root: string, requested: string) {
   const result = await folders.within(
     acquireTreeCall(
       folders,
-      () => new Workspaces(root, unusedDatabase()).readArtifact(org, requested),
+      () =>
+        new Workspaces(root, unusedDatabase(), realClock).readArtifact(
+          org,
+          requested
+        ),
       `the read of ${requested}`
     ),
     "SERVER_TREE_CALL"

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   isRecord,
   type AgentRecoveryBlockReason,
@@ -14,7 +13,7 @@ import {
   type WakeReason,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { pauseOn, realClock } from "@babojubot/process";
+import { pauseOn, type Clock } from "@babojubot/process";
 import type { FinishedRun, RunCancellation } from "@babojubot/core";
 import {
   appendRunActivity,
@@ -46,17 +45,6 @@ import { track, type ServerWork, type WorkName } from "./server-work.ts";
 import type { IntentSettler } from "./tools.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { WorkspaceIdentityError } from "./workspace.ts";
-
-/** `signal`이 기다림을 끝냈으면 `false`다. */
-async function waited(ms: number, signal: AbortSignal): Promise<boolean> {
-  try {
-    await delay(ms, undefined, { signal });
-    return true;
-  } catch (error) {
-    if (signal.aborted) return false;
-    throw error;
-  }
-}
 
 const failedResult = (error: string): FinishedRun => ({
   stopReason: "failed",
@@ -99,6 +87,7 @@ export class RunDispatcher {
   readonly #now: () => Date;
   readonly #assemble: RunRequestAssembler;
   readonly #work: ServerWork;
+  readonly #clock: Clock;
   readonly #handling = new RerunLoops(
     (agentId) => this.#work.begin({ kind: "agent", agentId }),
     (agentId) => this.#dispatch(agentId),
@@ -133,6 +122,8 @@ export class RunDispatcher {
     now: () => Date;
     assemble: RunRequestAssembler;
     work: ServerWork;
+    /** 다시 하기 전의 쉼을 잰다. */
+    clock: Clock;
     /** 종료를 저장한 뒤 부른다. */
     onLoginRequired?: (provider: string) => void;
     /** 없으면 정산할 의도가 있을 때 막는다. */
@@ -145,6 +136,7 @@ export class RunDispatcher {
     this.#now = options.now;
     this.#assemble = options.assemble;
     this.#work = options.work;
+    this.#clock = options.clock;
     this.#onLoginRequired = options.onLoginRequired ?? (() => {});
   }
 
@@ -273,7 +265,7 @@ export class RunDispatcher {
       } catch (error) {
         failed(error);
         if (this.#closed) return;
-        if (!(await waited(backoffMs, this.#recovery.signal))) return;
+        await pauseOn(this.#clock, backoffMs, this.#recovery.signal);
         backoffMs = Math.min(backoffMs * 2, 5_000);
       }
     }
@@ -491,8 +483,8 @@ export class RunDispatcher {
         );
         if (attempt >= recoveryAttempts)
           return { kind: "blocked", reason: "retry_exhausted" };
-        if (!(await waited(100 * 2 ** attempt, signal)))
-          return { kind: "run_finished" };
+        await pauseOn(this.#clock, 100 * 2 ** attempt, signal);
+        if (signal.aborted) return { kind: "run_finished" };
       }
     }
   }
@@ -520,7 +512,7 @@ export class RunDispatcher {
           "a run could not be finished; it is tried again",
           { fields: { runId, attempt }, cause: error }
         );
-        await pauseOn(realClock, 100 * attempt, this.#recovery.signal);
+        await pauseOn(this.#clock, 100 * attempt, this.#recovery.signal);
       }
     }
   }

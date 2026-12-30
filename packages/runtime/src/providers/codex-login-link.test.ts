@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import {
   lstat,
   mkdir,
@@ -131,6 +132,8 @@ async function setup() {
   const provider = createCodexProvider({
     dataDir: root,
     command: fake.written(script),
+    clock: realClock,
+    now: () => new Date(),
   });
   const requestFor = async (organizationId: string): Promise<RunRequest> => {
     const input = request();

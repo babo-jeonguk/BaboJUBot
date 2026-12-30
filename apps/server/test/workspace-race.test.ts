@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { present } from "@babojubot/contracts/testing";
 import { unusedDatabase } from "@babojubot/db/testing";
@@ -216,7 +217,7 @@ it("reads the file when nothing changes", async () => {
       acquireTreeCall(
         folders,
         () =>
-          new Workspaces(root, unusedDatabase()).readArtifact(
+          new Workspaces(root, unusedDatabase(), realClock).readArtifact(
             "organization-one",
             relative
           ),

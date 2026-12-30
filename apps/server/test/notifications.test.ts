@@ -24,7 +24,7 @@ import {
 import { leadReplyScript } from "@babojubot/runtime";
 import { acquireTestDatabase, queuedOn } from "@babojubot/db/testing";
 import { realClock } from "@babojubot/process";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   leadOf,
   chatMessages,
@@ -38,7 +38,6 @@ import {
   acquireServer,
   drivenWorkspace,
   FailedStartEndFailure,
-  fakeClock,
   serveTest,
   serverCalls,
   confirmPortRefuses,
@@ -52,7 +51,7 @@ import {
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
-import { watchDiagnostics } from "@babojubot/process/test-support";
+import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -1157,7 +1156,7 @@ describe("channel replies", () => {
         closed++;
       },
     };
-    fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
+    const clock = manualClock();
     // 거절을 기대한다. 실패한 시작의 끝은 제품이 알린 끄기로 확인한다.
     const refusedStart = await owner.rejection(
       acquireServer(
@@ -1166,6 +1165,7 @@ describe("channel replies", () => {
           db: first.db,
           dataDir: first.dataDir,
           now: () => new Date(base + tick++ * 10_000),
+          clock,
           notificationChannels: [broken],
         },
         { what: "the server whose start should fail", startMayFail: true }
@@ -1174,11 +1174,10 @@ describe("channel replies", () => {
     );
     expect(refusedStart).toBe(tokenRefused);
     // 주기 확인이 남았다면 시간을 옮길 때 재시도 예정이 지난 알림을 다시 보낸다.
-    expect(vi.getTimerCount()).toBe(0);
+    expect(clock.scheduled()).toEqual([]);
     const seen = attempts;
-    vi.advanceTimersByTime(60_000);
+    clock.advance(60_000);
     expect(attempts).toBe(seen);
-    vi.useRealTimers();
     expect(closed).toBe(1);
   });
 

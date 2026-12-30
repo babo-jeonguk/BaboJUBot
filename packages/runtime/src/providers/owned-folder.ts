@@ -15,7 +15,7 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { realClock } from "@babojubot/process";
+import type { Clock } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { placeRecord, recordFolder } from "./place-record.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
@@ -64,8 +64,9 @@ export function makeFolder(options: {
   parent: string;
   name: FolderName;
   container: boolean;
+  clock: Clock;
 }): OwnedFolder {
-  const { home, container } = options;
+  const { home, container, clock } = options;
   const folder = path.resolve(
     options.parent,
     `${options.name}-${randomBytes(6).toString("hex")}`
@@ -88,7 +89,7 @@ export function makeFolder(options: {
     abandon,
     async remove() {
       try {
-        await removeRecorded(folder, file);
+        await removeRecorded(folder, file, clock);
       } finally {
         abandon();
       }
@@ -119,8 +120,8 @@ function makeNew(folder: string, file: string) {
   }
 }
 
-async function removeRecorded(folder: string, file: string) {
-  await removeFolder(folder, { clock: realClock });
+async function removeRecorded(folder: string, file: string, clock: Clock) {
+  await removeFolder(folder, { clock });
   rmSync(file, { force: true });
 }
 
@@ -157,7 +158,8 @@ function clearOfContainers(containers: ContainersCleared): boolean {
 export async function collectUnheld(
   home: string,
   containers: ContainersCleared,
-  held: () => ReadonlySet<string>
+  held: () => ReadonlySet<string>,
+  clock: Clock
 ) {
   // 두 목록은 한 동기 구간에서 읽는다: 그 사이에 실행이 폴더를 놓으며 제 기록을 남길 수 없다.
   const unused = folderRecordNames(home).filter(
@@ -168,7 +170,7 @@ export async function collectUnheld(
   await Promise.all(
     unused
       .filter((record) => !holding.has(record))
-      .map((record) => removeUnused(home, record, containers))
+      .map((record) => removeUnused(home, record, containers, clock))
   );
 }
 
@@ -181,7 +183,8 @@ export const folderRecordNames = (home: string) =>
 async function removeUnused(
   home: string,
   record: string,
-  containers: ContainersCleared
+  containers: ContainersCleared,
+  clock: Clock
 ) {
   const file = path.join(recordFolder(home), `${record}${extension}`);
   const kept = (why: "containers" | "failed", options?: { cause: unknown }) =>
@@ -200,7 +203,7 @@ async function removeUnused(
       if (found === undefined) return;
       if (found.container && !clearOfContainers(containers))
         return kept("containers");
-      await removeRecorded(found.path, file);
+      await removeRecorded(found.path, file, clock);
     },
     (cause) => kept("failed", { cause })
   );

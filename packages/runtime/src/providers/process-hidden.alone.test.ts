@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { readdir } from "node:fs/promises";
@@ -77,6 +78,7 @@ setInterval(() => {}, 1000);
               env: { PATH: process.env.PATH },
               record: { home: stateDir, folders: [] },
               onFrame: async () => {},
+              clock: realClock,
             }),
           runEndMs
         )
@@ -142,6 +144,7 @@ setInterval(() => {}, 1000);
             env: { PATH: process.env.PATH },
             record: { home: stateDir, folders: [] },
             onFrame: async () => framed.fire(),
+            clock: realClock,
           }),
         runEndMs
       )

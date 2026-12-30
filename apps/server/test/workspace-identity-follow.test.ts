@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { mkdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
@@ -86,7 +87,7 @@ async function organization() {
   opens.watched = opened;
   const preparing = () =>
     owner.acquire(
-      () => new Workspaces(root, database.db).ensure(org.id),
+      () => new Workspaces(root, database.db, realClock).ensure(org.id),
       "ends by itself",
       "preparing the organization folder"
     );

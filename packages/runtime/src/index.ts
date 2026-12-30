@@ -1,4 +1,5 @@
 import type { ProviderConnection } from "@babojubot/contracts";
+import type { Clock } from "@babojubot/process";
 import { createClaudeProvider } from "./providers/claude.ts";
 import { createCodexProvider } from "./providers/codex.ts";
 import { createOpenCodeProvider } from "./providers/opencode.ts";
@@ -42,6 +43,9 @@ type ConnectionOptions = {
   id?: string;
   label?: string;
   container?: ContainerSettings;
+  clock: Clock;
+  /** 바깥이 준 만료 시각과 견주는 지금. */
+  now: () => Date;
 };
 const kinds = new Map<
   string,
@@ -57,10 +61,7 @@ const kinds = new Map<
 ]);
 export function createConnection(
   name: string,
-  options: {
-    dataDir: string;
-    container?: ContainerSettings;
-  }
+  options: Omit<ConnectionOptions, "id" | "label">
 ) {
   const [kind = "", account] = name.split(":");
   const create = kinds.get(kind);
@@ -69,15 +70,11 @@ export function createConnection(
       "UNKNOWN_PROVIDER_CONNECTION",
       `Unknown provider connection: ${name}`
     );
-  const base = create({
-    dataDir: options.dataDir,
-    container: options.container,
-  });
+  const base = create(options);
   if (!account) return base;
   return create({
-    dataDir: options.dataDir,
+    ...options,
     id: `${kind}-${account}`,
     label: `${base.label} (${account})`,
-    container: options.container,
   });
 }

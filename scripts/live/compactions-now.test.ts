@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { realClock } from "@babojubot/process";
 import { workWithCompactions } from "./compactions-now.ts";
 import { LiveCheckFailure } from "./live-check-failure.ts";
 
 test("runs the server's own compaction check and waits for the compaction it started", async () => {
-  const { work, compactNow } = workWithCompactions();
+  const { work, compactNow } = workWithCompactions(realClock);
   const steps: string[] = [];
   const stops = [
     work.every("heartbeats", 60_000, () => steps.push("heartbeats")),
@@ -33,7 +34,7 @@ test("runs the server's own compaction check and waits for the compaction it sta
 });
 
 test("refuses when the server installed no compaction check", async () => {
-  await assert.rejects(workWithCompactions().compactNow(), (error) => {
+  await assert.rejects(workWithCompactions(realClock).compactNow(), (error) => {
     assert.ok(error instanceof LiveCheckFailure);
     assert.deepEqual(error.detail, { code: "NO_COMPACTION_CHECK" });
     return true;
