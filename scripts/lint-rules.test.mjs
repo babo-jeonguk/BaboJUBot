@@ -15,6 +15,7 @@ import {
   separatorTradeoffs,
   shortRuns,
 } from "./comment-cases.ts";
+import { repositoryPath } from "./eslint-imports.mjs";
 import { NeedsTypeInformation } from "./eslint-test-rules.mjs";
 import config, { restrictedSyntax } from "../eslint.config.js";
 import { accessShapes } from "./lint-access-shapes.mjs";
@@ -39,13 +40,14 @@ const configured = new ESLint({ cwd: repository });
 const { idsOf, reportedAs } = lintIdentifiers(lint);
 
 /**
- * 저장소의 소스 파일 하나의 지금 내용.
+ * 저장소의 소스 파일 하나의 경로와 지금 내용. `new URL(…, import.meta.url)`로 받아야 `verify:changed`가 그 파일을 이 시험의 입력으로 안다.
  * @param {TieredOwner} owner
+ * @param {URL} url
  */
-const sourceOf = (owner, file) =>
-  owner.step("SCRIPT_SOURCE_READ", () =>
-    readFile(path.join(repository, file), "utf8")
-  );
+const sourceOf = async (owner, url) => ({
+  file: repositoryPath(fileURLToPath(url)),
+  code: await owner.step("SCRIPT_SOURCE_READ", () => readFile(url, "utf8")),
+});
 
 const testPlaces = Object.freeze([
   "apps/server/test/lint-sample.test.ts",
@@ -1912,8 +1914,10 @@ ownedTest(
   "quick",
   async (owner) => {
     // 형 정보는 마지막으로 검사한 글을 그 파일의 내용으로 삼으므로, 다른 시험이 가져오는 이 파일에는 실제 내용을 준다.
-    const adapter = "packages/process/src/test-folders.ts";
-    const code = await sourceOf(owner, adapter);
+    const { file: adapter, code } = await sourceOf(
+      owner,
+      new URL("../packages/process/src/test-folders.ts", import.meta.url)
+    );
     await reportedAs(code, adapter, skippedCleanupRules, []);
     await reportedAs(
       code,
@@ -4892,8 +4896,10 @@ ownedTest(
   "the shared call-arming helper is the one place that holds a call's context",
   "quick",
   async (owner) => {
-    const helper = "packages/process/src/call-arming-support.ts";
-    const code = await sourceOf(owner, helper);
+    const { file: helper, code } = await sourceOf(
+      owner,
+      new URL("../packages/process/src/call-arming-support.ts", import.meta.url)
+    );
     assert.match(code, /AsyncLocalStorage/);
     assert.deepEqual(await callContextMessages(code, helper), []);
   }

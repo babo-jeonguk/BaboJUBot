@@ -186,6 +186,19 @@ export function indexEntries(place: GitPlace): IndexEntry[] {
 /** `base`와 작업 폴더의 차이. 이름을 바꾼 파일은 두 경로가 모두 든다. */
 export const changedFiles = (place: GitPlace, base: string) =>
   fields(output(place, "diff", "-z", "--name-only", "--no-renames", base));
+/** `changedFiles` 가운데 `base`에 없던 파일. 이름을 바꾼 파일은 새 경로가 든다. */
+export const addedFiles = (place: GitPlace, base: string) =>
+  fields(
+    output(
+      place,
+      "diff",
+      "-z",
+      "--name-only",
+      "--no-renames",
+      "--diff-filter=A",
+      base
+    )
+  );
 /** `base`와 index의 차이. 올린 뒤 작업 폴더에서 되돌린 파일은 `changedFiles`에 없다. */
 export const stagedFiles = (place: GitPlace, base: string) =>
   fields(

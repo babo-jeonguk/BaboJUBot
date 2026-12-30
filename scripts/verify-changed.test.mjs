@@ -31,6 +31,8 @@ const docs = "pnpm check:docs";
 const comments = "pnpm check:comments";
 const mockLoads = "pnpm check:mock-loads";
 const rules = "pnpm check:rules";
+const scope =
+  "node scripts/run-node-tests.mjs check-rules scripts/lint-scope.test.mjs";
 const suiteNames = testSuites.map((suite) => suite.name);
 const deferredWithoutCheckRules = suiteNames.filter(
   (name) => name !== "check-rules"
@@ -318,6 +320,28 @@ ownedTest(
         }) + renderAdvance({ code: "HELD", reason: "DRY_RUN" }),
       stderr: "",
     });
+  }
+);
+
+ownedTest(
+  "checks the lint scope when a test file is new, committed or not, and not when one is edited",
+  "process",
+  async (owner) => {
+    const { cwd, git, base } = await repository(owner);
+    const committed = "packages/a/src/committed.test.ts";
+    const untracked = "packages/a/src/untracked.test.ts";
+    write(cwd, committed, "export const a = 1;\n");
+    const added = git.commit("add a test file");
+    write(cwd, committed, "export const a = 2;\n");
+    const checksScope = async (since) =>
+      (await run(owner, cwd, ["--dry-run", "--base", since])).stdout.includes(
+        `\n${scope}\n`
+      );
+
+    assert.equal(await checksScope(base), true);
+    assert.equal(await checksScope(added), false);
+    write(cwd, untracked, "export const a = 1;\n");
+    assert.equal(await checksScope(added), true);
   }
 );
 

@@ -6,6 +6,7 @@ import "@babojubot/process/launcher-setup-node";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
+  addedFiles,
   changedFiles,
   checkoutRoot,
   commitOf,
@@ -173,6 +174,9 @@ ownedTest(
       "new.ts",
       "old.mjs",
     ]);
+    write(root, "added.ts", "2\n");
+    assert.deepEqual(addedFiles(git.place, base), ["added.ts", "new.ts"]);
+    assert.deepEqual(addedFiles(git.place, git.head()), []);
   }
 );
 

@@ -2,6 +2,7 @@
 // 자기 참조(`import.meta.resolve("<이름>/<입구>")`)로 풀고 풀지 못하면 그 오류 코드를 돌려준다.
 // Node는 대상 파일이 있는지 보지 않으므로 그것은 부르는 쪽이 본다.
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { invariantBroken } from "@babojubot/contracts/failure";
@@ -160,6 +161,38 @@ export function resolvePackageEntry(
   const found = resolvePackageEntries(folder, name, [entry]).get(entry);
   if (!found) invariantBroken(`entry ${entry} of ${name} was not resolved`);
   return found;
+}
+
+/**
+ * `manifests`(저장소 기준 package.json 경로)의 패키지 이름으로 적은 가져오기를 푼다. 그 패키지들의 이름이 아니면 `undefined`다.
+ */
+export function workspaceResolver(
+  root: string,
+  manifests: readonly string[]
+): (specifier: string) => EntryResolution | undefined {
+  const workspaces = manifests.flatMap((file) => {
+    const manifest: unknown = JSON.parse(
+      readFileSync(path.join(root, file), "utf8")
+    );
+    return typeof manifest === "object" &&
+      manifest !== null &&
+      "name" in manifest &&
+      typeof manifest.name === "string"
+      ? [{ name: manifest.name, folder: path.join(root, path.dirname(file)) }]
+      : [];
+  });
+  return (specifier) => {
+    const found = workspaces.find(
+      (each) => specifier === each.name || specifier.startsWith(`${each.name}/`)
+    );
+    if (found === undefined) return undefined;
+    const { name, folder } = found;
+    return resolvePackageEntry(
+      folder,
+      name,
+      specifier === name ? "." : `.${specifier.slice(name.length)}`
+    );
+  };
 }
 
 /** 메시지에 적을 입구 이름이며 해석에는 쓰지 않는다. */

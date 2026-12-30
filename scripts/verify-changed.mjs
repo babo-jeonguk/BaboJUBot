@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { failureMessage } from "@babojubot/contracts";
 import {
+  addedFiles,
   changedFiles,
   checkoutRoot,
   nameChanges,
@@ -168,7 +169,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const files = [
     ...new Set([...changedFiles(place, base.commit), ...untracked]),
   ];
-  const repository = repositoryAt(place, repositoryFiles(place));
+  const repository = repositoryAt(
+    place,
+    repositoryFiles(place),
+    new Set([...addedFiles(place, base.commit), ...untracked])
+  );
   const planned = plan(files, repository);
   process.stdout.write(renderPlan(base, files.length, planned));
 

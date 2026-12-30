@@ -9,7 +9,7 @@ import {
   type MockLoadCycle,
   type ModuleSource,
 } from "./mock-loads.ts";
-import { resolvePackageEntries } from "./package-exports.ts";
+import { workspaceResolver } from "./package-exports.ts";
 import { isTestFile } from "./test-files.mjs";
 import { isTestInput } from "./test-suites.ts";
 
@@ -55,34 +55,10 @@ export function checkMockLoads(
 function main() {
   const tracked = trackedFiles({ root });
 
-  /** 저장소 안 패키지의 이름과 폴더. */
-  const workspaces = new Map(
-    tracked
-      .filter((file) => path.basename(file) === "package.json")
-      .flatMap((file) => {
-        const manifest: unknown = JSON.parse(
-          readFileSync(path.join(root, file), "utf8")
-        );
-        return typeof manifest === "object" &&
-          manifest !== null &&
-          "name" in manifest &&
-          typeof manifest.name === "string"
-          ? [[manifest.name, path.join(root, path.dirname(file))] as const]
-          : [];
-      })
+  const workspaceFile = workspaceResolver(
+    root,
+    tracked.filter((file) => path.basename(file) === "package.json")
   );
-
-  /** 저장소 안 패키지의 입구 이름(`<이름>` 또는 `<이름>/<입구>`)을 그 패키지와 입구로 나눈다. */
-  const workspaceEntry = (specifier: string) => {
-    for (const [name, folder] of workspaces)
-      if (specifier === name || specifier.startsWith(`${name}/`))
-        return {
-          name,
-          folder,
-          entry: specifier === name ? "." : `.${specifier.slice(name.length)}`,
-        };
-    return undefined;
-  };
 
   const source: ModuleSource = {
     read: (file) => readFileSync(file, "utf8"),
@@ -90,13 +66,10 @@ function main() {
       if (specifier.startsWith(".") || path.isAbsolute(specifier))
         return { file: path.resolve(path.dirname(from), specifier) };
       if (isBuiltin(specifier)) return { outside: specifier };
-      const workspace = workspaceEntry(specifier);
-      if (workspace === undefined) return { outside: specifier };
-      const resolved = resolvePackageEntries(workspace.folder, workspace.name, [
-        workspace.entry,
-      ]).get(workspace.entry);
-      if (resolved === undefined || "refused" in resolved)
-        throw new EntryRefused(specifier, resolved?.refused ?? "no answer");
+      const resolved = workspaceFile(specifier);
+      if (resolved === undefined) return { outside: specifier };
+      if ("refused" in resolved)
+        throw new EntryRefused(specifier, resolved.refused);
       return { file: resolved.file };
     },
   };
