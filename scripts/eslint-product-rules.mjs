@@ -3794,15 +3794,17 @@ const noOwnExpressRoute = {
     ),
 };
 
-/** TypeScript의 DOM 선언 파일(`lib.dom.d.ts`, `lib.dom.iterable.d.ts` 등). */
-const declaresDom = (file) => basename(file).startsWith("lib.dom.");
+/** TypeScript가 함께 주는 DOM 선언 파일(`lib.dom.d.ts`, `lib.dom.iterable.d.ts` 등)인가. */
+const declaresDom = (program, file) =>
+  program.isSourceFileDefaultLibrary(file) &&
+  basename(file.fileName).startsWith("lib.dom.");
 const namesType = (node, name) =>
   (ts.isIdentifier(node) && node.text === name) ||
   ts.forEachChild(node, (child) => namesType(child, name)) === true;
 /** DOM 메서드의 형 변수 가운데 매개변수에 나오지 않는 것. 실행 때 아무것도 확인하지 않고 부르는 쪽이 결과의 형을 정한다. */
-const claimedParameter = (declaration) =>
+const claimedParameter = (program, declaration) =>
   declaration &&
-  declaresDom(declaration.getSourceFile().fileName) &&
+  declaresDom(program, declaration.getSourceFile()) &&
   declaration.typeParameters?.find(
     ({ name }) =>
       !declaration.parameters.some((each) => namesType(each, name.text))
@@ -3833,13 +3835,14 @@ const noClaimedElement = {
     const services = context.sourceCode.parserServices;
     if (!services?.program)
       throw new NeedsTypeInformation("product/no-claimed-element");
-    const checker = services.program.getTypeChecker();
+    const { program } = services;
+    const checker = program.getTypeChecker();
     return {
       "CallExpression:not([callee.type='TSInstantiationExpression'])"(node) {
         const signature = checker.getResolvedSignature(
           services.esTreeNodeToTSNodeMap.get(node)
         );
-        const claimed = claimedParameter(signature?.declaration);
+        const claimed = claimedParameter(program, signature?.declaration);
         if (!claimed) return;
         if (node.typeArguments)
           return context.report({ node, messageId: "written" });
@@ -3858,12 +3861,16 @@ const noClaimedElement = {
       },
       TSInstantiationExpression(node) {
         const method = checker.getTypeAtLocation(
-          services.esTreeNodeToTSNodeMap.get(node.expression)
+          services.esTreeNodeToTSNodeMap.get(node)
         );
+        // 형 인자가 맞지 않는 오버로드는 형 변수를 지닌 채 남는다.
         if (
           method
             .getCallSignatures()
-            .some(({ declaration }) => claimedParameter(declaration))
+            .some(
+              ({ typeParameters, declaration }) =>
+                !typeParameters && claimedParameter(program, declaration)
+            )
         )
           context.report({ node, messageId: "written" });
       },
