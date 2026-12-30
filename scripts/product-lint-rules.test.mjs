@@ -2027,6 +2027,9 @@ const clockPlaces = [
   "packages/process/src/launch.ts",
   "packages/runtime/src/providers.ts",
   "packages/runtime/src/providers/relay.ts",
+  "packages/contracts/src/dashboard.ts",
+  "packages/core/src/worker.ts",
+  "packages/files/src/publish-file.ts",
   "apps/server/src/dispatcher.ts",
   "apps/server/src/main.ts",
 ];
@@ -2185,7 +2188,7 @@ test("a program that nobody imports chooses the real clock only at its own top l
   assert.deepEqual(wrong, []);
 });
 
-test("both clock rules judge every package that times its work, and leave the clock itself alone", async () => {
+test("both clock rules judge every package, even one not made yet, and leave the clock itself alone", async () => {
   for (const [code, rules, found] of /** @type {const} */ ([
     [`setTimeout(() => {}, 5);\n`, timerRules, globalTimer],
     [`export const started = performance.now();\n`, ownClockRules, clockRead],
@@ -2195,6 +2198,13 @@ test("both clock rules judge every package that times its work, and leave the cl
     for (const place of clocklessPlaces)
       await reportedAs(code, place, rules, [], place);
   }
+  // 없는 패키지의 파일은 타입 정보가 없어 검사하지 못하므로, 그 자리가 받는 설정을 본다.
+  const configured = new ESLint({ cwd: repository });
+  const later = await configured.calculateConfigForFile(
+    "packages/not-made-yet/src/index.ts"
+  );
+  for (const rule of [...timerRules, ...ownClockRules])
+    assert.equal(later.rules?.[rule]?.[0], 2, rule);
 });
 
 const failureNameRules = ["product/named-failure"];

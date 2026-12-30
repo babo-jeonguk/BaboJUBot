@@ -65,7 +65,7 @@ const productFiles = [
 /** 실제 시계를 만드는 단 하나의 자리. 다른 제품 코드는 시계를 받는다. */
 const clockOwner = "packages/process/src/clock.ts";
 const clockReceivers = [
-  `packages/{db,process,runtime}/src/**/*.${codeFormats}`,
+  `packages/*/src/**/*.${codeFormats}`,
   `apps/server/src/**/*.${codeFormats}`,
 ];
 const scriptFiles = [
