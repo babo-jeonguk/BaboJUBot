@@ -3,6 +3,7 @@ import {
   constants,
   openSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -69,10 +70,8 @@ it(
       symlinkSync(pipe, link);
     });
     expect(pipeWriters(file)).toEqual({ state: "not-a-pipe" });
-    expect(pipeWriters(link)).toMatchObject({
-      state: "unreadable",
-      cause: { code: "ELOOP" },
-    });
+    expect(pipeWriters(link)).toEqual({ state: "not-a-pipe" });
+    expect(pipeWriters(root)).toEqual({ state: "not-a-pipe" });
   }
 );
 
@@ -91,9 +90,10 @@ it(
     });
     expect(openPipeWriter(file)).toBeUndefined();
     expect(readFileSync(file, "utf8")).toBe("kept");
-    expect(() => openPipeWriter(link)).toThrow(
-      expect.objectContaining({ code: "ELOOP" })
-    );
+    expect(openPipeWriter(link)).toBeUndefined();
+    expect(openPipeReader(link)).toBeUndefined();
+    expect(readlinkSync(link)).toBe(pipe);
+    expect(openPipeWriter(root)).toBeUndefined();
     const writer = holdOpen(
       () => present(openPipeWriter(pipe), "the writing end"),
       "the writing end"
@@ -114,7 +114,10 @@ it(
       () => openSync(pipe, constants.O_RDWR),
       "the writing end"
     );
-    const { opened } = holdOpen(() => openPipeReader(pipe), "the reading end");
+    const { opened } = holdOpen(
+      () => present(openPipeReader(pipe), "the reading end"),
+      "the reading end"
+    );
     await owner.step("PIPE_WRITERS_FIXTURE", async () => rmSync(pipe));
     expect(pipeWriters(pipe)).toEqual({ state: "missing" });
     expect(openedPipeWriters(opened)).toEqual({ state: "held" });

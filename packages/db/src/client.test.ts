@@ -18,6 +18,7 @@ import {
   awaitClusterUse,
   holdClusterUse,
   ownerDir,
+  pipeOf,
   logName,
   prepareClusterUse,
 } from "./cluster-use.ts";
@@ -1047,20 +1048,38 @@ describe("a Postgres left by a killed process", () => {
     }
   );
 
-  it(
-    "starts beside a file in the place of the pipe, and leaves that file",
+  it.each([
+    {
+      what: "a file",
+      put: (place: string) => fs.writeFileSync(place, "not ours"),
+    },
+    {
+      what: "a link",
+      put: (place: string) => {
+        fs.writeFileSync(`${place}.target`, "not ours");
+        fs.symlinkSync(`${path.basename(place)}.target`, place);
+      },
+    },
+  ])(
+    "starts again and again beside $what in the place of the pipe, and leaves it",
     needs("fifo"),
-    async () => {
+    async ({ put }) => {
       const cluster = await clusterFolder();
       const { dataDir } = cluster;
       const options = { dataDir, persistent: true };
       await owner.end(await acquireEmbeddedDatabase(owner, options));
-      const place = path.join(ownerDir(dataDir), "alive");
-      await fixture(() => {
+      const place = pipeOf(dataDir);
+      const before = await fixture(() => {
         fs.rmSync(place);
-        fs.writeFileSync(place, "not ours");
+        put(place);
+        return fs.lstatSync(place);
       });
       await owner.end(await acquireEmbeddedDatabase(owner, options));
+      await owner.end(await acquireEmbeddedDatabase(owner, options));
+      expect(await fixture(() => fs.lstatSync(place))).toMatchObject({
+        ino: before.ino,
+        mode: before.mode,
+      });
       expect(await fixture(() => fs.readFileSync(place, "utf8"))).toBe(
         "not ours"
       );

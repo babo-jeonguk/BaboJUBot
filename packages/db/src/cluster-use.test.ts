@@ -4,13 +4,18 @@ import { combinedParts, failureCode } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
 import { realClock, type Clock } from "@babojubot/process";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { entryState, manualClock } from "@babojubot/process/test-support";
+import {
+  entryState,
+  manualClock,
+  unreadableByMode,
+} from "@babojubot/process/test-support";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
   awaitClusterUse,
   holdClusterUse,
   ownerDir,
+  pipeOf,
   prepareClusterUse,
 } from "./cluster-use.ts";
 
@@ -124,39 +129,63 @@ it("tells a folder no Postgres could have started in apart from a released one",
   expect(await look(dataDir)).toEqual({ state: "never-initialised" });
 });
 
-it(
-  "holds nothing when a file is in the place of the pipe, and leaves that file",
+it.each([
+  {
+    what: "a file",
+    replace: (pipe: string) => {
+      fs.rmSync(pipe);
+      fs.writeFileSync(pipe, "not ours");
+    },
+  },
+  {
+    what: "a link to a pipe",
+    replace: (pipe: string) => {
+      fs.renameSync(pipe, `${pipe}.moved`);
+      fs.symlinkSync(`${path.basename(pipe)}.moved`, pipe);
+    },
+  },
+  {
+    what: "a folder",
+    replace: (pipe: string) => {
+      fs.rmSync(pipe);
+      fs.mkdirSync(pipe);
+    },
+  },
+])(
+  "holds nothing when $what is in the place of the pipe, and leaves it",
   needs("fifo"),
-  async () => {
+  async ({ replace }) => {
     const dataDir = await clusterFolder();
-    const place = path.join(ownerDir(dataDir), "alive");
-    await owner.step("CLUSTER_USE_FIXTURE", async () =>
-      fs.writeFileSync(place, "not ours")
-    );
-    expect(
-      await owner.step("CLUSTER_USE_FIXTURE", async () => {
+    const place = pipeOf(dataDir);
+    const { put, held, left } = await owner.step(
+      "CLUSTER_USE_FIXTURE",
+      async () => {
         await prepareClusterUse(dataDir, realClock);
-        const held = await holdClusterUse(dataDir);
-        if (held !== undefined) fs.closeSync(held);
-        return { held, content: fs.readFileSync(place, "utf8") };
-      })
-    ).toEqual({ held: undefined, content: "not ours" });
+        replace(place);
+        const replaced = fs.lstatSync(place);
+        await prepareClusterUse(dataDir, realClock);
+        const opened = await holdClusterUse(dataDir);
+        if (opened !== undefined) fs.closeSync(opened);
+        return { put: replaced, held: opened, left: fs.lstatSync(place) };
+      }
+    );
+    expect(held).toBeUndefined();
+    expect(left).toMatchObject({ ino: put.ino, mode: put.mode });
+    expect(await look(dataDir)).toEqual({ state: "no-evidence" });
   }
 );
 
 // 쥐지 못한 통로가 남으면 도는 Postgres가 놓은 것으로 보인다.
 it(
   "removes a pipe the new Postgres could not hold",
-  needs("fifo"),
+  needs(unreadableByMode()),
   async () => {
     const dataDir = await clusterFolder();
-    const pipe = path.join(ownerDir(dataDir), "alive");
+    const pipe = pipeOf(dataDir);
     await owner.step("CLUSTER_USE_FIXTURE", async () => {
       await prepareClusterUse(dataDir, realClock);
       expect(fs.lstatSync(pipe).isFIFO()).toBe(true);
-      // 자기를 가리키는 링크는 누구도 열지 못한다.
-      fs.rmSync(pipe);
-      fs.symlinkSync(path.basename(pipe), pipe);
+      fs.chmodSync(pipe, 0o000);
     });
     expect(
       await owner.step("CLUSTER_USE_FIXTURE", () => holdClusterUse(dataDir))
@@ -170,12 +199,18 @@ it(
 
 it(
   "tells why the pipe could not be held along with why it could not be removed",
-  needs("fifo"),
+  needs(unreadableByMode()),
   async () => {
     const dataDir = await clusterFolder();
-    // 폴더는 통로로 열리지도, 파일로 지워지지도 않는다.
+    // 권한이 없어 통로를 열지도, 그 폴더에서 지우지도 못한다.
     await owner.step("CLUSTER_USE_FIXTURE", async () => {
-      fs.mkdirSync(path.join(ownerDir(dataDir), "alive"));
+      await prepareClusterUse(dataDir, realClock);
+      fs.chmodSync(pipeOf(dataDir), 0o000);
+      owner.own(
+        async () => fs.chmodSync(ownerDir(dataDir), 0o700),
+        "restoring the permission of the owner folder"
+      );
+      fs.chmodSync(ownerDir(dataDir), 0o500);
     });
     const failure = await owner.rejection(
       owner.acquire(
@@ -186,8 +221,8 @@ it(
       "CLUSTER_USE_FIXTURE"
     );
     expect(combinedParts(failure).map(failureCode)).toEqual([
-      "EISDIR",
-      "ERR_FS_EISDIR",
+      "EACCES",
+      "EACCES",
     ]);
   }
 );

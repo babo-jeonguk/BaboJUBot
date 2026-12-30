@@ -1,6 +1,7 @@
 // Playwright와 node:test도 쓰므로 vitest를 가져오지 않는다.
 import fs from "node:fs";
 import path from "node:path";
+import { present } from "@babojubot/contracts/testing";
 import { openedPipeWriters, openPipeReader } from "@babojubot/files";
 import {
   logName,
@@ -28,7 +29,10 @@ export function openClusterUse(dataDir: string): OpenClusterUse {
       close: () => {},
     };
   }
-  const opened = openPipeReader(pipeOf(dataDir));
+  const opened = present(
+    openPipeReader(pipeOf(dataDir)),
+    "the pipe that shows what holds the folder"
+  );
   return {
     look: () => useSeen(openedPipeWriters(opened), dataDir),
     close: () => fs.closeSync(opened),
