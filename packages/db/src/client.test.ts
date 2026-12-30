@@ -118,6 +118,8 @@ const holds = vi.hoisted(() => ({
         tree: (tree: LaunchedTree) => void;
       }
     | undefined,
+  /** 있으면 그 폴더에서는 Postgres 대신 이 글을 로그에 남기고 실패하는 프로그램이 뜬다. */
+  refusing: undefined as { dataDir: string; log: string } | undefined,
   /** 있으면 실행기를 쓸 수 없다는 답. */
   noSupervisor: undefined as Error | undefined,
   /** 있으면 그 뒤 뜬 Postgres의 정지에 제품이 준 유예 대신 쓸 짧은 유예. */
@@ -153,6 +155,16 @@ vi.mock("@babojubot/process", async (original) => {
     const dataDir = args[args.indexOf("-D") + 1];
     if (!options.interruptFirst || dataDir === undefined)
       return real.launchTree(options);
+    if (holds.refusing?.dataDir === dataDir)
+      return real.launchTree({
+        ...options,
+        command: [process.execPath],
+        args: [
+          "-e",
+          "process.exitCode = 1; process.stderr.write(process.argv[1]);",
+          holds.refusing.log,
+        ],
+      });
     const tree = real.launchTree(
       witness?.dataDir === dataDir && options.heldUntilStop === undefined
         ? { ...options, stdio: [witness.held, "ignore", "ignore"] }
@@ -184,6 +196,11 @@ vi.mock("@babojubot/process", async (original) => {
   };
   return { ...real, ensureSupervisor, launchTree };
 });
+/** 남이 쥔 공유 메모리를 본 Postgres 18의 거절(`sysv_shmem.c`의 `PGSharedMemoryCreate`). */
+const sharedMemoryInUse = (dataDir: string) =>
+  `2026-01-01 00:00:00.000 UTC [4242] FATAL:  pre-existing shared memory block (key 5432001, ID 7) is still in use
+2026-01-01 00:00:00.000 UTC [4242] HINT:  Terminate any old server processes associated with data directory "${dataDir}".
+`;
 /** 제품이 놓였는지 볼 때마다 본 폴더와 기다릴 상한. */
 const seen = vi.hoisted(() => ({
   looks: [] as { dataDir: string; limitMs: number }[],
@@ -1018,36 +1035,23 @@ describe("a Postgres left by a killed process", () => {
     }
   );
 
-  // 주인 기록과 잠금 파일이 지워진 채 도는 Postgres다. 새 Postgres는 그것이 쥔 공유 메모리로 안다.
-  // 그 앞 Postgres는 1분마다 잠금 파일을 살펴 없으면 스스로 끝나므로(`postmaster.c`의 `ServerLoop`) 시험은 그 안에 끝나야 한다.
-  it(
-    "tells that the shared memory refused the start when the lock file is gone",
-    needs("fifo"),
-    async () => {
-      const { dataDir } = await clusterFolder();
-      const options = { dataDir, persistent: true };
-      const running = await acquireEmbeddedDatabase(owner, options);
-      await fixture(() => {
-        for (const name of fs.readdirSync(ownerDir(dataDir)))
-          fs.rmSync(path.join(ownerDir(dataDir), name));
-        fs.rmSync(path.join(dataDir, "postmaster.pid"));
-      });
-      const refusal = await owner.rejection(
-        owner.acquire(
-          () => openDatabase({ embedded: options, clock: realClock }),
-          (opened) => opened.close(),
-          "a database that must be refused",
-          { cap: stageTierMs.boot }
-        ),
-        "EMBEDDED_START"
-      );
-      expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
-        code: "EMBEDDED_POSTGRES_UNKNOWN",
-        obstruction: "shared-memory",
-      });
-      await owner.end(running);
-    }
-  );
+  // 잠금 파일 없이 도는 Postgres는 1분 안에 스스로 끝나 실제 장면은 만들지 않는다. 같은 줄을 남기고 끝나는 프로그램이 대신한다.
+  it("tells that the shared memory refused the start", async () => {
+    const { dataDir } = await clusterFolder();
+    holds.refusing = { dataDir, log: sharedMemoryInUse(dataDir) };
+    owner.atClose(() => {
+      holds.refusing = undefined;
+    });
+    const refusal = await acquireEmbeddedDatabase(
+      owner,
+      { dataDir, persistent: true },
+      { refused: true }
+    );
+    expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
+      code: "EMBEDDED_POSTGRES_UNKNOWN",
+      obstruction: "shared-memory",
+    });
+  });
 
   it.each([
     {
