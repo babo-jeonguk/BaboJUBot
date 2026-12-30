@@ -458,6 +458,31 @@ describe(
       expect(await ownedStates()).toEqual(["closed"]);
     });
 
+    // 켜는 폴더와 놓고 지우는 폴더는 모두 얻은 자격의 것이라, 옵션의 사본이 달라도 갈리지 않는다.
+    it("starts in the folder of the ownership it takes, and removes only that one, when its options name another", async () => {
+      const { base } = await ownTemporaryFolder();
+      const options = await ownedEphemeralCluster();
+      const other = await folderIn(base);
+      const cluster = await acquireEmbeddedCluster(owner, options, {
+        start: () =>
+          startEmbeddedCluster(
+            { ...options, dataDir: other, persistent: true },
+            realClock
+          ),
+        alsoConfirm: ownerConnectionsClosed,
+      });
+      const states = () =>
+        owner.step("OWNER_RECORD_IO", async () => ({
+          owned: entryState(path.join(options.dataDir, "PG_VERSION")),
+          other: await fsp.readdir(other),
+        }));
+      expect(await states()).toEqual({ owned: "present", other: [] });
+      await owner.end(cluster);
+      expect(await states()).toEqual({ owned: "absent", other: [] });
+      expect(entryState(options.dataDir)).toBe("absent");
+      expect(await ownedStates()).toEqual(["closed"]);
+    });
+
     it("leaves a later cluster in the same folder alone when an earlier stop is called again", async () => {
       const { base } = await ownTemporaryFolder();
       const options = { dataDir: await folderIn(base), persistent: true };

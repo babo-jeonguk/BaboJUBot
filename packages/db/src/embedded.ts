@@ -103,6 +103,7 @@ type OwnerConnection = { handle: string; server: net.Server };
 /** 폴더 하나의 주인 자격. 그 폴더의 기록을 내려놓고 연결을 닫고 임시 폴더를 지우는 일은 이것으로만 한다. */
 type Lease = {
   dataDir: string;
+  persistent: boolean;
   generation: number;
   previous: Owner | undefined;
   connection: OwnerConnection;
@@ -123,13 +124,17 @@ async function startPrograms(clock: Clock) {
 
 /** `clock`은 켜기와 정지의 모든 상한과 다시 보기를 잰다. */
 export async function startEmbeddedCluster(
-  { dataDir, port, persistent, takeLease }: EmbeddedOptions,
+  options: EmbeddedOptions,
   clock: Clock,
   settings: string[] = []
 ): Promise<EmbeddedCluster> {
   const { postgres } = await startPrograms(clock);
+  const { port } = options;
   const lease =
-    takeLease?.() ?? (await acquireOwner(dataDir, persistent, clock));
+    options.takeLease?.() ??
+    (await acquireOwner(options.dataDir, options.persistent, clock));
+  // 여는 폴더는 놓고 지울 폴더와 같아야 하므로 옵션이 아니라 얻은 자격에서 읽는다.
+  const { dataDir, persistent } = lease;
   let earlierLogKept = false;
   try {
     if (fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
@@ -826,7 +831,13 @@ async function acquireOwner(
       }
       for (const old of generations(dir))
         if (old < mine) removeQuietly(path.join(dir, String(old)));
-      return { dataDir, generation: mine, previous: owner, connection };
+      return {
+        dataDir,
+        persistent,
+        generation: mine,
+        previous: owner,
+        connection,
+      };
     }
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_OWNERSHIP_CONTESTED" },
