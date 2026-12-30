@@ -1193,7 +1193,6 @@ const exitAfterOutput = {
   },
 };
 
-const pgCtlName = /^pg_ctl$/;
 const pgCtlFile = /(?:^|[\\/])pg_ctl(?:\.exe)?$/i;
 /**
  * 부르는 모양이 아니라 `pg_ctl`의 경로를 쓰는 자리를 본다. 사용자에게 알리는 글도 같다: 잠금 파일만 보고 끄라고 하면 남의 프로그램을 끄게
@@ -1216,7 +1215,7 @@ const noPgCtlRun = {
     const report = (node) => context.report({ node, messageId: "run" });
     const isPgCtl = ({ key, property }) => {
       const name = key ?? property;
-      return pgCtlName.test(name.name ?? stringOf(name) ?? "");
+      return pgCtlFile.test(name.name ?? stringOf(name) ?? "");
     };
     const pathText = (node) => {
       if (

@@ -959,6 +959,31 @@ describe("a Postgres left by a killed process", () => {
     }
   );
 
+  // 거절은 다른 Postgres가 그 폴더를 쓴다는 뜻일 수 있다. 여기서 통로를 다시 두면 그것이 놓은 것으로 보인다.
+  it(
+    "gives no new pipe to a folder whose lock file refused the start",
+    needs("fifo"),
+    async () => {
+      const cluster = await clusterFolder();
+      const { dataDir } = cluster;
+      const options = { dataDir, persistent: true };
+      await owner.end(await acquireEmbeddedDatabase(owner, options));
+      const unrelated = await unrelatedProgram(owner);
+      const port = await fixture(() => candidatePort());
+      await fixture(() => cluster.leaveLock({ pid: unrelated.pid, port }));
+      await fixture(() => fs.rmSync(path.join(ownerDir(dataDir), "alive")));
+      const refusal = await acquireEmbeddedDatabase(owner, options, {
+        refused: true,
+      });
+      expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
+        code: "EMBEDDED_POSTGRES_UNKNOWN",
+      });
+      expect(await status(cluster.look)).toEqual({ state: "no-evidence" });
+      // 이 시험이 띄운 Postgres는 모두 끝났다. 정리가 그것을 볼 수 있게 통로를 되돌린다.
+      await fixture(() => prepareClusterUse(dataDir));
+    }
+  );
+
   // 끝을 볼 통로가 없는 임시 cluster다. 도는지 모르므로 까닭을 남기고 둔다.
   it("is left with the reason when nothing tells whether it ended", async () => {
     const clusters = await temporaryClusters();
