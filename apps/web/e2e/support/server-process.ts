@@ -197,7 +197,11 @@ export async function startServerProcess(
     env,
     label,
     stopFailureExpected = false,
-    postgresUse = { awaitUse: awaitClusterUse, open: openClusterUse },
+    postgresUse = {
+      awaitUse: (dataDir, limitMs) =>
+        awaitClusterUse(dataDir, limitMs, realClock),
+      open: openClusterUse,
+    },
   }: {
     command: readonly [string, ...string[]];
     env: Record<string, string>;
