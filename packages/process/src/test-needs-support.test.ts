@@ -11,7 +11,8 @@ import {
 } from "node:fs/promises";
 import { createServer, type ListenOptions } from "node:net";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { Duplex } from "node:stream";
+import { assert, describe, expect, it } from "vitest";
 import { hasErrorCode, orIfMissing, failureCode } from "@babojubot/contracts";
 import { readCommand, runCommand } from "./bounded-command.ts";
 import { failureOf } from "./failure-of-support.ts";
@@ -209,6 +210,16 @@ async function refusedListening<Code extends string>(
   );
   return refused;
 }
+
+/** 넷째 핸들로 첫 조각을 받으면 계속 읽으면서 답을 쓰고, 다음 조각을 받으면 그 답이 나갔는지 알린다. */
+const writesWhileReading = `const { Socket } = require("node:net");
+const control = new Socket({ fd: 3 });
+let written = false;
+control.once("data", () => {
+  control.once("data", () => { console.log(written ? "written" : "still writing"); process.exit(0); });
+  control.write("an answer", () => { written = true; });
+  setImmediate(() => console.log("asked"));
+});`;
 
 const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   "file-path-socket": {
@@ -414,6 +425,36 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       const received = `exit ${code} after ${stdout.length} bytes`;
       if (code !== 0 || stdout.length === 0) return received;
       return { seen: stdout.length < size ? "cut" : "whole", received };
+    },
+  },
+  // 쓰기가 끝났으면 `asked`보다 먼저 안다. Windows의 자식 쪽 통로는 동기 핸들이라 기다리는 읽기가 끝나야 쓰기가 나간다.
+  "writing-while-reading-a-pipe": {
+    has: "written",
+    lacks: ["still writing"],
+    seen: async () => {
+      const child = owner.ownChild(() =>
+        spawn(process.execPath, ["-e", writesWhileReading], {
+          stdio: ["ignore", "pipe", "ignore", "pipe"],
+        })
+      );
+      const control = child.stdio[3];
+      assert(control instanceof Duplex);
+      control.resume();
+      const lines = new OutputLines(child);
+      const over = owner.observe(lines, "end");
+      const asked = owner.observe(lines, "line", {
+        until: lineMatching("asked"),
+      });
+      const answered = owner.observe(lines, "line", {
+        until: lineMatching(/writ/),
+      });
+      control.write("answer me");
+      await owner.wait(asked, "NEED_CHILD_READY", { unless: over });
+      control.write("go on");
+      const [line] = await owner.wait(answered, "NEED_BEHAVIOUR", {
+        unless: over,
+      });
+      return line;
     },
   },
   "quotes-in-file-names": {

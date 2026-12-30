@@ -65,7 +65,10 @@ export async function awaitClusterUse(
 ): Promise<ClusterUse> {
   const deadline = performance.now() + limitMs;
   for (;;) {
-    const seen = windows ? lookAtLog(dataDir) : lookAtPipe(dataDir);
+    const seen = useSeen(
+      windows ? lookAtLog(dataDir) : pipeWriters(pipeOf(dataDir)),
+      dataDir
+    );
     switch (seen.state) {
       case "released":
       case "never-initialised":
@@ -80,9 +83,6 @@ export async function awaitClusterUse(
     await delay(Math.min(lookAgainMs, left));
   }
 }
-
-const lookAtPipe = (dataDir: string) =>
-  useSeen(pipeWriters(pipeOf(dataDir)), dataDir);
 
 export function useSeen(seen: PipeWriters, dataDir: string): ClusterUse {
   switch (seen.state) {
@@ -111,14 +111,19 @@ function lookWithoutEvidence(dataDir: string): ClusterUse {
   }
 }
 
-/** 이 로그는 감독 실행기가 삭제를 공유하지 않고 연 것(`protocol.rs`의 `open_output`)이라, 쥔 프로그램이 있으면 Windows가 이름을 바꾸지 않는다. */
-export function lookAtLog(dataDir: string): ClusterUse {
+/** `missing`은 그 자리에 로그가 없는 것이다. 그 뜻은 부른 쪽이 로그를 본 적이 있는지에 달렸다. */
+type LogUse =
+  | Extract<ClusterUse, { state: "released" | "held" | "unreadable" }>
+  | { state: "missing" };
+
+/** 이 로그는 감독 실행기가 삭제를 공유하지 않고 연 것(`protocol.rs`의 `open_output`)이라, 쥔 프로그램이 있으면 Windows가 이름을 바꾸거나 지우지 않는다. */
+export function lookAtLog(dataDir: string): LogUse {
   const log = path.join(dataDir, logName);
   const aside = `${log}.looked`;
   try {
     fs.renameSync(log, aside);
   } catch (cause) {
-    if (hasErrorCode("ENOENT")(cause)) return lookWithoutEvidence(dataDir);
+    if (hasErrorCode("ENOENT")(cause)) return { state: "missing" };
     return hasErrorCode("EBUSY")(cause)
       ? { state: "held" }
       : { state: "unreadable", cause };

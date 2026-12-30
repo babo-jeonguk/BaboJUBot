@@ -14,13 +14,19 @@ import {
 export type OpenClusterUse = { look: () => ClusterUse; close: () => void };
 
 /**
- * cluster가 있는 동안 그 증거를 연다. 없으면 던진다. Windows는 로그를 열어 두면 폴더를 지우지 못하게 되므로 볼 때마다 보며, 쥔 로그는
- * 지워지지 않으므로 지워진 폴더는 놓인 것이다.
+ * cluster가 있는 동안 그 증거를 연다. 없으면 던진다. Windows는 로그를 열어 두면 폴더를 지우지 못하게 되므로 볼 때마다 본다. 쥔 로그는
+ * 지워지지 않으므로, 열 때 있던 로그가 없어졌으면 놓인 것이다.
  */
 export function openClusterUse(dataDir: string): OpenClusterUse {
   if (process.platform === "win32") {
     fs.statSync(path.join(dataDir, logName));
-    return { look: () => lookAtLog(dataDir), close: () => {} };
+    return {
+      look: () => {
+        const seen = lookAtLog(dataDir);
+        return seen.state === "missing" ? { state: "released" } : seen;
+      },
+      close: () => {},
+    };
   }
   const opened = openPipeReader(pipeOf(dataDir));
   return {

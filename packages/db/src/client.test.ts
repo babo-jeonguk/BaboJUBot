@@ -330,11 +330,7 @@ describe("embedded Postgres lifetime", () => {
       owner.observe(tree.exited, "Postgres's end"),
       "POSTGRES_ENDED"
     );
-    expect(exit).toEqual(
-      process.platform === "win32"
-        ? { code: 1, signal: null }
-        : { code: null, signal: "SIGKILL" }
-    );
+    expect(exit).toEqual({ code: null, signal: "SIGKILL" });
     // 실행기는 트리를 끄기 전에는 끝난 대표를 거두지 않고, 그동안 폴더를 쥔 것으로 보인다.
     expect(await status(cluster.look)).toEqual({ state: "held" });
 
