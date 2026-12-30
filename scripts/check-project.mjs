@@ -6,7 +6,7 @@ import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
 
 import { anchorsOf, documentReferences } from "./document-links.ts";
 import { afterOutput } from "@babojubot/process/after-output";
-import { ignores, repositoryFiles } from "./git.ts";
+import { GitFailure, ignoredPaths, ignores, repositoryFiles } from "./git.ts";
 import {
   ignoredDotFolderPattern,
   loadIgnoredDotFolders,
@@ -92,6 +92,21 @@ export class ProjectCheckFailure extends Error {
   }
 }
 
+/**
+ * 저장소 밖 경로가 섞여 Git이 거절하면 하나씩 묻는다: 그 경로보다 앞선 링크의 문제가 먼저 나온다.
+ * @type {(place: import("./git.ts").GitPlace, targets: readonly string[]) => (target: string) => boolean}
+ */
+const ignoredAmong = (place, targets) => {
+  try {
+    const ignored = ignoredPaths(place, targets);
+    return (target) => ignored.has(target);
+  } catch (error) {
+    if (!(error instanceof GitFailure) || error.code !== "GIT_FAILED")
+      throw error;
+    return (target) => ignores(place, target);
+  }
+};
+
 function checkProject() {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const required = [
@@ -174,12 +189,20 @@ function checkProject() {
         line,
         why: code,
       });
-    for (const { url, line } of targets.links) {
-      if (/^(https?:|mailto:)/.test(url)) continue;
-      const hash = url.indexOf("#");
-      const local = hash === -1 ? url : url.slice(0, hash);
-      const resolved =
-        local === "" ? location : path.resolve(path.dirname(location), local);
+    const links = targets.links
+      .filter(({ url }) => !/^(https?:|mailto:)/.test(url))
+      .map(({ url, line }) => {
+        const hash = url.indexOf("#");
+        const local = hash === -1 ? url : url.slice(0, hash);
+        const resolved =
+          local === "" ? location : path.resolve(path.dirname(location), local);
+        return { url, line, hash, resolved };
+      });
+    const isIgnored = ignoredAmong(
+      { root },
+      links.map(({ resolved }) => resolved)
+    );
+    for (const { url, line, hash, resolved } of links) {
       if (!fs.existsSync(resolved))
         throw new ProjectCheckFailure({
           code: "BROKEN_LOCAL_LINK",
@@ -187,7 +210,7 @@ function checkProject() {
           line,
           url,
         });
-      if (ignores({ root }, resolved))
+      if (isIgnored(resolved))
         throw new ProjectCheckFailure({
           code: "LINK_TO_IGNORED",
           file: location,

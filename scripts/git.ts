@@ -5,7 +5,13 @@ import { spawnSync } from "node:child_process";
 export type GitPlace = { root: string; env?: NodeJS.ProcessEnv };
 
 type OutputProblem =
-  "NO_FINAL_NUL" | "EMPTY_FIELD" | "UNKNOWN_STATUS" | "NO_PATH" | "NOT_UTF8";
+  | "NO_FINAL_NUL"
+  | "EMPTY_FIELD"
+  | "UNKNOWN_STATUS"
+  | "NO_PATH"
+  | "NOT_UTF8"
+  | "STATUS_MISMATCH"
+  | "UNASKED_PATH";
 
 export type GitFailureDetail =
   | { code: "GIT_FAILED"; args: string[]; status: number; stderr: string }
@@ -47,18 +53,31 @@ export class GitFailure extends Error {
 const commandMs = 60_000;
 const outputBytes = 64 * 1024 * 1024;
 
-/** `answers`는 답인 종료 코드다. 끝까지 돌지 못한 것(띄우지 못함·시한·신호·출력 상한)은 어떤 코드로도 답이 되지 않는다. */
-function run(place: GitPlace, args: string[], answers: readonly number[]) {
+/** `answers`는 답인 종료 코드, `input`은 git에 줄 stdin이다. 끝까지 돌지 못한 것(띄우지 못함·시한·신호·출력 상한)은 어떤 코드로도 답이 되지 않는다. */
+function run(
+  place: GitPlace,
+  args: string[],
+  answers: readonly number[],
+  input?: string
+) {
   const { error, status, signal, stdout, stderr } = spawnSync("git", args, {
     cwd: place.root,
     env: place.env ?? process.env,
-    stdio: ["ignore", "pipe", "pipe"],
+    ...(input !== undefined && { input }),
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     timeout: commandMs,
     killSignal: "SIGKILL",
     maxBuffer: outputBytes,
   });
   const said = stderr?.toString("utf8").trim() ?? "";
-  if (error || status === null)
+  // git이 거절하고 끝나 stdin을 마저 쓰지 못한 것은 그 종료 코드가 까닭이다.
+  const refused =
+    error !== undefined &&
+    "code" in error &&
+    error.code === "EPIPE" &&
+    status !== null &&
+    !answers.includes(status);
+  if ((error && !refused) || status === null)
     throw new GitFailure(
       { code: "GIT_NOT_COMPLETED", args, signal, stderr: said },
       { cause: error }
@@ -243,6 +262,37 @@ export const headContains = (place: GitPlace, commit: string) =>
 /** `check-ignore`는 무시하면 0, 아니면 1로 끝난다. */
 export const ignores = (place: GitPlace, path: string) =>
   run(place, ["check-ignore", "--no-index", "-q", path], [0, 1]).status === 0;
+
+/** `paths` 가운데 `ignores`인 것. 한 경로라도 저장소 밖이면 git이 전체를 거절한다(`GIT_FAILED`). */
+export function ignoredPaths(
+  place: GitPlace,
+  paths: readonly string[]
+): ReadonlySet<string> {
+  const asked = new Set(paths);
+  if (asked.size === 0) return asked;
+  const { status, stdout } = run(
+    place,
+    ["check-ignore", "--no-index", "--stdin", "-z"],
+    [0, 1],
+    [...asked].map((path) => `${path}\0`).join("")
+  );
+  const ignored = new Set(fields(stdout));
+  // 종료 코드와 출력이 함께 같은 답을 말해야 한다.
+  if ((status === 0) !== ignored.size > 0)
+    throw new GitFailure({
+      code: "GIT_OUTPUT_UNREAD",
+      problem: "STATUS_MISMATCH",
+      field: String(status),
+    });
+  for (const path of ignored)
+    if (!asked.has(path))
+      throw new GitFailure({
+        code: "GIT_OUTPUT_UNREAD",
+        problem: "UNASKED_PATH",
+        field: path,
+      });
+  return ignored;
+}
 
 /** origin이 없으면(종료 코드 2) undefined다. */
 export function originUrl(place: GitPlace): string | undefined {
