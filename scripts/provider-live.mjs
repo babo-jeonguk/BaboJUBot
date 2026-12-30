@@ -609,7 +609,7 @@ async function scenes({ database, server, commands }) {
 const passedAll = await withCheckServer(
   {
     prefix: "babojubot-live-",
-    openDatabase: openEphemeralDatabase,
+    openDatabase: () => openEphemeralDatabase(realClock),
     startServer: startLiveServer,
   },
   runScenes

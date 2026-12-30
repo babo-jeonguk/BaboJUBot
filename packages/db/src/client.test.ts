@@ -363,7 +363,7 @@ describe("embedded Postgres lifetime", () => {
     expect(
       await owner.rejection(
         owner.acquire(
-          () => ephemeralCluster(),
+          () => ephemeralCluster(realClock),
           { removeFolders: ({ dataDir }) => [dataDir, ownerDir(dataDir)] },
           "a temporary cluster that should be refused"
         ),
@@ -456,7 +456,8 @@ describe("embedded Postgres lifetime", () => {
     });
     let cluster: EmbeddedCluster | undefined;
     const owned = await acquireEmbeddedCluster(owner, options, {
-      start: async () => (cluster = await startEmbeddedCluster(options)),
+      start: async () =>
+        (cluster = await startEmbeddedCluster(options, realClock)),
     });
     await expect(
       present(cluster, "the started cluster").stop()
@@ -547,7 +548,8 @@ describe("embedded Postgres lifetime", () => {
       const options = { dataDir, persistent: false };
       let cluster: EmbeddedCluster | undefined;
       await acquireEmbeddedCluster(owner, options, {
-        start: async () => (cluster = await startEmbeddedCluster(options)),
+        start: async () =>
+          (cluster = await startEmbeddedCluster(options, realClock)),
       });
       await owner.end(written);
       expect(await status(() => awaitClusterUse(witness, 0))).toMatchObject({
@@ -591,8 +593,9 @@ describe("embedded Postgres lifetime", () => {
     );
     const script = `
       const { openDatabase } = await import(${JSON.stringify(clientModule)});
+      const { realClock } = await import("@babojubot/process");
       const { EmbeddedPostgresFailure } = await import(${JSON.stringify(embeddedModule)});
-      await openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } })
+      await openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true }, clock: realClock })
         .then(
           () => console.log(JSON.stringify({ opened: true })),
           (error) => {
@@ -640,8 +643,9 @@ describe("embedded Postgres lifetime", () => {
       const events = ["SIGINT", "SIGTERM", "SIGHUP", "beforeExit", "message"];
       const count = () => Object.fromEntries(events.map((e) => [e, process.listenerCount(e)]));
       const { openDatabase } = await import(${JSON.stringify(clientModule)});
+      const { realClock } = await import("@babojubot/process");
       const imported = count();
-      const handle = await openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: false } });
+      const handle = await openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: false }, clock: realClock });
       const opened = count();
       console.log("started");
       await handle.close();
@@ -683,7 +687,7 @@ describe("a Postgres left by a killed process", () => {
   it("is left alone while the process that opened it still runs", async () => {
     const { dataDir } = await clusterFolder();
     const { child, line: url } = await holdDatabase(`
-      const handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
+      const handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true }, clock: realClock });
       console.log(handle.url);
     `);
     const running = await startedAt(url);
@@ -705,7 +709,7 @@ describe("a Postgres left by a killed process", () => {
     const rounds = testedRoundsOn(owner, realClock, "process");
     const cluster = ownCluster(rounds.owner, dataDir);
     const { child, lines } = spawnDatabaseHolder(`
-      await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
+      await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true }, clock: realClock });
       process.send("opened");
     `);
     const opened = owner.signal();
@@ -736,7 +740,7 @@ describe("a Postgres left by a killed process", () => {
   it("takes over a folder whose recorded owner no longer holds its connection, even when its process id belongs to a running program", async () => {
     const { dataDir } = await clusterFolder();
     const { child: holder } = await holdDatabase(`
-      await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
+      await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true }, clock: realClock });
       console.log("ready");
     `);
     const owners = `${dataDir}.owner`;
@@ -840,7 +844,7 @@ describe("a Postgres left by a killed process", () => {
       });
       const refusal = await owner.rejection(
         owner.acquire(
-          () => openDatabase({ embedded: options }),
+          () => openDatabase({ embedded: options, clock: realClock }),
           (opened) => opened.close(),
           "a database that must be refused",
           { cap: stageTierMs.boot }
@@ -880,7 +884,7 @@ describe("a Postgres left by a killed process", () => {
   it("is left with the reason when nothing tells whether it ended", async () => {
     const clusters = await temporaryClusters();
     const held = await holdDatabase(`
-      const options = await db.ephemeralCluster();
+      const options = await db.ephemeralCluster(realClock);
       console.log(options.dataDir);
     `);
     const dataDir = held.line;
@@ -960,11 +964,12 @@ describe("a Postgres left by a killed process", () => {
     );
     const script = `
       const db = await import(${JSON.stringify(clientModule)});
+      const { realClock } = await import("@babojubot/process");
       const { EmbeddedPostgresFailure } = await import(${JSON.stringify(embeddedModule)});
       const writeLine = (value) => new Promise((resolve) => process.stdout.write(JSON.stringify(value) + "\\n", resolve));
       let handle;
       try {
-        handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
+        handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true }, clock: realClock });
       } catch (error) {
         if (!(error instanceof EmbeddedPostgresFailure)) throw error;
         await writeLine({ failure: error.detail });
@@ -1039,7 +1044,7 @@ describe("a Postgres left by a killed process", () => {
     for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, base);
     const options = await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
         "a temporary cluster folder",
         { cap: stageTierMs.boot }
@@ -1066,7 +1071,7 @@ describe("a Postgres left by a killed process", () => {
     expect(await content()).toBe("kept");
     await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
         "the next temporary cluster folder",
         { cap: stageTierMs.boot }
@@ -1100,7 +1105,7 @@ describe("a Postgres left by a killed process", () => {
     });
     await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir: made }) => [made, `${made}.owner`] },
         "a new temporary cluster folder",
         { cap: stageTierMs.boot }
@@ -1151,7 +1156,7 @@ describe("a Postgres left by a killed process", () => {
     );
     await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
         "a new temporary cluster folder",
         { cap: stageTierMs.boot }
@@ -1213,8 +1218,8 @@ async function killedTemporary(
   clusters: Awaited<ReturnType<typeof temporaryClusters>>
 ) {
   const held = await holdDatabase(`
-    const options = await db.ephemeralCluster();
-    await db.openDatabase({ embedded: options });
+    const options = await db.ephemeralCluster(realClock);
+    await db.openDatabase({ embedded: options, clock: realClock });
     console.log(options.dataDir);
   `);
   await owner.end(held.child);
@@ -1239,7 +1244,7 @@ const holdingEnd = (dataDir: string) =>
 const nextTemporaryCluster = () =>
   owner.within(
     owner.acquire(
-      () => ephemeralCluster(),
+      () => ephemeralCluster(realClock),
       { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
       "the next temporary cluster folder",
       { cap: stageTierMs.boot }

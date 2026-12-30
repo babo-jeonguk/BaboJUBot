@@ -178,6 +178,7 @@ export function databaseChildren(owner: TieredOwner) {
     const clientModule = fileURLToPath(new URL("./client.ts", import.meta.url));
     const script = `
     const db = await import(${JSON.stringify(clientModule)});
+    const { realClock } = await import("@babojubot/process");
     ${open}
     setInterval(() => {}, 1000);
   `;

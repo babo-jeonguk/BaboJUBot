@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { realClock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import {
   failureOf,
@@ -182,7 +183,7 @@ async function refusedCreation(
   // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인한 뒤에 지운다.
   const options = await owner.within(
     owner.acquire(
-      () => ephemeralCluster(),
+      () => ephemeralCluster(realClock),
       { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
       "a temporary cluster folder"
     ),
@@ -200,7 +201,11 @@ async function refusedCreation(
   };
   const failure = await acquireEmbeddedCluster(owner, options, {
     start: () =>
-      madeCalls.run(armed, () => startEmbeddedCluster(options), owner),
+      madeCalls.run(
+        armed,
+        () => startEmbeddedCluster(options, realClock),
+        owner
+      ),
     what: "a cluster start that should fail",
     refused: true,
   });
@@ -275,7 +280,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     expect(
       await owner.rejection(
         owner.acquire(
-          () => madeCalls.run(arming, () => ephemeralCluster(), owner),
+          () => madeCalls.run(arming, () => ephemeralCluster(realClock), owner),
           { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
           "a temporary cluster creation that should fail"
         ),
@@ -411,7 +416,7 @@ describe("an owner record that names no owner connection", () => {
     const logs = logged();
     await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
         "a new temporary cluster folder"
       ),
@@ -465,7 +470,7 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
 
     const options = await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
         "a new temporary cluster folder"
       ),

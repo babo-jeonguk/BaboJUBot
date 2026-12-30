@@ -15,7 +15,7 @@ import {
   destinationSchema,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { createLateWork, lateWorkLimitMs } from "@babojubot/process";
+import { createLateWork, lateWorkLimitMs, realClock } from "@babojubot/process";
 import { afterOutput } from "@babojubot/process/after-output";
 import {
   createConnection,
@@ -91,7 +91,7 @@ async function openConfiguredDatabase(): Promise<{
     };
   if (env.BABOJUBOT_EPHEMERAL_DB === "1")
     return {
-      handle: await openEphemeralDatabase(),
+      handle: await openEphemeralDatabase(realClock),
       label: "ephemeral embedded Postgres",
     };
   const dataDir = path.join(productHome, "postgres");
@@ -103,6 +103,7 @@ async function openConfiguredDatabase(): Promise<{
         port: configuredPort === 0 ? undefined : configuredPort,
         persistent: true,
       },
+      clock: realClock,
     }),
     label: `embedded Postgres ${dataDir}`,
   };

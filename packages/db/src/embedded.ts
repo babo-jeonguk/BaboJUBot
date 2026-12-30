@@ -22,6 +22,7 @@ import {
   ensureSupervisor,
   launchTree,
   supervisorEndMs,
+  type Clock,
   type InterruptFirst,
   type LaunchedTree,
   type TreeStart,
@@ -108,12 +109,14 @@ async function startPrograms() {
   return getBinaries();
 }
 
+/** `clock`은 그 폴더의 주인이 답하는지 볼 상한을 잰다. */
 export async function startEmbeddedCluster(
   { dataDir, port, persistent }: EmbeddedOptions,
+  clock: Clock,
   settings: string[] = []
 ): Promise<EmbeddedCluster> {
   const { postgres } = await startPrograms();
-  const lease = await acquireOwner(dataDir, persistent);
+  const lease = await acquireOwner(dataDir, persistent, clock);
   try {
     if (fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
       if (!persistent) throw temporaryOverCluster(dataDir);
@@ -578,7 +581,7 @@ function removeQuietly(file: string) {
 
 /**
  * 번호(pid)는 다른 프로그램에 다시 주어지거나 좀비로 남아 신호 0에 답할 수 있어, 주인은 연결 하나를 듣고 다른 프로세스는 거기 닿는지로 생사를 본다.
- * 소켓은 이 사용자 전용 폴더(이 사용자 소유·0700·링크 아님)에만 둔다. 기록이 가리키는 소켓은 지우지 않는다: 남이 지우면 그 경로가 다른 파일로 바뀌는 틈을 막을 수 없다.
+ * 소켓은 이 사용자 전용 폴더(이 사용자 소유·0700·링크 아님)에만 둔다. 제 연결을 닫을 때 제 소켓만 치우고 남의 소켓은 지우지 않는다: 듣는 쪽이 없는 소켓도 곧 들을 주인의 것일 수 있다.
  */
 const handlePrefix = "babojubot-owner-";
 const socketPathLimit: Partial<Record<NodeJS.Platform, number>> = {
@@ -587,15 +590,8 @@ const socketPathLimit: Partial<Record<NodeJS.Platform, number>> = {
 };
 const ownerSocketName = /^babojubot-owner-[0-9a-f]{16}\.sock$/;
 const ownerPipe = /^\\\\\.\\pipe\\babojubot-owner-[0-9a-f]{32}$/;
-/** 남은 소켓 치우기. 시작한 주인 연결과 함께 산다: 그 연결을 닫을 때 확인을 끊고 끝을 받는다. */
-type Sweep = { end(): Promise<void> };
-type OwnerConnection = {
-  handle: string;
-  server: net.Server;
-  sweeps: readonly Sweep[];
-};
+type OwnerConnection = { handle: string; server: net.Server };
 const held = new Map<string, OwnerConnection>();
-const swept = new Set<string>();
 
 async function listenInPrivateFolder(uid: number): Promise<OwnerConnection> {
   const limit = socketPathLimit[process.platform] ?? 103;
@@ -607,7 +603,6 @@ async function listenInPrivateFolder(uid: number): Promise<OwnerConnection> {
     os.tmpdir(),
     "/tmp",
   ];
-  const sweeps: Sweep[] = [];
   let chosen: OwnerConnection | undefined;
   const failures = await attemptEach(
     [...new Set(bases)].map((base) => async () => {
@@ -627,17 +622,15 @@ async function listenInPrivateFolder(uid: number): Promise<OwnerConnection> {
         );
       // 소켓을 만들려면 이 사용자가 그 폴더에 쓰고 들어갈 수 있어야 한다(0500 같은 폴더는 남은 막혀도 이 사용자도 못 쓴다).
       fs.accessSync(folder, fs.constants.W_OK | fs.constants.X_OK);
-      if (!swept.has(folder)) sweeps.push(sweepStaleSockets(folder));
       const handle = path.join(
         folder,
         `${handlePrefix}${randomUUID().replaceAll("-", "").slice(0, 16)}.sock`
       );
       const server = await listenAt(handle);
-      chosen = { handle, server, sweeps };
+      chosen = { handle, server };
     })
   );
   if (chosen !== undefined) return chosen;
-  await Promise.all(sweeps.map((sweep) => sweep.end()));
   throw new EmbeddedPostgresFailure(
     { code: "EMBEDDED_NO_OWNER_FOLDER" },
     "no private folder for embedded Postgres owner connections",
@@ -656,65 +649,6 @@ function listenAt(handle: string): Promise<net.Server> {
   });
 }
 
-/**
- * 이 사용자 전용 폴더에 남은 주인 소켓(주인이 강제로 끝나 남긴 파일)을 치운다. 프로세스마다 폴더당 한 번이다. 연결을 받는 소켓은
- * 살아 있는 주인의 것이라 둔다. 폴더는 이 사용자만 쓸 수 있어, 확인과 지우기 사이에 그 자리를 바꿀 수 있는 것은 이 사용자의 프로세스뿐이다.
- */
-function sweepStaleSockets(folder: string): Sweep {
-  swept.add(folder);
-  const names =
-    continueAfterFailure(
-      () => fs.readdirSync(folder),
-      (error) =>
-        diagnostic(
-          "error",
-          "db.owner-connections-unlisted",
-          "stale owner connections could not be listed; they are harmless",
-          { fields: { folder }, cause: error }
-        )
-    ) ?? [];
-  const stop = new AbortController();
-  // 남은 파일 치우기는 덤이라 주인 되기를 기다리게 하지 않는다. 확인하지 못했거나 닫느라 끊긴 소켓은 둔다.
-  const done = (async () => {
-    for (const name of names.filter((each) => ownerSocketName.test(each))) {
-      if (stop.signal.aborted) return;
-      const socket = path.join(folder, name);
-      const answered = await continueAfterFailure(
-        () => connectsTo(socket, stop.signal),
-        (error) => {
-          if (stop.signal.aborted) return;
-          diagnostic(
-            "error",
-            "db.owner-connection-unverified",
-            "whether a connection still has an owner could not be checked; it is left",
-            { fields: { socket }, cause: error }
-          );
-        }
-      );
-      if (answered !== false) continue;
-      continueAfterFailure(
-        () => {
-          if (fs.lstatSync(socket, { throwIfNoEntry: false })?.isSocket())
-            fs.unlinkSync(socket);
-        },
-        (error) =>
-          diagnostic(
-            "error",
-            "db.owner-connection-kept",
-            "a stale owner connection could not be removed; it is harmless",
-            { fields: { socket }, cause: error }
-          )
-      );
-    }
-  })();
-  return {
-    end: () => {
-      stop.abort();
-      return done;
-    },
-  };
-}
-
 async function holdConnection(dir: string) {
   let connection: OwnerConnection;
   // Windows에는 사용자 번호가 없다.
@@ -722,7 +656,7 @@ async function holdConnection(dir: string) {
   if (uid === undefined) {
     const id = randomUUID().replaceAll("-", "");
     const handle = `\\\\.\\pipe\\${handlePrefix}${id}`;
-    connection = { handle, server: await listenAt(handle), sweeps: [] };
+    connection = { handle, server: await listenAt(handle) };
   } else {
     connection = await listenInPrivateFolder(uid);
   }
@@ -736,7 +670,6 @@ async function dropConnection(dir: string) {
   const connection = held.get(dir);
   if (!connection) return;
   held.delete(dir);
-  await Promise.all(connection.sweeps.map((sweep) => sweep.end()));
   await new Promise<void>((resolve, reject) =>
     connection.server.close((error) =>
       error
@@ -755,11 +688,11 @@ async function dropConnection(dir: string) {
 /** 주인 연결에 닿는지 보는 상한. 같은 컴퓨터의 연결이라 곧 답한다. */
 const ownerCheckMs = 5_000;
 
-/** 자리가 없거나(ENOENT) 듣는 쪽이 없으면(ECONNREFUSED) false다. 그 밖의 실패, 상한 초과, `signal`의 중단은 모르는 것이라 원인과 함께 거절한다. */
-function connectsTo(handle: string, signal?: AbortSignal): Promise<boolean> {
+/** 자리가 없거나(ENOENT) 듣는 쪽이 없으면(ECONNREFUSED) false다. 그 밖의 실패와 상한 초과는 모르는 것이라 원인과 함께 거절한다. */
+function connectsTo(handle: string, clock: Clock): Promise<boolean> {
   return new Promise<boolean>((resolve, reject) => {
-    const socket = net.connect({ path: handle, signal });
-    const timer = setTimeout(() => {
+    const socket = net.connect({ path: handle });
+    const timer = clock.setTimeout(() => {
       socket.destroy();
       reject(
         new EmbeddedPostgresFailure(
@@ -769,12 +702,12 @@ function connectsTo(handle: string, signal?: AbortSignal): Promise<boolean> {
       );
     }, ownerCheckMs);
     socket.once("connect", () => {
-      clearTimeout(timer);
+      clock.clearTimeout(timer);
       socket.destroy();
       resolve(true);
     });
     socket.once("error", (error) => {
-      clearTimeout(timer);
+      clock.clearTimeout(timer);
       if (hasErrorCode("ENOENT", "ECONNREFUSED")(error)) resolve(false);
       else reject(error);
     });
@@ -782,7 +715,11 @@ function connectsTo(handle: string, signal?: AbortSignal): Promise<boolean> {
 }
 
 /** 확인하지 못하면 던진다. 연결 없는 예전 형식 기록은 번호로 짐작하지 않고 확인하지 못한 것으로 둔다. */
-async function ownerAlive(dir: string, owner: Owner): Promise<boolean> {
+async function ownerAlive(
+  dir: string,
+  owner: Owner,
+  clock: Clock
+): Promise<boolean> {
   if (owner.handle === undefined)
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_OWNER_UNCHECKED" },
@@ -790,7 +727,7 @@ async function ownerAlive(dir: string, owner: Owner): Promise<boolean> {
     );
   if (held.get(dir)?.handle === owner.handle) return true;
   try {
-    return await connectsTo(owner.handle);
+    return await connectsTo(owner.handle, clock);
   } catch (error) {
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_OWNER_UNCHECKED" },
@@ -805,13 +742,14 @@ const acquiring = new Map<string, Promise<unknown>>();
 /** 한 프로세스 안의 같은 폴더 획득은 차례로 한다(앞 획득의 연결을 덮어 잃지 않게). 실패하면 이번에 연 연결만 닫고 ephemeralCluster가 먼저 얻은 연결은 둔다. */
 async function acquireOwner(
   dataDir: string,
-  persistent: boolean
+  persistent: boolean,
+  clock: Clock
 ): Promise<Lease> {
   const dir = ownerDir(dataDir);
   const before = acquiring.get(dir) ?? Promise.resolve();
   // 앞 획득의 결과는 그 획득을 부른 쪽이 받는다. 여기서는 끝난 뒤에 이어 할 뿐이다.
   const turn = settled(before).then(() =>
-    takeOwnership(dataDir, dir, persistent)
+    takeOwnership(dataDir, dir, persistent, clock)
   );
   acquiring.set(dir, turn);
   try {
@@ -824,14 +762,15 @@ async function acquireOwner(
 async function takeOwnership(
   dataDir: string,
   dir: string,
-  persistent: boolean
+  persistent: boolean,
+  clock: Clock
 ): Promise<Lease> {
   fs.mkdirSync(dir, { recursive: true });
   let opened = false;
   try {
     for (let attempt = 0; attempt < 20; attempt++) {
       const { generation, owner } = latest(dir);
-      if (owner && (await ownerAlive(dir, owner))) {
+      if (owner && (await ownerAlive(dir, owner, clock))) {
         // 임시 cluster는 ephemeralCluster가 만들 때 이 프로세스가 이미 주인이 되었다.
         if (
           owner.handle !== undefined &&
@@ -926,12 +865,13 @@ function readOwnerFile(file: string): Owner | undefined {
     : undefined;
 }
 
-export async function ephemeralCluster(): Promise<EmbeddedOptions> {
+/** `clock`은 남은 임시 cluster의 주인이 답하는지 볼 상한을 잰다. */
+export async function ephemeralCluster(clock: Clock): Promise<EmbeddedOptions> {
   await startPrograms();
-  await removeTemporaryLeftovers();
+  await removeTemporaryLeftovers(clock);
   const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), temporaryPrefix));
   try {
-    await acquireOwner(dataDir, false);
+    await acquireOwner(dataDir, false, clock);
     return { dataDir, persistent: false };
   } catch (error) {
     await removeTemporary(dataDir, 0).catch((removeError: unknown) =>
@@ -950,7 +890,7 @@ export async function ephemeralCluster(): Promise<EmbeddedOptions> {
  * 주인 기록(`*.owner/`)이 있는 것만 보고 그 dataDir의 주인이 되어야 손댄다. 실패는 알리기만 하고 새 cluster는 그대로 띄운다.
  * tmp는 다른 프로그램도 쓰므로 주인 기록과 dataDir는 tmp 바로 아래의 실제 폴더여야 하며 링크는 따라가지 않는다.
  */
-async function removeTemporaryLeftovers() {
+async function removeTemporaryLeftovers(clock: Clock) {
   const tmp = os.tmpdir();
   const entries =
     (await continueAfterFailure(
@@ -998,7 +938,7 @@ async function removeTemporaryLeftovers() {
     // 주인이 살아 있으면 둔다. 살아 있는지 모르면(연결 확인 실패) 기록만 하고 둔다.
     if (owner) {
       const alive = await continueAfterFailure(
-        () => ownerAlive(ownerDir(dataDir), owner),
+        () => ownerAlive(ownerDir(dataDir), owner, clock),
         (error) =>
           diagnostic(
             "error",
@@ -1010,7 +950,7 @@ async function removeTemporaryLeftovers() {
       if (alive !== false) continue;
     }
     const lease = await continueAfterFailure(
-      () => acquireOwner(dataDir, false),
+      () => acquireOwner(dataDir, false, clock),
       (error) =>
         diagnostic(
           "error",

@@ -12,6 +12,7 @@ import {
 } from "./embedded.ts";
 import { attemptAll } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import type { Clock } from "@babojubot/process";
 import { applicationDatabase, ensureApplicationDatabase } from "./local-sql.ts";
 
 export {
@@ -35,7 +36,7 @@ export type DatabaseHandle = {
 
 export type DatabaseOptions =
   /** 외부 Postgres. 연결만 소유하며 서버를 멈추거나 지우지 않는다. */
-  { url: string } | { embedded: EmbeddedOptions };
+  { url: string } | { embedded: EmbeddedOptions; clock: Clock };
 
 const migrationsFolder = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -51,7 +52,10 @@ export async function openDatabase(
 ): Promise<DatabaseHandle> {
   if ("url" in options) return connect(options.url, async () => {});
 
-  const { port, stop, stopping } = await startEmbeddedCluster(options.embedded);
+  const { port, stop, stopping } = await startEmbeddedCluster(
+    options.embedded,
+    options.clock
+  );
   // `connect`가 불린 뒤에는 그 handle의 `close`가 정지를 맡는다. 여기서 멈추면 같은 cluster를 두 번 멈추게 된다.
   try {
     await ensureApplicationDatabase(clusterUrl(port, "postgres"));
@@ -171,6 +175,8 @@ async function connect(
 }
 
 /** 테스트와 E2E용이다. `close`가 cluster와 dataDir를 지운다. */
-export async function openEphemeralDatabase(): Promise<DatabaseHandle> {
-  return openDatabase({ embedded: await ephemeralCluster() });
+export async function openEphemeralDatabase(
+  clock: Clock
+): Promise<DatabaseHandle> {
+  return openDatabase({ embedded: await ephemeralCluster(clock), clock });
 }

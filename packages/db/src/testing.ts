@@ -322,7 +322,7 @@ export function acquireEmbeddedCluster(
   scene: EmbeddedScene<EmbeddedCluster> & { refused?: true } = {}
 ): Promise<unknown> {
   const {
-    start = () => startEmbeddedCluster(options),
+    start = () => startEmbeddedCluster(options, realClock),
     what = "an embedded cluster",
   } = scene;
   // 실제 Postgres를 띄울 때만 본다: 대역 시작은 실행 단위 폴더 아래 폴더를 써도 된다.
@@ -362,7 +362,7 @@ export function acquireEmbeddedDatabase(
   scene: EmbeddedScene<DatabaseHandle> & { refused?: true } = {}
 ): Promise<unknown> {
   const {
-    start = () => openDatabase({ embedded }),
+    start = () => openDatabase({ embedded, clock: realClock }),
     what = "an embedded database",
   } = scene;
   if (scene.start === undefined)
@@ -743,7 +743,7 @@ export function startTestCluster(
     // 제품이 폴더와 주인 기록을 함께 만든다: 그 획득을 먼저 등록해 시작 전에 실패해도 둘 다 정리가 지운다.
     const options = await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
         "the test cluster folder",
         { cap: stageTierMs.boot }
@@ -751,7 +751,7 @@ export function startTestCluster(
       "CLUSTER_FOLDER"
     );
     const { port } = await acquireEmbeddedCluster(owner, options, {
-      start: () => startEmbeddedCluster(options, [...testSettings]),
+      start: () => startEmbeddedCluster(options, realClock, [...testSettings]),
       what: "the test cluster",
     });
     await owner.step("DATABASE_CREATE", () =>

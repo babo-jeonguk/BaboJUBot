@@ -1,4 +1,4 @@
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import http from "node:http";
 import path from "node:path";
 import {
@@ -208,7 +208,7 @@ function succeeded(status) {
 await withCheckServer(
   {
     prefix: "babojubot-smoke-",
-    openDatabase: openEphemeralDatabase,
+    openDatabase: () => openEphemeralDatabase(realClock),
     startServer: startSmokeServer,
   },
   smoke

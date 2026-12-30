@@ -1,5 +1,5 @@
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
-import { listeningAddress } from "@babojubot/process";
+import { listeningAddress, realClock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import {
   acquireListener,
@@ -180,7 +180,10 @@ function errorCodeOf(failure: unknown) {
   return { code: failure.code };
 }
 
-const embedded = { embedded: { dataDir: "unused", persistent: true } };
+const embedded = {
+  embedded: { dataDir: "unused", persistent: true },
+  clock: realClock,
+};
 
 describe("opening a database that fails", () => {
   it("passes the start error through without stopping anything", async () => {

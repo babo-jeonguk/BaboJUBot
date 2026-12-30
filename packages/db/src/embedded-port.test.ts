@@ -2,7 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { only } from "@babojubot/contracts/testing";
-import { listeningAddress } from "@babojubot/process";
+import { listeningAddress, realClock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -74,7 +74,11 @@ function startScene(
 ) {
   return {
     start: () =>
-      portCalls.run(arming, () => startEmbeddedCluster(options), owner),
+      portCalls.run(
+        arming,
+        () => startEmbeddedCluster(options, realClock),
+        owner
+      ),
     what: "the embedded cluster",
   };
 }
@@ -206,7 +210,7 @@ describe("embedded Postgres port", () => {
       start: () =>
         portCalls.run(
           arming,
-          () => startEmbeddedCluster(options, ["no_such_setting=1"]),
+          () => startEmbeddedCluster(options, realClock, ["no_such_setting=1"]),
           owner
         ),
       what: "the embedded cluster",

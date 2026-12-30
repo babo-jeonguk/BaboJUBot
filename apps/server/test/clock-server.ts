@@ -1,4 +1,4 @@
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,7 +90,7 @@ const stop = () => {
 onStopRequest(process, stop);
 
 const startup = (async () => {
-  const handle = await openEphemeralDatabase();
+  const handle = await openEphemeralDatabase(realClock);
   if (stopping) return { handle, server: undefined };
   try {
     const started = await startServer({

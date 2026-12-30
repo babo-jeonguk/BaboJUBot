@@ -1,5 +1,5 @@
 // 이 파일을 설정 파일 경로와 함께 직접 실행하면 그 자식 프로세스가 된다(`node chaos-server.mjs <설정 파일>`).
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
@@ -392,7 +392,7 @@ export function chaosServer({
             }
             if (database === "ephemeral" && forced) {
               // 강제로 끝난 프로세스의 임시 DB는 다음 임시 DB를 열 때 제품이 정리한다.
-              const handle = await openEphemeralDatabase();
+              const handle = await openEphemeralDatabase(realClock);
               await handle.close();
             }
           }
@@ -624,8 +624,9 @@ async function runChild(configFile) {
     config.database === "persistent"
       ? await db.openDatabase({
           embedded: { dataDir: path.join(home, "postgres"), persistent: true },
+          clock: realClock,
         })
-      : await db.openEphemeralDatabase();
+      : await db.openEphemeralDatabase(realClock);
   const gate = {
     ledgerFile: files.ledger,
     budgetFile: files.budget,

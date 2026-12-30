@@ -242,6 +242,7 @@ const { code } = await runBootCheckFlow({
     const { openDatabase } = await import("@babojubot/db");
     return openDatabase({
       embedded: { dataDir, port: dbPort || undefined, persistent: true },
+      clock: realClock,
     });
   },
   // 폴더를 쥔 것을 보는 방법이 운영체제마다 다르다. 도는 Postgres를 놓은 것으로 보면 다른 확인이 모두 거짓으로 통과한다.

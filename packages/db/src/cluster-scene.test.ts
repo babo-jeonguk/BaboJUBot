@@ -319,7 +319,7 @@ it("stops the Postgres left in a temporary folder even when another one there ca
   await fixture(() => fs.mkdirSync(dataDir));
   const started = await owner.within(
     owner.acquire(
-      () => startEmbeddedCluster({ dataDir, persistent: true }),
+      () => startEmbeddedCluster({ dataDir, persistent: true }, realClock),
       (cluster, deadline) =>
         deadline.within(cluster.stop(), "CLUSTER_SCENE_STOP"),
       "the Postgres the scene leaves"
