@@ -10,9 +10,10 @@ import {
   expectSubcommand,
   FakeFault,
 } from "@babojubot/process/fake-end";
+import { enterFixturePoint, takePoints } from "./fixture-point.ts";
 import { modelStatus } from "./model-status.ts";
 
-const args = process.argv.slice(2);
+const { points, rest: args } = takePoints(process.argv.slice(2));
 const ownFlags = new Set(["--never-start-thread", "--die-on-thread"]);
 expectSubcommand(
   args.filter((arg) => !ownFlags.has(arg)),
@@ -93,8 +94,14 @@ async function take(line) {
   else if (frame.method === "thread/resume")
     throw new FakeFault({ code: "UNEXPECTED_REQUEST", request: line });
   else if (frame.method === "thread/start") {
-    // `--never-start-thread` leaves `thread/start` unanswered; `--die-on-thread` ends (code 1) instead of answering it.
-    if (args.includes("--never-start-thread")) return;
+    // `--never-start-thread` tells the test it got `thread/start` and leaves it unanswered; `--die-on-thread` ends (code 1)
+    // instead of answering it.
+    if (args.includes("--never-start-thread")) {
+      if (points === undefined)
+        throw new FakeFault({ code: "SETTING_MISSING", setting: "--points" });
+      await enterFixturePoint(points, "thread/start").recorded;
+      return;
+    }
     if (args.includes("--die-on-thread")) await endActed(1);
     out({ id: frame.id, result: { thread: { id: threadId } } });
   } else if (frame.method === "turn/start") {

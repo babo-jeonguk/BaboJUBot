@@ -338,6 +338,8 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_LOGIN_COPY_HELD: Record<string, never>;
     /** 입력이 닫힌 프로그램이 `left:end` 지점에 닿기까지. */
     CONTAINER_LEFT_END: Record<string, never>;
+    /** 답하지 않을 `thread/start`가 프로그램에 닿기까지. */
+    CONTAINER_THREAD_ASKED: Record<string, never>;
     /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
     CONTAINER_RUN_END: Record<string, never>;
     /** 실행 둘이 저마다 중계에 묻기까지. */
@@ -1960,17 +1962,24 @@ describe(
     ])(
       "when %s, the run fails and returns only after the grant is refused, its own folder deleted and the container removed",
       async (_case, flag) => {
+        // 요청의 시한은 답하지 않는 요청이 프로그램에 닿은 뒤에만 지난다. 앞선 요청이나 프로그램의 시작이 느려도 지나지 않는다.
+        const clock = manualClock();
+        const points = fixturePoints.scene();
         const t = await codexSetup(
           undefined,
           undefined,
-          { timeouts: { request: 2_000 }, clock: realClock },
-          [...fake("codex-relay.mjs"), flag]
+          { timeouts: { request: 2_000 }, clock },
+          [...fake("codex-relay.mjs"), flag, pointsArgument(points.address)]
         );
 
-        const result = await folders.within(
-          t.provider.adapter.execute(t.input(), control()),
-          "PROVIDER_EXECUTE"
-        );
+        const running = t.provider.adapter.execute(t.input(), control());
+        if (flag === "--never-start-thread") {
+          await points.reached("thread/start", "CONTAINER_THREAD_ASKED", {
+            endsWith: running,
+          });
+          clock.advance(2_000);
+        }
+        const result = await folders.within(running, "PROVIDER_EXECUTE");
         expect(result.stopReason).toBe("failed");
         const calls = await t.env.calls();
         const run = runCall(calls);
