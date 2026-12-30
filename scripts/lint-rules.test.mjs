@@ -4972,7 +4972,7 @@ for (const [rule, place] of Object.entries(typeJudgedRules))
 
 /**
  * 규칙이 보지 않는 모양: 본보기가 아니라 한계이고 리뷰가 본다. 규칙이 이 모양을 보게 되면 그 규칙의 시험으로 옮긴다.
- * @type {Record<string, [rules: string[], places: readonly string[], code: string]>}
+ * @type {Record<string, [rules: readonly string[], places: readonly string[], code: string]>}
  */
 const unseen = {
   // 하나뿐인 차례는 no-tick-wait가 본다.

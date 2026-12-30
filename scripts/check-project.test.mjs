@@ -317,27 +317,6 @@ ownedTest(
   }
 );
 
-/** Git이 무시하는 링크, 없는 절, 저장소 밖 링크를 앞뒤로 둔 문서와 먼저 알려야 할 문제. */
-/** @type {{ text: string, first: { code: "LINK_TO_IGNORED" | "BROKEN_SECTION_LINK" | "BROKEN_LOCAL_LINK", line: number, url: string } }[]} */
-const firstProblems = [
-  {
-    text: "[ignored](./hidden/a.md)\n\n[outside](../..)\n",
-    first: { code: "LINK_TO_IGNORED", line: 1, url: "./hidden/a.md" },
-  },
-  {
-    text: "[own](#gone)\n\n[outside](../..)\n",
-    first: { code: "BROKEN_SECTION_LINK", line: 1, url: "#gone" },
-  },
-  {
-    text: "[fine](./features.md)\n\n[missing](./missing.md)\n\n[outside](../..)\n",
-    first: { code: "BROKEN_LOCAL_LINK", line: 3, url: "./missing.md" },
-  },
-  {
-    text: "[own](#gone)\n\n[ignored](./hidden/a.md)\n",
-    first: { code: "BROKEN_SECTION_LINK", line: 1, url: "#gone" },
-  },
-];
-
 ownedTest(
   "reports the first problem of a document in the order of its links, also when Git refuses a later one",
   "process",
@@ -348,6 +327,26 @@ ownedTest(
     fs.writeFileSync(path.join(fixture, "docs/hidden/a.md"), "# A\n");
     gitRepository(fixture).add();
     const document = path.join(fs.realpathSync(fixture), "docs/links.md");
+    /** Git이 무시하는 링크, 없는 절, 저장소 밖 링크를 앞뒤로 둔 문서와 먼저 알려야 할 문제. */
+    /** @type {{ text: string, first: { code: "LINK_TO_IGNORED" | "BROKEN_SECTION_LINK" | "BROKEN_LOCAL_LINK", line: number, url: string } }[]} */
+    const firstProblems = [
+      {
+        text: "[ignored](./hidden/a.md)\n\n[outside](../..)\n",
+        first: { code: "LINK_TO_IGNORED", line: 1, url: "./hidden/a.md" },
+      },
+      {
+        text: "[own](#gone)\n\n[outside](../..)\n",
+        first: { code: "BROKEN_SECTION_LINK", line: 1, url: "#gone" },
+      },
+      {
+        text: "[fine](./features.md)\n\n[missing](./missing.md)\n\n[outside](../..)\n",
+        first: { code: "BROKEN_LOCAL_LINK", line: 3, url: "./missing.md" },
+      },
+      {
+        text: "[own](#gone)\n\n[ignored](./hidden/a.md)\n",
+        first: { code: "BROKEN_SECTION_LINK", line: 1, url: "#gone" },
+      },
+    ];
     for (const { text, first } of firstProblems) {
       fs.writeFileSync(document, text);
       assert.deepEqual(await runCheckerFailure(owner, fixture), {

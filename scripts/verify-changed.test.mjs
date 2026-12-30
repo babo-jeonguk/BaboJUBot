@@ -333,10 +333,15 @@ ownedTest(
     write(cwd, committed, "export const a = 1;\n");
     const added = git.commit("add a test file");
     write(cwd, committed, "export const a = 2;\n");
-    const checksScope = async (since) =>
-      (await run(owner, cwd, ["--dry-run", "--base", since])).stdout.includes(
-        `\n${scope}\n`
-      );
+    const checksScope = async (since) => {
+      const { stdout, ...ended } = await run(owner, cwd, [
+        "--dry-run",
+        "--base",
+        since,
+      ]);
+      assert.deepEqual(ended, { status: 0, signal: null, stderr: "" });
+      return stdout.includes(`\n${scope}\n`);
+    };
 
     assert.equal(await checksScope(base), true);
     assert.equal(await checksScope(added), false);

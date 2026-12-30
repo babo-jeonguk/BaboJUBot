@@ -30,10 +30,10 @@ export const productPlaces = Object.freeze([
 ]);
 
 // E2E는 타입 정보로 페이지를 가리므로 있는 E2E 파일 자리를 빌린다.
-export const e2ePlaces = [
+export const e2ePlaces = Object.freeze([
   "apps/web/e2e/home.spec.ts",
   "apps/web/e2e/support/organization.ts",
-];
+]);
 export const e2eHead = `import type { BrowserContext, Locator, Page } from "@playwright/test";\ndeclare const page: Page;\ndeclare const context: BrowserContext;\ndeclare const area: Locator;\nconst other = await context.newPage();\nexport {};\n`;
 
 /** 형으로 판정하는 규칙은 디스크에 있는 시험 파일 자리에서만 돈다. */
@@ -46,18 +46,17 @@ export const onDiskPlaces = Object.freeze([
   ...onDiskTypeScript,
   "scripts/ci-job-failures.test.mjs",
 ]);
-export const registration = diagnostic(
-  "tests/no-skipped-cleanup",
-  "registration"
+export const registration = Object.freeze(
+  diagnostic("tests/no-skipped-cleanup", "registration")
 );
 
 export const fixtureOf = (body: string) =>
   `import { test as base } from "@playwright/test";\nexport const test = base.extend({\n  servers: async ({ page }, use) => {\n    await use(page);\n${body}  },\n});\n`;
 export const e2eOnly = `import type { Locator } from "@playwright/test";\ndeclare const status: Locator;\n`;
 
-export const droppedRules = ["tests/no-dropped-rejection"];
+export const droppedRules = Object.freeze(["tests/no-dropped-rejection"]);
 
-export const laterRules = ["tests/no-unawaited-later"];
+export const laterRules = Object.freeze(["tests/no-unawaited-later"]);
 export const laterImport = `import { awaitedLater } from "@babojubot/process/test-cleanup";\n`;
 export const laterHead = `const p = Promise.resolve(1);\nconst use = (value) => value;\nconst child = {};\n`;
 

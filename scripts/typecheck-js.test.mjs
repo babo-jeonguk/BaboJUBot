@@ -253,7 +253,10 @@ ownedTest(
       ]
     );
     const [a, b, c] = found.map(({ source }) => source);
-    assert.ok(a);
+    assert.deepEqual(
+      [a, b, c].map((source) => path.basename(source?.fileName ?? "")),
+      ["both.mjs", "both.mjs", "both.mjs"]
+    );
     assert.equal(a, b);
     assert.notEqual(a, c);
   }
