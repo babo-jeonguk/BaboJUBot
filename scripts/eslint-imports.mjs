@@ -8,6 +8,7 @@ import {
   exportKeys,
   repositoryRelative,
   resolvePackageEntries,
+  resolvePackageEntry,
 } from "./package-exports.ts";
 import { codeFormatPattern } from "./test-files.mjs";
 
@@ -696,41 +697,48 @@ const withoutExtension = (file) => file.replace(codeExtension, "");
 export function workspacePackage(
   folder,
   { name, exports = {} },
-  root = repositoryRoot
+  root = repositoryRoot,
+  resolveEntries = resolvePackageEntries
 ) {
   const entries = exportKeys(exports);
-  const pkg = { folder, name, root, entries, files: {} };
-  pkg.files = Object.fromEntries(
-    plainEntries(entries).flatMap((entry) => {
-      const file = packageEntry(pkg, entry).file;
+  const files = Object.fromEntries(
+    [
+      ...resolveEntries(
+        path.join(root, folder),
+        name,
+        entries.filter((entry) => !entry.includes("*"))
+      ),
+    ].flatMap(([entry, resolved]) => {
+      const { file } = entryAnswer(root, resolved);
       return file === undefined ? [] : [[entry, file]];
     })
   );
-  return pkg;
+  return { folder, name, root, entries, files };
 }
+
+/**
+ * @param {string} root
+ * @param {import("./package-exports.ts").EntryResolution} resolved
+ * @returns {{ exported: boolean, file: string | undefined }}
+ */
+const entryAnswer = (root, resolved) =>
+  "refused" in resolved
+    ? { exported: false, file: undefined }
+    : {
+        exported: true,
+        file: withoutExtension(repositoryRelative(root, resolved.file)),
+      };
 
 /**
  * @param {{ folder: string, name: string, root: string }} pkg
  * @param {string} entry
  * @returns {{ exported: boolean, file: string | undefined }}
  */
-export function packageEntry(pkg, entry) {
-  const resolved = resolvePackageEntries(
-    path.join(pkg.root, pkg.folder),
-    pkg.name,
-    [entry]
-  ).get(entry);
-  if (!resolved || "refused" in resolved)
-    return { exported: false, file: undefined };
-  return {
-    exported: true,
-    file: withoutExtension(repositoryRelative(pkg.root, resolved.file)),
-  };
-}
-
-/** @param {string[]} entries */
-const plainEntries = (entries) =>
-  entries.filter((entry) => !entry.includes("*"));
+export const packageEntry = (pkg, entry) =>
+  entryAnswer(
+    pkg.root,
+    resolvePackageEntry(path.join(pkg.root, pkg.folder), pkg.name, entry)
+  );
 
 export const workspacePackages = ["apps", "packages"].flatMap((group) =>
   readdirSync(path.join(repositoryRoot, group), { withFileTypes: true })
@@ -743,15 +751,6 @@ export const workspacePackages = ["apps", "packages"].flatMap((group) =>
         workspacePackage(folder, JSON.parse(readFileSync(manifest, "utf8"))),
       ];
     })
-);
-
-/**
- * 이 모듈을 불러올 때 입구를 푸는 Node 실행 수(무늬 없는 입구마다 하나, `entryResolveMs`씩). 이 모듈을 불러오는 도구를 띄우는 시험과
- * CI 시한은 이 수로 불러올 때의 몫을 센다.
- */
-export const workspaceEntryResolutions = workspacePackages.reduce(
-  (sum, pkg) => sum + plainEntries(pkg.entries).length,
-  0
 );
 
 export const repositoryPath = (filename) =>

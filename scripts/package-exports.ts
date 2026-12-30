@@ -94,8 +94,8 @@ export function readAnswers(
 
 const cache = new Map<string, EntryResolution>();
 
-/** 입구를 푸는 Node 한 번의 상한. 이 해석을 거치는 도구를 띄우는 시험은 이 이름으로 그 몫을 센다. */
-export const entryResolveMs = 60_000;
+/** 입구를 푸는 Node 한 번의 상한. */
+const entryResolveMs = 60_000;
 
 /** `folder`는 package.json이 있는 절대 경로, `name`은 그 패키지 이름이다. */
 export function resolvePackageEntries(

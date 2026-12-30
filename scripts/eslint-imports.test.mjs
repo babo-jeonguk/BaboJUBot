@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { Linter } from "eslint";
 import tseslint from "typescript-eslint";
@@ -13,6 +13,7 @@ import {
   workspacePackage,
   setupFilesIn,
 } from "./eslint-imports.mjs";
+import { resolvePackageEntries } from "./package-exports.ts";
 
 /** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
 
@@ -503,7 +504,11 @@ test("does not know what a loader name holds once it is assigned again", () => {
 });
 
 /** @param {TieredOwner} owner */
-async function samplePackage(owner, exports) {
+async function samplePackage(
+  owner,
+  exports,
+  resolveEntries = resolvePackageEntries
+) {
   const root = await owner.within(
     owner.make("eslint-imports-package-"),
     "SCRIPT_TEST_FOLDER"
@@ -515,7 +520,7 @@ async function samplePackage(owner, exports) {
     path.join(root, folder, "package.json"),
     JSON.stringify(manifest)
   );
-  return workspacePackage(folder, manifest, root);
+  return workspacePackage(folder, manifest, root, resolveEntries);
 }
 
 ownedTest(
@@ -574,6 +579,32 @@ ownedTest(
         order
       );
     }
+  }
+);
+
+ownedTest(
+  "asks for all the plain entries of a package at once, and for no wildcard entry",
+  "quick",
+  async (owner) => {
+    const resolveEntries = mock.fn(resolvePackageEntries);
+    const pkg = await samplePackage(
+      owner,
+      {
+        ".": "./src/index.ts",
+        "./testing": null,
+        "./fixtures/*": "./src/fixtures/*.ts",
+        "./other": "./src/other.ts",
+      },
+      resolveEntries
+    );
+    assert.deepEqual(pkg.files, {
+      ".": "packages/sample/src/index",
+      "./other": "packages/sample/src/other",
+    });
+    assert.deepEqual(
+      resolveEntries.mock.calls.map((call) => call.arguments[2]),
+      [[".", "./testing", "./other"]]
+    );
   }
 );
 
