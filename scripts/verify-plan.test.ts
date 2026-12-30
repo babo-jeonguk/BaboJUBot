@@ -4,15 +4,17 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
+import { ownedTest } from "@babojubot/process/owned-test";
 import { entryState } from "@babojubot/process/test-support";
 import { repositoryFiles } from "./git.ts";
-import { gitEnvironment } from "./git-fixture.ts";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import { importedSpecifiers, moduleLoads } from "./module-imports.ts";
 import { testSuites } from "./test-suites.ts";
 import { codeFormatNames } from "./test-files.mjs";
 import {
   ciOnlySuites,
   plan,
+  referencesIn,
   repositoryAt,
   type Repository,
 } from "./verify-plan.ts";
@@ -25,6 +27,8 @@ const comments = "pnpm check:comments";
 const mockLoads = "pnpm check:mock-loads";
 const rules = "pnpm check:rules";
 const exitCode = "node scripts/check-test-exit-code.mjs";
+const scope =
+  "node scripts/run-node-tests.mjs check-rules scripts/lint-scope.test.mjs";
 const related = (folder: string, config: string, ...files: string[]) =>
   `pnpm --dir ${folder} exec vitest related --run --config ${config} ${files.join(" ")}`;
 const whole = (folder: string, config: string) =>
@@ -42,19 +46,28 @@ function memoryRepository({
   files = [],
   texts = {},
   exists = files,
+  added = [],
+  packages = {},
   configInputs = [],
 }: {
   files?: readonly string[];
   texts?: Record<string, string>;
   exists?: readonly string[];
+  added?: readonly string[];
+  packages?: Record<string, string>;
   configInputs?: readonly string[];
 } = {}): Repository {
   const byFile = new Map(Object.entries(texts));
   const present = new Set(exists);
+  const read = (file: string) => byFile.get(file) ?? "";
+  const entries = new Map(Object.entries(packages));
   return {
     files,
-    read: (file) => byFile.get(file) ?? "",
+    read,
+    references: referencesIn(read),
     exists: (file) => present.has(file),
+    added: new Set(added),
+    packageFile: (specifier) => entries.get(specifier),
     configInputs: new Set(configInputs),
   };
 }
@@ -65,7 +78,8 @@ let cachedRealRepository: Repository | undefined;
 const realRepository = () => {
   cachedRealRepository ??= repositoryAt(
     repositoryPlace,
-    repositoryFiles(repositoryPlace)
+    repositoryFiles(repositoryPlace),
+    new Set()
   );
   return cachedRealRepository;
 };
@@ -214,21 +228,26 @@ test("runs a deleted product file's whole suite and keeps its checks", () => {
   });
 });
 
-test("runs no suite command for a deleted test file", () => {
+test("runs the lint scope test and no other suite command for a deleted test file", () => {
   const file = "packages/core/src/gone.test.ts";
   assert.deepEqual(plan([file], memoryRepository()), {
-    commands: [typecheck, docs, comments, mockLoads],
+    commands: [typecheck, docs, comments, mockLoads, scope],
     deferred: { suites: suiteNames, files: [] },
   });
 });
 
-test("runs only related tests for a renamed test file", () => {
+test("runs related tests and the lint scope test for a renamed test file", () => {
   const old = "packages/core/src/old.test.ts";
   const now = "packages/core/src/new.test.ts";
   assert.deepEqual(
     plan(
       [old, now],
-      memoryRepository({ files: [now], exists: [now], texts: { [now]: "" } })
+      memoryRepository({
+        files: [now],
+        exists: [now],
+        added: [now],
+        texts: { [now]: "" },
+      })
     ),
     {
       commands: [
@@ -238,6 +257,7 @@ test("runs only related tests for a renamed test file", () => {
         comments,
         mockLoads,
         related("packages/core", "vitest.config.ts", "src/new.test.ts"),
+        scope,
       ],
       deferred: { suites: suiteNames, files: [] },
     }
@@ -319,6 +339,7 @@ test("runs both process suites whole for a package-root runner config", () => {
         mockLoads,
         whole("packages/process", "vitest.config.ts"),
         whole("packages/process", "vitest.alone.config.ts"),
+        scope,
       ],
       deferred: {
         suites: withoutSuites("process", "process-alone"),
@@ -327,6 +348,119 @@ test("runs both process suites whole for a package-root runner config", () => {
     }
   );
 });
+
+test("runs the lint scope test for an added test file, not for an edited one", () => {
+  const file = "packages/core/src/a.test.ts";
+  const planned = (added: readonly string[]) =>
+    plan([file], memoryRepository({ files: [file], added })).commands;
+  const edited = planned([]);
+  assert.ok(edited.includes(lint(file)));
+  assert.ok(!edited.includes(scope));
+  assert.deepEqual(planned([file]), [...edited, scope]);
+});
+
+test("runs the lint scope test once with the rule test that changed", () => {
+  const ruleTest = "scripts/eslint-imports.test.mjs";
+  const added = "packages/core/src/new.test.ts";
+  const { commands } = plan(
+    [ruleTest, added],
+    memoryRepository({ files: [ruleTest, added], added: [added] })
+  );
+  assert.deepEqual(
+    commands.filter((command) => command.includes("check-rules")),
+    [node("check-rules", ruleTest, "scripts/lint-scope.test.mjs")]
+  );
+});
+
+test("runs every rule test when test code that one of them loads through a package changed", () => {
+  const ruleTest = "scripts/lint-access-shapes.test.mjs";
+  const entry = "packages/process/src/owned-test.ts";
+  const helper = "packages/process/src/test-cleanup.ts";
+  const unrelated = "packages/process/src/other-support.ts";
+  const repository = memoryRepository({
+    files: [ruleTest, entry, helper, unrelated],
+    packages: { "@babojubot/process/owned-test": entry },
+    texts: {
+      [ruleTest]: 'import "@babojubot/process/owned-test";\n',
+      [entry]: 'import "./test-cleanup.ts";\n',
+    },
+  });
+  for (const file of [entry, helper]) {
+    const result = plan([file], repository);
+    assert.deepEqual(
+      result.commands.filter((command) => command.includes("rules")),
+      [rules],
+      file
+    );
+    assert.deepEqual(
+      result.deferred.suites.includes("check-rules"),
+      false,
+      file
+    );
+  }
+  assert.deepEqual(
+    plan([unrelated], repository).commands.filter((command) =>
+      command.includes("rules")
+    ),
+    []
+  );
+});
+
+ownedTest(
+  "follows workspace packages past a broken package.json that is no workspace",
+  "process",
+  async (owner) => {
+    const root = fs.realpathSync(
+      await owner.within(owner.make("verify-plan-"), "SCRIPT_TEST_FOLDER")
+    );
+    const { place } = gitRepository(root);
+    const ruleTest = "scripts/lint-access-shapes.test.mjs";
+    const helper = "packages/a/src/sample-support.ts";
+    for (const [file, text] of Object.entries({
+      [ruleTest]: 'import "@sample/a/support";\n',
+      [helper]: "export const a = 1;\n",
+      "packages/a/package.json": JSON.stringify({
+        name: "@sample/a",
+        exports: { "./support": "./src/sample-support.ts" },
+      }),
+      "docs/examples/broken/package.json": "{ broken\n",
+    })) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
+    const repository = repositoryAt(place, repositoryFiles(place), new Set());
+    assert.ok(repository.files.includes("docs/examples/broken/package.json"));
+    assert.ok(plan([helper], repository).commands.includes(rules));
+  }
+);
+
+test("a package a script test loads selects that test only for check-rules", () => {
+  const testFile = "scripts/ci-changes.test.mjs";
+  const entry = "packages/contracts/src/testing.ts";
+  const repository = memoryRepository({
+    files: [testFile, entry],
+    packages: { "@babojubot/contracts/testing": entry },
+    texts: { [testFile]: 'import "@babojubot/contracts/testing";\n' },
+  });
+  assert.ok(
+    plan([testFile], repository).commands.includes(
+      node("check-scripts", testFile)
+    )
+  );
+  assert.ok(
+    !plan([entry], repository).commands.some((command) =>
+      command.includes("run-node-tests")
+    )
+  );
+});
+
+for (const file of [
+  "packages/process/src/test-cleanup.ts",
+  "packages/process/src/test-folders.ts",
+])
+  test(`the rule tests load or read ${file}, so its change runs them all`, () => {
+    assert.ok(plan([file], realRepository()).commands.includes(rules));
+  });
 
 test("runs the whole core suite and rules for a package manifest", () => {
   const file = "packages/core/package.json";
@@ -367,7 +501,7 @@ const sharedSettings = [
   "patches/some-package.patch",
 ];
 const sharedPlan = {
-  commands: ["pnpm lint", "pnpm typecheck", "pnpm check"],
+  commands: ["pnpm lint --concurrency 3", "pnpm typecheck", "pnpm check"],
   deferred: {
     suites: withoutSuites("check-rules", "check-agents", "check-scripts"),
     files: [],
@@ -535,6 +669,27 @@ test("defers a changed code file that no local test selects", () => {
       files: [file],
     },
   });
+});
+
+test("plans over one repository parse each file once", () => {
+  const testFile = "scripts/ci-changes.test.mjs";
+  const helper = "scripts/helper.ts";
+  const files = [testFile, helper];
+  const read: string[] = [];
+  const texts = memoryRepository({
+    texts: { [testFile]: 'import "./helper.ts";\n' },
+  });
+  const repository = {
+    ...memoryRepository({ files }),
+    references: referencesIn((file) => {
+      read.push(file);
+      return texts.read(file);
+    }),
+  };
+  const [first, second] = files.map((file) => plan([file], repository));
+  for (const planned of [first, second])
+    assert.ok(planned?.commands.includes(node("check-scripts", testFile)));
+  assert.deepEqual(read.filter((file) => files.includes(file)).sort(), files);
 });
 
 test("a URL to a folder is not an edge for node tests", () => {

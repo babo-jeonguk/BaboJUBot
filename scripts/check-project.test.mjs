@@ -23,14 +23,14 @@ function copyFromRepository(relative, destination) {
 }
 
 /** @param {import("@babojubot/process/test-cleanup").TieredOwner} owner */
-function runCheckerOnce(owner, fixture) {
+function runCheckerOnce(owner, fixture, env = {}) {
   return ownedTreeRun(
     owner,
     {
       command: [process.execPath, "scripts/check-project.mjs"],
       args: [],
       cwd: fixture,
-      env: gitEnvironment,
+      env: { ...gitEnvironment, ...env },
       limitMs: stageTierMs.step,
     },
     "check-project.mjs"
@@ -314,6 +314,73 @@ ownedTest(
       adding('{ effect: deny, resource: "*", action: webfetch }')
     );
     await runChecker(owner, fixture, 4);
+  }
+);
+
+ownedTest(
+  "reports the first problem of a document in the order of its links, also when Git refuses a later one",
+  "process",
+  async (owner) => {
+    const fixture = await createFixture(owner);
+    fs.appendFileSync(path.join(fixture, ".gitignore"), "hidden/\n");
+    fs.mkdirSync(path.join(fixture, "docs/hidden"));
+    fs.writeFileSync(path.join(fixture, "docs/hidden/a.md"), "# A\n");
+    gitRepository(fixture).add();
+    const document = path.join(fs.realpathSync(fixture), "docs/links.md");
+    /** Git이 무시하는 링크, 없는 절, 저장소 밖 링크를 앞뒤로 둔 문서와 먼저 알려야 할 문제. */
+    /** @type {{ text: string, first: { code: "LINK_TO_IGNORED" | "BROKEN_SECTION_LINK" | "BROKEN_LOCAL_LINK", line: number, url: string } }[]} */
+    const firstProblems = [
+      {
+        text: "[ignored](./hidden/a.md)\n\n[outside](../..)\n",
+        first: { code: "LINK_TO_IGNORED", line: 1, url: "./hidden/a.md" },
+      },
+      {
+        text: "[own](#gone)\n\n[outside](../..)\n",
+        first: { code: "BROKEN_SECTION_LINK", line: 1, url: "#gone" },
+      },
+      {
+        text: "[fine](./features.md)\n\n[missing](./missing.md)\n\n[outside](../..)\n",
+        first: { code: "BROKEN_LOCAL_LINK", line: 3, url: "./missing.md" },
+      },
+      {
+        text: "[own](#gone)\n\n[ignored](./hidden/a.md)\n",
+        first: { code: "BROKEN_SECTION_LINK", line: 1, url: "#gone" },
+      },
+    ];
+    for (const { text, first } of firstProblems) {
+      fs.writeFileSync(document, text);
+      assert.deepEqual(await runCheckerFailure(owner, fixture), {
+        code: 1,
+        stdout: "",
+        stderr: renderFailure({ ...first, file: document }),
+      });
+    }
+    // 저장소 밖 링크는 Git이 답하지 못한다. 뒤의 깨진 링크보다 먼저 실패한다.
+    fs.writeFileSync(document, "[outside](../..)\n\n[own](#gone)\n");
+    const refused = await runCheckerFailure(owner, fixture);
+    assert.equal(refused.code, 1);
+    assert.match(refused.stderr, /code: 'GIT_FAILED'/);
+  }
+);
+
+ownedTest(
+  "asks Git about the links of a document once",
+  "process",
+  async (owner) => {
+    const fixture = await createFixture(owner);
+    fs.writeFileSync(
+      path.join(fixture, "docs/links.md"),
+      "[a](../AGENTS.md)\n\n[b](../GLOSSARY.md)\n\n[c](./features.md)\n"
+    );
+    gitRepository(fixture).add();
+    const trace = path.join(fixture, ".git/trace.txt");
+    const result = await runCheckerOnce(owner, fixture, { GIT_TRACE: trace });
+    assert.equal(result.code, 0);
+    assert.equal(
+      fs.readFileSync(trace, "utf8").match(/built-in: git check-ignore /g)
+        ?.length,
+      1
+    );
   }
 );
 

@@ -185,13 +185,16 @@ export const testSuites: TestSuite[] = [
     runner: "node",
     tier: "quick",
     owner: { test: true, suite: false },
+    // 실행기는 이 차례로 띄운다. 오래 걸리는 파일이 뒤에 오면 그 파일 하나를 기다리게 된다.
     files: [
+      "scripts/product-lint-rules.test.mjs",
+      "scripts/lint-rules.test.mjs",
+      "scripts/async-lint-rules.test.ts",
+      "scripts/script-lint-rules.test.mjs",
+      "scripts/cleanup-lint-rules.test.ts",
+      "scripts/lint-scope.test.mjs",
       "scripts/eslint-imports.test.mjs",
       "scripts/lint-access-shapes.test.mjs",
-      "scripts/lint-rules.test.mjs",
-      "scripts/lint-scope.test.mjs",
-      "scripts/product-lint-rules.test.mjs",
-      "scripts/script-lint-rules.test.mjs",
     ],
   },
   {

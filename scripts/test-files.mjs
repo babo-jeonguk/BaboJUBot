@@ -15,9 +15,11 @@ export const typeScriptFormatNames = codeFormatNames.filter(
 /** 앞의 `\.`은 쓰는 곳이 붙인다. */
 export const codeFormatPattern = `(?:${codeFormatNames.join("|")})`;
 
+const runnerConfigs = `**/{vitest,playwright}{,.*}.config.${codeFormats}`;
+
 export const testFiles = [
   `**/*.{test,spec}.${codeFormats}`,
-  `**/{vitest,playwright}{,.*}.config.${codeFormats}`,
+  runnerConfigs,
   "apps/web/e2e/**",
   "apps/web/bench/**",
   "apps/web/test/**",
@@ -33,10 +35,12 @@ export const testFiles = [
 ];
 
 /** Node의 glob은 `**`로 점으로 시작하는 폴더(.agents)를 찾지 않아, 그 점을 떼고 견준다. */
-export function isTestFile(file) {
-  const plain = file.replaceAll(/(^|\/)\./g, "$1");
-  return testFiles.some((pattern) => path.matchesGlob(plain, pattern));
-}
+const matches = (file, pattern) =>
+  path.matchesGlob(file.replaceAll(/(^|\/)\./g, "$1"), pattern);
+export const isTestFile = (file) =>
+  testFiles.some((pattern) => matches(file, pattern));
+/** 시험을 모으는 범위를 정하는 Vitest·Playwright 설정. */
+export const isRunnerConfig = (file) => matches(file, runnerConfigs);
 
 /** 시험이 자식으로 띄우거나 시험에 입력으로 주는 가짜 프로그램. Node의 glob은 `**`로 점으로 시작하는 폴더를 찾지 않아 .agents를 따로 적는다. */
 export const fakePrograms = [

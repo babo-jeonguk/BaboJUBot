@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   EntriesUnresolved,
   readAnswers,
   resolvePackageEntries,
+  workspaceResolver,
 } from "./package-exports.ts";
 
 function refusalOf(read: () => unknown): EntriesUnresolved {
@@ -34,6 +36,72 @@ ownedTest(
     const { cause } = refused;
     assert.ok(cause instanceof Error && "code" in cause);
     assert.equal(cause.code, "ENOENT");
+  }
+);
+
+ownedTest(
+  "asks for the plain entries of a package together with the first entry that is needed",
+  "quick",
+  async (owner) => {
+    const root = await owner.within(
+      owner.make("babojubot-package-exports-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    for (const name of ["used", "unused"])
+      fs.mkdirSync(path.join(root, "packages", name), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "packages/used/package.json"),
+      JSON.stringify({
+        name: "@sample/used",
+        exports: {
+          ".": "./index.ts",
+          "./shut": null,
+          "./other": "./other.ts",
+          "./each/*": "./each/*.ts",
+        },
+      })
+    );
+    fs.writeFileSync(
+      path.join(root, "packages/unused/package.json"),
+      JSON.stringify({ name: "@sample/unused", exports: "./index.ts" })
+    );
+    const resolveEntries = mock.fn(resolvePackageEntries);
+    const resolve = workspaceResolver(
+      root,
+      ["packages/used/package.json", "packages/unused/package.json"],
+      resolveEntries
+    );
+    const file = (name: string) => ({
+      file: path.join(fs.realpathSync(root), "packages/used", name),
+    });
+    const asked = () =>
+      resolveEntries.mock.calls.map(
+        ({ arguments: [folder, name, entries] }) => ({
+          folder,
+          name,
+          entries: new Set(entries),
+        })
+      );
+    assert.deepEqual(resolve("@sample/used/other"), file("other.ts"));
+    assert.deepEqual(asked(), [
+      {
+        folder: path.join(root, "packages/used"),
+        name: "@sample/used",
+        entries: new Set([".", "./shut", "./other"]),
+      },
+    ]);
+    assert.deepEqual(resolve("@sample/used"), file("index.ts"));
+    assert.deepEqual(resolve("@sample/used/shut"), {
+      refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+    });
+    assert.equal(resolve("elsewhere"), undefined);
+    const wildcards = () =>
+      asked().flatMap(({ entries }) =>
+        [...entries].filter((entry) => entry.startsWith("./each/"))
+      );
+    assert.deepEqual(wildcards(), []);
+    assert.deepEqual(resolve("@sample/used/each/a"), file("each/a.ts"));
+    assert.deepEqual(wildcards(), ["./each/a"]);
   }
 );
 

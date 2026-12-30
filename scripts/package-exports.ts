@@ -2,6 +2,7 @@
 // 자기 참조(`import.meta.resolve("<이름>/<입구>")`)로 풀고 풀지 못하면 그 오류 코드를 돌려준다.
 // Node는 대상 파일이 있는지 보지 않으므로 그것은 부르는 쪽이 본다.
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { invariantBroken } from "@babojubot/contracts/failure";
@@ -93,8 +94,8 @@ export function readAnswers(
 
 const cache = new Map<string, EntryResolution>();
 
-/** 입구를 푸는 Node 한 번의 상한. 이 해석을 거치는 도구를 띄우는 시험은 이 이름으로 그 몫을 센다. */
-export const entryResolveMs = 60_000;
+/** 입구를 푸는 Node 한 번의 상한. */
+const entryResolveMs = 60_000;
 
 /** `folder`는 package.json이 있는 절대 경로, `name`은 그 패키지 이름이다. */
 export function resolvePackageEntries(
@@ -162,6 +163,49 @@ export function resolvePackageEntry(
   return found;
 }
 
+/** pnpm-workspace.yaml의 `packages`가 고르는 패키지의 package.json. */
+const isWorkspaceManifest = (file: string) =>
+  path.posix.matchesGlob(file, "{apps,packages}/*/package.json");
+
+/** `files`(저장소 기준 경로)에 든 워크스페이스 패키지의 이름으로 적은 가져오기를 푼다. 그 이름이 아니면 `undefined`다. */
+export function workspaceResolver(
+  root: string,
+  files: readonly string[],
+  resolveEntries = resolvePackageEntries
+): (specifier: string) => EntryResolution | undefined {
+  const workspaces = files.filter(isWorkspaceManifest).flatMap((file) => {
+    const location = path.join(root, file);
+    // Git의 목록에는 작업 폴더에서 지운 파일도 든다.
+    if (!existsSync(location)) return [];
+    const manifest: unknown = JSON.parse(readFileSync(location, "utf8"));
+    return typeof manifest === "object" &&
+      manifest !== null &&
+      "name" in manifest &&
+      typeof manifest.name === "string"
+      ? [
+          {
+            name: manifest.name,
+            folder: path.join(root, path.dirname(file)),
+            plain: plainEntries("exports" in manifest ? manifest.exports : {}),
+          },
+        ]
+      : [];
+  });
+  return (specifier) => {
+    const found = workspaces.find(
+      (each) => specifier === each.name || specifier.startsWith(`${each.name}/`)
+    );
+    if (found === undefined) return undefined;
+    const { name, folder, plain } = found;
+    const entry = specifier === name ? "." : `.${specifier.slice(name.length)}`;
+    // 답은 기억되므로, 무늬 없는 입구를 함께 물으면 그 패키지의 다음 입구에는 Node를 띄우지 않는다.
+    const entries = [...new Set([...plain, entry])];
+    const answer = resolveEntries(folder, name, entries).get(entry);
+    if (!answer) invariantBroken(`entry ${entry} of ${name} was not resolved`);
+    return answer;
+  };
+}
+
 /** 메시지에 적을 입구 이름이며 해석에는 쓰지 않는다. */
 export function exportKeys(exports: unknown): string[] {
   if (
@@ -176,3 +220,7 @@ export function exportKeys(exports: unknown): string[] {
 
 export const repositoryRelative = (root: string, file: string) =>
   path.relative(root, file).split(path.sep).join("/");
+
+/** `*` 무늬가 없어 이름만으로 물을 수 있는 입구. */
+export const plainEntries = (exports: unknown): string[] =>
+  exportKeys(exports).filter((entry) => !entry.includes("*"));

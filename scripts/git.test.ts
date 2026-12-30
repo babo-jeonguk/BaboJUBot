@@ -6,6 +6,7 @@ import "@babojubot/process/launcher-setup-node";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
+  addedFiles,
   changedFiles,
   checkoutRoot,
   commitOf,
@@ -13,6 +14,7 @@ import {
   type GitFailureDetail,
   headCommit,
   headContains,
+  ignoredPaths,
   ignores,
   indexEntries,
   nameChanges,
@@ -138,6 +140,67 @@ ownedTest(
 );
 
 ownedTest(
+  "ignored paths are asked at once and answered as one by one",
+  "process",
+  async (owner) => {
+    const root = await folder(owner);
+    const git = gitRepository(root);
+    write(root, ".gitignore", "ignored/\n*.log\n");
+    write(root, "kept.log", "1\n");
+    git.add();
+    const odd = " 새\n줄 -a.log ";
+    const paths = [
+      "a.ts",
+      "ignored/x.ts",
+      "kept.log",
+      path.join(root, "ignored/y.ts"),
+      `ignored/${odd}`,
+      odd,
+      "--stdin",
+      "a.ts",
+    ];
+    assert.deepEqual(
+      [...ignoredPaths(git.place, paths)],
+      [...new Set(paths)].filter((each) => ignores(git.place, each))
+    );
+    assert.equal(ignoredPaths(git.place, paths).size, 4);
+    assert.equal(ignoredPaths(git.place, ["a.ts"]).size, 0);
+    assert.equal(ignoredPaths(git.place, []).size, 0);
+    const { detail } = failureOf(() =>
+      ignoredPaths(git.place, ["ignored/x.ts", path.dirname(root)])
+    );
+    assert.ok(detail.code === "GIT_FAILED", detail.code);
+    assert.equal(detail.status, 128);
+  },
+  needs("quotes-in-file-names")
+);
+
+ownedTest(
+  "an answer about ignored paths that does not fit its exit code or question is refused",
+  "process",
+  async (owner) => {
+    const root = await folder(owner);
+    const code = "GIT_OUTPUT_UNREAD";
+    for (const [body, detail] of [
+      ["exit 0", { code, problem: "STATUS_MISMATCH", field: "0" }],
+      [
+        "printf 'a\\0'; exit 1",
+        { code, problem: "STATUS_MISMATCH", field: "1" },
+      ],
+      ["printf 'b\\0'", { code, problem: "UNASKED_PATH", field: "b" }],
+      ["printf 'a'", { code, problem: "NO_FINAL_NUL" }],
+    ] as const)
+      assert.deepEqual(
+        unread(() =>
+          ignoredPaths(fakeGit(root, `cat >/dev/null; ${body}`), ["a"])
+        ),
+        detail
+      );
+  },
+  needs("posix-shell")
+);
+
+ownedTest(
   "a staged edit that the tree no longer shows is only in the staged list",
   "process",
   async (owner) => {
@@ -173,6 +236,9 @@ ownedTest(
       "new.ts",
       "old.mjs",
     ]);
+    write(root, "added.ts", "2\n");
+    assert.deepEqual(addedFiles(git.place, base), ["added.ts", "new.ts"]);
+    assert.deepEqual(addedFiles(git.place, git.head()), []);
   }
 );
 
@@ -265,6 +331,10 @@ ownedTest(
       );
     }
 
+    const stopped = unread(() => ignoredPaths(killed, ["a"]));
+    assert.ok(stopped.code === "GIT_NOT_COMPLETED", stopped.code);
+    assert.equal(stopped.signal, "SIGTERM");
+
     const flooding = fakeGit(root, "exec head -c 70000000 /dev/zero");
     const flooded = failureOf(() => repositoryFiles(flooding));
     assert.equal(flooded.code, "GIT_NOT_COMPLETED");
@@ -316,6 +386,15 @@ ownedTest(
         status: 3,
         stderr: "refused",
       }
+    );
+    // stdin을 읽지 않고 끝나도, 거절은 거절이고 답인 종료 코드는 답이 아니다.
+    const many = Array.from({ length: 50_000 }, (_, index) => `file-${index}`);
+    const refused = unread(() => ignoredPaths(refusing, many));
+    assert.ok(refused.code === "GIT_FAILED", refused.code);
+    assert.equal(refused.status, 3);
+    assert.equal(
+      failureOf(() => ignoredPaths(fakeGit(root, "exit 1"), many)).code,
+      "GIT_NOT_COMPLETED"
     );
     // 다른 물음의 답인 종료 코드는 목록의 답이 아니다.
     assert.equal(
