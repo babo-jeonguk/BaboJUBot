@@ -2,7 +2,7 @@
 // 자기 참조(`import.meta.resolve("<이름>/<입구>")`)로 풀고 풀지 못하면 그 오류 코드를 돌려준다.
 // Node는 대상 파일이 있는지 보지 않으므로 그것은 부르는 쪽이 본다.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { invariantBroken } from "@babojubot/contracts/failure";
@@ -163,18 +163,21 @@ export function resolvePackageEntry(
   return found;
 }
 
-/**
- * `manifests`(저장소 기준 package.json 경로)의 패키지 이름으로 적은 가져오기를 푼다. 그 패키지들의 이름이 아니면 `undefined`다.
- */
+/** pnpm-workspace.yaml의 `packages`가 고르는 패키지의 package.json. */
+const isWorkspaceManifest = (file: string) =>
+  path.posix.matchesGlob(file, "{apps,packages}/*/package.json");
+
+/** `files`(저장소 기준 경로)에 든 워크스페이스 패키지의 이름으로 적은 가져오기를 푼다. 그 이름이 아니면 `undefined`다. */
 export function workspaceResolver(
   root: string,
-  manifests: readonly string[],
+  files: readonly string[],
   resolveEntries = resolvePackageEntries
 ): (specifier: string) => EntryResolution | undefined {
-  const workspaces = manifests.flatMap((file) => {
-    const manifest: unknown = JSON.parse(
-      readFileSync(path.join(root, file), "utf8")
-    );
+  const workspaces = files.filter(isWorkspaceManifest).flatMap((file) => {
+    const location = path.join(root, file);
+    // Git의 목록에는 작업 폴더에서 지운 파일도 든다.
+    if (!existsSync(location)) return [];
+    const manifest: unknown = JSON.parse(readFileSync(location, "utf8"));
     return typeof manifest === "object" &&
       manifest !== null &&
       "name" in manifest &&
@@ -196,7 +199,8 @@ export function workspaceResolver(
     const { name, folder, plain } = found;
     const entry = specifier === name ? "." : `.${specifier.slice(name.length)}`;
     // 답은 기억되므로, 무늬 없는 입구를 함께 물으면 그 패키지의 다음 입구에는 Node를 띄우지 않는다.
-    const answer = resolveEntries(folder, name, [...plain, entry]).get(entry);
+    const entries = [...new Set([...plain, entry])];
+    const answer = resolveEntries(folder, name, entries).get(entry);
     if (!answer) invariantBroken(`entry ${entry} of ${name} was not resolved`);
     return answer;
   };

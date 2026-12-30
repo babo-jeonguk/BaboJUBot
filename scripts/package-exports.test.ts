@@ -47,9 +47,10 @@ ownedTest(
       owner.make("babojubot-package-exports-"),
       "SCRIPT_TEST_FOLDER"
     );
-    for (const name of ["used", "unused"]) fs.mkdirSync(path.join(root, name));
+    for (const name of ["used", "unused"])
+      fs.mkdirSync(path.join(root, "packages", name), { recursive: true });
     fs.writeFileSync(
-      path.join(root, "used/package.json"),
+      path.join(root, "packages/used/package.json"),
       JSON.stringify({
         name: "@sample/used",
         exports: {
@@ -61,38 +62,46 @@ ownedTest(
       })
     );
     fs.writeFileSync(
-      path.join(root, "unused/package.json"),
+      path.join(root, "packages/unused/package.json"),
       JSON.stringify({ name: "@sample/unused", exports: "./index.ts" })
     );
     const resolveEntries = mock.fn(resolvePackageEntries);
     const resolve = workspaceResolver(
       root,
-      ["used/package.json", "unused/package.json"],
+      ["packages/used/package.json", "packages/unused/package.json"],
       resolveEntries
     );
     const file = (name: string) => ({
-      file: path.join(fs.realpathSync(root), "used", name),
+      file: path.join(fs.realpathSync(root), "packages/used", name),
     });
-    assert.deepEqual(
-      ["@sample/used/other", "@sample/used", "@sample/used/each/a"].map(
-        resolve
-      ),
-      [file("other.ts"), file("index.ts"), file("each/a.ts")]
-    );
+    const asked = () =>
+      resolveEntries.mock.calls.map(
+        ({ arguments: [folder, name, entries] }) => ({
+          folder,
+          name,
+          entries: new Set(entries),
+        })
+      );
+    assert.deepEqual(resolve("@sample/used/other"), file("other.ts"));
+    assert.deepEqual(asked(), [
+      {
+        folder: path.join(root, "packages/used"),
+        name: "@sample/used",
+        entries: new Set([".", "./shut", "./other"]),
+      },
+    ]);
+    assert.deepEqual(resolve("@sample/used"), file("index.ts"));
     assert.deepEqual(resolve("@sample/used/shut"), {
       refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
     });
     assert.equal(resolve("elsewhere"), undefined);
-    assert.deepEqual(resolveEntries.mock.calls[0]?.arguments, [
-      path.join(root, "used"),
-      "@sample/used",
-      [".", "./shut", "./other", "./other"],
-    ]);
-    assert.ok(
-      resolveEntries.mock.calls.every(
-        (call) => call.arguments[1] === "@sample/used"
-      )
-    );
+    const wildcards = () =>
+      asked().flatMap(({ entries }) =>
+        [...entries].filter((entry) => entry.startsWith("./each/"))
+      );
+    assert.deepEqual(wildcards(), []);
+    assert.deepEqual(resolve("@sample/used/each/a"), file("each/a.ts"));
+    assert.deepEqual(wildcards(), ["./each/a"]);
   }
 );
 

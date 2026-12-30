@@ -56,10 +56,7 @@ export function checkMockLoads(
 function main() {
   const tracked = trackedFiles({ root });
 
-  const workspaceFile = workspaceResolver(
-    root,
-    tracked.filter((file) => path.basename(file) === "package.json")
-  );
+  const workspaceFile = workspaceResolver(root, tracked);
 
   const source: ModuleSource = {
     read: (file) => readFileSync(file, "utf8"),

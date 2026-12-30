@@ -394,12 +394,7 @@ export function repositoryAt(
     exists,
     added,
     packageFile: (specifier) => {
-      resolver ??= workspaceResolver(
-        place.root,
-        files.filter(
-          (file) => path.posix.basename(file) === "package.json" && exists(file)
-        )
-      );
+      resolver ??= workspaceResolver(place.root, files);
       const resolved = resolver(specifier);
       // Node가 거부한 입구를 가져오는 시험은 스스로 실패한다.
       if (resolved === undefined || "refused" in resolved) return undefined;

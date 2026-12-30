@@ -4,9 +4,10 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
+import { ownedTest } from "@babojubot/process/owned-test";
 import { entryState } from "@babojubot/process/test-support";
 import { repositoryFiles } from "./git.ts";
-import { gitEnvironment } from "./git-fixture.ts";
+import { gitEnvironment, gitRepository } from "./git-fixture.ts";
 import { importedSpecifiers, moduleLoads } from "./module-imports.ts";
 import { testSuites } from "./test-suites.ts";
 import { codeFormatNames } from "./test-files.mjs";
@@ -352,8 +353,10 @@ test("runs the lint scope test for an added test file, not for an edited one", (
   const file = "packages/core/src/a.test.ts";
   const planned = (added: readonly string[]) =>
     plan([file], memoryRepository({ files: [file], added })).commands;
-  assert.ok(planned([file]).includes(scope));
-  assert.ok(!planned([]).includes(scope));
+  const edited = planned([]);
+  assert.ok(edited.includes(lint(file)));
+  assert.ok(!edited.includes(scope));
+  assert.deepEqual(planned([file]), [...edited, scope]);
 });
 
 test("runs the lint scope test once with the rule test that changed", () => {
@@ -403,6 +406,34 @@ test("runs every rule test when test code that one of them loads through a packa
   );
 });
 
+ownedTest(
+  "follows workspace packages past a broken package.json that is no workspace",
+  "process",
+  async (owner) => {
+    const root = fs.realpathSync(
+      await owner.within(owner.make("verify-plan-"), "SCRIPT_TEST_FOLDER")
+    );
+    const { place } = gitRepository(root);
+    const ruleTest = "scripts/lint-access-shapes.test.mjs";
+    const helper = "packages/a/src/sample-support.ts";
+    for (const [file, text] of Object.entries({
+      [ruleTest]: 'import "@sample/a/support";\n',
+      [helper]: "export const a = 1;\n",
+      "packages/a/package.json": JSON.stringify({
+        name: "@sample/a",
+        exports: { "./support": "./src/sample-support.ts" },
+      }),
+      "docs/examples/broken/package.json": "{ broken\n",
+    })) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
+    const repository = repositoryAt(place, repositoryFiles(place), new Set());
+    assert.ok(repository.files.includes("docs/examples/broken/package.json"));
+    assert.ok(plan([helper], repository).commands.includes(rules));
+  }
+);
+
 test("a package a script test loads selects that test only for check-rules", () => {
   const testFile = "scripts/ci-changes.test.mjs";
   const entry = "packages/contracts/src/testing.ts";
@@ -411,6 +442,11 @@ test("a package a script test loads selects that test only for check-rules", () 
     packages: { "@babojubot/contracts/testing": entry },
     texts: { [testFile]: 'import "@babojubot/contracts/testing";\n' },
   });
+  assert.ok(
+    plan([testFile], repository).commands.includes(
+      node("check-scripts", testFile)
+    )
+  );
   assert.ok(
     !plan([entry], repository).commands.some((command) =>
       command.includes("run-node-tests")
