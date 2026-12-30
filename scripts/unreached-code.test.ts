@@ -111,6 +111,11 @@ test("judges functions, classes, methods, function fields and constants", () => 
       `part.start().close();`,
       ["Running.drain"],
     ],
+    "a field no function kept behind another type reads": [
+      `export type Options = { now: () => number; left: () => number };\nconst read = ({ now }: { now: () => number }) => now();\nconst kinds: ((options: Options) => number)[] = [read];\nexport const run = (options: Options) => kinds.map((each) => each(options));`,
+      `part.run({ now: () => 1, left: () => 2 });`,
+      ["Options.left"],
+    ],
     "what only unreached code calls": [
       `const inner = () => 1;\nexport const outer = () => inner();`,
       ``,
@@ -218,6 +223,10 @@ test("follows a use through every way the repository hands code on", () => {
     "a field read by its name in brackets": [
       `export type Running = { close: () => void };\nexport const start = (): Running => ({ close: () => {} });`,
       `part.start()["close"]();`,
+    ],
+    "a field read by a function kept behind another type": [
+      `export type Options = { now: () => number };\nconst read = ({ now }: { now: () => number }) => now();\nconst kinds: ((options: Options) => number)[] = [read];\nexport const run = (options: Options) => kinds.map((each) => each(options));`,
+      `part.run({ now: () => 1 });`,
     ],
     "a function put in an object by its own name": [
       `export type Parts = { clean: () => void };\nexport const run = (parts: Parts) => parts.clean();\nexport function clean() {}`,
