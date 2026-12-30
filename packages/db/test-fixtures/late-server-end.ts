@@ -9,6 +9,7 @@ import { Duplex } from "node:stream";
 import { isDisconnect } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
 import { afterOutput } from "@babojubot/process/after-output";
+import { encodeMessage, MessageReader } from "@babojubot/process/fake-program";
 
 const [supervisor, port, ...command] = process.argv.slice(2);
 const server = new net.Socket({ fd: 3 });
@@ -36,11 +37,18 @@ if (path.basename(command[0] ?? "") === "postgres") {
   const test = net.connect(Number(port), "127.0.0.1");
   test.on("error", onlyDisconnect);
   await once(test, "connect");
-  // 시험이 보내는 것은 대표를 강제로 끝내 달라는 말뿐이다(`protocol.rs`의 `kill-leader`).
-  test.on("data", () => control.write("11:kill-leader,"));
+  // 시험이 보내는 것은 대표를 강제로 끝내 달라는 말뿐이다(`protocol.rs`의 `kill-leader`). 양쪽 다 실행기와 같은 틀의 메시지로 읽는다.
+  const asked = new MessageReader();
+  test.on("data", (chunk: Buffer) => {
+    for (const message of asked.push(chunk))
+      control.write(encodeMessage(message));
+  });
   test.once("close", () => told.resolve());
-  control.on("data", (message: Buffer) => {
-    if (message.includes("exit-signal ")) test.write("ended");
+  const answered = new MessageReader();
+  control.on("data", (chunk: Buffer) => {
+    const messages = answered.push(chunk);
+    if (messages.some((message) => message.startsWith("exit-signal ")))
+      test.write(encodeMessage("ended"));
   });
 } else told.resolve();
 server.pipe(control, { end: false });

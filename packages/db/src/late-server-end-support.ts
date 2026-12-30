@@ -9,7 +9,11 @@ import {
   readCommand,
   realClock,
 } from "@babojubot/process";
-import { shellLauncher } from "@babojubot/process/fake-program";
+import {
+  encodeMessage,
+  MessageReader,
+  shellLauncher,
+} from "@babojubot/process/fake-program";
 import {
   acquireListener,
   commandEndMs,
@@ -49,7 +53,10 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
     () =>
       net.createServer((socket) => {
         connection = socket;
-        socket.once("data", leaderEnded.fire);
+        const reader = new MessageReader();
+        socket.on("data", (chunk) => {
+          if (reader.push(chunk).includes("ended")) leaderEnded.fire();
+        });
       }),
     { host: "127.0.0.1", port: 0 },
     "the test's end of the late supervisor"
@@ -79,7 +86,7 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
   return {
     file,
     endLeader: async () => {
-      connected().write("end");
+      connected().write(encodeMessage("kill-leader"));
       await owner.wait(leaderEnded.arrived, "LATE_SUPERVISOR_LEADER_ENDED");
     },
     tellServerEnd: () => connected().destroy(),
@@ -87,8 +94,14 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
 }
 
 const lookLimitMs = 5_000;
-/** 번호의 프로그램이 모두 없거나 끝나 거두기를 기다릴(Z) 때까지 본다. 남의 자식이라 알리는 사건은 없다. */
-export const programsEnded = (owner: TieredOwner, pids: readonly number[]) =>
+/**
+ * 번호의 프로그램이 모두 끝날 때까지 본다. 남의 자식이라 알리는 사건은 없다. `leader`는 실행기가 거두지 않아 끝난 채(Z) 남아 있어야 한다:
+ * 그 줄이 있어야 조회가 답한 것이고, 나머지는 없거나 Z다.
+ */
+export const programsEnded = (
+  owner: TieredOwner,
+  { leader, others }: { leader: number; others: readonly number[] }
+) =>
   owner.step(
     "PROGRAMS_ENDED",
     (signal) =>
@@ -96,11 +109,21 @@ export const programsEnded = (owner: TieredOwner, pids: readonly number[]) =>
         async () => {
           const { stdout } = await readCommand(
             "ps",
-            ["-o", "stat=", "-p", pids.join(",")],
+            ["-o", "pid=,stat=", "-p", [leader, ...others].join(",")],
             { limitMs: lookLimitMs, maxOutputBytes: 10_000, clock: realClock }
           );
-          const states = stdout.split("\n").filter((state) => state !== "");
-          return states.every((state) => state.startsWith("Z")) || undefined;
+          const states = new Map(
+            stdout
+              .split("\n")
+              .map((row) => row.trim().split(/\s+/))
+              .map(([pid, state = ""]) => [Number(pid), state])
+          );
+          const own = present(states.get(leader), "the leader's own row");
+          return (
+            [own, ...others.map((pid) => states.get(pid) ?? "Z")].every(
+              (state) => state.startsWith("Z")
+            ) || undefined
+          );
         },
         { intervalMs: 20, signal, timers: realClock }
       ),

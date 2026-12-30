@@ -816,6 +816,8 @@ export const processNonLaunchers = [
   "listenAttempt",
   "listeningAddress",
   "fakePrograms",
+  "encodeMessage",
+  "MessageReader",
   "shellLauncher",
   "FakeProgramBroken",
   "endActed",

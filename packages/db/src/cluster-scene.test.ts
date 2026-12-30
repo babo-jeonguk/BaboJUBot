@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { present } from "@babojubot/contracts/testing";
-import { realClock } from "@babojubot/process";
+import { realClock, type Clock } from "@babojubot/process";
 import {
   entryState,
+  manualClock,
   stageTierMs,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
@@ -28,14 +29,16 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 시험용 폴더와 통로를 만들고 읽는 단계. */
     CLUSTER_SCENE_FIXTURE: Record<string, never>;
+    /** 아직 쥔 것을 보고 다시 볼 때를 시계에 걸기까지. */
+    CLUSTER_SCENE_LOOK_AGAIN: Record<string, never>;
   }
 }
 
 const ran = vi.hoisted(() => ({
   /** 있으면 제품과 도움이 준 상한 대신 놓기를 기다릴 짧은 상한. */
   releaseLimitMs: undefined as number | undefined,
-  /** 있으면 놓였는지 볼 때마다 부른다. */
-  onLook: undefined as (() => void) | undefined,
+  /** 있으면 제품과 도움이 준 시계 대신 놓기를 기다릴 시계. */
+  clock: undefined as Clock | undefined,
   /** 있으면 이 파일을 읽을 때마다 부른다. 읽기는 진짜로 한다. */
   watchedRead: undefined as { file: string; read: () => void } | undefined,
 }));
@@ -52,19 +55,18 @@ vi.mock("node:fs/promises", async (original) => {
 vi.mock("./cluster-use.ts", async (original) => {
   const real = await original<typeof import("./cluster-use.ts")>();
   const useWithin: typeof real.awaitClusterUse = (dataDir, limitMs, clock) => {
-    const { releaseLimitMs = limitMs } = ran;
-    ran.onLook?.();
+    const { releaseLimitMs = limitMs, clock: waitClock = clock } = ran;
     return real.awaitClusterUse(
       dataDir,
       Math.min(limitMs, releaseLimitMs),
-      clock
+      waitClock
     );
   };
   return { ...real, awaitClusterUse: useWithin };
 });
 beforeEach(() => {
   ran.releaseLimitMs = undefined;
-  ran.onLook = undefined;
+  ran.clock = undefined;
   ran.watchedRead = undefined;
 });
 
@@ -165,18 +167,18 @@ it(
   "waits for a folder still held when the test ends, and is content once it is let go",
   needs("fifo"),
   async () => {
-    const rounds = testedRoundsOn(owner, realClock, "process");
+    // 정리의 시한과 다시 보는 간격은 시험이 움직인다: 쥐고 있는 동안에는 아무 시한도 지나지 않는다.
+    const clock = manualClock();
+    const rounds = testedRoundsOn(owner, clock, "process");
     const dataDir = path.join(await folder(), "data");
     ownCluster(rounds.owner, dataDir);
     await quietCluster(dataDir);
     const running = await holding(dataDir);
-    const looking = owner.signal();
-    ran.onLook = looking.fire;
+    ran.clock = clock;
     const settled = owner.observe(rounds.settle(), "the cleanup");
-    await owner.wait(looking.arrived, "CLUSTER_SCENE_FIXTURE", {
-      unless: settled,
-    });
+    await owner.step("CLUSTER_SCENE_LOOK_AGAIN", () => clock.whenScheduled(10));
     await owner.end(running);
+    clock.advance(10);
     expect(await owner.wait(settled, "CLUSTER_SCENE_FIXTURE")).toEqual([]);
   }
 );
