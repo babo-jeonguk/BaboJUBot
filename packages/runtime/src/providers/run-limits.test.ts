@@ -24,7 +24,7 @@ import { RuntimeFailure } from "./runtime-failure.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runEndMs } from "./end-limits-support.ts";
+import { containerRunEndMs, runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -189,7 +189,9 @@ it(
     await folders.step("RUN_LIMITS_IO", () =>
       writeFile(path.join(root, "calls.jsonl"), "")
     );
-    expect(() => startProcess(options)).toThrow(
+    expect(() =>
+      providers.ownRun(() => startProcess(options), containerRunEndMs)
+    ).toThrow(
       failureOf(RuntimeFailure, { code: "CONTAINER_MOUNT_PATH_COMMA" })
     );
     expect(opened).toEqual([
@@ -222,7 +224,9 @@ it(
     });
     const { lateWork } = options.container.settings;
     lateWork.beginClose();
-    expect(() => startProcess(options)).toThrow(
+    expect(() =>
+      providers.ownRun(() => startProcess(options), containerRunEndMs)
+    ).toThrow(
       failureOf(RuntimeFailure, { code: "CONTAINER_MOUNT_PATH_COMMA" })
     );
     const order: string[] = [];

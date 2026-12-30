@@ -29,6 +29,7 @@ import {
   drivenWorkspace,
   FailedStartEndFailure,
   listeningUrl,
+  serverStopMs,
   type ServerStart,
 } from "./support.ts";
 
@@ -307,14 +308,19 @@ it("refuses a server that was given to an earlier start, even once that start cl
   await first;
   expect(server.listening).toBe(false);
   // 아무것도 열기 전에 거절하므로 이 시작에는 거둘 것이 없다.
-  await expect(
-    startServer({
-      db: unusedDatabase(),
-      work: createServerWork({ clock: realClock }),
-      lateWork: createLateWork({ clock: realClock }),
-      server,
-      port: 0,
-      clock: realClock,
-    })
-  ).rejects.toEqual(inUse);
+  const again = owner.acquire(
+    () =>
+      startServer({
+        db: unusedDatabase(),
+        work: createServerWork({ clock: realClock }),
+        lateWork: createLateWork({ clock: realClock }),
+        server,
+        port: 0,
+        clock: realClock,
+      }),
+    (running, deadline) => deadline.within(running.close(), "SERVER_STOP"),
+    "a server that must be refused",
+    { cap: stageTierMs.boot, releaseCap: serverStopMs }
+  );
+  expect(await owner.rejection(again, "SERVER_START")).toEqual(inUse);
 });

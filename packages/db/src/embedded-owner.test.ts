@@ -28,6 +28,7 @@ import {
   entryState,
   lineMatching,
   manualClock,
+  stageTierMs,
   watchDiagnostics,
   unreadableByMode,
 } from "@babojubot/process/test-support";
@@ -45,7 +46,7 @@ import {
   type EmbeddedCluster,
   type EmbeddedOptions,
 } from "./embedded.ts";
-import { acquireEmbeddedCluster } from "./testing.ts";
+import { acquireEmbeddedCluster, embeddedReleaseMs } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -443,12 +444,13 @@ describe(
       await ownTemporaryFolder();
       const options = await ownedEphemeralCluster();
       const { stop } = await startOwned(options);
-      expect(
-        await startEmbeddedCluster(options, realClock).then(
-          () => "started",
-          (error: unknown) => error
-        )
-      ).toEqual(
+      const again = owner.acquire(
+        () => startEmbeddedCluster(options, realClock),
+        (cluster, deadline) => deadline.within(cluster.stop(), "EMBEDDED_STOP"),
+        "a second start that must be refused",
+        { cap: stageTierMs.boot, releaseCap: embeddedReleaseMs }
+      );
+      expect(await owner.rejection(again, "EMBEDDED_START")).toEqual(
         failureOf(EmbeddedPostgresFailure, {
           detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
         })

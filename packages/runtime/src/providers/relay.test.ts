@@ -173,19 +173,25 @@ async function fixture(kind: "echo" | "http") {
   };
 }
 
-function hub(
-  overrides: Partial<RelayHooks> = {},
+/** 아직 정책을 붙이지 않은 hub. 닫기는 연 중계들의 닫기를 함께 기다리므로 놓기 기한은 중계 닫기 하나의 상한이다. */
+const unattachedHub = (
   owner: Pick<typeof folders, "acquire"> = folders,
   { folderBase, clock = realClock }: { folderBase?: string; clock?: Clock } = {}
-) {
-  const refused: { host: string; port: number; reason: string }[] = [];
-  let research: Destination[] = [];
-  // hub 닫기는 연 중계들의 닫기를 함께 기다리므로 놓기 기한은 중계 닫기 하나의 상한이다.
-  const relays = owner.acquire(
+) =>
+  owner.acquire(
     () => createRelayHub({ recordHome: relayRecords(), folderBase, clock }),
     (made, deadline) => deadline.within(made.close(), "RELAY_HUB_CLOSE"),
     "the relay hub"
   );
+
+function hub(
+  overrides: Partial<RelayHooks> = {},
+  owner?: Pick<typeof folders, "acquire">,
+  made?: { folderBase?: string; clock?: Clock }
+) {
+  const refused: { host: string; port: number; reason: string }[] = [];
+  let research: Destination[] = [];
+  const relays = unattachedHub(owner, made);
   relays.attach({
     research: async () => research,
     tools: (req, res) => {
@@ -2493,10 +2499,7 @@ describe("isolated run relay", needs("file-path-socket"), () => {
   );
 
   it("does not open a relay before the server attached its policy", () => {
-    const relays = createRelayHub({
-      recordHome: relayRecords(),
-      clock: realClock,
-    });
+    const relays = unattachedHub();
     expect(() => relays.open({ identity, required: [] })).toThrow(
       failureOf(RuntimeFailure, { code: "relay_not_ready" })
     );
