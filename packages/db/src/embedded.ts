@@ -11,7 +11,6 @@ import {
   combinedFailure,
   continueAfterFailure,
   failureCode,
-  settled,
   hasErrorCode,
   orIfMissing,
   orIfUnreadable,
@@ -50,6 +49,8 @@ export type EmbeddedOptions = {
   /** 없으면 켤 때 빈 port 후보를 골라 Postgres가 실제로 잡은 번호를 쓴다. */
   port?: number;
   persistent: boolean;
+  /** `ephemeralCluster`가 폴더와 함께 얻은 주인 자격. 처음 켜는 쪽 하나만 받는다. */
+  takeLease?: () => Lease | undefined;
 };
 
 export const clusterUrl = (port: number, database: string) =>
@@ -95,7 +96,14 @@ export const temporaryPrefix = "babojubot-pg-";
 
 /** `handle`은 주인이 듣는 연결의 자리(Unix 소켓 파일, Windows named pipe)이고 `pid`는 안내 문구에만 쓴다. `handle`이 없는 예전 형식 기록은 주인을 확인할 수 없다. */
 type Owner = { pid: number; persistent: boolean; handle?: string };
-type Lease = { generation: number; previous: Owner | undefined };
+type OwnerConnection = { handle: string; server: net.Server };
+/** 폴더 하나의 주인 자격. 그 폴더의 기록을 내려놓고 연결을 닫고 임시 폴더를 지우는 일은 이것으로만 한다. */
+type Lease = {
+  dataDir: string;
+  generation: number;
+  previous: Owner | undefined;
+  connection: OwnerConnection;
+};
 
 /** `stop`이 돌아오면 postgres는 끝났다. `stopping`은 정리 시한이 지났을 때 어디서 멈췄는지 알린다. */
 export type EmbeddedCluster = {
@@ -112,12 +120,13 @@ async function startPrograms(clock: Clock) {
 
 /** `clock`은 켜기와 정지의 모든 상한과 다시 보기를 잰다. */
 export async function startEmbeddedCluster(
-  { dataDir, port, persistent }: EmbeddedOptions,
+  { dataDir, port, persistent, takeLease }: EmbeddedOptions,
   clock: Clock,
   settings: string[] = []
 ): Promise<EmbeddedCluster> {
   const { postgres } = await startPrograms(clock);
-  const lease = await acquireOwner(dataDir, persistent, clock);
+  const lease =
+    takeLease?.() ?? (await acquireOwner(dataDir, persistent, clock));
   try {
     if (fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
       if (!persistent) throw temporaryOverCluster(dataDir);
@@ -130,9 +139,9 @@ export async function startEmbeddedCluster(
     // 켜기 전이다. 영구 DB는 지우지 않고, 다음 시작이 같은 판단을 하도록 치운 죽은 주인을 되돌린다.
     // 내용이 있어 거절한 임시 폴더는 우리 것이 아니므로 지우지 않고, 다음 시작의 정리도 지우지 않도록 주인 없이 내려놓는다.
     try {
-      if (persistent) await releaseOwner(dataDir, lease, lease.previous);
-      else if (hadContent(error)) await releaseOwner(dataDir, lease);
-      else await removeTemporary(dataDir, 0, clock);
+      if (persistent) await releaseOwner(lease, lease.previous);
+      else if (hadContent(error)) await releaseOwner(lease);
+      else await removeTemporary(lease, 0, clock);
     } catch (cleanupError) {
       diagnostic(
         "error",
@@ -150,18 +159,20 @@ export async function startEmbeddedCluster(
   let stopPhase = "not stopping";
   // Postgres의 끝을 확인하지 못하면(`endPostmaster`가 던짐) 주인 자격(기록·주인 연결)을 그대로 둔다. 아직 돌 수 있는 Postgres의 주인이
   // 살아 있어야 다른 프로세스가 그 폴더를 가져가 같은 Postgres 위에 켜지 않는다. 멈춘 것을 확인한 뒤의 정리 단계끼리는 서로 독립이다(removeTemporary).
-  const stop = async () => {
+  const stopOnce = async () => {
     stopPhase = "stopping Postgres";
     if (postmaster) await endPostmaster(postmaster, dataDir);
     if (persistent) {
       if (hadFolder) await restoreClusterUse(dataDir, clock);
-      await releaseOwner(dataDir, lease);
+      await releaseOwner(lease);
     } else {
       stopPhase = "removing its temporary folder";
-      await removeTemporary(dataDir, clusterReleaseMs, clock);
+      await removeTemporary(lease, clusterReleaseMs, clock);
     }
     stopPhase = "stopped";
   };
+  let stopped: Promise<void> | undefined;
+  const stop = () => (stopped ??= stopOnce());
   const log = path.join(dataDir, logName);
   // port를 고르는 경우(`port` 없음) 그 후보를 127.0.0.1에서 잡지 못했으면(남이 먼저 잡았거나 그 port만 막힘) 다른 후보로 다시 켠다(`portAttempts`). 그 밖의 실패는 다시 하지 않는다.
   try {
@@ -538,34 +549,33 @@ function isReadyLock(text: string, pid: number) {
 // 다 쓴 임시 파일을 다음 번호로 hard link해 붙이므로 한 번호는 한 프로세스만 만들고, 남의 기록은 옮기거나 지우지 않는다.
 // 내려놓을 때도 다음 번호를 남겨 번호는 줄지 않는다. 지난 번호를 지운 자리를 늦게 만든 프로세스는 더 큰 번호를 보고 물러난다.
 
-/** 임시 cluster를 지우는 모든 길이 이것을 쓴다. 폴더가 놓였는지 `releaseMs`까지 보고(방금 멈춘 것이 아니면 0: 한 번만 본다) 보지 못하면 둘 다 남긴다. 주인 기록은 dataDir를 지운 뒤에만 지운다: 다음 시작의 정리(`removeTemporaryLeftovers`)가 주인 기록으로 남은 dataDir를 찾는다. */
-async function removeTemporary(
+async function removeTemporary(lease: Lease, releaseMs: number, clock: Clock) {
+  await attemptAll(
+    [
+      () => removeTemporaryFolder(lease.dataDir, releaseMs, clock),
+      // 폴더 지우기와 무관하게 주인 연결은 닫는다. 남은 폴더는 주인 없는 남은 cluster로 다음 시작의 정리(`removeTemporaryLeftovers`)가
+      // 가져가고, 그 정리도 놓였는지 다시 본 뒤에만 지운다.
+      () => closeConnection(lease.connection),
+    ],
+    `the temporary cluster ${lease.dataDir} could not be removed`
+  );
+}
+
+/** 임시 cluster를 지우는 모든 길이 이것을 쓴다. 폴더가 놓였는지 `releaseMs`까지 보고(방금 멈춘 것이 아니면 0: 한 번만 본다) 보지 못하면 폴더와 주인 기록을 둘 다 남긴다. 주인 기록은 dataDir를 지운 뒤에만 지운다: 다음 시작의 정리(`removeTemporaryLeftovers`)가 주인 기록으로 남은 dataDir를 찾는다. */
+async function removeTemporaryFolder(
   dataDir: string,
   releaseMs: number,
   clock: Clock
 ) {
-  const dir = ownerDir(dataDir);
-  await attemptAll(
-    [
-      async () => {
-        const seen = notReleased(
-          await awaitClusterUse(dataDir, releaseMs, clock)
-        );
-        if (seen)
-          throw new EmbeddedPostgresFailure(
-            { code: "EMBEDDED_END_UNCONFIRMED", why: seen.state },
-            `whether the temporary Postgres in ${dataDir} let go of its folder could not be confirmed, so the folder was left`,
-            "cause" in seen ? { cause: seen.cause } : undefined
-          );
-        await removeFolder(dataDir, { clock });
-        await removeFolder(dir, { clock });
-      },
-      // 폴더 지우기와 무관하게 주인 연결은 닫는다. 남은 폴더는 주인 없는 남은 cluster로 다음 시작의 정리(`removeTemporaryLeftovers`)가
-      // 가져가고, 그 정리도 놓였는지 다시 본 뒤에만 지운다.
-      () => dropConnection(dir),
-    ],
-    `the temporary cluster ${dataDir} could not be removed`
-  );
+  const seen = notReleased(await awaitClusterUse(dataDir, releaseMs, clock));
+  if (seen)
+    throw new EmbeddedPostgresFailure(
+      { code: "EMBEDDED_END_UNCONFIRMED", why: seen.state },
+      `whether the temporary Postgres in ${dataDir} let go of its folder could not be confirmed, so the folder was left`,
+      "cause" in seen ? { cause: seen.cause } : undefined
+    );
+  await removeFolder(dataDir, { clock });
+  await removeFolder(ownerDir(dataDir), { clock });
 }
 
 const alreadyExists = hasErrorCode("EEXIST");
@@ -633,8 +643,6 @@ const socketPathLimit: Partial<Record<NodeJS.Platform, number>> = {
 };
 const ownerSocketName = /^babojubot-owner-[0-9a-f]{16}\.sock$/;
 const ownerPipe = /^\\\\\.\\pipe\\babojubot-owner-[0-9a-f]{32}$/;
-type OwnerConnection = { handle: string; server: net.Server };
-const held = new Map<string, OwnerConnection>();
 
 async function listenInPrivateFolder(uid: number): Promise<OwnerConnection> {
   const limit = socketPathLimit[process.platform] ?? 103;
@@ -692,7 +700,7 @@ function listenAt(handle: string): Promise<net.Server> {
   });
 }
 
-async function holdConnection(dir: string) {
+async function holdConnection(): Promise<OwnerConnection> {
   let connection: OwnerConnection;
   // Windows에는 사용자 번호가 없다.
   const uid = process.getuid?.();
@@ -704,22 +712,19 @@ async function holdConnection(dir: string) {
     connection = await listenInPrivateFolder(uid);
   }
   connection.server.unref();
-  held.set(dir, connection);
-  return connection.handle;
+  return connection;
 }
 
 /** 닫기에 시간 상한을 두지 않는다: 받은 연결을 처리기에서 바로 끊으므로(`listenAt`의 `socket.destroy()`) 닫기의 끝이 상대에 달려 있지 않다. */
-async function dropConnection(dir: string) {
-  const connection = held.get(dir);
-  if (!connection) return;
-  held.delete(dir);
+async function closeConnection({ handle, server }: OwnerConnection) {
+  if (!server.listening) return;
   await new Promise<void>((resolve, reject) =>
-    connection.server.close((error) =>
+    server.close((error) =>
       error
         ? reject(
             new EmbeddedPostgresFailure(
               { code: "EMBEDDED_OWNER_CLOSE_FAILED" },
-              `the owner connection ${connection.handle} could not be closed`,
+              `the owner connection ${handle} could not be closed`,
               { cause: error }
             )
           )
@@ -768,7 +773,6 @@ async function ownerAlive(
       { code: "EMBEDDED_OWNER_UNCHECKED" },
       `the owner record in ${dir} comes from an earlier version and does not say how to check whether its owner (pid ${owner.pid}) runs. Stop that BaboJUBot process if it still runs. If no BaboJUBot process uses the folder, delete ${dir}.`
     );
-  if (held.get(dir)?.handle === owner.handle) return true;
   try {
     return await connectsTo(owner.handle, clock);
   } catch (error) {
@@ -780,59 +784,26 @@ async function ownerAlive(
   }
 }
 
-const acquiring = new Map<string, Promise<unknown>>();
-
-/** 한 프로세스 안의 같은 폴더 획득은 차례로 한다(앞 획득의 연결을 덮어 잃지 않게). 실패하면 이번에 연 연결만 닫고 ephemeralCluster가 먼저 얻은 연결은 둔다. */
+/** 같은 프로세스가 동시에 불러도 다음 번호는 하나만 만들므로 주인은 하나다. 실패하면 이번에 연 연결을 닫는다. */
 async function acquireOwner(
   dataDir: string,
   persistent: boolean,
   clock: Clock
 ): Promise<Lease> {
   const dir = ownerDir(dataDir);
-  const before = acquiring.get(dir) ?? Promise.resolve();
-  // 앞 획득의 결과는 그 획득을 부른 쪽이 받는다. 여기서는 끝난 뒤에 이어 할 뿐이다.
-  const turn = settled(before).then(() =>
-    takeOwnership(dataDir, dir, persistent, clock)
-  );
-  acquiring.set(dir, turn);
-  try {
-    return await turn;
-  } finally {
-    if (acquiring.get(dir) === turn) acquiring.delete(dir);
-  }
-}
-
-async function takeOwnership(
-  dataDir: string,
-  dir: string,
-  persistent: boolean,
-  clock: Clock
-): Promise<Lease> {
   fs.mkdirSync(dir, { recursive: true });
-  let opened = false;
+  let connection: OwnerConnection | undefined;
   try {
     for (let attempt = 0; attempt < 20; attempt++) {
       const { generation, owner } = latest(dir);
-      if (owner && (await ownerAlive(dir, owner, clock))) {
-        // 임시 cluster는 ephemeralCluster가 만들 때 이 프로세스가 이미 주인이 되었다.
-        if (
-          owner.handle !== undefined &&
-          held.get(dir)?.handle === owner.handle &&
-          !owner.persistent &&
-          !persistent
-        )
-          return { generation, previous: undefined };
+      if (owner && (await ownerAlive(dir, owner, clock)))
         throw new EmbeddedPostgresFailure(
           { code: "EMBEDDED_IN_USE", ownerPid: owner.pid },
           `embedded Postgres in ${dataDir} is in use by a running process (pid ${owner.pid}). Stop that process first. If no BaboJUBot process uses it, delete ${dir}.`
         );
-      }
-      let handle = held.get(dir)?.handle;
-      if (handle === undefined) {
-        handle = await holdConnection(dir);
-        opened = true;
-      }
+      connection ??= await holdConnection();
       const mine = generation + 1;
+      const { handle } = connection;
       const record: Owner = { pid: process.pid, persistent, handle };
       if (!claim(dir, mine, record)) continue;
       if (latest(dir).generation !== mine) {
@@ -841,17 +812,16 @@ async function takeOwnership(
       }
       for (const old of generations(dir))
         if (old < mine) removeQuietly(path.join(dir, String(old)));
-      opened = false;
-      return { generation: mine, previous: owner };
+      return { dataDir, generation: mine, previous: owner, connection };
     }
     throw new EmbeddedPostgresFailure(
       { code: "EMBEDDED_OWNERSHIP_CONTESTED" },
       `could not take ownership of ${dataDir}`
     );
   } catch (error) {
-    // 이번에 연 연결만 닫는다. 닫기가 실패해도 주인이 되지 못한 원래 실패를 덮지 않고, 닫기 실패는 원인 코드로 남긴다.
-    if (opened)
-      await dropConnection(dir).catch((closeError: unknown) =>
+    // 닫기가 실패해도 주인이 되지 못한 원래 실패를 덮지 않고, 닫기 실패는 원인 코드로 남긴다.
+    if (connection !== undefined)
+      await closeConnection(connection).catch((closeError: unknown) =>
         diagnostic(
           "error",
           "db.owner-connection-close-failed",
@@ -864,17 +834,17 @@ async function takeOwnership(
 }
 
 /** 기록 남기기와 연결 닫기는 서로 독립이라 앞이 실패해도 뒤를 한다. */
-async function releaseOwner(dataDir: string, lease: Lease, restore?: Owner) {
-  const dir = ownerDir(dataDir);
+async function releaseOwner(lease: Lease, restore?: Owner) {
+  const dir = ownerDir(lease.dataDir);
   await attemptAll(
     [
       () => {
         if (claim(dir, lease.generation + 1, restore ?? { released: true }))
           removeQuietly(path.join(dir, String(lease.generation)));
       },
-      () => dropConnection(dir),
+      () => closeConnection(lease.connection),
     ],
-    `the owner of ${dataDir} could not be released`
+    `the owner of ${lease.dataDir} could not be released`
   );
 }
 
@@ -914,19 +884,32 @@ export async function ephemeralCluster(clock: Clock): Promise<EmbeddedOptions> {
   await removeTemporaryLeftovers(clock);
   const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), temporaryPrefix));
   try {
-    await acquireOwner(dataDir, false, clock);
-    return { dataDir, persistent: false };
+    let untaken: Lease | undefined = await acquireOwner(dataDir, false, clock);
+    const takeLease = () => {
+      const lease = untaken;
+      untaken = undefined;
+      return lease;
+    };
+    return { dataDir, persistent: false, takeLease };
   } catch (error) {
-    await removeTemporary(dataDir, 0, clock).catch((removeError: unknown) =>
-      diagnostic(
-        "error",
-        "db.temporary-folder-kept",
-        "removing the temporary folder after a failed start failed",
-        { cause: removeError }
-      )
+    await removeTemporaryFolder(dataDir, 0, clock).catch(
+      (removeError: unknown) =>
+        diagnostic(
+          "error",
+          "db.temporary-folder-kept",
+          "removing the temporary folder after a failed start failed",
+          { cause: removeError }
+        )
     );
     throw error;
   }
+}
+
+/** 죽은 임시 주인의 것, 또는 주인 없이(내려놓았거나 내용을 해석할 수 없음) 기록만 남고 dataDir가 없는 것만 치운다. */
+function isLeftover(dataDir: string, owner: Owner | undefined) {
+  const folder = fs.lstatSync(dataDir, { throwIfNoEntry: false });
+  if (folder && !folder.isDirectory()) return false;
+  return owner ? !owner.persistent : folder === undefined;
 }
 
 /**
@@ -961,10 +944,10 @@ async function removeTemporaryLeftovers(clock: Clock) {
     const dataDir = path.join(tmp, entry.name.slice(0, -ownerSuffix.length));
     // 남은 cluster 하나를 살피지 못하면 그것만 기록하고 건너뛴다. 주인 자리를 가져가거나 지우지 않는다.
     const inspected = continueAfterFailure(
-      () => ({
-        folder: fs.lstatSync(dataDir, { throwIfNoEntry: false }),
-        owner: latest(ownerDir(dataDir)).owner,
-      }),
+      () => {
+        const last = latest(ownerDir(dataDir)).owner;
+        return { owner: last, leftover: isLeftover(dataDir, last) };
+      },
       (error) =>
         diagnostic(
           "error",
@@ -973,11 +956,8 @@ async function removeTemporaryLeftovers(clock: Clock) {
           { fields: { dataDir }, cause: error }
         )
     );
-    if (!inspected) continue;
-    const { folder, owner } = inspected;
-    if (folder && !folder.isDirectory()) continue;
-    // 죽은 임시 주인의 것, 또는 주인 없이(내려놓았거나 내용을 해석할 수 없음) 기록만 남고 dataDir가 없는 것만 치운다.
-    if (owner ? owner.persistent : folder !== undefined) continue;
+    if (!inspected?.leftover) continue;
+    const { owner } = inspected;
     // 주인이 살아 있으면 둔다. 살아 있는지 모르면(연결 확인 실패) 기록만 하고 둔다.
     if (owner) {
       const alive = await continueAfterFailure(
@@ -1003,19 +983,12 @@ async function removeTemporaryLeftovers(clock: Clock) {
         )
     );
     if (!lease) continue;
-    const release = () =>
-      continueAfterFailure(
-        () => releaseOwner(dataDir, lease, lease.previous),
-        (error) =>
-          diagnostic(
-            "error",
-            "db.temporary-cluster-release-failed",
-            "a leftover temporary cluster could not be released; it is left",
-            { fields: { dataDir }, cause: error }
-          )
-      );
     try {
-      await removeTemporary(dataDir, 0, clock);
+      // 살핀 뒤에 다른 주인이 다녀갔을 수 있어, 얻은 자격의 앞 주인으로 다시 정한다.
+      if (isLeftover(dataDir, lease.previous)) {
+        await removeTemporary(lease, 0, clock);
+        continue;
+      }
     } catch (error) {
       diagnostic(
         "warn",
@@ -1023,7 +996,16 @@ async function removeTemporaryLeftovers(clock: Clock) {
         "could not remove a leftover temporary Postgres",
         { fields: { dataDir }, cause: error }
       );
-      await release();
     }
+    await continueAfterFailure(
+      () => releaseOwner(lease, lease.previous),
+      (error) =>
+        diagnostic(
+          "error",
+          "db.temporary-cluster-release-failed",
+          "a leftover temporary cluster could not be released; it is left",
+          { fields: { dataDir }, cause: error }
+        )
+    );
   }
 }

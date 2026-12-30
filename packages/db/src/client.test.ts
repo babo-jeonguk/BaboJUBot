@@ -479,6 +479,16 @@ describe("embedded Postgres lifetime", () => {
 
   // 실행기가 끝을 확인하지 못했다. 아무도 폴더를 쥐지 않는 것은 그 실행이 끝났다는 확인이 아니므로 주인 자격을 내려놓지 않는다.
   it("keeps its folder owned when the supervisor could not confirm the end, even though nothing holds the folder", async () => {
+    // 놓지 않은 주인 연결의 자리는 이 시험의 폴더와 함께 지운다.
+    const root = await owner.within(
+      owner.make("babojubot-kept-"),
+      "CLIENT_FIXTURE_IO"
+    );
+    owner.restore(() => {
+      vi.unstubAllEnvs();
+    }, "restoring the environment");
+    vi.stubEnv("TMPDIR", root);
+    vi.stubEnv("XDG_RUNTIME_DIR", "");
     const { dataDir } = await clusterFolder();
     const options = { dataDir, persistent: true };
     const stop = new Error("injected: the stop failed");
@@ -486,14 +496,10 @@ describe("embedded Postgres lifetime", () => {
     owner.atClose(() => {
       holds.unknownEnd = undefined;
     });
-    let cluster: EmbeddedCluster | undefined;
-    const owned = await acquireEmbeddedCluster(owner, options, {
-      start: async () =>
-        (cluster = await startEmbeddedCluster(options, realClock)),
+    const cluster = await acquireEmbeddedCluster(owner, options, {
+      failedStop: "judged",
     });
-    await expect(
-      present(cluster, "the started cluster").stop()
-    ).rejects.toEqual(
+    await expect(owner.end(cluster)).rejects.toEqual(
       failureOf(EmbeddedPostgresFailure, {
         detail: {
           code: "EMBEDDED_END_UNCONFIRMED",
@@ -509,8 +515,6 @@ describe("embedded Postgres lifetime", () => {
       code: "EMBEDDED_IN_USE",
       ownerPid: process.pid,
     });
-    await owner.end(owned);
-    await owner.end(await acquireEmbeddedCluster(owner, options));
   });
 
   // 복제 연결 하나가 정상 종료를 막는다. 유예가 지나면 강제로 끝내고 알리며, 다음 시작이 기록으로 복구한다.
@@ -579,7 +583,8 @@ describe("embedded Postgres lifetime", () => {
       vi.stubEnv("PATH", dataDir);
       const options = { dataDir, persistent: false };
       let cluster: EmbeddedCluster | undefined;
-      await acquireEmbeddedCluster(owner, options, {
+      const owned = await acquireEmbeddedCluster(owner, options, {
+        failedStop: "judged",
         start: async () =>
           (cluster = await startEmbeddedCluster(options, realClock)),
       });
@@ -589,12 +594,10 @@ describe("embedded Postgres lifetime", () => {
       ).toMatchObject({
         state: "held",
       });
+      const left = { code: "EMBEDDED_END_UNCONFIRMED", why: "no-evidence" };
       expect(
         await embeddedFailure(present(cluster, "the started cluster").stop())
-      ).toEqual({
-        code: "EMBEDDED_END_UNCONFIRMED",
-        why: "no-evidence",
-      });
+      ).toEqual(left);
       expect(
         await fixture(() => [
           entryState(dataDir),
@@ -608,7 +611,7 @@ describe("embedded Postgres lifetime", () => {
           cause: "ENOENT",
         },
       ]);
-      // 모두 끝난 것을 이 시험이 따로 본 뒤 아무도 쥐지 않은 통로를 두어, 정리의 정지가 폴더를 지우게 한다.
+      // 모두 끝난 것을 이 시험이 따로 본 뒤 아무도 쥐지 않은 통로를 두어, 정리가 폴더가 놓인 것을 보게 한다. 정지는 다시 하지 않고 같은 답을 준다.
       expect(
         await status(() =>
           awaitClusterUse(witness, clusterReleaseMs, realClock)
@@ -616,6 +619,7 @@ describe("embedded Postgres lifetime", () => {
       ).toEqual({ state: "released" });
       vi.unstubAllEnvs();
       await fixture(() => prepareClusterUse(dataDir, realClock));
+      expect(await embeddedFailure(owner.end(owned))).toEqual(left);
     }
   );
 

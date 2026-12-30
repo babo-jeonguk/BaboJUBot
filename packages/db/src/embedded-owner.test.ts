@@ -5,7 +5,12 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { attemptAll, isDisconnect } from "@babojubot/contracts";
+import {
+  attemptAll,
+  hasErrorCode,
+  isDisconnect,
+  orIfMissing,
+} from "@babojubot/contracts";
 import {
   TestEvidenceFailure,
   only,
@@ -388,7 +393,7 @@ describe(
       expect(await ownedStates()).toEqual(["closed"]);
     });
 
-    // 한 프로세스가 같은 폴더를 동시에 두 번 열어도 주인 연결은 하나만 남는다. 앞 연결을 덮어 잃으면 내려놓을 때 닫지 못한다.
+    // 한 프로세스가 같은 폴더를 동시에 두 번 열어도 주인은 하나다. 진 쪽은 제가 연 연결을 닫는다.
     it("keeps a single owner connection when one process opens the same folder twice at once", async () => {
       const { base } = await ownTemporaryFolder();
       const dataDir = await folderIn(base);
@@ -426,9 +431,48 @@ describe(
           detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
         }),
       ]);
-      expect(await ownedStates()).toEqual(["open"]);
+      const open = async () =>
+        (await ownedStates()).filter((state) => state === "open");
+      expect(await open()).toEqual(["open"]);
       await owner.end(cluster);
+      expect(await open()).toEqual([]);
+    });
+
+    // 만들 때 얻은 자격은 시작 하나의 것이다. 거절된 두 번째 시작이 그것을 놓으면 도는 Postgres가 주인 없는 폴더에 남는다.
+    it("refuses a second start with the options of a running temporary cluster, and leaves the first its folder", async () => {
+      await ownTemporaryFolder();
+      const options = await ownedEphemeralCluster();
+      const { stop } = await startOwned(options);
+      expect(
+        await startEmbeddedCluster(options, realClock).then(
+          () => "started",
+          (error: unknown) => error
+        )
+      ).toEqual(
+        failureOf(EmbeddedPostgresFailure, {
+          detail: { code: "EMBEDDED_IN_USE", ownerPid: process.pid },
+        })
+      );
+      expect(await ownedStates()).toEqual(["open"]);
+      await stop();
       expect(await ownedStates()).toEqual(["closed"]);
+    });
+
+    it("leaves a later cluster in the same folder alone when an earlier stop is called again", async () => {
+      const { base } = await ownTemporaryFolder();
+      const options = { dataDir: await folderIn(base), persistent: true };
+      let first: EmbeddedCluster | undefined;
+      const earlier = await acquireEmbeddedCluster(owner, options, {
+        start: async () =>
+          (first = await startEmbeddedCluster(options, realClock)),
+      });
+      await owner.end(earlier);
+      const { stop } = await startOwned(options);
+      await owner.step("OWNER_CONNECTION_CLOSE", () =>
+        present(first, "the first cluster").stop()
+      );
+      expect(await ownedStates()).toEqual(["closed", "open"]);
+      await stop();
     });
 
     // 임시 cluster는 Postgres를 멈춘 뒤 폴더 지우기가 실패해도 주인 연결을 닫는다(둘은 서로 독립이다).
@@ -866,6 +910,57 @@ describe(
         })
       );
       expect(inject.listened).toEqual([]);
+    });
+
+    // 살피는 동안 다른 프로세스가 그 폴더를 가져갔다 놓을 수 있다. 지울지는 얻은 자격의 앞 주인으로 정한다.
+    it("keeps a leftover that a persistent owner took while it was looked at", async () => {
+      const { base } = await ownTemporaryFolder();
+      const handle = socketIn(base);
+      const dataDir = path.join(base, "babojubot-pg-left");
+      const record = (generation: number, persistent: boolean, at: string) =>
+        fs.writeFileSync(
+          path.join(`${dataDir}.owner`, String(generation)),
+          JSON.stringify({ pid: process.pid, persistent, handle: at })
+        );
+      await owner.step("OWNER_RECORD_IO", async () => {
+        fs.mkdirSync(dataDir);
+        fs.mkdirSync(`${dataDir}.owner`);
+        record(1, false, handle);
+      });
+      const held: net.Socket[] = [];
+      injectUntilCleanup("connectHeld", { at: handle, held });
+      const clock = manualClock();
+      const next = owner.acquire(
+        () => ephemeralCluster(clock),
+        { removeFolders: (made) => [made.dataDir, `${made.dataDir}.owner`] },
+        "the next temporary cluster folder"
+      );
+      await owner.step("OWNER_CHECK_ARMED", () => clock.whenScheduled(5_000));
+      const later = path.join(base, `babojubot-owner-${"1".repeat(16)}.sock`);
+      await owner.step("OWNER_RECORD_IO", async () => record(2, true, later));
+      only(held, "the held check").destroy(
+        Object.assign(new Error("injected: nobody listens"), {
+          code: "ECONNREFUSED",
+        })
+      );
+      await owner.within(next, "EPHEMERAL_OPTIONS");
+      expect(
+        await owner.step("OWNER_RECORD_IO", async () => ({
+          folder: entryState(dataDir),
+          records: orIfMissing(
+            () => fs.readdirSync(`${dataDir}.owner`),
+            hasErrorCode("ENOENT"),
+            []
+          ).map((name) =>
+            fs.readFileSync(path.join(`${dataDir}.owner`, name), "utf8")
+          ),
+        }))
+      ).toEqual({
+        folder: "present",
+        records: [
+          JSON.stringify({ pid: process.pid, persistent: true, handle: later }),
+        ],
+      });
     });
 
     it("drops the limit of its check once the owner answers or is gone", async () => {
