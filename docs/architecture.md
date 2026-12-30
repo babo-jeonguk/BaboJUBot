@@ -87,7 +87,7 @@ apps/server ──> @babojubot/db ─────────┐
 
 | `@babojubot/process` Entry Point | Exports | Allowed Consumers |
 | --- | --- | --- |
-| `@babojubot/process` | `launchTree`, `runTree`, `runForAnswer`, `unconfirmedEnd`, `TreeLaunchRefused`, `prepareSupervisor`, `ensureSupervisor`, `requireSupervisor`, `runCommand`, `readCommand`, `boundChild`, `Clock`, `realClock` | Product code, dev scripts, tests |
+| `@babojubot/process` | `launchTree`, `runTree`, `runForAnswer`, `unconfirmedEnd`, `TreeLaunchRefused`, `prepareSupervisor`, `ensureSupervisor`, `requireSupervisor`, `runCommand`, `readCommand`, `boundChild`, `Clock`, `pauseOn`, `repeatOn`, `realClock` (in product code, chosen only by `apps/server/src/main.ts` and handed on as `clock`) | Product code, dev scripts, tests |
 | `/remove-folder` | Folder deletion (retries transient Windows locks only), and which file failures are transient | Product code, dev scripts, tests |
 | `/test-cleanup` | Test process and folder cleanup (`folderRemoval`, `awaitedLater`, `endLifeline`, etc.), the wait for a server state through its organization Events (`readOnEvent`), and dev-script waits (`pollFor`, `boundedBy`, `ownedUntil`, `observeWithin`) | Dev scripts, tests |
 | `/owned-test` | `ownedTest`: one node:test test as one round of a tiered owner, refused (with the same `suiteRefusal` as Vitest) unless the node runner's suite context covers its tier | node:test tests |
