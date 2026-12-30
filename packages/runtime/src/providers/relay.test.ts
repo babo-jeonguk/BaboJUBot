@@ -2043,7 +2043,10 @@ describe("isolated run relay", needs("file-path-socket"), () => {
             // 첫 주소의 시한은 붙잡은 자리(이 시험이 연 중계의 호출 문맥)에서 지나게 해야 다음 주소 시도도 붙잡기에 걸린다.
             if (firstLimit.passed) return;
             firstLimit.passed = awaitedLater(
-              connectLimitArmed(clock).then(() => clock.advance(connectLimitMs))
+              folders.step("RELAY_CONNECT_LIMIT_ARMED", async () => {
+                await clock.whenScheduled(connectLimitMs);
+                clock.advance(connectLimitMs);
+              })
             );
           }
         )
