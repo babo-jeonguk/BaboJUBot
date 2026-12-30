@@ -962,11 +962,11 @@ describe("a Postgres left by a killed process", () => {
           "create table kept (value int); insert into kept values (7)"
         )
       );
-      expect(late.programsRun()).toBe(true);
+      expect(late.programsHold()).toBe(true);
       await late.endLeader();
       await owner.end(server);
-      await late.programsEnded();
-      // Postgres의 프로그램은 모두 놓았지만 실행기는 아직 쥐고 있다.
+      await late.programsLetGo();
+      // Postgres만 물려받는 통로는 아무도 쥐지 않는데, 제품의 통로는 실행기가 아직 쥐고 있다.
       expect(await status(cluster.look)).toEqual({ state: "held" });
 
       // 앞의 것을 기다리는 시한은 시험이 움직인다: 쥐고 있는 동안에는 지나지 않는다.

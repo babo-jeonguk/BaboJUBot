@@ -28,8 +28,8 @@ declare module "@babojubot/process/test-support" {
     LATE_SUPERVISOR_MADE: Record<string, never>;
     /** 실행기가 시킨 대로 대표를 끝내고 알리기까지. */
     LATE_SUPERVISOR_LEADER_ENDED: Record<string, never>;
-    /** Postgres의 프로그램이 모두 끝나 시험의 통로를 놓기까지. */
-    PROGRAMS_ENDED: Record<string, never>;
+    /** Postgres만 물려받는 통로를 아무도 쥐지 않기까지. */
+    PROGRAMS_LET_GO: Record<string, never>;
   }
 }
 
@@ -45,10 +45,10 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
   file: string;
   /** Postgres를 띄운 실행기에 대표를 강제로 끝내게 하고, 끝났다는 알림을 기다린다. */
   endLeader: () => Promise<void>;
-  /** Postgres의 프로그램 하나라도 도는지. 실행기는 세지 않는다. */
-  programsRun: () => boolean;
-  /** Postgres의 프로그램이 모두 끝나기를 기다린다. */
-  programsEnded: () => Promise<unknown>;
+  /** Postgres만 물려받는 통로를 지금 쥔 프로그램이 있는지. 실행기는 이 통로를 쥐지 않는다. */
+  programsHold: () => boolean;
+  /** 그 통로를 아무도 쥐지 않기를 기다린다. */
+  programsLetGo: () => Promise<unknown>;
   tellServerEnd: () => void;
 }> {
   const leaderEnded = owner.signal();
@@ -84,7 +84,7 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
   // Postgres만 물려받는 통로다: 중계가 Postgres로 바뀔 셸에서 열게 하므로 실행기는 쥐지 않는다.
   const programs = path.join(folder, "programs");
   await makeFifo(owner, programs);
-  const programsRun = () => {
+  const programsHold = () => {
     const seen = pipeWriters(programs);
     switch (seen.state) {
       case "held":
@@ -116,13 +116,13 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
       connected().write(encodeMessage("kill-leader"));
       await owner.wait(leaderEnded.arrived, "LATE_SUPERVISOR_LEADER_ENDED");
     },
-    programsRun,
-    programsEnded: () =>
+    programsHold,
+    programsLetGo: () =>
       owner.step(
-        "PROGRAMS_ENDED",
-        // 남의 자식이라 끝을 알리는 사건은 없다.
+        "PROGRAMS_LET_GO",
+        // 통로를 놓은 것을 알리는 사건은 없다.
         (signal) =>
-          pollFor(() => (programsRun() ? undefined : true), {
+          pollFor(() => (programsHold() ? undefined : true), {
             intervalMs: 20,
             signal,
             timers: realClock,
