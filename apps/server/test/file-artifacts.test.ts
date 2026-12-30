@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { writeFile, rm, symlink, mkdir, stat, link } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -338,7 +339,7 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   await t.drain();
   await t.stopServer();
   await owner.step("FILE_ARTIFACTS_PREPARE", () =>
-    removeFolder(path.dirname(workspace.cwd))
+    removeFolder(path.dirname(workspace.cwd), { clock: realClock })
   );
   const restarted = await serveTest(owner, {
     db: t.db,
@@ -395,7 +396,7 @@ it("starts and serves other organizations when one organization's folder path is
     "shared"
   );
   await owner.step("FILE_ARTIFACTS_PREPARE", async () => {
-    await removeFolder(brokenShared);
+    await removeFolder(brokenShared, { clock: realClock });
     await writeFile(brokenShared, "폴더 자리에 놓인 파일");
   });
 

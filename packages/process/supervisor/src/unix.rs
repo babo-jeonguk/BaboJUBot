@@ -1,13 +1,18 @@
 use crate::attempt;
 use crate::leftover::{
     Cause, Ended, LeftProgram, Leftover, OsFailure, PROGRAMS_LISTED, Place, ProgramsLeft,
-    StopFailure, StopResult, after_failures,
+    StopFailure, StopResult, after_failures, end_messages,
 };
 use crate::marked::{self, Holder};
-use crate::protocol::{self, Channel, Exit, First, Read, Termination, Tree};
+use crate::protocol::{
+    self, Channel, Exit, First, HoldRefused, Read, Refusal, Termination, Tree, Witness,
+};
 use crate::recorded::{self, Recorded};
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1023,6 +1028,32 @@ fn start_program(
     }
 }
 
+/// The program gets the input itself. This copy is kept from it: it is closed when the program starts (`FD_CLOEXEC`).
+fn held_stream(witness: Witness) -> Result<File, HoldRefused> {
+    match witness {
+        Witness::Input => held_pipe(io::stdin()),
+        Witness::Output => Err(HoldRefused::Unsupported),
+    }
+}
+
+fn held_pipe(input: impl AsFd) -> Result<File, HoldRefused> {
+    let held = input.as_fd().try_clone_to_owned();
+    let held = File::from(held.map_err(HoldRefused::Failed)?);
+    let about = held.metadata().map_err(HoldRefused::Failed)?;
+    if !about.file_type().is_fifo() {
+        return Err(HoldRefused::NotAPipe);
+    }
+    // SAFETY: fcntl reads the flags of a descriptor this value owns.
+    let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(HoldRefused::Failed(io::Error::last_os_error()));
+    }
+    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+        return Err(HoldRefused::NotWritable);
+    }
+    Ok(held)
+}
+
 fn release_standard_streams() {
     // SAFETY: open, dup2 and close on descriptors this process owns.
     unsafe {
@@ -1109,12 +1140,19 @@ pub fn run() -> i32 {
     let start_request = match protocol::read_start(&mut control, &Signals) {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
-            protocol::write_end(&mut control, &end_left(clean));
+            protocol::write_end(&mut control, &end_messages(&end_left(clean)));
             return protocol::leave(&control, 0);
         }
         protocol::StartRequest::Ended => return protocol::leave(&control, 1),
-        protocol::StartRequest::Refused(why) => {
-            control.write_message(&format!("failed: {why}"));
+        protocol::StartRequest::Refused(refusal) => {
+            control.write_message(&refusal.message());
+            return protocol::leave(&control, 1);
+        }
+    };
+    let witness = match start_request.witness.map(held_stream).transpose() {
+        Ok(witness) => witness,
+        Err(refused) => {
+            control.write_message(&Refusal::Hold(refused).message());
             return protocol::leave(&control, 1);
         }
     };
@@ -1137,7 +1175,7 @@ pub fn run() -> i32 {
     }));
     control.write_message(&format!("ok {}", leader.pid));
     release_standard_streams();
-    protocol::supervise(&mut control, &mut leader, &Signals, start_request)
+    protocol::supervise(&mut control, &mut leader, &Signals, start_request, witness)
 }
 
 #[cfg(all(test, target_os = "linux"))]

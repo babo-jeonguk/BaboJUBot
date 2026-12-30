@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
@@ -59,6 +60,8 @@ for (const kind of ["antigravity", "opencode"] as const)
           : createOpenCodeProvider)({
           dataDir,
           command: fake(`${kind}-simulator.mjs`),
+          clock: realClock,
+          now: () => new Date(),
         }).adapter,
       finishes: saying("진행 상황을 알려 주세요"),
       worksUntilCancelled: saying("실행 유지 연습"),
@@ -95,6 +98,8 @@ describeRuntimeContract(
           "--recording",
           path.resolve("test-fixtures/antigravity-recorded.json"),
         ],
+        clock: realClock,
+        now: () => new Date(),
       }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
@@ -122,6 +127,7 @@ describeRuntimeContract(
           "--recording",
           path.resolve("test-fixtures/opencode-recorded.json"),
         ],
+        clock: realClock,
       }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
@@ -160,6 +166,7 @@ describeRuntimeContract(
           "--store",
           dataDir,
         ],
+        clock: realClock,
       }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
@@ -193,6 +200,7 @@ describeRuntimeContract(
           "--store",
           dataDir,
         ],
+        clock: realClock,
       }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),
@@ -226,6 +234,7 @@ describeRuntimeContract(
           "--store",
           dataDir,
         ],
+        clock: realClock,
       }).adapter,
     finishes: saying("진행 상황을 알려 주세요"),
     worksUntilCancelled: saying("실행 유지 연습"),

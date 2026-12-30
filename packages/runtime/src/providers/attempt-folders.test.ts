@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { only } from "@babojubot/contracts/testing";
 import { readdir, readFile, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -296,6 +297,8 @@ async function antigravity(root: string) {
   const provider = createAntigravityProvider({
     dataDir: root,
     command: [...fake("replay.mjs"), fixture],
+    clock: realClock,
+    now: () => new Date(),
   });
   const input = {
     ...request(),
@@ -324,6 +327,7 @@ describe("an attempt folder that cannot be removed", () => {
         ...fake("replay.mjs"),
         path.resolve("test-fixtures/claude-finish.synthetic.json"),
       ],
+      clock: realClock,
     });
     const input = request();
     const logged = diagnostics();
@@ -354,6 +358,7 @@ describe("an attempt folder that cannot be removed", () => {
     const provider = createOpenCodeProvider({
       dataDir: root,
       command: fake("opencode-simulator.mjs"),
+      clock: realClock,
     });
     const input = request();
     const logged = diagnostics();
@@ -416,6 +421,7 @@ describe("an OpenCode server that cannot be prepared", () => {
     const provider = createOpenCodeProvider({
       dataDir: root,
       command: fake("opencode-simulator.mjs"),
+      clock: realClock,
     });
     const fault = inTemporary({
       write: path.join("plugins", "babojubot-organization-keys.js"),
@@ -452,7 +458,14 @@ describe("an attempt whose programs were not confirmed ended", () => {
         { mode: 0o600 }
       );
     });
-    return { root, provider: createClaudeProvider({ dataDir: root, command }) };
+    return {
+      root,
+      provider: createClaudeProvider({
+        dataDir: root,
+        command,
+        clock: realClock,
+      }),
+    };
   }
 
   it("keeps the Claude Code attempt folder without its credential copy, and says where and why", async () => {
@@ -505,6 +518,7 @@ describe("an attempt whose programs were not confirmed ended", () => {
     const provider = createOpenCodeProvider({
       dataDir: root,
       command: fake("opencode-simulator.mjs"),
+      clock: realClock,
     });
     diagnostics();
     // 서버마다 자기에게 준 설정 폴더와, 그 실행의 기록 이름.
@@ -604,7 +618,13 @@ describe("an attempt folder being removed", () => {
       "ATTEMPT_FOLDERS_FOLDER"
     );
     const attempt = attemptFolder(
-      { home, parent: home, name: "babojubot-attempt", container: false },
+      {
+        home,
+        parent: home,
+        name: "babojubot-attempt",
+        container: false,
+        clock: realClock,
+      },
       { kind: "attempt folder", connection: "test" }
     );
     return { folder: attempt.path, attempt };

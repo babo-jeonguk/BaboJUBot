@@ -2,11 +2,11 @@
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { watchDiagnostics } from "../src/diagnostic-watch-support.ts";
 import { tieredRoundsOn } from "../src/tiered-owner-support.ts";
-import { realMonotonicClock } from "../src/within-support.ts";
+import { realClock } from "../src/clock.ts";
 
 const levels = ["info", "warn", "error"] as const;
 
-const rounds = tieredRoundsOn(realMonotonicClock, "quick");
+const rounds = tieredRoundsOn(realClock, "quick");
 rounds.open();
 for (const level of levels) diagnostic(level, "watch.before", "it is shown");
 const watched = watchDiagnostics(rounds.owner, ...levels);

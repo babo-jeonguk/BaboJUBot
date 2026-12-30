@@ -4,20 +4,20 @@ import { invariantBroken, settled } from "@babojubot/contracts";
 import {
   endLimitMs,
   onlyOutsideLeft,
+  portsOf,
   SpawnStartFailure,
   superviseTree,
   TreeStopFailure,
   type RecordedSupervisor,
   type SupervisedTree,
   type TreeLaunch,
+  type TreeProgram,
   type TreeSignal,
-  type TreeStdio,
   type TreeStreams,
 } from "./supervised.ts";
 import { collectOutput } from "./collect-output.ts";
 import { ForeignMarker } from "./lease.ts";
-import { realClock, type Clock } from "./clock.ts";
-import { TimeoutFailure, withinOn } from "./within.ts";
+import { TimeoutFailure, withinOn, type Timers } from "./within.ts";
 import {
   prepareSupervisor,
   supervisorLaunch,
@@ -70,8 +70,8 @@ export function requireSupervisor() {
 }
 
 /** 이 프로세스가 아직 준비하지 못했으면 준비한다. 이미 준비했으면 다시 시험하지 않는다. */
-export async function ensureSupervisor() {
-  if (supervisorUnavailable() !== undefined) await prepareSupervisor();
+export async function ensureSupervisor(clock: Timers) {
+  if (supervisorUnavailable() !== undefined) await prepareSupervisor({ clock });
   requireSupervisor();
 }
 
@@ -95,9 +95,8 @@ export type LaunchedTree<Pipes extends TreePipes = TreePipes> = SupervisedTree &
   Pipes;
 
 /** 띄우지 못한 프로그램의 자리에는 쓰면 버리고 읽으면 바로 끝나는 통로를 준다. 까닭은 `started`가 알린다. */
-function pipesOf(stdio: TreeStdio, streams: TreeStreams): TreePipes {
-  const [stdin, stdout, stderr] =
-    stdio === "pipe" ? ["pipe", "pipe", "pipe"] : stdio;
+function pipesOf(options: TreeLaunch, streams: TreeStreams): TreePipes {
+  const [stdin, stdout, stderr] = portsOf(options);
   const output = (port: unknown, stream: Readable | undefined) =>
     port === "pipe" ? (stream ?? Readable.from([])) : null;
   return {
@@ -167,7 +166,7 @@ export function launchTree(
 export function launchTree(options: TreeLaunch): LaunchedTree;
 export function launchTree(options: TreeLaunch): LaunchedTree {
   const { tree, streams } = supervised(options);
-  return { ...tree, ...pipesOf(options.stdio, streams) };
+  return { ...tree, ...pipesOf(options, streams) };
 }
 
 /** 트리가 끝났는데 출력이 닫히지 않았다(트리 밖의 누군가가 쥠). */
@@ -191,13 +190,11 @@ export type TreeRun =
       stopped?: "limit" | "aborted" | "output";
     };
 
-export type TreeRunOptions = Omit<TreeLaunch, "stdio"> & {
+export type TreeRunOptions = TreeProgram & {
   limitMs: number;
   signal?: AbortSignal;
   maxOutputBytes: number;
   overflow: "stop" | "truncate";
-  /** 상한을 재는 시계(기본 실제 시계). */
-  clock?: Clock;
 };
 
 /**
@@ -278,8 +275,8 @@ export async function unconfirmedEnd(
 }
 
 async function collectRun(options: TreeRunOptions): Promise<TreeOutcome> {
-  const { clock = realClock, ...launch } = options;
-  const tree = launchTree({ ...launch, stdio: ["ignore", "pipe", "pipe"] });
+  const { clock } = options;
+  const tree = launchTree({ ...options, stdio: ["ignore", "pipe", "pipe"] });
   let stopped: "limit" | "aborted" | "output" | undefined;
   const { promise: stopRequested, resolve: requestStop } =
     Promise.withResolvers<void>();
@@ -324,7 +321,7 @@ async function collectRun(options: TreeRunOptions): Promise<TreeOutcome> {
     // 트리가 끝났으니 출력이 닫히지 않으면 트리 밖의 누군가가 쥔 것이다.
     try {
       await withinOn(
-        realClock,
+        clock,
         Promise.all([stdout.closed, stderr.closed]).then(() => undefined),
         endLimitMs,
         () => new OutputOpenAfterEnd(endLimitMs)

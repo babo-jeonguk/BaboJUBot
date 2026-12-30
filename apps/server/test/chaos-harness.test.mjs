@@ -2,10 +2,10 @@
 // 예산 제한, 결과 판정, 증거 검사, 그리고 가짜 연결·임시 홈·임시 DB로 강제 종료·시간 초과·중단 뒤 정리를 본다.
 import { spawn } from "node:child_process";
 import http from "node:http";
-import { readFileSync, statSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { closeSync, openSync, readFileSync, statSync } from "node:fs";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   claimLiveRun,
   createLedger,
@@ -35,6 +35,7 @@ import {
 import {
   chaosEnvironment,
   chaosServer,
+  ChaosServerFailure,
   folderOutcome,
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
@@ -46,14 +47,18 @@ import {
   settled,
 } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
-import { awaitClusterEnd } from "@babojubot/db/admin";
+import {
+  awaitClusterUse,
+  clusterReleaseMs,
+  notReleased,
+} from "@babojubot/db/admin";
 import {
   launchTree,
   listeningAddress,
   prepareSupervisor,
   realClock,
 } from "@babojubot/process";
-import { watchClusterEnd } from "@babojubot/db/testing";
+import { ownTemporaryClusters, watchClusterUse } from "@babojubot/db/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { entryState, manualClock } from "@babojubot/process/test-support";
@@ -65,11 +70,35 @@ import {
 import { bodyTierMs, stageTierMs } from "@babojubot/process/test-tiers";
 import { testedRound } from "./support.ts";
 import { testRunFolder } from "@babojubot/process/run-folder";
-import { openClusterEnd } from "@babojubot/db/cluster-end";
+import { openClusterUse } from "@babojubot/db/cluster-use";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { gatedRun } from "../../../scripts/live/test-fixtures/gated-run.ts";
 
 const owner = testFolders({ tier: "system" });
+
+/** 폴더가 놓이기를 기다리기 시작할 때마다 부른다. 한 번만 보는 것(상한 0)은 알리지 않는다. */
+const looks = vi.hoisted(() => ({
+  onWait: /** @type {((dataDir: string) => void) | undefined} */ (undefined),
+  /** 있으면 다음 기다림 한 번은 도구가 준 시계 대신 이 시계로 폴더가 놓이기를 기다린다. */
+  waitClock: /** @type {import("@babojubot/process").Clock | undefined} */ (
+    undefined
+  ),
+}));
+vi.mock("@babojubot/db/admin", async (original) => {
+  /** @type {typeof import("@babojubot/db/admin")} */
+  const real = await original();
+  return {
+    ...real,
+    /** @type {typeof real.awaitClusterUse} */
+    awaitClusterUse: (dataDir, limitMs, clock) => {
+      if (limitMs <= 0) return real.awaitClusterUse(dataDir, limitMs, clock);
+      const { waitClock = clock } = looks;
+      looks.waitClock = undefined;
+      looks.onWait?.(dataDir);
+      return real.awaitClusterUse(dataDir, limitMs, waitClock);
+    },
+  };
+});
 
 const ids = scenes.map((s) => s.id);
 const launchAll = { scenes: ids, maxLiveRuns: 24 };
@@ -112,7 +141,7 @@ function sceneHomeMessage(detail) {
     case "HOME_STILL_THERE":
       return `the scene home ${detail.home} is still there although the scene server removed it`;
     case "HOME_POSTGRES_REMAINS":
-      return `Postgres of ${detail.home} was not seen to end (${detail.why})`;
+      return `Postgres of ${detail.home} was not seen to let go (${detail.why})`;
   }
 }
 
@@ -130,23 +159,24 @@ class SceneHomeFailure extends Error {
 const homePostgres = (/** @type {string} */ home) =>
   path.join(home, "postgres");
 
-/** @param {string} home @param {import("@babojubot/db/admin").ClusterEnd} seen */
-const requireHomePostgresEnded = (home, seen) => {
-  if (seen.end === "unconfirmed")
+/** @param {string} home @param {import("@babojubot/db/admin").ClusterUse} use */
+const requireHomePostgresReleased = (home, use) => {
+  const seen = notReleased(use);
+  if (seen)
     throw new SceneHomeFailure(
-      { code: "HOME_POSTGRES_REMAINS", home, why: seen.why },
-      { cause: seen.cause }
+      { code: "HOME_POSTGRES_REMAINS", home, why: seen.state },
+      "cause" in seen ? { cause: seen.cause } : undefined
     );
 };
 
 /**
- * 지워질 홈의 Postgres의 끝을 보도록 그 통로를 미리 연다. 제품은 cluster를 만들기 전에 통로를 만들므로, 서버가 끝난 뒤에 통로가 없으면 그
+ * 지워질 홈을 Postgres가 놓았는지 보도록 그 통로를 미리 연다. 제품은 cluster를 만들기 전에 통로를 만들므로, 서버가 끝난 뒤에 통로가 없으면 그
  * 홈에서 Postgres를 띄운 적이 없다.
  * @param {string} home
  */
-const openHomePostgresEnd = (home) =>
+const openHomePostgresUse = (home) =>
   orIfMissing(
-    () => openClusterEnd(homePostgres(home)),
+    () => openClusterUse(homePostgres(home)),
     hasErrorCode("ENOENT"),
     undefined
   );
@@ -159,11 +189,11 @@ function acquireSceneServer(by, home, create, releaseCap = limits.cleanupMs) {
   return by.acquire(
     async () => create(),
     async (server, deadline) => {
-      /** @type {ReturnType<typeof openHomePostgresEnd>} */
+      /** @type {ReturnType<typeof openHomePostgresUse>} */
       let postgres;
       await attemptAll([
         () => {
-          postgres = openHomePostgresEnd(home);
+          postgres = openHomePostgresUse(home);
         },
         async () => {
           const { home: end } = await deadline.within(
@@ -176,7 +206,7 @@ function acquireSceneServer(by, home, create, releaseCap = limits.cleanupMs) {
             throw new SceneHomeFailure({ code: "HOME_STILL_THERE", home });
         },
         () => {
-          if (postgres) requireHomePostgresEnded(home, postgres.look());
+          if (postgres) requireHomePostgresReleased(home, postgres.look());
         },
         () => postgres?.close(),
       ]);
@@ -795,8 +825,8 @@ describe("chaos harness on a fake connection", () => {
   it("stops a scene at its time limit after a forced kill and cleans the server, database, and home", async () => {
     /** @type {string | undefined} */
     let home;
-    /** @type {ReturnType<typeof watchClusterEnd> | undefined} */
-    let postgresEnd;
+    /** @type {ReturnType<typeof watchClusterUse> | undefined} */
+    let postgresUse;
     // 실행의 시한은 시험 시계로 잰다: 본문이 멈춤을 기다리기 시작한 뒤 장면 시한만큼 민다.
     const clock = manualClock();
     const held = owner.signal();
@@ -809,9 +839,9 @@ describe("chaos harness on a fake connection", () => {
         home = ctx.home;
         const org = await sceneTools.setupOrg(ctx, "Chaos hang");
         await sceneTools.startLongRun(ctx, org);
-        // 서버만 강제로 끝낸다. 내장 DB는 남는다.
+        // 서버만 강제로 끝낸다. 내장 DB는 감독 실행기가 끈다.
         await ctx.server.kill();
-        postgresEnd = watchClusterEnd(owner, {
+        postgresUse = watchClusterUse(owner, {
           dataDir: homePostgres(ctx.home),
         });
         held.fire();
@@ -829,11 +859,10 @@ describe("chaos harness on a fake connection", () => {
       unless: run,
     });
     const sceneHome = present(home, "the home of the scene");
-    const seenPostgresEnd = present(
-      postgresEnd,
+    const seenPostgresUse = present(
+      postgresUse,
       "the watch of the scene's Postgres"
     );
-    expect(seenPostgresEnd()).toMatchObject({ why: "held" });
     clock.advance(limits.sceneMs);
     const { summary } = await owner.within(run, "CHAOS_RUN");
     const [scene] = summary.scenes;
@@ -855,7 +884,8 @@ describe("chaos harness on a fake connection", () => {
       serverStopped: true,
       home: "removed",
       harness: "removed",
-      postgresLeft: true,
+      // 실행기가 정리보다 먼저 껐으면 거짓이다. 남은 것을 본 정리는 아래 `waits until the folder of a killed server`가 본다.
+      postgresLeft: expect.any(Boolean),
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
       commandsSeen: 0,
@@ -863,7 +893,7 @@ describe("chaos harness on a fake connection", () => {
       problems: 0,
       failures: [],
     });
-    expect(seenPostgresEnd()).toEqual({ end: "ended" });
+    expect(seenPostgresUse()).toEqual({ state: "released" });
     expect(entryState(sceneHome)).toBe("absent");
   });
 
@@ -1583,10 +1613,10 @@ describe("chaos harness on a fake connection", () => {
       scene.cleanup,
       `the scene server using ${madeHome} was not confirmed ended, so its home is kept`
     ).toMatchObject({ serverStopped: true, harness: "removed" });
-    requireHomePostgresEnded(
+    requireHomePostgresReleased(
       madeHome,
       await owner.step("CHAOS_HOME_POSTGRES", () =>
-        awaitClusterEnd(homePostgres(madeHome), 0)
+        awaitClusterUse(homePostgres(madeHome), 0, realClock)
       )
     );
     owner.adopt(madeHome);
@@ -1630,7 +1660,7 @@ describe("chaos harness on a fake connection", () => {
           database: "persistent",
           readyMs: limits.serverReadyMs,
           timers: realClock,
-          prepare: prepareSupervisor,
+          prepare: () => prepareSupervisor({ clock: realClock }),
           launch: (options) => {
             const tree = launchTree(options);
             launched.fire();
@@ -1729,6 +1759,156 @@ describe("scene server cleanup", () => {
       );
       expect(disposed).toBe(1);
       expect(entryState(harnessDir)).toBe("present");
+    }
+  );
+
+  /**
+   * 실제 장면 서버를 띄운다. 임시 DB는 이 시험의 임시 폴더에 생긴다.
+   * @param {"persistent" | "ephemeral"} database
+   */
+  const startedScene = async (database) => {
+    const temp = await owner.within(owner.make("bbjb-ct-"), "CHAOS_FOLDER");
+    owner.restore(() => {
+      vi.unstubAllEnvs();
+    }, "restoring the environment");
+    vi.stubEnv("TMPDIR", temp);
+    const clusters = ownTemporaryClusters(owner, temp);
+    const harnessDir = await owner.within(
+      owner.make("chaos-temporary-"),
+      "CHAOS_FOLDER"
+    );
+    const home = path.join(harnessDir, "home");
+    await owner.step("CHAOS_FOLDER", () => mkdir(home));
+    const server = await owner.within(
+      acquireSceneServer(owner, home, () =>
+        chaosServer({
+          home,
+          harnessDir,
+          connection: "fake-live",
+          database,
+          readyMs: limits.serverReadyMs,
+          timers: realClock,
+          prepare: () => prepareSupervisor({ clock: realClock }),
+          launch: launchTree,
+        })
+      ),
+      "CHAOS_SCENE_SERVER"
+    );
+    await owner.step("CHAOS_SERVER_START", (signal) => server.start(signal), {
+      cap: stageTierMs.boot,
+      cancel: { endMs: limits.cleanupMs },
+    });
+    const [made, ...others] =
+      database === "persistent" ? [homePostgres(home)] : clusters.dataDirs();
+    expect(others).toEqual([]);
+    const dataDir = present(made, "the Postgres of the scene");
+    const seen = watchClusterUse(owner, { dataDir });
+    return { server, clusters, dataDir, seen };
+  };
+  const killed = (/** @type {{ kill: () => Promise<unknown> }} */ server) =>
+    owner.step("CHAOS_SERVER_KILLED", () => server.kill());
+  const disposal = { cap: limits.cleanupMs };
+
+  it(
+    "removes the temporary Postgres of a killed server",
+    needs("fifo"),
+    async () => {
+      const { server, clusters, seen } = await startedScene("ephemeral");
+      await killed(server);
+      await owner.step("CHAOS_SCENE_DISPOSE", () => server.dispose(), disposal);
+      expect(seen()).toEqual({ state: "released" });
+      expect(clusters.dataDirs()).toEqual([]);
+    }
+  );
+
+  // 감독 실행기가 놓는 때는 정할 수 없다. 이 시험이 같은 통로를 함께 쥐고, 정리가 기다리기 시작한 뒤에 놓는다.
+  // 놓이기를 기다리는 시한은 시험이 움직인다: 쥐고 있는 동안에는 지나지 않는다.
+  it.each(/** @type {const} */ (["persistent", "ephemeral"]))(
+    "waits until the folder of a killed server's %s Postgres is let go, and removes it",
+    needs("fifo"),
+    async (database) => {
+      const { server, dataDir, seen } = await startedScene(database);
+      const held = owner.acquire(
+        () => ({ fd: openSync(`${dataDir}.owner/alive`, "r+") }),
+        async ({ fd }) => closeSync(fd),
+        "the pipe held with Postgres"
+      );
+      await killed(server);
+      const waits = owner.signal();
+      const clock = manualClock();
+      looks.waitClock = clock;
+      looks.onWait = (looked) => {
+        if (looked === dataDir) waits.fire();
+      };
+      owner.atClose(() => {
+        looks.onWait = undefined;
+        looks.waitClock = undefined;
+      });
+      const disposing = owner.acquire(
+        () => server.dispose(),
+        "ends by itself",
+        "the disposal of the scene server",
+        disposal
+      );
+      await owner.wait(waits.arrived, "CHAOS_RELEASE_AWAITED", {
+        unless: disposing,
+      });
+      await owner.step("CHAOS_RELEASE_AWAITED", () =>
+        clock.whenOnlyScheduled(10)
+      );
+      expect(seen()).toEqual({ state: "held" });
+      expect(entryState(dataDir)).toBe("present");
+      await owner.end(held);
+      expect(
+        await owner.step("CHAOS_SUPERVISOR_LET_GO", () =>
+          awaitClusterUse(dataDir, clusterReleaseMs, realClock)
+        )
+      ).toEqual({ state: "released" });
+      clock.advance(10);
+      expect(
+        await owner.within(disposing, "CHAOS_SCENE_DISPOSE")
+      ).toMatchObject({
+        postgres: database === "persistent",
+        home: "removed",
+      });
+      expect(entryState(dataDir)).toBe("absent");
+    }
+  );
+
+  it(
+    "fails the cleanup when the product left the temporary Postgres of a killed server",
+    needs("fifo"),
+    async () => {
+      const { server, clusters, dataDir } = await startedScene("ephemeral");
+      await killed(server);
+      // 증거가 없으면 놓였는지 볼 수 없어, 제품은 폴더를 남기고 알리기만 한다. 되돌려 두면 이 시험의 정리가 다시 치운다.
+      const evidence = `${dataDir}.owner/alive`;
+      const aside = `${dataDir}.aside`;
+      const moved = await owner.within(
+        owner.acquire(
+          async () => {
+            await rename(evidence, aside);
+            return { back: () => rename(aside, evidence) };
+          },
+          ({ back }) => back(),
+          "the moved evidence"
+        ),
+        "CHAOS_FOLDER"
+      );
+      const disposing = owner.acquire(
+        () => server.dispose(),
+        "ends by itself",
+        "the disposal of the scene server",
+        disposal
+      );
+      const failure = await owner.rejection(disposing, "CHAOS_SCENE_DISPOSE");
+      await owner.end(moved);
+      expect(failure).toEqual(
+        failureOf(ChaosServerFailure, {
+          detail: { code: "TEMPORARY_POSTGRES_KEPT", dataDirs: [dataDir] },
+        })
+      );
+      expect(clusters.dataDirs()).toEqual([dataDir]);
     }
   );
 

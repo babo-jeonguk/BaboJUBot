@@ -124,6 +124,7 @@ export async function brokenRun(
       runCommand(command, [...watched, ...args], {
         limitMs: stageTierMs.step,
         signal: stopped,
+        clock: realClock,
       }),
     { cancel: { endMs: stageTierMs.step } }
   );

@@ -116,6 +116,8 @@ async function providerCommand() {
 }
 const connection = factories[provider]({
   dataDir: home,
+  clock: realClock,
+  now: () => new Date(),
   command: await providerCommand(),
 });
 const chosen = await refuse(() =>
@@ -123,7 +125,7 @@ const chosen = await refuse(() =>
 );
 const stop = new AbortController();
 // 준비 확인도 프로그램을 띄운다. 감독 실행기는 서버 시작이 준비하므로 그 전에는 직접 준비한다.
-await prepareRunSupervisor();
+await prepareRunSupervisor(realClock);
 const ready = await connection.adapter.checkReadiness(stop.signal);
 console.log(JSON.stringify({ readiness: ready }));
 if (ready.status === "not_ready") process.exit(await afterOutput(1));
@@ -153,7 +155,7 @@ const idleScene = {
 };
 let scene = idleScene;
 let clockShiftMs = 0;
-const { work: serverWork, compactNow } = workWithCompactions();
+const { work: serverWork, compactNow } = workWithCompactions(realClock);
 /** @param {{ database: DatabaseHandle, workspace: string }} started */
 const startLiveServer = ({ database, workspace }) => {
   const sceneSignalWith = (/** @type {AbortSignal} */ signal) =>
@@ -171,7 +173,8 @@ const startLiveServer = ({ database, workspace }) => {
   return startServer({
     db: database.db,
     work: serverWork,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
+    clock: realClock,
     server: http.createServer(),
     dataDir: workspace,
     port: 0,
@@ -609,7 +612,8 @@ async function scenes({ database, server, commands }) {
 const passedAll = await withCheckServer(
   {
     prefix: "babojubot-live-",
-    openDatabase: openEphemeralDatabase,
+    openDatabase: () => openEphemeralDatabase(realClock),
+    timers: realClock,
     startServer: startLiveServer,
   },
   runScenes

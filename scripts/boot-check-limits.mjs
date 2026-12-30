@@ -1,6 +1,6 @@
 import {
-  clusterEndMs,
-  earlierEndMs,
+  clusterReleaseMs,
+  earlierReleaseMs,
   databaseLimits,
   fastStopGraceMs,
   initdbLimitMs,
@@ -24,16 +24,17 @@ export const ensureDatabaseMs =
   databaseLimits.create +
   databaseLimits.end;
 // 정지 한 번. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다.
-export const embeddedStopMs = treeStopLimitMs(fastStopGraceMs) + clusterEndMs;
+export const embeddedStopMs =
+  treeStopLimitMs(fastStopGraceMs) + clusterReleaseMs;
 
-// 새 폴더의 initdb나 앞 Postgres의 끝 기다리기 가운데 하나, 켜기 한 번, 앱 DB 만들기.
+// 새 폴더의 initdb나 앞 Postgres가 폴더를 놓기까지 가운데 하나, 켜기 한 번, 앱 DB 만들기.
 export const openStepMs =
-  Math.max(initdbLimitMs, earlierEndMs) + startLimitMs + ensureDatabaseMs;
+  Math.max(initdbLimitMs, earlierReleaseMs) + startLimitMs + ensureDatabaseMs;
 // 닫을 때 정지 한 번과, 그 뒤 모두 끝났는지 보기.
-export const closeStepMs = embeddedStopMs + clusterEndMs;
+export const closeStepMs = embeddedStopMs + clusterReleaseMs;
 
-// 서버를 모두 끈 뒤 내장 Postgres가 스스로 끝나기까지의 상한.
-export const cleanupTimeoutMs = earlierEndMs;
+// 서버를 모두 끈 뒤 내장 Postgres가 폴더를 놓기까지의 상한.
+export const cleanupTimeoutMs = earlierReleaseMs;
 
 // 끝낸 서버 단계마다 트리 끄기 한 번.
 export const serveStopMs = (count) => count * treeStopMs;

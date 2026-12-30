@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import type { Clock } from "./clock.ts";
 import { collectOutput } from "./collect-output.ts";
+import type { Timers } from "./within.ts";
 
 /**
  * Node.js `timeout`은 신호만 보내고 끝을 기다려, 신호를 무시하면 끝나지 않는다. 그래서 시한에 SIGKILL을 보내고 유예 뒤에도 끝나지 않으면 던진다.
@@ -49,20 +51,26 @@ export class BoundChildFailure extends Error {
 export function boundChild(
   child: WatchedChild,
   {
+    clock,
     limitMs,
     signal,
     graceMs = killGraceMs,
-  }: { limitMs: number; signal?: AbortSignal; graceMs?: number }
+  }: {
+    clock: Timers;
+    limitMs: number;
+    signal?: AbortSignal;
+    graceMs?: number;
+  }
 ): Promise<BoundedExit> {
   return new Promise((resolve, reject) => {
     let killed = false;
     let settled = false;
-    let grace: ReturnType<typeof setTimeout> | undefined;
+    let grace: unknown;
     const finish = (done: () => void) => {
       if (settled) return;
       settled = true;
-      clearTimeout(limit);
-      clearTimeout(grace);
+      clock.clearTimeout(limit);
+      clock.clearTimeout(grace);
       signal?.removeEventListener("abort", kill);
       done();
     };
@@ -71,7 +79,7 @@ export function boundChild(
       killed = true;
       // 이미 끝나 신호를 보내지 못해도 끝은 아래 exit가 알린다.
       child.kill("SIGKILL");
-      grace = setTimeout(
+      grace = clock.setTimeout(
         () =>
           finish(() =>
             reject(
@@ -85,7 +93,7 @@ export function boundChild(
         graceMs
       );
     };
-    const limit = setTimeout(kill, limitMs);
+    const limit = clock.setTimeout(kill, limitMs);
     signal?.addEventListener("abort", kill, { once: true });
     if (signal?.aborted) kill();
     child.on("error", (error) => {
@@ -99,6 +107,8 @@ export function boundChild(
 }
 
 type CommandOptions = {
+  /** 시한과, 끝을 기다리는 유예를 잰다. */
+  clock: Clock;
   limitMs: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -146,23 +156,24 @@ const textOf = (output: ReturnType<typeof collectOutput>) =>
 
 /** 닫혔는지 답한다. 기다리는 중에 취소되면 더 기다리지 않는다. */
 async function closesWithin(
+  clock: Timers,
   closed: Promise<unknown>,
   ms: number,
   signal: AbortSignal | undefined
 ) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timer: unknown;
   let giveUp = () => {};
   try {
     return await Promise.race([
       closed.then(() => true),
       new Promise<false>((resolve) => {
         giveUp = () => resolve(false);
-        timer = setTimeout(giveUp, ms);
+        timer = clock.setTimeout(giveUp, ms);
         signal?.addEventListener("abort", giveUp, { once: true });
       }),
     ]);
   } finally {
-    clearTimeout(timer);
+    clock.clearTimeout(timer);
     signal?.removeEventListener("abort", giveUp);
   }
 }
@@ -178,7 +189,7 @@ export async function readCommand(
     ...bound
   }: CommandOptions & { maxOutputBytes: number }
 ): Promise<BoundedRun> {
-  const deadline = performance.now() + bound.limitMs;
+  const deadline = bound.clock.now() + bound.limitMs;
   const child = spawn(file, [...args], {
     cwd,
     env,
@@ -190,8 +201,9 @@ export async function readCommand(
   try {
     const exit = await boundChild(child, bound);
     const closed = await closesWithin(
+      bound.clock,
       Promise.all([stdout.closed, stderr.closed]),
-      exit.killed ? drainMs : Math.max(drainMs, deadline - performance.now()),
+      exit.killed ? drainMs : Math.max(drainMs, deadline - bound.clock.now()),
       bound.signal
     );
     const run: BoundedRun = {

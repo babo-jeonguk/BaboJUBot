@@ -1,4 +1,5 @@
 import type { StartFailure } from "@babojubot/process";
+import type { NotReleased } from "./cluster-use.ts";
 
 /** 진단은 문구 대신 이 code로 남기고(`failureCode`), 문구는 사용자가 읽고 고치도록 그대로 둔다. */
 export type EmbeddedFailureCode =
@@ -24,9 +25,6 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_INIT_TARGET_CONFLICT"
   | "EMBEDDED_INIT_PUBLISH_FAILED";
 
-/** 정지한 Postgres의 끝을 확인하지 못한 까닭: `held`는 아직 쥔 프로세스가 있고, `no-evidence`는 볼 통로가 없고, `unreadable`은 보지 못했다. */
-export type EndUnconfirmedReason = "held" | "no-evidence" | "unreadable";
-
 /** initdb를 돌린 옆 폴더의 끝: 만들지 않음, 지움, 남김(끝을 확인하지 못했거나 옮기지 못한 cluster), 지우지 못함. */
 export type InitStage =
   | { stage: "not-created" | "removed" }
@@ -36,22 +34,27 @@ export type InitStage =
 export type LocalSqlCommandOutcome = "not-sent" | "acknowledged" | "unknown";
 export type LocalSqlPhase = "connect" | "catalog" | "create" | "end";
 
+/** 새 Postgres가 다른 Postgres를 본 자리. */
+export type Obstruction = "lock" | "shared-memory";
+
 /** code마다 문구에 든 값 가운데 부르는 쪽이 가르는 것을 함께 싣는다. code로 좁히면 그 값이 정해진다. */
 export type EmbeddedFailureDetail =
   | { code: "EMBEDDED_IN_USE"; ownerPid: number }
+  | { code: "EMBEDDED_POSTGRES_UNKNOWN"; obstruction: Obstruction }
   | {
       /** 앞 Postgres가 그 폴더를 쥐고 있거나 쥐었는지 볼 수 없다. */
       code: "EMBEDDED_POSTGRES_UNCONFIRMED";
-      why: Exclude<EndUnconfirmedReason, "no-evidence">;
+      why: Exclude<NotReleased["state"], "no-evidence">;
     }
   | { code: "EMBEDDED_NOT_STARTED"; start: StartFailure }
   | { code: "EMBEDDED_START_TIMEOUT"; limitMs: number }
   | {
       code: "EMBEDDED_END_UNCONFIRMED";
-      why: EndUnconfirmedReason;
+      /** `supervisor-unconfirmed`는 이 실행의 정지가 끝을 확인하지 못한 것이고, 나머지는 지울 임시 폴더가 놓인 것을 보지 못한 것이다. */
+      why: NotReleased["state"] | "supervisor-unconfirmed";
     }
   | {
-      /** Postgres의 끝을 알릴 통로를 만들지 못했다. */
+      /** 폴더를 쥔 것을 볼 통로를 만들지 못했다. */
       code: "EMBEDDED_PIPE_NOT_MADE";
       exitCode: number | null;
       signal: string | null;
@@ -109,6 +112,7 @@ export type EmbeddedFailureDetail =
       code: Exclude<
         EmbeddedFailureCode,
         | "EMBEDDED_IN_USE"
+        | "EMBEDDED_POSTGRES_UNKNOWN"
         | "EMBEDDED_POSTGRES_UNCONFIRMED"
         | "EMBEDDED_NOT_STARTED"
         | "EMBEDDED_START_TIMEOUT"

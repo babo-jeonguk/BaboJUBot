@@ -1,5 +1,6 @@
 import { attemptEach } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import type { Clock } from "@babojubot/process";
 
 /** 끄기를 시작한 때부터 프로세스가 끝날 때까지의 시한. 지난 뒤의 내장 Postgres: docs/current-implementation.md#server-shutdown-and-data-directory. */
 export const defaultShutdownDeadlineMs = 30_000;
@@ -42,21 +43,22 @@ export type ClosingPlace = {
 /** 하나가 실패해도 나머지를 닫는다. 시작이 실패했으면 열린 자원은 시작 쪽이 이미 닫았으므로 그 실패만 알린다. */
 export async function closeStarted(
   startup: Promise<Started>,
+  clock: Pick<Clock, "now">,
   report: (step: FailedStep, error: unknown) => void,
   onStep: (where: () => ClosingPlace) => void = () => {}
 ): Promise<boolean> {
   const before: ClosingPlace["before"] = [];
   let current: Step | undefined;
-  let since = Date.now();
+  let since = clock.now();
   const step = (name: Step, progress: () => string | undefined) => {
-    const now = Date.now();
+    const now = clock.now();
     if (current) before.push({ step: current, ms: now - since });
     current = name;
     since = now;
     onStep(() => ({
       step: name,
       progress: progress(),
-      ms: Date.now() - since,
+      ms: clock.now() - since,
       before,
     }));
   };

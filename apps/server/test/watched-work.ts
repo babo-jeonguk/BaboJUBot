@@ -1,3 +1,4 @@
+import type { Clock } from "@babojubot/process";
 import { listAgentsWithPendingWakes, type Database } from "@babojubot/db";
 import {
   createServerWork,
@@ -57,8 +58,8 @@ const wakeSaving = ({ kind }: WorkName) =>
  * 시험 서버에 넣는 장부. 제품 구현을 감싸 시작과 끝의 수, 에이전트마다 처리를 시작한 수, 서버가 건 정기 확인만 더 적는다.
  * 세고 기다리는 일은 제품 구현이 그대로 한다.
  */
-export function watchedWork() {
-  const inner = createServerWork();
+export function watchedWork(clock: Clock) {
+  const inner = createServerWork({ clock });
   let changes = 0;
   const handlings = new Map<string, number>();
   const checks = new Map<PeriodicCheck, () => void>();

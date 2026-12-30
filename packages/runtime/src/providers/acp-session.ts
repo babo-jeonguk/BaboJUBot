@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { ModelOption, RunRequest, RunResult } from "@babojubot/contracts";
 import { modelIdSchema, fieldsOf } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
+import { TreeLaunchRefused, type Clock } from "@babojubot/process";
 import { openAcpConnection } from "./acp-connection.ts";
 import { connectionFolders } from "./folders.ts";
 import { dedupeModelOptions, isAuthProblem } from "./host-cli.ts";
@@ -211,7 +211,7 @@ export type AcpSessionOptions = {
   args: readonly string[];
   env: NodeJS.ProcessEnv;
   clientCapabilityMeta?: Record<string, unknown>;
-  clock?: Clock;
+  clock: Clock;
 };
 
 export type AcpModelProbeOptions = AcpSessionOptions & {
@@ -265,7 +265,7 @@ export async function runAcpSession(
     let activeSessionId: string | undefined;
     let configOptions: unknown[] | undefined;
     let prompting = false;
-    const clock = options.clock ?? realClock;
+    const { clock } = options;
     let startup: unknown;
 
     const conn = openAcpConnection({
@@ -462,7 +462,7 @@ export async function probeAcpModels(
   signal: AbortSignal
 ): Promise<ModelOption[]> {
   refuseCancelled(options.logName, signal);
-  const clock = options.clock ?? realClock;
+  const { clock } = options;
   const left = remainingOf(clock, probeTimeoutMs);
   const folders = connectionFolders(options.dataDir, options.connectionId);
   await mkdir(folders.connection, { recursive: true, mode: 0o700 });

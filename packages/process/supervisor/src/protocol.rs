@@ -6,11 +6,12 @@ use crate::attempt::Failures;
 use crate::leftover::{
     Cause, Leftover, OsFailure, StopFailure, StopResult, after_failures, end_messages,
 };
+use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 pub const DEFAULT_GRACE: Duration = Duration::from_millis(2000);
 pub const END_LIMIT: Duration = Duration::from_secs(10);
 /// How long one stop may take. Its steps share this one deadline: the grace, the last wait, the recheck of unchecked programs
@@ -221,6 +222,80 @@ pub struct InterruptPipe {
     pub byte: u8,
 }
 
+/// Which of the program's streams this supervisor holds too, until its tree is stopped and that is told. Whoever watches the
+/// stream then sees no release while the tree is still being ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Witness {
+    /// Unix: the writing end of a named pipe, given as the program's input.
+    Input,
+    /// Windows: the output file, which keeps its name while it is held (`open_output`).
+    Output,
+}
+
+/// Why this supervisor cannot hold the stream it was asked to. The server reads the code.
+#[derive(Debug)]
+pub enum HoldRefused {
+    Unsupported,
+    #[cfg_attr(windows, allow(dead_code))]
+    NotAPipe,
+    #[cfg_attr(windows, allow(dead_code))]
+    NotWritable,
+    Failed(std::io::Error),
+}
+
+impl HoldRefused {
+    pub fn code(&self) -> &'static str {
+        match self {
+            HoldRefused::Unsupported => "HOLD_UNSUPPORTED",
+            HoldRefused::NotAPipe => "HOLD_NOT_A_PIPE",
+            HoldRefused::NotWritable => "HOLD_NOT_WRITABLE",
+            HoldRefused::Failed(_) => "HOLD_FAILED",
+        }
+    }
+}
+
+impl std::fmt::Display for HoldRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HoldRefused::Unsupported => {
+                write!(f, "this system cannot hold the stream until the stop")
+            }
+            HoldRefused::NotAPipe => {
+                write!(f, "the input to hold until the stop is not a pipe")
+            }
+            HoldRefused::NotWritable => write!(
+                f,
+                "the input to hold until the stop is not a pipe's writing end"
+            ),
+            HoldRefused::Failed(error) => write!(
+                f,
+                "the stream to hold until the stop could not be kept: {error}"
+            ),
+        }
+    }
+}
+
+/// Why no program was started, before one was tried.
+pub enum Refusal {
+    Hold(HoldRefused),
+    Other(String),
+}
+
+impl Refusal {
+    pub fn message(&self) -> String {
+        match self {
+            Refusal::Hold(refused) => format!("failed {}: {refused}", refused.code()),
+            Refusal::Other(why) => format!("failed: {why}"),
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Refusal::Other(why)
+    }
+}
+
 pub struct Start {
     pub env: Vec<(String, String)>,
     pub stopping: Stopping,
@@ -231,6 +306,7 @@ pub struct Start {
     pub restricted: bool,
     /// Gets the program's output and error output, after what it already holds.
     pub output: Option<PathBuf>,
+    pub witness: Option<Witness>,
     #[cfg_attr(windows, allow(dead_code))]
     pub marker: Option<String>,
     /// The server's record of this supervisor. Nobody but this supervisor knows of its tree's end once the server is gone.
@@ -251,7 +327,7 @@ pub enum StartRequest {
     Start(Start),
     Clean(Clean),
     Ended,
-    Refused(String),
+    Refused(Refusal),
 }
 
 fn environment_entry(entry: &str) -> Result<(String, String), String> {
@@ -311,6 +387,15 @@ fn interrupt_pipe(value: &str) -> Result<InterruptPipe, String> {
         })
 }
 
+fn witness(value: &str, told: Option<Witness>) -> Result<Witness, Refusal> {
+    match value {
+        _ if told.is_some() => Err("\"hold-for-stop\" came twice".to_owned().into()),
+        "input" if cfg!(unix) => Ok(Witness::Input),
+        "output" if cfg!(windows) => Ok(Witness::Output),
+        _ => Err(Refusal::Hold(HoldRefused::Unsupported)),
+    }
+}
+
 fn output_file(value: &str) -> Result<PathBuf, String> {
     let file = PathBuf::from(value);
     if value.contains('\0') || !file.is_absolute() {
@@ -320,7 +405,7 @@ fn output_file(value: &str) -> Result<PathBuf, String> {
 }
 
 /// The file stays shared for reading and writing only: while a program holds it, Windows gives it no other name and does not delete it.
-pub fn open_output(file: &Path) -> std::io::Result<std::fs::File> {
+pub fn open_output(file: &Path) -> std::io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]
@@ -352,6 +437,7 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
     let mut pipe = None;
     let mut restricted = false;
     let mut output = None;
+    let mut held = None;
     loop {
         if termination.requested() {
             return StartRequest::Ended;
@@ -363,17 +449,25 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
         };
         let complete = match messages.push(&bytes) {
             Ok(complete) => complete,
-            Err(why) => return StartRequest::Refused(why.to_string()),
+            Err(why) => return StartRequest::Refused(why.to_string().into()),
         };
         let mut complete = complete.into_iter();
         while let Some(message) = complete.next() {
             if message == "start" {
+                if held == Some(Witness::Output) && output.is_none() {
+                    return StartRequest::Refused(
+                        "start came without the output file it is to hold"
+                            .to_owned()
+                            .into(),
+                    );
+                }
                 return StartRequest::Start(Start {
                     env,
                     stopping: stopped_by,
                     interrupt_pipe: pipe,
                     restricted,
                     output,
+                    witness: held,
                     marker,
                     record,
                     rest: messages,
@@ -381,12 +475,28 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 });
             }
             if message == "clean" {
+                if held.is_some() {
+                    return StartRequest::Refused(
+                        "clean came with a stream to hold, though it starts no program"
+                            .to_owned()
+                            .into(),
+                    );
+                }
                 let Some((marker, recorded)) = marker.zip(recorded) else {
                     return StartRequest::Refused(
-                        "clean came without the run's marker or its recorded supervisor".to_owned(),
+                        "clean came without the run's marker or its recorded supervisor"
+                            .to_owned()
+                            .into(),
                     );
                 };
                 return StartRequest::Clean(Clean { marker, recorded });
+            }
+            if let Some(("hold-for-stop", value)) = message.split_once(' ') {
+                match witness(value, held) {
+                    Ok(stream) => held = Some(stream),
+                    Err(refusal) => return StartRequest::Refused(refusal),
+                }
+                continue;
             }
             let read = match message.split_once(' ') {
                 Some(("env", entry)) => environment_entry(entry).map(|pair| env.push(pair)),
@@ -409,7 +519,7 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 _ => Err(refused(&message)),
             };
             if let Err(why) = read {
-                return StartRequest::Refused(why);
+                return StartRequest::Refused(why.into());
             }
         }
     }
@@ -463,9 +573,9 @@ pub trait Termination {
     fn requested(&self) -> bool;
 }
 
-pub fn write_end(channel: &mut impl Channel, result: &StopResult) {
-    for message in end_messages(result) {
-        channel.write_message(&message);
+pub fn write_end(channel: &mut impl Channel, messages: &[String]) {
+    for message in messages {
+        channel.write_message(message);
     }
 }
 
@@ -484,11 +594,13 @@ fn remove_record(record: &Path) -> bool {
     }
 }
 
+/// `_witness` is let go when this returns: after the tree's stop and its answer.
 pub fn supervise(
     channel: &mut impl Channel,
     tree: &mut impl Tree,
     termination: &impl Termination,
     start: Start,
+    _witness: Option<File>,
 ) -> i32 {
     let Start {
         rest: mut messages,
@@ -568,7 +680,7 @@ pub fn supervise(
         }
     }
     let result = after_failures(result, failures.into_vec());
-    write_end(channel, &result);
+    write_end(channel, &end_messages(&result));
     if matches!(over, Over::Fault) || channel.failure().is_some() {
         return FAULT;
     }
@@ -586,8 +698,9 @@ mod tests {
     use super::*;
     use crate::leftover::{
         Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, Step, StopFailure,
-        StopResult, end_messages,
+        StopResult, SupervisorGone, end_messages, gone_messages,
     };
+    use std::cell::RefCell;
     use std::collections::{HashMap, VecDeque};
 
     // The codes the shared vectors name; the server's reader has every one but NOT_A_NUMBER, which it cannot reach.
@@ -618,9 +731,11 @@ mod tests {
     const VECTORS: &Shape = &[
         ("ok", |fields| fields == 2),
         ("bad", |fields| fields == 2),
+        ("failed", |fields| fields == 2),
         ("hello", |fields| fields == 3),
         ("old-hello", |fields| fields == 1),
         ("ended", |fields| fields == 2),
+        ("supervisor-gone", |fields| fields == 2),
         ("left", |fields| fields == 2),
         ("left-program", |fields| fields == 4),
     ];
@@ -666,7 +781,7 @@ mod tests {
         assert_eq!(
             off_shape(
                 &rows(
-                    "ok - 303a2c\nhello - - 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00"
+                    "ok - 303a2c\nfailed - 00\nhello - - 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00"
                 ),
                 VECTORS
             ),
@@ -675,7 +790,7 @@ mod tests {
         assert_eq!(
             off_shape(
                 &rows(
-                    "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
+                    "ok - 303a2c\nbad NO_COLON 00\nbda 00\nfailed - 00\nhello 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
                 ),
                 VECTORS
             ),
@@ -793,6 +908,41 @@ mod tests {
         }
     }
 
+    fn hold_refused(code: &str) -> HoldRefused {
+        match code {
+            "HOLD_UNSUPPORTED" => HoldRefused::Unsupported,
+            "HOLD_NOT_A_PIPE" => HoldRefused::NotAPipe,
+            "HOLD_NOT_WRITABLE" => HoldRefused::NotWritable,
+            "HOLD_FAILED" => HoldRefused::Failed(std::io::Error::other("no descriptor is left")),
+            other => panic!("no refusal for {other}"),
+        }
+    }
+
+    #[test]
+    fn every_refusal_to_hold_a_stream_has_a_shared_vector() {
+        let rows = shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS);
+        for refused in [
+            HoldRefused::Unsupported,
+            HoldRefused::NotAPipe,
+            HoldRefused::NotWritable,
+            HoldRefused::Failed(std::io::Error::other("x")),
+        ] {
+            // A new refusal does not compile here until it is listed above.
+            match refused {
+                HoldRefused::Unsupported
+                | HoldRefused::NotAPipe
+                | HoldRefused::NotWritable
+                | HoldRefused::Failed(_) => {}
+            }
+            assert!(
+                rows.iter()
+                    .any(|row| row[0] == "failed" && row[1] == refused.code()),
+                "{}",
+                refused.code()
+            );
+        }
+    }
+
     #[test]
     fn framing_follows_the_shared_vectors() {
         for row in shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS) {
@@ -816,6 +966,14 @@ mod tests {
                     let error = Messages::default().push(&bytes(row[2])).unwrap_err();
                     assert_eq!(error.code(), row[1], "{error}");
                 }
+                "failed" => {
+                    let line = String::from_utf8(bytes(row[2])).unwrap();
+                    let refusal = match row[1] {
+                        "-" => Refusal::Other(line["failed: ".len()..].to_owned()),
+                        code => Refusal::Hold(hold_refused(code)),
+                    };
+                    assert_eq!(refusal.message(), line);
+                }
                 "hello" => {
                     let line = String::from_utf8(bytes(row[3])).unwrap();
                     assert_eq!(hello(&told(row[1]), &told(row[2])), line);
@@ -826,12 +984,16 @@ mod tests {
                     let version = |line: &str| line.split(' ').nth(1).map(str::to_owned);
                     assert_ne!(version(&ours), version(&line));
                 }
-                "ended" => {
+                "ended" | "supervisor-gone" => {
                     let failures = match row[1] {
                         "-" => Vec::new(),
                         steps => steps.split(',').map(failed_step).collect(),
                     };
-                    let lines = end_messages(&Ok(Ended { failures }));
+                    let lines = if row[0] == "ended" {
+                        end_messages(&Ok(Ended { failures }))
+                    } else {
+                        gone_messages(&Ok(SupervisorGone { failures }))
+                    };
                     assert_eq!(lines, [String::from_utf8(bytes(row[2])).unwrap()]);
                 }
                 "left" => {
@@ -991,6 +1153,152 @@ mod tests {
         }
     }
 
+    /// Sees whether anybody still holds the file it was made with.
+    struct Watch {
+        #[cfg(unix)]
+        reader: File,
+        #[cfg(windows)]
+        file: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Watch {
+        fn on(name: &str) -> (Self, File) {
+            use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+            let pipe =
+                std::env::temp_dir().join(format!("supervisor-{name}-{}", std::process::id()));
+            let path = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+            let mut options = std::fs::OpenOptions::new();
+            let reader = options
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&pipe);
+            let held = std::fs::OpenOptions::new().write(true).open(&pipe);
+            std::fs::remove_file(&pipe).unwrap();
+            let reader = reader.unwrap();
+            (Watch { reader }, held.unwrap())
+        }
+
+        fn held(&self) -> bool {
+            match std::io::Read::read(&mut &self.reader, &mut [0]) {
+                Ok(read) => read > 0,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => true,
+                Err(error) => panic!("the pipe could not be read: {error}"),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Watch {
+        fn on(name: &str) -> (Self, File) {
+            let file =
+                std::env::temp_dir().join(format!("supervisor-{name}-{}", std::process::id()));
+            let held = open_output(&file).unwrap();
+            (Watch { file }, held)
+        }
+
+        fn held(&self) -> bool {
+            use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+            let aside = self.file.with_extension("aside");
+            match std::fs::rename(&self.file, &aside) {
+                Ok(()) => {
+                    std::fs::rename(&aside, &self.file).unwrap();
+                    false
+                }
+                Err(error) => {
+                    assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION as i32));
+                    true
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            std::fs::remove_file(&self.file).unwrap();
+        }
+    }
+
+    /// Notes, at every step of a run, whether the witness is still held.
+    struct Noting<'a, T> {
+        inner: T,
+        watch: &'a Watch,
+        seen: &'a RefCell<Vec<(&'static str, bool)>>,
+    }
+
+    impl<T> Noting<'_, T> {
+        fn note(&self, step: &'static str) {
+            self.seen.borrow_mut().push((step, self.watch.held()));
+        }
+    }
+
+    impl Channel for Noting<'_, Script> {
+        fn read(&mut self, wait: Duration) -> Read {
+            self.inner.read(wait)
+        }
+        fn failure(&self) -> Option<&OsFailure> {
+            self.inner.failure()
+        }
+        fn write_message(&mut self, message: &str) {
+            self.note("answer");
+            self.inner.write_message(message);
+        }
+    }
+
+    impl Tree for Noting<'_, Fake> {
+        fn leader_exit(&mut self) -> Result<Option<Exit>, StopFailure> {
+            self.note("look");
+            self.inner.leader_exit()
+        }
+        fn interrupt(&mut self) -> Result<(), StopFailure> {
+            self.inner.interrupt()
+        }
+        fn kill_leader(&mut self) -> Result<(), StopFailure> {
+            self.inner.kill_leader()
+        }
+        fn stop(&mut self, grace: Duration) -> (Option<Exit>, StopResult) {
+            self.note("stop");
+            self.inner.stop(grace)
+        }
+    }
+
+    #[test]
+    fn the_witness_is_held_until_the_stop_is_answered_whether_or_not_the_tree_ended() {
+        let left = Err(Leftover {
+            cause: Cause::Unchecked { left: 1 },
+            failures: Vec::new(),
+        });
+        for (name, result) in [("witness-ended", ended()), ("witness-left", left)] {
+            let (watch, held) = Watch::on(name);
+            let seen = RefCell::default();
+            let mut channel = Noting {
+                inner: Script {
+                    reads: VecDeque::from([Read::Nothing, Read::Closed]),
+                    ..Default::default()
+                },
+                watch: &watch,
+                seen: &seen,
+            };
+            let mut tree = Noting {
+                inner: Fake {
+                    exits_after: Some(1),
+                    ..Fake::stopping((None, result.clone()))
+                },
+                watch: &watch,
+                seen: &seen,
+            };
+            supervise(&mut channel, &mut tree, &Never, started(&[]), Some(held));
+            let told = end_messages(&result).swap_remove(0);
+            assert_eq!(channel.inner.written, ["exit 0".to_owned(), told]);
+            let steps = ["look", "look", "answer", "stop", "answer"].map(|step| (step, true));
+            assert_eq!(*seen.borrow(), steps, "{name}");
+            assert!(!watch.held(), "{name}");
+        }
+    }
+
     struct Never;
     impl Termination for Never {
         fn requested(&self) -> bool {
@@ -1005,6 +1313,7 @@ mod tests {
             interrupt_pipe: None,
             restricted: false,
             output: None,
+            witness: None,
             marker: None,
             record: None,
             rest: Messages::default(),
@@ -1031,7 +1340,7 @@ mod tests {
             refuses,
             ..Fake::stopping(stop)
         };
-        let code = supervise(&mut channel, &mut tree, &Never, started(waiting));
+        let code = supervise(&mut channel, &mut tree, &Never, started(waiting), None);
         (channel.written, code)
     }
 
@@ -1070,7 +1379,13 @@ mod tests {
             reads: reads.into(),
             ..Default::default()
         };
-        let code = supervise(&mut channel, &mut Fake::stopping(stop), termination, start);
+        let code = supervise(
+            &mut channel,
+            &mut Fake::stopping(stop),
+            termination,
+            start,
+            None,
+        );
         let left = record.exists();
         std::fs::remove_dir_all(&folder).unwrap();
         (left, code)
@@ -1117,7 +1432,7 @@ mod tests {
             stopping,
             ..started(&[])
         };
-        supervise(&mut channel, &mut tree, termination, start);
+        supervise(&mut channel, &mut tree, termination, start, None);
         (tree.stopped_with, given - channel.reads.len())
     }
 
@@ -1238,7 +1553,7 @@ mod tests {
             exits_after,
             ..Fake::stopping(stop)
         };
-        supervise(&mut channel, &mut tree, &Never, started(&[]));
+        supervise(&mut channel, &mut tree, &Never, started(&[]), None);
         let kind = |message: &String| {
             if message.starts_with("exit") {
                 "exit".to_owned()
@@ -1310,7 +1625,7 @@ mod tests {
             ..Default::default()
         };
         let mut tree = Fake::stopping((None, ended()));
-        supervise(&mut channel, &mut tree, &Never, started(&[]));
+        supervise(&mut channel, &mut tree, &Never, started(&[]), None);
         assert_eq!(
             channel.written.last().map(String::as_str),
             Some("left PROGRAM_END_UNREAD: unknown (the program's end could not be read)")
@@ -1429,6 +1744,59 @@ mod tests {
     }
 
     #[test]
+    fn a_start_names_one_stream_to_hold_and_only_one_this_system_can() {
+        let file = std::env::temp_dir().join("output.log");
+        let output = format!("output {}", file.display());
+        let (own, other, stream) = if cfg!(windows) {
+            (
+                "hold-for-stop output",
+                "hold-for-stop input",
+                Witness::Output,
+            )
+        } else {
+            (
+                "hold-for-stop input",
+                "hold-for-stop output",
+                Witness::Input,
+            )
+        };
+        match request(&[&output, own, "start"]) {
+            StartRequest::Start(start) => assert_eq!(start.witness, Some(stream)),
+            _ => panic!("the start request was not read"),
+        }
+        match request(&[&output, "start"]) {
+            StartRequest::Start(start) => assert_eq!(start.witness, None),
+            _ => panic!("the start request was not read"),
+        }
+        for wrong in [
+            &[output.as_str(), other, "start"][..],
+            &[&output, own, own, "start"],
+            &[&output, "hold-for-stop", "start"],
+            &[&output, "hold-for-stop error", "start"],
+            &[own, "marker abc", "recorded 4242 77", "clean"],
+        ] {
+            assert!(
+                matches!(request(wrong), StartRequest::Refused(_)),
+                "{wrong:?}"
+            );
+        }
+        for wrong in [other, "hold-for-stop error"] {
+            assert!(
+                matches!(
+                    request(&[wrong, "start"]),
+                    StartRequest::Refused(Refusal::Hold(HoldRefused::Unsupported))
+                ),
+                "{wrong:?}"
+            );
+        }
+        // Only an output file can be missing: the input is looked at when the program starts.
+        assert_eq!(
+            matches!(request(&[own, "start"]), StartRequest::Refused(_)),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
     fn an_interrupt_pipe_is_a_byte_and_the_start_of_a_local_pipe_s_name() {
         assert!(interrupt_pipe(r"2 \\.\pipe\pgsignal_").is_ok());
         for wrong in [
@@ -1461,7 +1829,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
     }
 
-    // The end of embedded Postgres is seen by this (`packages/db/src/cluster-end.ts`).
+    // Whether embedded Postgres holds its folder is seen by this (`packages/db/src/cluster-use.ts`).
     #[cfg(windows)]
     #[test]
     fn an_open_output_keeps_its_name_unlike_a_file_opened_with_shared_delete() {

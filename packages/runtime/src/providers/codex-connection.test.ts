@@ -1,3 +1,4 @@
+import { realClock, type Clock } from "@babojubot/process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -127,7 +128,7 @@ function leftChild(lifelines: Awaited<ReturnType<typeof acquireLifelines>>) {
 }
 async function peer(
   steps: unknown[],
-  clock?: ReturnType<typeof manualClock>,
+  clock: Clock = realClock,
   onNotification?: (message: PeerMessage) => void
 ) {
   const root = await owner.within(
@@ -143,7 +144,7 @@ async function peer(
     args: [file],
     cwd: root,
     env: { PATH: process.env.PATH },
-    ...(clock ? { clock } : {}),
+    clock,
     ...(onNotification ? { onNotification } : {}),
   });
 }
@@ -316,6 +317,7 @@ describe("a Codex app-server connection", () => {
           cwd: root,
           env: { PATH: process.env.PATH },
           onNotification: () => closedInput.fire(),
+          clock: realClock,
         },
         providers.ownBrokenRun
       );
@@ -357,6 +359,7 @@ describe("a Codex app-server connection", () => {
         cwd: root,
         env: { PATH: process.env.PATH },
         onNotification: () => childStarted.fire(),
+        clock: realClock,
       });
       // 프로그램이 남긴 자식을 연결을 닫기 전에(등록 역순), 시험 폴더를 지우기 전에 끈다.
       owner.own(async (deadline) => {
@@ -400,6 +403,7 @@ describe("a Codex app-server connection", () => {
       cwd: root,
       env: { PATH: process.env.PATH },
       onNotification: () => childStarted.fire(),
+      clock: realClock,
     });
     // 프로그램이 남긴 자식을 연결을 닫기 전에(등록 역순), 시험 폴더를 지우기 전에 끈다.
     owner.own(async (deadline) => {
@@ -458,6 +462,7 @@ describe("a Codex app-server connection", () => {
       onNotification: (frame) => {
         seen.push(frame.params);
       },
+      clock: realClock,
     });
     expect(await initialized(connection)).toEqual({
       ready: true,

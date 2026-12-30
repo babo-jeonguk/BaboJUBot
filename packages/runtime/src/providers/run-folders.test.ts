@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { realClock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { removeFolder } from "@babojubot/process/remove-folder";
@@ -78,7 +79,13 @@ async function connection() {
     home,
     records,
     make: (container = false) =>
-      makeFolder({ home, parent: root, name: "babojubot-attempt", container }),
+      makeFolder({
+        home,
+        parent: root,
+        name: "babojubot-attempt",
+        container,
+        clock: realClock,
+      }),
   };
 }
 const collecting = (
@@ -86,7 +93,7 @@ const collecting = (
   containers: Parameters<typeof collectRunFolders>[1]
 ) =>
   folders.step("RUN_FOLDERS_COLLECT", () =>
-    collectRunFolders(root, containers)
+    collectRunFolders(root, containers, realClock)
   );
 const collect = (root: string) => collecting(root, "confirmed");
 const quietWarnings = () => {
@@ -114,7 +121,9 @@ it("writes where the folder is before it makes it, and takes the record away wit
   expect(entryState(folder.path)).toBe("absent");
   expect(readdirSync(records)).toEqual([]);
 
-  await folders.step("RUN_FOLDERS_REMOVE", () => removeFolder(records));
+  await folders.step("RUN_FOLDERS_REMOVE", () =>
+    removeFolder(records, { clock: realClock })
+  );
   writeFileSync(records, "");
   expect(() => make()).toThrow(expect.objectContaining({ code: "EEXIST" }));
   expect(readdirSync(path.dirname(path.dirname(home)))).toEqual(["providers"]);
@@ -138,7 +147,7 @@ it("collects a folder only once this server let go of it and no run record names
   await collect(root);
   expect(entryState(folder.path)).toBe("present");
 
-  const record = runRecord(home, [folder]);
+  const record = runRecord(home, [folder], realClock);
   const run = earlierRun([]);
   record.save(run);
   folder.abandon();
@@ -160,6 +169,7 @@ it("keeps every folder of a connection with a run record it cannot read, and col
     parent: root,
     name: "babojubot-attempt",
     container: false,
+    clock: realClock,
   });
   kept.abandon();
   other.abandon();
@@ -207,7 +217,9 @@ it.each(["unchecked", "failed"] as const)(
 it("drops the record of a folder that is already gone", async () => {
   const { root, records, make } = await connection();
   const folder = make();
-  await folders.step("RUN_FOLDERS_REMOVE", () => removeFolder(folder.path));
+  await folders.step("RUN_FOLDERS_REMOVE", () =>
+    removeFolder(folder.path, { clock: realClock })
+  );
   folder.abandon();
   await collect(root);
   expect(readdirSync(records)).toEqual([]);
@@ -272,7 +284,7 @@ it("does not read a folder record as a run's", async () => {
   const folder = make();
   expect(runsLeft(root)).toEqual({ state: "left", pids: [], folders: 1 });
   await folders.step("RUN_FOLDERS_RECOVER", () =>
-    recoverProviderProcesses(root)
+    recoverProviderProcesses(root, realClock)
   );
   expect(entryState(folder.path)).toBe("present");
 });
@@ -292,14 +304,15 @@ it(
     const serverFile = path.join(root, "server.mjs");
     writeFileSync(
       serverFile,
-      `import { prepareSupervisor } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
+      `import { prepareSupervisor, realClock } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
        import { makeFolder } from ${module("./owned-folder.ts")};
        import { startProcess } from ${module("./start-process.ts")};
-       const supervisor = await prepareSupervisor();
+       const supervisor = await prepareSupervisor({ clock: realClock });
        if (!supervisor.ok) throw supervisor;
        const home = ${JSON.stringify(home)};
-       const folder = makeFolder({ home, parent: ${JSON.stringify(root)}, name: "babojubot-attempt", container: false });
+       const folder = makeFolder({ home, parent: ${JSON.stringify(root)}, name: "babojubot-attempt", container: false, clock: realClock });
        startProcess({
+         clock: realClock,
          record: { home, folders: [folder] },
          command: [process.execPath, "-e", ${JSON.stringify(`${held.code} setInterval(() => {}, 1000);`)}],
          args: [],
@@ -344,7 +357,7 @@ it(
     server.kill("SIGKILL");
     await folders.step(
       "RUN_FOLDERS_RECOVER",
-      () => recoverProviderProcesses(root),
+      () => recoverProviderProcesses(root, realClock),
       { cap: recoveryMs }
     );
     await lifelines.closed(program);

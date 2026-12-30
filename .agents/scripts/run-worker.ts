@@ -289,11 +289,13 @@ function launch({
   errFile,
   args,
   message,
+  clock,
 }: {
   out: string;
   errFile: string;
   args: string[];
   message: string;
+  clock: Clock;
 }): WorkerTree {
   const outFd = openSync(out, "w");
   const errFd = openSync(errFile, "w");
@@ -304,6 +306,7 @@ function launch({
       cwd: process.cwd(),
       env: { ...process.env, OPENCODE_CONFIG: config },
       stdio: ["pipe", outFd, errFd],
+      clock,
     });
     return {
       started: tree.started,
@@ -351,10 +354,10 @@ export async function runWorker(argv: string[], clock: Clock): Promise<never> {
   if (opts.session) args.push("-s", opts.session);
 
   // If the supervisor cannot be prepared, the launch refuses with the reason.
-  await prepareSupervisor();
+  await prepareSupervisor({ clock });
   const started = clock.now();
   const workerRun = createWorkerRun({
-    launch: () => launch({ out: opts.out, errFile, args, message }),
+    launch: () => launch({ out: opts.out, errFile, args, message, clock }),
     hasSession: () => Boolean(sessionOf(readEvents(opts.out).events)),
     startCheckMs: opts.startCheckMs,
     limitMs: opts.limitMs,

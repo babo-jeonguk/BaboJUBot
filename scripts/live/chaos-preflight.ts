@@ -6,6 +6,7 @@ import {
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import {
+  realClock,
   TreeLaunchRefused,
   type runTree,
   type TreeRun,
@@ -72,6 +73,7 @@ export async function preflight({
       signal,
       maxOutputBytes: 64 * 1024,
       overflow: "stop",
+      clock: realClock,
     });
   } catch (error) {
     if (error instanceof TreeLaunchRefused) {

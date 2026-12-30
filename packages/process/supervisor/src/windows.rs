@@ -2,14 +2,16 @@
 
 use crate::attempt;
 use crate::leftover::{
-    Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure, StopResult,
-    after_failures,
+    Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, after_failures, gone_messages,
 };
-use crate::protocol::{self, Channel, Exit, InterruptPipe, Read, Termination, Tree};
+use crate::protocol::{
+    self, Channel, Exit, HoldRefused, InterruptPipe, Read, Refusal, Termination, Tree, Witness,
+};
 use crate::recorded::{self, Recorded};
 use std::ffi::c_void;
+use std::fs::File;
 use std::mem::{size_of, zeroed};
-use std::os::windows::io::IntoRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
@@ -211,6 +213,7 @@ impl Channel for Control {
 
 enum StartFailure {
     Failed(String),
+    NotHeld(HoldRefused),
     NotStarted(&'static str, String),
 }
 
@@ -282,7 +285,7 @@ fn arguments() -> Result<(Vec<u16>, Vec<u16>), StartFailure> {
 }
 
 /// Unnamed and not inheritable, so only this program holds the job; with no breakaway flag, nothing in it can leave.
-fn kill_on_close_job() -> Result<HANDLE, StartFailure> {
+fn kill_on_close_job() -> Result<OwnedHandle, StartFailure> {
     // SAFETY: null attributes and name.
     let job = unsafe { CreateJobObjectW(null(), null()) };
     if job.is_null() {
@@ -291,6 +294,8 @@ fn kill_on_close_job() -> Result<HANDLE, StartFailure> {
             last_error()
         )));
     }
+    // SAFETY: a new handle, which nothing else owns.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
     // SAFETY: a zeroed limit structure is valid.
     let mut limit: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
     limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -298,28 +303,34 @@ fn kill_on_close_job() -> Result<HANDLE, StartFailure> {
     // SAFETY: the structure is valid for `size`.
     let set = unsafe {
         SetInformationJobObject(
-            job,
+            job.as_raw_handle(),
             JobObjectExtendedLimitInformation,
             (&raw const limit).cast::<c_void>(),
             size,
         )
     };
     if set == 0 {
-        let error = last_error();
-        // SAFETY: the handle is ours.
-        unsafe { CloseHandle(job) };
         return Err(StartFailure::Failed(format!(
-            "a job object could not be set to end its programs (error {error})"
+            "a job object could not be set to end its programs (error {})",
+            last_error()
         )));
     }
     Ok(job)
 }
 
-fn standard_handles() -> Vec<HANDLE> {
-    let mut handles: Vec<HANDLE> = Vec::new();
-    for which in STANDARD {
+/// The program's input, output and error output. `output` takes the place of the last two.
+fn program_streams(output: Option<&File>) -> [HANDLE; 3] {
+    STANDARD.map(|which| match output {
+        Some(file) if which != STD_INPUT_HANDLE => file.as_raw_handle(),
         // SAFETY: GetStdHandle has no memory effects.
-        let handle = unsafe { GetStdHandle(which) };
+        _ => unsafe { GetStdHandle(which) },
+    })
+}
+
+/// Only a handle named here reaches the program, and only one it may inherit can be named.
+fn inherited(streams: [HANDLE; 3]) -> Vec<HANDLE> {
+    let mut handles: Vec<HANDLE> = Vec::new();
+    for handle in streams {
         if !usable(handle) || handles.contains(&handle) {
             continue;
         }
@@ -413,7 +424,7 @@ impl Drop for Attributes {
 }
 
 struct Job {
-    job: HANDLE,
+    job: OwnedHandle,
     process: HANDLE,
     pid: u32,
     interrupt: Option<InterruptPipe>,
@@ -482,7 +493,7 @@ impl Job {
         // SAFETY: the structure is valid for `size`.
         let read = unsafe {
             QueryInformationJobObject(
-                self.job,
+                self.job.as_raw_handle(),
                 JobObjectBasicAccountingInformation,
                 (&raw mut accounting).cast(),
                 size,
@@ -540,7 +551,7 @@ impl JobReach for Job {
 
     fn terminate(&self) -> Result<(), StopFailure> {
         // SAFETY: valid handle.
-        if unsafe { TerminateJobObject(self.job, 1) } == 0 {
+        if unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } == 0 {
             return Err(StopFailure::JobEnd {
                 error: last_error(),
             });
@@ -664,28 +675,6 @@ impl Recorded for Held {
         }
         Some(Ok(()))
     }
-}
-
-/// The job object ends the run's tree with its supervisor, so the marker is not looked for.
-fn end_recorded(pid: i32, supervisor: &impl Recorded) -> StopResult {
-    let waited = recorded::await_end(supervisor, protocol::OWN_END_LIMIT, protocol::END_LIMIT)?;
-    if waited.ended {
-        return Ok(Ended {
-            failures: waited.failures,
-        });
-    }
-    Err(Leftover {
-        cause: Cause::TreeNotEnded(ProgramsLeft {
-            listed: vec![LeftProgram {
-                place: Place::Outside,
-                pid,
-                name: None,
-            }],
-            outside: 1,
-            ..ProgramsLeft::default()
-        }),
-        failures: waited.failures,
-    })
 }
 
 impl Tree for Job {
@@ -832,43 +821,51 @@ fn restricted_token() -> Result<Token, StartFailure> {
 }
 
 /// Opened here and not by the server: Node.js shares every file it opens for deletion, and a holder of such a file is not seen.
-fn give_output(file: &std::path::Path) -> Result<(), StartFailure> {
-    let failed = |error: std::io::Error| {
+fn opened_output(request: &protocol::Start) -> Result<Option<File>, StartFailure> {
+    let opened = request.output.as_deref().map(protocol::open_output);
+    opened.transpose().map_err(|error| {
         StartFailure::Failed(format!("the output file could not be opened: {error}"))
-    };
-    let output = protocol::open_output(file)
-        .map_err(failed)?
-        .into_raw_handle();
-    for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        // SAFETY: a valid handle, which stays open until the program has it (`release_standard_handles`).
-        if unsafe { SetStdHandle(which, output) } == 0 {
-            return Err(failed(std::io::Error::last_os_error()));
-        }
-    }
-    Ok(())
+    })
 }
 
-fn start_program(request: &protocol::Start) -> Result<Job, StartFailure> {
+/// The same open file as the program's output: a second opening could find another file under the name. The program does not
+/// inherit this handle.
+fn held_stream(witness: Witness, output: Option<&File>) -> Result<File, StartFailure> {
+    match (witness, output) {
+        (Witness::Output, Some(output)) => output
+            .try_clone()
+            .map_err(|error| StartFailure::NotHeld(HoldRefused::Failed(error))),
+        (Witness::Output, None) | (Witness::Input, _) => {
+            Err(StartFailure::NotHeld(HoldRefused::Unsupported))
+        }
+    }
+}
+
+/// The program in its job, and what this supervisor holds with it.
+fn start_program(request: &protocol::Start) -> Result<(Job, Option<File>), StartFailure> {
     let (application, mut command_line) = arguments()?;
     let token = request.restricted.then(restricted_token).transpose()?;
-    if let Some(file) = &request.output {
-        give_output(file)?;
-    }
+    let output = opened_output(request)?;
+    let witness = request
+        .witness
+        .map(|witness| held_stream(witness, output.as_ref()))
+        .transpose()?;
     let job = kill_on_close_job()?;
-    let handles = standard_handles();
-    let mut attributes = Attributes::new(&job, &handles)?;
+    let job_handle = job.as_raw_handle();
+    let streams = program_streams(output.as_ref());
+    let handles = inherited(streams);
+    let mut attributes = Attributes::new(&job_handle, &handles)?;
     // SAFETY: a zeroed structure is valid.
     let mut startup: STARTUPINFOEXW = unsafe { zeroed() };
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     // Hidden like Node.js's windowsHide (SW_HIDE is 0).
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     startup.StartupInfo.wShowWindow = 0;
-    // SAFETY: GetStdHandle has no memory effects.
-    unsafe {
-        startup.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-        startup.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-        startup.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    }
+    [
+        startup.StartupInfo.hStdInput,
+        startup.StartupInfo.hStdOutput,
+        startup.StartupInfo.hStdError,
+    ] = streams;
     startup.lpAttributeList = attributes.list();
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: NUL-terminated strings; the attribute list and the values it points to are alive.
@@ -903,11 +900,9 @@ fn start_program(request: &protocol::Start) -> Result<Job, StartFailure> {
             ),
         }
     };
+    let error = last_error();
     drop(attributes);
     if started == 0 {
-        let error = last_error();
-        // SAFETY: the job handle is ours.
-        unsafe { CloseHandle(job) };
         return Err(match error {
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => StartFailure::NotStarted(
                 "ENOENT",
@@ -925,12 +920,13 @@ fn start_program(request: &protocol::Start) -> Result<Job, StartFailure> {
     }
     // SAFETY: the thread handle is ours and not needed.
     unsafe { CloseHandle(info.hThread) };
-    Ok(Job {
+    let job = Job {
         job,
         process: info.hProcess,
         pid: info.dwProcessId,
         interrupt: request.interrupt_pipe.clone(),
-    })
+    };
+    Ok((job, witness))
 }
 
 fn release_standard_handles() {
@@ -973,17 +969,15 @@ pub fn run() -> i32 {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
             let (pid, start) = clean.recorded;
-            let result = match Held::open(pid, start) {
-                Ok(Some(held)) => end_recorded(pid, &held),
-                Ok(None) => Ok(Ended::default()),
-                Err(why) => Err(Leftover::uncounted(why, Vec::new())),
-            };
-            protocol::write_end(&mut control, &result);
+            let result = Held::open(pid, start)
+                .map_err(|why| Leftover::uncounted(why, Vec::new()))
+                .and_then(|held| recorded::await_gone(pid, held.as_ref()));
+            protocol::write_end(&mut control, &gone_messages(&result));
             return protocol::leave(&control, 0);
         }
         protocol::StartRequest::Ended => return protocol::leave(&control, 1),
-        protocol::StartRequest::Refused(why) => {
-            control.write_message(&format!("failed: {why}"));
+        protocol::StartRequest::Refused(refusal) => {
+            control.write_message(&refusal.message());
             return protocol::leave(&control, 1);
         }
     };
@@ -999,10 +993,14 @@ pub fn run() -> i32 {
             return protocol::leave(&control, 1);
         }
     }
-    let mut job = match start_program(&start_request) {
-        Ok(job) => job,
+    let (mut job, witness) = match start_program(&start_request) {
+        Ok(started) => started,
         Err(StartFailure::Failed(why)) => {
             control.write_message(&format!("failed: {why}"));
+            return protocol::leave(&control, 1);
+        }
+        Err(StartFailure::NotHeld(refused)) => {
+            control.write_message(&Refusal::Hold(refused).message());
             return protocol::leave(&control, 1);
         }
         Err(StartFailure::NotStarted(code, why)) => {
@@ -1012,7 +1010,13 @@ pub fn run() -> i32 {
     };
     control.write_message(&format!("ok {}", job.pid));
     release_standard_handles();
-    protocol::supervise(&mut control, &mut job, &NoTermination, start_request)
+    protocol::supervise(
+        &mut control,
+        &mut job,
+        &NoTermination,
+        start_request,
+        witness,
+    )
 }
 
 #[cfg(test)]

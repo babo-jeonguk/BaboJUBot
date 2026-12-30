@@ -26,7 +26,7 @@ import {
   usageAmount,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { realClock, type Clock } from "@babojubot/process";
+import type { Clock } from "@babojubot/process";
 
 import { z } from "zod";
 import { providerUsage } from "./usage.ts";
@@ -71,7 +71,7 @@ export type ClaudeOptions = {
   /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
   /** 시작 시한과 실행 프로세스의 시한을 잰다. */
-  clock?: Clock;
+  clock: Clock;
 };
 export const claudeRelayProfile: RelayProfile = {
   upstream: "https://api.anthropic.com",
@@ -205,8 +205,9 @@ export function createClaudeProvider(
     environment,
     active,
     container: options.container,
-    clock: options.clock ?? realClock,
+    clock: options.clock,
     relay: createCredentialRelay({
+      clock: options.clock,
       profile: {
         ...claudeRelayProfile,
         upstream: options.relay?.upstream ?? claudeRelayProfile.upstream,
@@ -248,6 +249,7 @@ export function createClaudeProvider(
             signal,
             timeout: probeTimeoutMs,
             maxBuffer: 64 * 1024,
+            clock: connection.clock,
           });
           return { status: "unknown", reason: "credentials_unverified" };
         } catch (error) {
@@ -361,6 +363,7 @@ async function executeClaude(
       parent: os.tmpdir(),
       name: "babojubot-attempt",
       container: placement.container !== undefined,
+      clock,
     },
     { kind: "attempt folder", connection: connection.id, runId: request.runId }
   );

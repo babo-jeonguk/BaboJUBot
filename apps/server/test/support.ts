@@ -28,6 +28,7 @@ import {
   stageTierMs,
   testedRoundsOn,
   type TierName,
+  type manualClock,
 } from "@babojubot/process/test-support";
 import {
   createLateWork,
@@ -185,6 +186,8 @@ export type TestServerOptions = {
   /** 이름 붙은 프로바이더 연결 여러 개. `runtime`과 함께 쓰지 않는다. */
   providers?: ProviderConnection[];
   now?: () => Date;
+  /** 서버의 시한과 정기 확인을 시험이 움직일 때만 준다. 없으면 실제 시계다. */
+  clock?: Clock;
   /** 알림을 보내고 답을 받는 채널. 기본은 가짜 채널이다. */
   notificationChannels?: NotificationChannel[];
   /** 하네스 라이브러리 디렉터리. 기본은 저장소의 `harness/`다. */
@@ -433,9 +436,11 @@ export type OwnedServer = Pick<
  */
 export type ServerStart = Omit<
   ServerOptions,
-  "port" | "dataDir" | "work" | "server" | "lateWork"
+  "port" | "dataDir" | "work" | "server" | "lateWork" | "clock"
 > & {
-  /** 끝을 기다리지 않는 일의 상한이나 시계를 시험이 정할 때만 준다. */
+  /** 서버의 시한과 정기 확인을 시험이 움직일 때만 준다. 없으면 실제 시계다. */
+  clock?: Clock;
+  /** 끝을 기다리지 않는 일의 상한을 시험이 정할 때만 준다. */
   lateWork?: LateWork;
   /** 시험이 듣기나 요청을 직접 볼 때만 준다. 시작이 받아 닫는다. */
   server?: http.Server;
@@ -692,7 +697,8 @@ function serverRun(
     port = 0,
     dataDir,
     server = http.createServer(),
-    lateWork = createLateWork(),
+    clock = realClock,
+    lateWork = createLateWork({ clock }),
     ...options
   }: ServerStart
 ) {
@@ -703,7 +709,7 @@ function serverRun(
   server.once("listening", () => {
     run.heard = listeningUrl(server);
   });
-  const watched = watchedWork();
+  const watched = watchedWork(clock);
   let stopping = false;
   return {
     run,
@@ -714,6 +720,7 @@ function serverRun(
         ...options,
         work: watched.work,
         lateWork,
+        clock,
         server,
         port,
         dataDir,
@@ -824,7 +831,11 @@ export async function serveTest(
       "SERVER_WORKSPACE"
     ));
   const server = await owner.within(
-    acquireServer(owner, { ...options, db: database, dataDir: folder }),
+    acquireServer(owner, {
+      ...options,
+      db: database,
+      dataDir: folder,
+    }),
     "SERVER_START"
   );
   const calls = serverCalls(owner, () => server.url);
@@ -1197,18 +1208,35 @@ export { neverAborted } from "@babojubot/process/testing";
 export type DrainedOutcome = "pending" | "resolved" | { rejected: unknown };
 
 /**
+ * 손 시계에 걸린 타이머와, 그것이 남긴 microtask가 새로 거는 타이머까지 모두 돌린다. microtask는 `fakeClock`이 켠 가짜 타이머를 돌려 비운다.
+ * 되풀이하는 확인이 걸려 있으면 끝나지 않는다.
+ */
+export async function drainClock(
+  clock: Pick<ReturnType<typeof manualClock>, "untilNext" | "advance">
+): Promise<void> {
+  for (;;) {
+    await vi.runAllTimersAsync();
+    const next = clock.untilNext();
+    if (next === undefined) return;
+    clock.advance(next);
+  }
+}
+
+/**
  * 가짜 시계의 타이머를 다 돌리고 microtask가 빈 뒤 `promise`가 어떻게 됐는가. `"pending"`이면 가짜 시계를 더 돌려도 그 자체로는 풀리지 않는다.
- * 실제 시계의 상한(`within`)이나 입출력은 이 뒤에도 따로 풀 수 있다(그것이 새 가짜 타이머·microtask를 만들 수도 있다).
- * microtask나 가짜 타이머로 먼저 푸는 틀린 구현은 이 뒤에 이미 풀려 있다. 이벤트 루프 한 차례만 기다리면 타이머로 미룬 풀림을 놓친다.
+ * 먼저 `fakeClock`을 켠다. 시계를 받는 제품은 그 손 시계(`clock`)도 준다.
+ * microtask나 타이머로 먼저 푸는 틀린 구현은 이 뒤에 이미 풀려 있다. 이벤트 루프 한 차례만 기다리면 타이머로 미룬 풀림을 놓친다.
  */
 export async function outcomeAfterDrain(
-  promise: Promise<unknown>
+  promise: Promise<unknown>,
+  clock?: Parameters<typeof drainClock>[0]
 ): Promise<DrainedOutcome> {
   let outcome: DrainedOutcome = "pending";
   void promise.then(
     () => (outcome = "resolved"),
     (error: unknown) => (outcome = { rejected: error })
   );
-  await vi.runAllTimersAsync();
+  if (clock) await drainClock(clock);
+  else await vi.runAllTimersAsync();
   return outcome;
 }

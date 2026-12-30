@@ -35,12 +35,7 @@ import { organizationKeysPluginSource } from "./opencode-keys-plugin.ts";
 import type { UsageUnit } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
-import {
-  pauseOn,
-  realClock,
-  TreeLaunchRefused,
-  type Clock,
-} from "@babojubot/process";
+import { pauseOn, TreeLaunchRefused, type Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
   startupLimitMs,
@@ -507,7 +502,8 @@ async function writeAll(file: FileHandle, buffer: Buffer): Promise<void> {
  */
 async function openCodeLoginResidue(
   home: string,
-  organization: string
+  organization: string,
+  clock: Clock
 ): Promise<ResidueCheck> {
   return orIfProbeFailed(
     async () => {
@@ -532,6 +528,7 @@ async function openCodeLoginResidue(
             parent: os.tmpdir(),
             name: "babojubot-opencode-residue",
             container: false,
+            clock,
           });
           let db: DatabaseSync | undefined;
           let main: OpenedRegularFile | undefined;
@@ -692,15 +689,15 @@ export function createOpenCodeProvider(options: {
   container?: ContainerSettings;
   /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
-  /** 프로그램 시작·끄기 시한에는 쓰지 않는다. */
-  clock?: Clock;
+  clock: Clock;
 }): ProviderConnection {
-  const clock = options.clock ?? realClock;
+  const { clock } = options;
   const connectionId = options.id ?? "opencode";
   const folders = connectionFolders(options.dataDir, connectionId);
   const home = folders.connection,
     command = options.command ?? commandFor(connectionId, "opencode");
   const relay = createCredentialRelay({
+    clock,
     profile: {
       ...opencodeRelayProfile,
       upstream: options.relay?.upstream ?? opencodeRelayProfile.upstream,
@@ -816,6 +813,7 @@ export function createOpenCodeProvider(options: {
           parent: os.tmpdir(),
           name: "babojubot-attempt",
           container: containerFor !== undefined,
+          clock,
         },
         { kind: "attempt folder", connection: connectionId, runId }
       ),
@@ -862,6 +860,7 @@ export function createOpenCodeProvider(options: {
       const started = attempt.usedBy(() =>
         startProcess({
           record: { home, folders: [attempt.recorded] },
+          clock,
           command,
           args: container
             ? ["serve", "--stdio", "--hostname", "0.0.0.0", "--port", "4096"]
@@ -1244,6 +1243,7 @@ export function createOpenCodeProvider(options: {
           signal,
           timeout: probeTimeoutMs,
           maxBuffer: 65536,
+          clock,
         });
         const listed = await catalog(signal);
         return listed.some(isFree)
@@ -1280,7 +1280,7 @@ export function createOpenCodeProvider(options: {
       await mkdir(organization, { recursive: true, mode: 0o700 });
       if (inContainer) {
         const refusal = residueRefusalFor(
-          await openCodeLoginResidue(home, organization)
+          await openCodeLoginResidue(home, organization, clock)
         );
         if (refusal !== undefined) return { ...failure(), error: refusal };
       }

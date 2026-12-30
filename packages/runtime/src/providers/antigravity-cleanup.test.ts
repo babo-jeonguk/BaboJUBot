@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
@@ -22,9 +23,11 @@ vi.mock("./antigravity-config.ts", async (original) => {
   const real = await original<typeof import("./antigravity-config.ts")>();
   return {
     ...real,
-    clearOwnedConfig: async (cwd: string) => {
+    clearOwnedConfig: async (
+      ...args: Parameters<typeof real.clearOwnedConfig>
+    ) => {
       helper.clears++;
-      await real.clearOwnedConfig(cwd);
+      await real.clearOwnedConfig(...args);
     },
   };
 });
@@ -57,7 +60,7 @@ it("checks at server start only the organizations that have a configuration fold
   });
 
   await folders.step("AGY_WORKSPACES_CLEAN", () =>
-    cleanupAntigravityWorkspaces(root)
+    cleanupAntigravityWorkspaces(root, realClock)
   );
 
   expect(helper.clears).toBe(1);
@@ -74,7 +77,7 @@ it("stays quiet at server start when there is no organization folder", async () 
   );
 
   await folders.step("AGY_WORKSPACES_CLEAN", () =>
-    cleanupAntigravityWorkspaces(root)
+    cleanupAntigravityWorkspaces(root, realClock)
   );
 
   expect(warn.seen()).toEqual([]);
@@ -93,7 +96,7 @@ it("warns with the failure code and goes on when the organization folders cannot
   );
 
   await folders.step("AGY_WORKSPACES_CLEAN", () =>
-    cleanupAntigravityWorkspaces(root)
+    cleanupAntigravityWorkspaces(root, realClock)
   );
 
   expect(warn.seen()).toEqual([

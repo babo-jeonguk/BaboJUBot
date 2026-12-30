@@ -1,6 +1,7 @@
 // 파이프로 이어진 표준 출력·오류의 쓰기는 POSIX에서 비동기라, 출력한 뒤 바로 process.exit()하면 아직 쓰지 못한 출력이
 // 버려진다(Node 문서 process `A note on process I/O`·`process.exit()`). 끝내는 모양은 `process.exit(await afterOutput(…))` 하나다.
 import { isDisconnect } from "@babojubot/contracts/failure";
+import type { Timers } from "./within.ts";
 
 /** 출력마다 쓴 것이 모두 건너갔는지. */
 export type Sent = { stdout: boolean; stderr: boolean };
@@ -26,18 +27,16 @@ function drained(stream: NodeJS.WriteStream) {
   });
 }
 
-function sentBefore(limitMs: number | undefined): Promise<Sent> {
+/** `hurried`가 있으면 그 시계로 `urgentMs`까지만 기다린다. */
+function sentBefore(hurried: Timers | undefined): Promise<Sent> {
   const sent: Sent = { stdout: false, stderr: false };
   return new Promise((resolve, reject) => {
-    const limit =
-      limitMs === undefined
-        ? undefined
-        : setTimeout(() => resolve({ ...sent }), limitMs);
+    const limit = hurried?.setTimeout(() => resolve({ ...sent }), urgentMs);
     Promise.all([
       drained(process.stdout).then((all) => (sent.stdout = all)),
       drained(process.stderr).then((all) => (sent.stderr = all)),
     ]).then(() => {
-      clearTimeout(limit);
+      hurried?.clearTimeout(limit);
       resolve(sent);
     }, reject);
   });
@@ -52,15 +51,15 @@ const codeOf = (code: Code, sent: Sent) => {
 let urgent: Promise<number> | undefined;
 
 /**
- * 출력이 건너간 뒤의 종료 코드. 숫자를 주면 못 보낸 출력이 있을 때 0 대신 1이다. `"urgent"`는 정해진 시간만 기다리고,
+ * 출력이 건너간 뒤의 종료 코드. 숫자를 주면 못 보낸 출력이 있을 때 0 대신 1이다. `urgent`는 그 시계로 정해진 시간만 기다리고,
  * 한 번 정해지면 이 프로세스의 끝이다: 다시 부르거나 정상 종료가 뒤늦게 끝나도 그 코드를 돌려준다.
  */
 export async function afterOutput(
   code: Code,
-  hurry?: "urgent"
+  hurry?: { urgent: Timers }
 ): Promise<number> {
   if (hurry) {
-    urgent ??= (async () => codeOf(code, await sentBefore(urgentMs)))();
+    urgent ??= (async () => codeOf(code, await sentBefore(hurry.urgent)))();
     return urgent;
   }
   const sent = await sentBefore(undefined);

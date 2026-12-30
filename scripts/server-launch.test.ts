@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { TreeLaunch } from "@babojubot/process";
+import { realClock, type TreeLaunch } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
@@ -11,6 +11,7 @@ const treeLaunch = (): TreeLaunch => ({
   cwd: "/tmp",
   env: {},
   stdio: "pipe",
+  clock: realClock,
 });
 
 const rejectionOf = (promise: Promise<unknown>): Promise<unknown> =>

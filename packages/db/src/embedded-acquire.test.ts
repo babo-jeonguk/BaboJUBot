@@ -10,6 +10,7 @@ import {
   sameAs,
   testFolders,
 } from "@babojubot/process/testing";
+import { realClock } from "@babojubot/process";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
@@ -19,10 +20,10 @@ import {
   testedRoundsOn,
 } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
-import { holdClusterEnd, ownerDir, prepareClusterEnd } from "./cluster-end.ts";
+import { holdClusterUse, ownerDir, prepareClusterUse } from "./cluster-use.ts";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
-  ClusterEndUnconfirmed,
+  ClusterReleaseUnconfirmed,
   acquireClusterFolder,
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
@@ -60,9 +61,9 @@ async function heldClusterFolder(test: TieredOwner) {
     outer.acquire(
       async () => {
         await fsp.mkdir(ownerDir(dataDir));
-        await prepareClusterEnd(dataDir);
+        await prepareClusterUse(dataDir, realClock);
         return {
-          held: present(await holdClusterEnd(dataDir), "the writing end"),
+          held: present(await holdClusterUse(dataDir), "the writing end"),
         };
       },
       async ({ held }) => fs.closeSync(held),
@@ -130,7 +131,7 @@ it(
         cause: failureOf(AggregateError, {
           errors: [
             sameAs(refused),
-            failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+            failureOf(ClusterReleaseUnconfirmed, { dataDir, why: "held" }),
           ],
         }),
       })
@@ -173,7 +174,7 @@ it(
         cause: failureOf(AggregateError, {
           errors: [
             sameAs(refused),
-            failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+            failureOf(ClusterReleaseUnconfirmed, { dataDir, why: "held" }),
           ],
         }),
       })
@@ -197,7 +198,7 @@ it("removes the folder of a refused start after confirming no Postgres runs in i
   // 끝을 볼 통로는 cluster를 만들기 전에만 생기므로 만든 것처럼 먼저 둔다.
   await test.step("EMBEDDED_ACQUIRE_VERSION", async () => {
     await fsp.mkdir(ownerDir(dataDir));
-    await prepareClusterEnd(dataDir);
+    await prepareClusterUse(dataDir, realClock);
     await fsp.writeFile(path.join(dataDir, "PG_VERSION"), "0\n");
   });
   const refusal = await outer.wait(

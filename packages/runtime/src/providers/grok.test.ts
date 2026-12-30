@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -127,7 +128,7 @@ describe("Grok Build ACP", () => {
       folders.make("grok-meta-"),
       "GROK_FOLDER"
     );
-    const provider = createGrokProvider({ dataDir: root });
+    const provider = createGrokProvider({ dataDir: root, clock: realClock });
     expect(provider.isolatable).toBe(true);
     expect(provider.credentialRelay).toBeUndefined();
     expect(provider.models).toEqual([]);
@@ -216,6 +217,7 @@ describe("Grok Build ACP", () => {
       createGrokProvider({
         dataDir: root,
         command: fake.written(script),
+        clock: realClock,
       }).adapter.execute(
         {
           ...request(),
@@ -255,6 +257,7 @@ describe("Grok readiness and models", () => {
     const provider = createGrokProvider({
       dataDir: root,
       command: [...fake.written(program), "ready"],
+      clock: realClock,
     });
     expect(
       await folders.within(
@@ -287,6 +290,7 @@ describe("Grok readiness and models", () => {
       dataDir: root,
       id: "grok-models-only",
       command: [...fake.written(program), "models-only"],
+      clock: realClock,
     });
     expect(
       await folders.within(
@@ -305,6 +309,7 @@ describe("Grok readiness and models", () => {
       dataDir: root,
       id: "grok-digitless",
       command: [...fake.written(program), "digitless-model"],
+      clock: realClock,
     });
     expect(
       await folders.within(
@@ -323,6 +328,7 @@ describe("Grok readiness and models", () => {
       dataDir: root,
       id: "grok-ready-warn",
       command: [...fake.written(program), "ready-stderr-warn"],
+      clock: realClock,
     });
     expect(
       await folders.within(warned.adapter.checkReadiness(signal), "GROK_READY")
@@ -335,6 +341,7 @@ describe("Grok readiness and models", () => {
       dataDir: root,
       id: "grok-json-array",
       command: [...fake.written(program), "json-array"],
+      clock: realClock,
     });
     expect(
       await folders.within(jsonArray.listModels(signal), "GROK_LIST")
@@ -359,6 +366,7 @@ describe("Grok readiness and models", () => {
         dataDir: root,
         id,
         command: [...fake.written(program), mode],
+        clock: realClock,
       });
       expect(
         await folders.within(
@@ -390,6 +398,7 @@ describe("Grok readiness and models", () => {
         dataDir: root,
         id,
         command: [...fake.written(program), mode],
+        clock: realClock,
       });
       expect(
         await folders.within(
@@ -416,6 +425,7 @@ describe("Grok readiness and models", () => {
       dataDir: root,
       id: "grok-empty",
       command: [...fake.written(program), "empty-models"],
+      clock: realClock,
     });
     expect(await modelRefusal(emptyModels.listModels(signal))).toEqual(
       failureOf(ModelListFailure, { code: "NO_MODELS" })
@@ -424,6 +434,7 @@ describe("Grok readiness and models", () => {
       dataDir: root,
       id: "grok-missing",
       command: [path.join(root, "missing-grok")],
+      clock: realClock,
     });
     expect(
       await folders.within(missing.adapter.checkReadiness(signal), "GROK_READY")

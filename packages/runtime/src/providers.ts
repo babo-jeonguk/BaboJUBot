@@ -10,7 +10,7 @@ import {
   createScriptedRuntime,
   type FakeProviderSettings,
 } from "./scripted.ts";
-import { realClock, type Clock } from "@babojubot/process";
+import type { Clock } from "@babojubot/process";
 
 /** DB migration 0021이 이 열 전에 생긴 에이전트·실행에 넣은 값이라 바꾸지 않는다. */
 export const fakeProviderId = "fake";
@@ -75,7 +75,13 @@ type ModelListState = {
   fetchedAt?: number;
   refreshing?: Promise<ListedProviderModels>;
 };
-const modelLists = new WeakMap<ProviderConnection, ModelListState>();
+
+/** 목록을 묻는 쪽이 받기를 기다리는 상한. 넘으면 가진 목록으로 답하고 받기는 뒤에서 이어진다. */
+export const modelListWaitMs = 15_000;
+/** 목록 받기 하나의 상한. */
+export const modelListFetchLimitMs = 60_000;
+/** 받은 목록을 다시 묻지 않고 쓰는 동안. */
+export const modelListFreshMs = 5 * 60 * 1000;
 
 /** 한 줄 때문에 목록 응답 전체가 계약 검사에 막히지 않게 한다. 쓸 수 없는 ID의 줄은 빼고, 이름이 없으면 ID로 보인다. */
 const readableModels = (rows: readonly ModelOption[]): ModelOption[] =>
@@ -90,7 +96,6 @@ async function refreshModels(
   connection: ProviderConnection,
   fetchModels: NonNullable<ProviderConnection["listModels"]>,
   state: ModelListState,
-  fetchLimitMs: number,
   clock: Clock
 ): Promise<ListedProviderModels> {
   const controller = new AbortController();
@@ -110,7 +115,7 @@ async function refreshModels(
             );
             controller.abort();
           },
-          fetchLimitMs,
+          modelListFetchLimitMs,
           { holdsProcess: false }
         );
       }),
@@ -138,64 +143,58 @@ async function refreshModels(
   }
 }
 
-/** 빈 답은 저장하지 않는다. 앞서 받은 목록이나 고정 목록이 있으면 그것을 돌려준다. */
-export async function listProviderModels(
-  connection: ProviderConnection,
-  {
-    timeoutMs = 15_000,
-    maxAgeMs = 5 * 60 * 1000,
-    fetchLimitMs = 60_000,
-    fresh = false,
-    clock = realClock,
-  }: {
-    timeoutMs?: number;
-    maxAgeMs?: number;
-    fetchLimitMs?: number;
-    fresh?: boolean;
-    clock?: Clock;
-  } = {}
-): Promise<ListedProviderModels> {
-  const fixed = someModels(connection.models);
-  // 물어볼 길이 없으면 비었는지 확인한 것이 아니다.
-  const { listModels } = connection;
-  if (!listModels)
-    return fixed ? { kind: "listed", models: fixed } : { kind: "unavailable" };
-  let state = modelLists.get(connection);
-  if (!state) {
-    state = {};
-    modelLists.set(connection, state);
-  }
-  const current = state;
-  if (
-    !fresh &&
-    current.models &&
-    current.fetchedAt !== undefined &&
-    clock.now() - current.fetchedAt < maxAgeMs &&
-    maxAgeMs > 0
-  )
-    return { kind: "listed", models: current.models };
-  const known = fresh ? undefined : current.models;
-  current.refreshing ??= refreshModels(
-    connection,
-    listModels,
-    current,
-    fetchLimitMs,
-    clock
-  ).finally(() => {
-    current.refreshing = undefined;
-  });
-  if (known) return { kind: "listed", models: known };
-  let timer: unknown;
-  const answer = await Promise.race([
-    current.refreshing,
-    new Promise<ListedProviderModels>((resolve) => {
-      timer = clock.setTimeout(
-        () => resolve({ kind: "unavailable" }),
-        timeoutMs
-      );
-    }),
-  ]);
-  clock.clearTimeout(timer);
-  const kept = current.models ?? fixed;
-  return kept ? { kind: "listed", models: kept } : answer;
+/**
+ * 연결마다 받은 목록을 갖고 그 나이와 기다림을 모두 `clock`으로 잰다. 돌려준 함수는 목록 하나를 묻는다.
+ * 빈 답은 저장하지 않는다. 앞서 받은 목록이나 고정 목록이 있으면 그것을 돌려준다.
+ */
+export function createModelLists(clock: Clock) {
+  const states = new WeakMap<ProviderConnection, ModelListState>();
+  return async (
+    connection: ProviderConnection,
+    { fresh = false }: { fresh?: boolean } = {}
+  ): Promise<ListedProviderModels> => {
+    const fixed = someModels(connection.models);
+    // 물어볼 길이 없으면 비었는지 확인한 것이 아니다.
+    const { listModels } = connection;
+    if (!listModels)
+      return fixed
+        ? { kind: "listed", models: fixed }
+        : { kind: "unavailable" };
+    let state = states.get(connection);
+    if (!state) {
+      state = {};
+      states.set(connection, state);
+    }
+    const current = state;
+    if (
+      !fresh &&
+      current.models &&
+      current.fetchedAt !== undefined &&
+      clock.now() - current.fetchedAt < modelListFreshMs
+    )
+      return { kind: "listed", models: current.models };
+    const known = fresh ? undefined : current.models;
+    current.refreshing ??= refreshModels(
+      connection,
+      listModels,
+      current,
+      clock
+    ).finally(() => {
+      current.refreshing = undefined;
+    });
+    if (known) return { kind: "listed", models: known };
+    let timer: unknown;
+    const answer = await Promise.race([
+      current.refreshing,
+      new Promise<ListedProviderModels>((resolve) => {
+        timer = clock.setTimeout(
+          () => resolve({ kind: "unavailable" }),
+          modelListWaitMs
+        );
+      }),
+    ]);
+    clock.clearTimeout(timer);
+    const kept = current.models ?? fixed;
+    return kept ? { kind: "listed", models: kept } : answer;
+  };
 }

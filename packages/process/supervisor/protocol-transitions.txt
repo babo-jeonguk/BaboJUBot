@@ -16,6 +16,7 @@ transition stopping left-program leaving
 transition stopping-exited left-program leaving
 transition starting clean cleaning
 transition cleaning ended done
+transition cleaning supervisor-gone done
 transition cleaning left done
 transition cleaning left-program leaving
 transition cleaning failed done
@@ -30,6 +31,7 @@ accept hello ok exit stop left
 accept hello failed
 accept hello not-started
 accept hello clean ended
+accept hello clean supervisor-gone
 accept hello clean left
 accept hello clean failed
 accept hello ok exit stop left-program left-program left
@@ -46,5 +48,7 @@ reject hello failed ok
 reject hello clean ok
 reject hello clean exit
 reject hello clean ended ended
+reject hello clean supervisor-gone ended
+reject hello ok exit stop supervisor-gone
 reject hello ok left-program
 reject hello ok exit stop left-program ended

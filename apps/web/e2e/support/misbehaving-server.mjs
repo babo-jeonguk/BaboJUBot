@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { realClock } from "@babojubot/process";
 import { breakFake, endActed, FakeFault } from "@babojubot/process/fake-end";
 import { removeFolder } from "@babojubot/process/remove-folder";
 
@@ -105,7 +106,7 @@ switch (process.env.MISBEHAVE) {
     break;
   case "remove-data-on-stop":
     onStop(() => {
-      removeFolder(dataDir)
+      removeFolder(dataDir, { clock: realClock })
         .then(() => endActed(0))
         .catch(breakFake);
     });
@@ -120,7 +121,7 @@ switch (process.env.MISBEHAVE) {
     process.stdout.write(ready);
     break;
   case "exit-before-ready-without-temp":
-    await removeFolder(temp);
+    await removeFolder(temp, { clock: realClock });
     await endActed(1);
     break;
   case "exit-before-ready-undeletable": {

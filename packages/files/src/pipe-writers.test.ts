@@ -2,17 +2,21 @@ import {
   closeSync,
   constants,
   openSync,
+  readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { present } from "@babojubot/contracts/testing";
 import { makeFifo } from "@babojubot/process/fifo";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
   openedPipeWriters,
   openPipeReader,
+  openPipeWriter,
   pipeWriters,
 } from "./pipe-writers.ts";
 
@@ -66,10 +70,37 @@ it(
       symlinkSync(pipe, link);
     });
     expect(pipeWriters(file)).toEqual({ state: "not-a-pipe" });
-    expect(pipeWriters(link)).toMatchObject({
-      state: "unreadable",
-      cause: { code: "ELOOP" },
+    expect(pipeWriters(link)).toEqual({ state: "not-a-pipe" });
+    expect(pipeWriters(root)).toEqual({ state: "not-a-pipe" });
+  }
+);
+
+it(
+  "opens the writing end of a pipe only, and changes nothing else in its place",
+  needs("fifo"),
+  async () => {
+    const root = await folder();
+    const pipe = path.join(root, "alive");
+    const file = path.join(root, "file");
+    const link = path.join(root, "link");
+    await makePipe(pipe);
+    await owner.step("PIPE_WRITERS_FIXTURE", async () => {
+      writeFileSync(file, "kept");
+      symlinkSync(pipe, link);
     });
+    expect(openPipeWriter(file)).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe("kept");
+    expect(openPipeWriter(link)).toBeUndefined();
+    expect(openPipeReader(link)).toBeUndefined();
+    expect(readlinkSync(link)).toBe(pipe);
+    expect(openPipeWriter(root)).toBeUndefined();
+    const writer = holdOpen(
+      () => present(openPipeWriter(pipe), "the writing end"),
+      "the writing end"
+    );
+    expect(pipeWriters(pipe)).toEqual({ state: "held" });
+    await owner.end(writer);
+    expect(pipeWriters(pipe)).toEqual({ state: "released" });
   }
 );
 
@@ -83,7 +114,10 @@ it(
       () => openSync(pipe, constants.O_RDWR),
       "the writing end"
     );
-    const { opened } = holdOpen(() => openPipeReader(pipe), "the reading end");
+    const { opened } = holdOpen(
+      () => present(openPipeReader(pipe), "the reading end"),
+      "the reading end"
+    );
     await owner.step("PIPE_WRITERS_FIXTURE", async () => rmSync(pipe));
     expect(pipeWriters(pipe)).toEqual({ state: "missing" });
     expect(openedPipeWriters(opened)).toEqual({ state: "held" });

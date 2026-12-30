@@ -71,7 +71,7 @@ const clusterFolder = async () =>
 
 async function openIn({ dataDir }: TestCluster, finish = "") {
   const held = await holdDatabase(`
-    const handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true } });
+    const handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true }, clock: realClock });
     await handle.db.$client.query("create table kept (value int); insert into kept values (7)");
     process.once("message", async () => { ${finish} });
     console.log(handle.url);
@@ -170,7 +170,7 @@ describe("the Postgres of a server that ended without closing it", () => {
       const query = await connectionOf(server.url, busy);
       expect(await server.end()).toEqual(exit);
       await query.cut();
-      await owner.step("POSTGRES_STATUS", cluster.ended);
+      await owner.step("POSTGRES_STATUS", cluster.released);
       expect(await openedAgain(cluster)).toEqual({ kept: [7], shutDown });
     });
 

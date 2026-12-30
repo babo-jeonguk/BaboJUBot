@@ -40,7 +40,7 @@ import {
 } from "./probe-failure.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import { readModelList, refuseCancelled } from "./read-model-list.ts";
-import { realClock, type Clock } from "@babojubot/process";
+import type { Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
   saysLoginProblem,
@@ -77,7 +77,9 @@ export type CodexOptions = {
   /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
   timeouts?: Partial<Record<keyof typeof defaultTimeouts, number>>;
-  clock?: Clock;
+  clock: Clock;
+  /** 바깥이 준 만료 시각과 견주는 지금. */
+  now: () => Date;
 };
 export const codexRelayProfile: RelayProfile = {
   upstream: "https://chatgpt.com/backend-api/codex",
@@ -121,13 +123,13 @@ const relayFailure =
 /** Codex는 id_token이 JWT 모양일 때만 Authorization header를 보내므로, payload가 빈 JWT 모양으로 둔다. */
 const relayIdToken = "eyJhbGciOiJub25lIn0.e30.babojubot-relay";
 /** 빈 갱신 값과 계정 ID가 없어 Codex는 갱신도 계정 확인도 하지 않는다. last_refresh를 지금으로 두어 8일 규칙도 걸리지 않는다. */
-const relayLogin = (token: string) => ({
+const relayLogin = (token: string, now: Date) => ({
   tokens: {
     id_token: relayIdToken,
     access_token: token,
     refresh_token: "",
   },
-  last_refresh: new Date().toISOString(),
+  last_refresh: now.toISOString(),
 });
 /** Codex 자신은 접근 토큰 만료 5분 전, 또는 마지막 갱신 8일 뒤에 갱신한다. 서버는 그보다 조금 일찍 갱신한다. */
 const refreshWindowMs = 10 * 60 * 1000;
@@ -149,18 +151,18 @@ function jwtExpiry(token: string): number | undefined {
   return typeof claims?.exp === "number" ? claims.exp * 1000 : undefined;
 }
 /** 원본 로그인을 갱신해야 하는가. Codex와 같은 규칙이다: 접근 토큰에 만료 시각이 있으면 그것으로, 없으면 마지막 갱신 시각으로 본다. */
-function needsRefresh(text: string): boolean {
+function needsRefresh(text: string, now: Date): boolean {
   const login = orIfUnreadable(() => fieldsOf(JSON.parse(text)), undefined);
   if (!login) return false;
   const access = fieldsOf(login.tokens).access_token;
   if (typeof access !== "string" || !access) return false;
   const expiry = jwtExpiry(access);
-  if (expiry !== undefined) return expiry - Date.now() <= refreshWindowMs;
+  if (expiry !== undefined) return expiry - now.getTime() <= refreshWindowMs;
   const last =
     typeof login.last_refresh === "string"
       ? Date.parse(login.last_refresh)
       : Number.NaN;
-  return Number.isFinite(last) && Date.now() - last >= refreshIntervalMs;
+  return Number.isFinite(last) && now.getTime() - last >= refreshIntervalMs;
 }
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 /** 같은 `clientId`의 메시지가 여럿이어도 있다고 본다. */
@@ -217,15 +219,15 @@ export const defaultTimeouts = {
 };
 export function createCodexProvider(options: CodexOptions): ProviderConnection {
   const id = options.id ?? "codex";
+  const { clock, now } = options;
   const login = fileLogin(options.dataDir, id, {
     label: "Codex",
     loginFile: "auth.json",
-    contents: (token) => JSON.stringify(relayLogin(token)),
+    contents: (token) => JSON.stringify(relayLogin(token, now())),
   });
   const { home } = login;
   const command = options.command ?? commandFor(id, "codex");
   const timeouts = { ...defaultTimeouts, ...options.timeouts };
-  const clock = options.clock ?? realClock;
   const openAppServer = () =>
     openCodexConnection({
       record: { home, folders: [] },
@@ -267,10 +269,10 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     }));
   const currentLogin = async () => {
     const current = await login.read();
-    if (!needsRefresh(current)) return current;
+    if (!needsRefresh(current, now())) return current;
     await refreshLogin();
     const refreshed = await login.read();
-    if (needsRefresh(refreshed))
+    if (needsRefresh(refreshed, now()))
       throw new RuntimeFailure(
         "LOGIN_STILL_NEEDS_REFRESH",
         "the login still needs a refresh after one was tried"
@@ -278,6 +280,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
     return refreshed;
   };
   const relay = createCredentialRelay({
+    clock,
     profile: {
       ...codexRelayProfile,
       upstream: options.relay?.upstream ?? codexRelayProfile.upstream,
@@ -296,6 +299,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
         signal,
         timeout: probeTimeoutMs,
         maxBuffer: 65536,
+        clock,
       });
     try {
       await probe(["--version"]);
@@ -430,6 +434,7 @@ export function createCodexProvider(options: CodexOptions): ProviderConnection {
             parent: os.tmpdir(),
             name: "babojubot-attempt",
             container: true,
+            clock,
           },
           {
             kind: "attempt folder",

@@ -62,6 +62,12 @@ const productFiles = [
   `apps/*/src/**/*.${codeFormats}`,
   `packages/*/src/**/*.${codeFormats}`,
 ];
+/** 실제 시계를 만드는 단 하나의 자리. 다른 제품 코드는 시계를 받는다. */
+const clockOwner = "packages/process/src/clock.ts";
+const clockReceivers = [
+  `packages/*/src/**/*.${codeFormats}`,
+  `apps/server/src/**/*.${codeFormats}`,
+];
 const scriptFiles = [
   `scripts/**/*.${codeFormats}`,
   `.agents/scripts/*.${codeFormats}`,
@@ -333,8 +339,8 @@ const processTestBodyEntries = [
 ];
 const separateCleanupWhy =
   "따로 정리하는 사슬을 시험이 고르면 정리 셈을 피하는 길이 됩니다. 사슬은 실행 하나의 자원을 맡는 도움 파일이 만듭니다.";
-/** 화면 시험은 제품 서버를 띄워 보고, DB 패키지에서는 내장 Postgres의 끝 확인만 쓴다. */
-const webTestDbEntries = ["@babojubot/db/admin", "@babojubot/db/cluster-end"];
+/** 화면 시험은 제품 서버를 띄워 보고, DB 패키지에서는 내장 Postgres가 폴더를 놓았는지 보는 것만 쓴다. */
+const webTestDbEntries = ["@babojubot/db/admin", "@babojubot/db/cluster-use"];
 const webTestDbWhy =
   "화면 시험이 DB를 직접 열거나 채우면 서버를 거치지 않은 상태로 화면을 봅니다.";
 
@@ -1136,17 +1142,18 @@ export default defineConfig([
     rules: { "product/no-number-signal": "error" },
   },
   {
-    // 시험은 DB를 갑자기 멈춰 보며, 그 길은 db/testing의 `sendImmediateStop` 하나다.
-    files: productFiles,
-    ignores: testFiles,
+    files: [...productFiles, ...programFiles, ...testFiles],
     plugins: { product: productRules },
     rules: { "product/no-pg-ctl-run": "error" },
   },
   {
-    files: [`packages/runtime/src/{providers,providers/**/*}.${codeFormats}`],
-    ignores: testFiles,
+    files: clockReceivers,
+    ignores: [clockOwner, ...testFiles],
     plugins: { product: productRules },
-    rules: { "product/no-global-timer": "error" },
+    rules: {
+      "product/no-global-timer": "error",
+      "product/no-own-clock": "error",
+    },
   },
   launchBoundary(
     [`packages/runtime/src/**/*.${codeFormats}`],

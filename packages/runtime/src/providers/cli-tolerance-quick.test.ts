@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -25,6 +26,7 @@ describe("connections", () => {
       id: "claude-work",
       label: "Claude Code (work)",
       command: quirky(fake, "claude", "plain"),
+      clock: realClock,
     });
     expect([provider.id, provider.label]).toEqual([
       "claude-work",

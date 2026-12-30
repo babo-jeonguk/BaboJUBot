@@ -1,4 +1,8 @@
-import { listeningAddress, createLateWork } from "@babojubot/process";
+import {
+  listeningAddress,
+  createLateWork,
+  realClock,
+} from "@babojubot/process";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -15,6 +19,7 @@ import { grantedToken } from "@babojubot/runtime/testing";
 import { createServerWork } from "./server-work.ts";
 import {
   containerOwner,
+  isolationCheckTimeoutMs,
   IsolationError,
   IsolationGate,
   relayResearch,
@@ -45,6 +50,8 @@ declare module "@babojubot/process/test-support" {
     ISOLATION_IDLE: Record<string, never>;
     /** 배치가 안전 확인을 기다리기 시작하기까지. */
     ISOLATION_PLACE_WAITING: Record<string, never>;
+    /** 안전 확인의 시한이 걸리기까지. */
+    ISOLATION_LIMIT_ARMED: Record<string, never>;
     /** 안전 확인이 데몬 점검을 부르기까지. */
     ISOLATION_DAEMON_CHECK_STARTED: Record<string, never>;
     /** 늦게 끝나는 데몬 점검이 끝나기까지. */
@@ -91,14 +98,21 @@ beforeEach(() => {
 
 type GateOptions = ConstructorParameters<typeof IsolationGate>[0];
 const ownedGate = ({
-  lateWork = createLateWork(),
+  lateWork = createLateWork({ clock: manualClock() }),
+  clock = manualClock(),
   ...options
-}: Omit<GateOptions, "lateWork"> & Partial<Pick<GateOptions, "lateWork">>) =>
+}: Omit<GateOptions, "lateWork" | "clock"> &
+  Partial<Pick<GateOptions, "lateWork" | "clock">>) =>
   owner.acquire(
-    () => new IsolationGate({ ...options, lateWork }),
+    () => new IsolationGate({ ...options, lateWork, clock }),
     (opened, deadline) =>
       deadline.within(opened.close(), "ISOLATION_GATE_CLOSE"),
     "the isolation gate"
+  );
+
+const limitArmed = (clock: ReturnType<typeof manualClock>) =>
+  owner.step("ISOLATION_LIMIT_ARMED", () =>
+    clock.whenScheduled(isolationCheckTimeoutMs)
   );
 
 /** 기대한 거절을 값으로 받는다. */
@@ -114,9 +128,10 @@ const unresponsive: DockerEnvironment = {
     docker: ["docker"],
     image: "babojubot-runner-test",
     owner: "owner-test",
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
     relay: createRelayHub({
       recordHome: path.join(testRunFolder(), "relay-records"),
+      clock: realClock,
     }),
   },
   checkDaemon: () => new Promise(() => {}),
@@ -150,6 +165,7 @@ const verified = {
 };
 
 describe("IsolationGate", () => {
+  const noAnswer = () => new Error("docker does not answer");
   // 로그인 원본을 컨테이너에 넣지 않는다.
   it("refuses an isolated run whose connection has no verified credential relay, or whose relay failed until a different login can be read", async () => {
     const asked: string[] = [];
@@ -158,14 +174,16 @@ describe("IsolationGate", () => {
       async checkDaemon() {
         asked.push("checkDaemon");
       },
+      // 복구 뒤의 안전 확인은 데몬 점검에 닿은 것까지만 본다.
+      async probe() {
+        throw noAnswer();
+      },
     };
     const gate = ownedGate({
       docker,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
-      // 복구 뒤에는 안전 확인으로 간다. 이 시험은 그 결과를 보지 않으므로 짧게 끝낸다.
-      timeoutMs: 50,
     });
     for (const target of [
       { isolatable: true },
@@ -228,7 +246,6 @@ describe("IsolationGate", () => {
     await owner.end(off);
   });
 
-  const noAnswer = () => new Error("docker does not answer");
   // 남은 폴더를 지울지는 이 답이 정한다. Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 묻지 않는다(docs/providers.md#isolated-execution).
   it.each([
     {
@@ -332,7 +349,10 @@ describe("IsolationGate", () => {
   });
 
   it("tells a run that waits for an unfinished safety check, and not one whose result is already decided", async () => {
+    // 끝나지 않는 확인이 제 시한이 아니라 닫기로 끝나게 시계는 움직이지 않는다.
+    const clock = manualClock();
     const gate = ownedGate({
+      clock,
       docker: unresponsive,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -349,11 +369,13 @@ describe("IsolationGate", () => {
       unless: placing,
     });
     expect(waiting).toHaveBeenCalledTimes(1);
+    await limitArmed(clock);
     // 닫으면 확인이 끝나 격리 환경 없음이 된다.
     await owner.end(gate);
     expect(await owner.rejection(placing, "ISOLATION_PLACE")).toEqual(
       failureOf(IsolationError, { code: "isolation_unavailable" })
     );
+    expect(clock.scheduled()).toEqual([]);
     // Windows는 Docker를 부르지 않고 바로 정하므로 기다림이 없다.
     const windows = ownedGate({
       docker: unresponsive,
@@ -375,6 +397,7 @@ describe("IsolationGate", () => {
 
   it("decides that the environment is unavailable when the safety check does not finish within its time", async () => {
     const errors = watchDiagnostics(owner, "error");
+    const clock = manualClock();
     let stopped: AbortSignal | undefined;
     const gate = ownedGate({
       docker: {
@@ -387,23 +410,28 @@ describe("IsolationGate", () => {
       protectedPorts: () => [5432],
       readIsolated: async () => true,
       hostUrl: () => "http://127.0.0.1:1",
-      timeoutMs: 50,
+      clock,
     });
-    await expect(
-      owner.step("ISOLATION_READINESS", () =>
-        gate.readiness(verified, neverAborted)
-      )
-    ).resolves.toEqual({
-      status: "not_ready",
-      reason: "isolation_unavailable",
-    });
+    const pending = owner.acquire(
+      () => gate.readiness(verified, neverAborted),
+      "ends by itself",
+      "the readiness past its limit"
+    );
+    await limitArmed(clock);
+    clock.advance(isolationCheckTimeoutMs);
+    await expect(owner.within(pending, "ISOLATION_READINESS")).resolves.toEqual(
+      {
+        status: "not_ready",
+        reason: "isolation_unavailable",
+      }
+    );
     expect(stopped?.reason).toEqual(
       failureOf(ServerOperationFailure, { code: "ISOLATION_CHECK_TIMED_OUT" })
     );
     expect(errors.seen()).toEqual([
       {
         event: "isolation.safety-check-timeout",
-        fields: { timeoutMs: 50 },
+        fields: { timeoutMs: isolationCheckTimeoutMs },
         cause: "ISOLATION_CHECK_TIMED_OUT",
       },
     ]);
@@ -481,7 +509,10 @@ describe("IsolationGate", () => {
     };
     const errors = watchDiagnostics(owner, "error");
     const lateWork = createLateWork({ clock: manualClock() });
+    // 확인이 제 시한이 아니라 닫기로 끝나게 시계는 움직이지 않는다.
+    const clock = manualClock();
     const gate = ownedGate({
+      clock,
       docker: slow,
       protectedPorts: () => [5432],
       readIsolated: async () => true,
@@ -496,6 +527,7 @@ describe("IsolationGate", () => {
     await owner.wait(calledCheck.arrived, "ISOLATION_DAEMON_CHECK_STARTED", {
       unless: pending,
     });
+    await limitArmed(clock);
     await owner.end(gate);
     await expect(owner.within(pending, "ISOLATION_READINESS")).resolves.toEqual(
       {
@@ -724,6 +756,8 @@ describe.each([
           upstream: `http://127.0.0.1:${listeningAddress(server).port}`,
           verified: true,
         },
+        clock: realClock,
+        now: () => new Date(),
       });
       const credentialRelay = present(
         provider.credentialRelay,
@@ -904,7 +938,7 @@ it("names a product folder's containers by the first 16 characters of the SHA-25
 it("answers a failed policy lookup, and tells of it, before the server counts it as done", async () => {
   const injected = Object.assign(new Error("db down"), { code: "DB_DOWN" });
   const warned = watchDiagnostics(owner, "warn");
-  const work = createServerWork();
+  const work = createServerWork({ clock: realClock });
   const research = relayResearch(work, async () => {
     throw injected;
   });

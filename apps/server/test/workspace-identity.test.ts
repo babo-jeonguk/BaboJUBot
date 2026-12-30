@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { present, answered } from "@babojubot/contracts/testing";
 import {
   chmod,
@@ -203,7 +204,9 @@ it("repairs a folder that is gone altogether, since nothing can be mistaken", as
   const { agents, researching, say, folder, claimed, latestRun, t } =
     await server();
   const org = await researching(agents, "폴더 없어진 조직");
-  await owner.step("IDENTITY_PREPARE", () => removeFolder(folder(org.id)));
+  await owner.step("IDENTITY_PREPARE", () =>
+    removeFolder(folder(org.id), { clock: realClock })
+  );
   agents.queue(org.lead.id, idle);
   await say(org.id, "실행");
   await t.drain();
@@ -217,7 +220,7 @@ it("accepts a folder restored by copying, whose file numbers all changed", async
   const backup = `${folder(org.id)}-backup`;
   await owner.step("IDENTITY_PREPARE", async () => {
     await cp(folder(org.id), backup, { recursive: true });
-    await removeFolder(folder(org.id));
+    await removeFolder(folder(org.id), { clock: realClock });
     await rename(backup, folder(org.id));
   });
   agents.queue(org.lead.id, idle);
@@ -232,7 +235,7 @@ it("names the mark when the file system stops it being read", async () => {
     await server();
   const org = await researching(agents, "읽을 수 없는 표식");
   await owner.step("IDENTITY_PREPARE", async () => {
-    await removeFolder(folder(org.id));
+    await removeFolder(folder(org.id), { clock: realClock });
     await writeFile(folder(org.id), "폴더 자리에 놓인 파일");
   });
   await say(org.id, "실행");

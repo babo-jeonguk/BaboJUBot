@@ -1,3 +1,4 @@
+import { realClock } from "./clock.ts";
 import os from "node:os";
 import path from "node:path";
 import { lstat } from "node:fs/promises";
@@ -29,7 +30,7 @@ it("removes the run folder at the owner's folder stage even when another release
   const rounds = testedRoundsOn(outer, manualClock(), "quick", {
     removeFolder: async (made) => {
       removed.push(made);
-      await removeFolder(made);
+      await removeFolder(made, { clock: realClock });
     },
   });
   const failed = new Error("another release of the suite failed");

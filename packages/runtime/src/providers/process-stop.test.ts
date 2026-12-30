@@ -1,4 +1,8 @@
-import { createLateWork, type TreeStopFailure } from "@babojubot/process";
+import {
+  createLateWork,
+  type TreeStopFailure,
+  realClock,
+} from "@babojubot/process";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -75,6 +79,7 @@ describe("stopping a tree", () => {
               cwd: process.cwd(),
               env: { PATH: process.env.PATH },
               onFrame: async () => {},
+              clock: realClock,
             }),
           runEndMs
         )
@@ -142,7 +147,7 @@ describe("stopping a tree", () => {
                       image: "babojubot-runner",
                       owner: "owner-test",
                       relay: relayHub,
-                      lateWork: createLateWork(),
+                      lateWork: createLateWork({ clock: realClock }),
                     },
                     mounts: [],
                     labels: {},
@@ -154,6 +159,7 @@ describe("stopping a tree", () => {
                     },
                   },
                   onFrame: async () => {},
+                  clock: realClock,
                 }),
               // 대역이 곧바로 답하는 지우기의 상한은 더하지 않는다.
               runEndMs

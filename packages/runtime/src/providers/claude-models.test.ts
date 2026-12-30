@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { watchDiagnostics } from "@babojubot/process/test-support";
@@ -44,9 +45,9 @@ it("lists real model versions instead of only the short family names", () => {
 });
 
 it("gives the built-in list to a connection with nothing added", () => {
-  expect(createClaudeProvider({ dataDir: "/tmp/product" }).models).toEqual(
-    claudeModels
-  );
+  expect(
+    createClaudeProvider({ dataDir: "/tmp/product", clock: realClock }).models
+  ).toEqual(claudeModels);
 });
 
 it("adds new models at the end, in the order written", () => {
@@ -169,6 +170,7 @@ it("hands the chosen ID to Claude unchanged, including a context suffix", async 
   const provider = createClaudeProvider({
     dataDir: root,
     command: [...fake("replay.mjs"), fixture],
+    clock: realClock,
   });
   const result = await folders.within(
     provider.adapter.execute(

@@ -119,8 +119,7 @@ export async function runProbe(
     signal: AbortSignal | undefined;
     timeout: number;
     maxBuffer: number;
-    /** 실행 상한을 재는 시계(기본 실제 시계). */
-    clock?: Clock;
+    clock: Clock;
   }
 ): Promise<{ stdout: string; stderr: string }> {
   let run: Awaited<ReturnType<typeof runForAnswer>>;
@@ -137,7 +136,7 @@ export async function runProbe(
         overflow: "truncate",
         clock: options.clock,
       },
-      acceptQueryLeft
+      acceptQueryLeft(options.clock)
     );
   } catch (error) {
     if (error instanceof TreeLaunchRefused) throw error;

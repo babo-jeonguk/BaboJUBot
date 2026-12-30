@@ -105,8 +105,8 @@ const lines: {
     text: "first start: the killed server did not exit within 10ms",
   },
   POSTGRES_OUTLIVED_SERVER: {
-    result: { code: "POSTGRES_OUTLIVED_SERVER", ms: 10 },
-    text: "the embedded Postgres did not end within 10ms after its server was killed",
+    result: { code: "POSTGRES_OUTLIVED_SERVER", ms: 10, seen: "held" },
+    text: "the folder of the embedded Postgres was still held 10ms after its server was killed",
   },
   NOT_CLEAN_START: {
     result: { code: "NOT_CLEAN_START", step },
@@ -114,19 +114,19 @@ const lines: {
   },
   RUNNING_NOT_SEEN: {
     result: { code: "RUNNING_NOT_SEEN" },
-    text: "the running embedded Postgres was not seen as running",
+    text: "the running embedded Postgres was not seen to hold its folder",
   },
   STILL_RUNNING_AFTER_CLOSE: {
-    result: { code: "STILL_RUNNING_AFTER_CLOSE" },
-    text: "the embedded Postgres was still running after close",
+    result: { code: "STILL_RUNNING_AFTER_CLOSE", seen: "held" },
+    text: "the folder of the embedded Postgres was still held after close",
   },
   NOT_CLOSED_NORMALLY: {
     result: { code: "NOT_CLOSED_NORMALLY" },
     text: "the embedded Postgres did not shut down normally on close",
   },
   POSTGRES_NOT_STOPPED: {
-    result: { code: "POSTGRES_NOT_STOPPED", ms: 10 },
-    text: "the embedded Postgres did not end within 10ms of stopping its servers",
+    result: { code: "POSTGRES_NOT_STOPPED", ms: 10, seen: "held" },
+    text: "the folder of the embedded Postgres was still held 10ms after its servers were stopped",
   },
   STEP_FAILED: {
     result: { code: "STEP_FAILED", step },
@@ -168,6 +168,24 @@ test("renders each boot check result code as its own line", () => {
   assert.deepEqual(failure.result, lines.STEP_FAILED.result);
   assert.equal(failure.detail, "detail");
   assert.equal(Object.hasOwn(failure, "cause"), false);
+});
+
+test("says that the folder was held only when it was seen to be", () => {
+  const unconfirmed = {
+    "no-evidence": "there is nothing to see it by",
+    unreadable: "it could not be looked at",
+  };
+  for (const seen of ["no-evidence", "unreadable"] as const) {
+    const why = `whether the folder of the embedded Postgres was let go could not be confirmed (${unconfirmed[seen]})`;
+    assert.equal(
+      render([
+        { code: "POSTGRES_OUTLIVED_SERVER", ms: 10, seen },
+        { code: "STILL_RUNNING_AFTER_CLOSE", seen },
+        { code: "POSTGRES_NOT_STOPPED", ms: 10, seen },
+      ]),
+      `${why} after its server was killed\n${why} after close\n${why} after its servers were stopped\n`
+    );
+  }
 });
 
 test("renders a failure's diagnosis with its cause first", () => {

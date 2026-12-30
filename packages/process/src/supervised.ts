@@ -10,29 +10,62 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { leaseEnvironment } from "./lease.ts";
-import { within } from "./within.ts";
+import { pauseOn, TimeoutFailure, withinOn, type Timers } from "./within.ts";
 import type { SupervisorProblem } from "./supervisor.ts";
 
 /** 실행기 `protocol.rs`의 `PROTOCOL`과 같아야 한다. */
-export const supervisorProtocol = 7;
+export const supervisorProtocol = 8;
 
 type Port = "ignore" | "pipe" | number;
 export type TreeStdio = "pipe" | readonly [Port, Port, Port];
 
-export type TreeLaunch = {
+/** 띄울 프로그램과 그 끄기. 표준 입출력은 `TreeStreamsGiven`이 정한다. */
+export type TreeProgram = {
   command: readonly [string, ...string[]];
   args: readonly string[];
   cwd: string;
   env: NodeJS.ProcessEnv;
-  stdio: TreeStdio;
   record?: TreeRecord;
   /** 없으면 끄기는 트리 전체의 SIGTERM으로 시작한다. */
   interruptFirst?: InterruptFirst;
-  /** 표준 출력과 표준 오류를 실행기가 연 이 파일(절대 경로) 끝에 잇는다. Windows에서는 쥔 프로그램이 있는 동안 파일의 이름이 바뀌지 않는다. */
-  output?: string;
   /** Windows에서 관리자 권한을 뺀 토큰으로 띄운다. 토큰을 만들지 못하면 띄우지 않는다. */
   withoutAdministrator?: boolean;
+  /** 실행기의 답과 끝을 기다리는 상한을 잰다. */
+  clock: Timers;
 };
+
+/**
+ * 프로그램의 표준 입출력. `heldUntilStop`이면 실행기도 그 자리를 함께 쥐고, 끄기에 답하고 끝날 때 놓는다: 그래서 그 자리가 놓였는지
+ * 보는 쪽은 실행기가 트리를 끝내는 동안 놓인 것으로 보지 않는다. 쥘 수 없으면 프로그램을 띄우지 않는다.
+ */
+type TreeStreamsGiven =
+  | { stdio: TreeStdio; output?: OutputFile; heldUntilStop?: undefined }
+  /** POSIX: `fifo`는 이름 있는 통로의 쓰는 쪽이다. */
+  | {
+      heldUntilStop: "input";
+      fifo: number;
+      output?: OutputFile;
+      stdio?: undefined;
+    }
+  /** Windows: 쥔 동안 `output`의 이름이 바뀌지 않는다. */
+  | { heldUntilStop: "output"; output: OutputFile; stdio?: undefined };
+
+/** 표준 출력과 표준 오류를 실행기가 연 이 파일(절대 경로) 끝에 잇는다. Windows에서는 쥔 프로그램이 있는 동안 파일의 이름이 바뀌지 않는다. */
+type OutputFile = string;
+
+export type TreeLaunch = TreeProgram & TreeStreamsGiven;
+
+/** 표준 입력, 표준 출력, 표준 오류의 자리. */
+export function portsOf(given: TreeStreamsGiven): Exclude<TreeStdio, "pipe"> {
+  switch (given.heldUntilStop) {
+    case undefined:
+      return given.stdio === "pipe" ? ["pipe", "pipe", "pipe"] : given.stdio;
+    case "input":
+      return [given.fifo, "ignore", "ignore"];
+    case "output":
+      return ["ignore", "ignore", "ignore"];
+  }
+}
 
 /**
  * 제 자식을 스스로 차례로 끝내는 프로그램의 끄기: 대표의 그룹에만 중단(SIGINT)을 보내고, 유예가 지나면 트리를 강제로 끝낸다.
@@ -81,6 +114,7 @@ export type NotStarted =
   | { code: "NOT_STARTED"; errno: string } // 프로그램이 시작하지 못했다
   | { code: "SUPERVISOR_SPAWN_FAILED"; failure: string } // 띄우기 오류의 code나 class 이름
   | { code: "SUPERVISOR_FAILED" } // 실행기가 `failed:`로 답했다
+  | { code: "STREAM_NOT_HELD"; refused: HoldRefusal }
   | StartWithheld;
 
 /** 기록하는 실행에 서버가 시작을 청하지 않은 까닭. */
@@ -123,11 +157,20 @@ export type TreeStopCode =
   | "TREE_LEFT" // `left`에 실행기의 답
   | "TREE_END_UNCONFIRMED" // 실행기가 끝을 확인하는 답 없이 끝났다(`protocolFailure`·`controlFailure`)
   | "SUPERVISOR_NO_ANSWER"
-  | "SUPERVISOR_EXIT" // 끝은 확인했지만 실행기가 0이 아닌 종료로 끝났다(`supervisorExit`)
+  | "SUPERVISOR_EXIT" // 답은 받았지만 실행기가 0이 아닌 종료로 끝났다(`supervisorExit`)
   | "SUPERVISOR_START_UNREPORTED"
   | "SUPERVISOR_NOT_ENDED"
   | "PROGRAM_END_UNREPORTED"
   | "SUPERVISOR_UNAVAILABLE";
+/** 끌 때까지 쥘 자리를 쥐지 못한 까닭. 실행기 `protocol.rs`의 `HoldRefused`와 시험 벡터로 맞춘다. */
+export const holdRefusals = [
+  "HOLD_UNSUPPORTED",
+  "HOLD_NOT_A_PIPE",
+  "HOLD_NOT_WRITABLE",
+  "HOLD_FAILED",
+] as const;
+export type HoldRefusal = (typeof holdRefusals)[number];
+
 /** 끄기 뒤 프로그램이 남은 이유. 실행기 `protocol.rs`의 `LeftReason`과 시험 벡터로 맞춘다. */
 export const leftReasons = [
   "TREE_NOT_ENDED",
@@ -284,7 +327,7 @@ export type SupervisedTree = {
   supervisorStart: Promise<string | undefined>;
   /** 대표가 끝났다. 시작하지 못했거나 시작했는지 모를 때도 이행한다. 자손은 `stop()`까지 남는다. */
   exited: Promise<TreeExit>;
-  /** 대표의 그룹에 중단(SIGINT)을 보내게 한다. 끄기가 아니다. Windows에는 없다. */
+  /** 대표의 그룹에 중단(SIGINT)을 보내게 한다. 끄기가 아니다. 시작 전에 불러도 시작한 뒤에 닿는다. Windows에는 없다. */
   interrupt(): void;
   /** 사고 재현용: 대표만 강제로 끝낸다. 자손은 남고 `stop()`이 끈다. 끄기 대신 쓰지 않는다. */
   killLeader(): void;
@@ -321,15 +364,22 @@ export type SupervisorMessage =
   /** 다른 판의 첫 메시지. 판 번호 뒤는 그 판의 것이라 읽지 않는다. */
   | { kind: "other-protocol"; protocol: number }
   | { kind: "ok"; pid: number }
-  | { kind: "failed"; reason: string }
+  | { kind: "failed"; reason: string; refused?: HoldRefusal }
   | { kind: "not-started"; code: string; reason: string }
   | { kind: "exit"; code: number | null; signal: TreeSignal | null }
   | EndedMessage
   | ({ kind: "left-program" } & LeftProgram)
   | LeftMessage;
 
+/**
+ * `ended`는 트리의 끝을 확인한 답이다. `supervisor-gone`은 Windows의 정리만 한다: 기록된 실행기가 사라져 그것만 쥐던 job이 트리를
+ * 끝내지만, 그 끝을 볼 수 있는 쪽이 없다.
+ */
+export const endAnswers = ["ended", "supervisor-gone"] as const;
+export type EndConfirmed = (typeof endAnswers)[number];
+
 type EndedMessage = {
-  kind: "ended";
+  kind: EndConfirmed;
   failed?: {
     steps: readonly [StepFailure, ...StepFailure[]];
     detail: string;
@@ -409,12 +459,16 @@ function firstMessage(
     : undefined;
 }
 
-function endedAnswer(named: string, detail: string): EndedMessage | undefined {
+function endedAnswer(
+  kind: EndConfirmed,
+  named: string,
+  detail: string
+): EndedMessage | undefined {
   const [first, ...rest] = named
     .split(",")
     .map((step) => stepFailures.find((each) => each === step));
   return first !== undefined && rest.every((step) => step !== undefined)
-    ? { kind: "ended", failed: { steps: [first, ...rest], detail } }
+    ? { kind, failed: { steps: [first, ...rest], detail } }
     : undefined;
 }
 
@@ -441,6 +495,13 @@ const lineReaders: readonly LineReader[] = [
     return reason === undefined ? undefined : { kind: "failed", reason };
   },
   (line) => {
+    const [, code, reason] = /^failed ([A-Z_]+): (.*)$/.exec(line) ?? [];
+    const refused = holdRefusals.find((each) => each === code);
+    return refused === undefined || reason === undefined
+      ? undefined
+      : { kind: "failed", reason, refused };
+  },
+  (line) => {
     const [, code, reason] = /^not-started ([A-Z0-9]+): (.*)$/.exec(line) ?? [];
     return code === undefined || reason === undefined
       ? undefined
@@ -458,13 +519,17 @@ const lineReaders: readonly LineReader[] = [
       ? undefined
       : { kind: "exit", code: null, signal: `SIG${name}` };
   },
-  (line) => (line === "ended" ? { kind: "ended" } : undefined),
   (line) => {
-    const [, steps, detail] =
-      /^ended ([A-Z_]+(?:,[A-Z_]+)*): (.*)$/.exec(line) ?? [];
-    return steps === undefined || detail === undefined
+    const kind = endAnswers.find((each) => each === line);
+    return kind && { kind };
+  },
+  (line) => {
+    const [, word, steps, detail] =
+      /^([a-z-]+) ([A-Z_]+(?:,[A-Z_]+)*): (.*)$/.exec(line) ?? [];
+    const kind = endAnswers.find((each) => each === word);
+    return kind === undefined || steps === undefined || detail === undefined
       ? undefined
-      : endedAnswer(steps, detail);
+      : endedAnswer(kind, steps, detail);
   },
   (line) => {
     const [, place, pid, name] =
@@ -521,7 +586,7 @@ export class SpawnStartFailure extends Error {
   readonly syscall: string;
   readonly path: string;
   readonly spawnargs: readonly string[];
-  constructor(options: TreeLaunch, code: string, reason?: string) {
+  constructor(options: TreeProgram, code: string, reason?: string) {
     const [command] = options.command;
     super(`spawn ${command} ${code}${reason ? ` (${reason})` : ""}`);
     this.code = code;
@@ -672,6 +737,32 @@ export function nextPhase(phase: string, event: string): string | undefined {
   return transitions.get(`${phase} ${event}`);
 }
 
+/** 답은 받았지만 그 길에서 실패한 일. 확인한 것만 적는다. */
+function tellFailedSteps(
+  answer: EndConfirmed,
+  { steps }: NonNullable<EndedMessage["failed"]>
+) {
+  const options = { fields: { failed: steps } };
+  switch (answer) {
+    case "ended":
+      diagnostic(
+        "warn",
+        "process.tree-ended-after-failures",
+        "a tree ended, but steps on the way to its end failed",
+        options
+      );
+      return;
+    case "supervisor-gone":
+      diagnostic(
+        "warn",
+        "process.supervisor-gone-after-failures",
+        "a lost run's supervisor is gone, but steps on the way to its end failed",
+        options
+      );
+      return;
+  }
+}
+
 /** 정리만 청한 실행기는 첫 메시지 다음에 정리의 답만 쓴다. */
 const cleaningPhase =
   nextPhase("starting", "clean") ??
@@ -723,14 +814,14 @@ export function superviseTree(
   /** 실행기가 알린 이 부팅의 식별자. 없거나 읽지 못한 체제면 `undefined`다. */
   boot: Promise<string | undefined>;
   abandon: () => Promise<void>;
-  answered: (limitMs: number) => Promise<void>;
+  /** 정리의 답. 끝내지 못했거나 답이 없으면 던진다. */
+  answered: (limitMs: number) => Promise<EndConfirmed>;
 } {
   // 정리만 청할 때 기록의 표식은 견주기만 하므로 모양을 따지지 않는다.
   const { env, leases } = clean
     ? { env: options.env, leases: [] }
     : leaseEnvironment(options.env, lease, inherited);
-  const [stdin, stdout, stderr]: Exclude<TreeStdio, "pipe"> =
-    options.stdio === "pipe" ? ["pipe", "pipe", "pipe"] : options.stdio;
+  const [stdin, stdout, stderr] = portsOf(options);
   // Linux·macOS의 실행기는 자기 세션에서 돌아 터미널의 중단(Ctrl-C)을 받지 않고 통로가 끝날 때 트리를 끈다.
   // Windows의 실행기는 Node.js의 묶음 안에 두어 서버 프로세스가 어떻게 끝나든 함께 끝난다.
   const child = spawnChild(command.file, command.args, {
@@ -802,6 +893,8 @@ export function superviseTree(
       })
     ),
   ]);
+  const within = <T>(promise: Promise<T>, ms: number, what: string) =>
+    withinOn(options.clock, promise, ms, () => new TimeoutFailure(what, ms));
   const forceEnd = async () => {
     child.kill("SIGKILL");
     control?.destroy();
@@ -950,7 +1043,9 @@ export function superviseTree(
           reportStart({
             kind: "not-started",
             reason: message.reason,
-            failure: { code: "SUPERVISOR_FAILED" },
+            failure: message.refused
+              ? { code: "STREAM_NOT_HELD", refused: message.refused }
+              : { code: "SUPERVISOR_FAILED" },
           });
           break;
         case "not-started": {
@@ -971,6 +1066,7 @@ export function superviseTree(
           reportExit({ code: message.code, signal: message.signal });
           break;
         case "ended":
+        case "supervisor-gone":
           reportEnd(message);
           break;
         case "left-program":
@@ -1028,6 +1124,8 @@ export function superviseTree(
     if (control && !control.destroyed && control.writable)
       control.write(encodeMessage(message));
   };
+  // 시작까지의 말은 한 번에 쓴다: 실행기가 앞의 말을 거절하고 닫은 뒤 쓰면, 쓰기의 실패가 이미 온 거절의 까닭까지 버린다.
+  control?.cork();
   if (!clean) for (const [name, value] of leases) send(`env ${name}=${value}`);
   if (lease) send(`marker ${lease}`);
   if (clean) send(`recorded ${clean.pid} ${clean.start}`);
@@ -1038,23 +1136,39 @@ export function superviseTree(
       send(`interrupt-pipe ${windowsPipe.byte} ${windowsPipe.prefix}`);
   }
   if (options.output !== undefined) send(`output ${options.output}`);
+  if (options.heldUntilStop !== undefined)
+    send(`hold-for-stop ${options.heldUntilStop}`);
   if (options.withoutAdministrator && windows()) send("restricted");
   if (options.record)
     send(`record ${recordFile(options.record.folder, lease)}`);
   else send(clean ? "clean" : "start");
+  control?.uncork();
 
   const settleSupervisor = async () => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new AbortController();
     const gone = await Promise.race([
       supervisorGone.then(() => true),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), endLimitMs);
-      }),
+      pauseOn(options.clock, endLimitMs, waited.signal).then(() => false),
     ]);
-    clearTimeout(timer);
+    waited.abort();
     if (!gone) await forceEnd();
   };
-  const answered = async (limitMs: number) => {
+  /** 끝을 알린 답도 실행기가 정상으로 끝나야 받는다. */
+  const confirmed = ({ kind, failed }: EndedMessage): EndConfirmed => {
+    if (supervisorExit?.code !== 0)
+      throw new TreeStopFailure(
+        "SUPERVISOR_EXIT",
+        `the supervisor answered "${kind}" but exited with ${supervisorExit?.signal ?? `code ${supervisorExit?.code}`}${failed ? ` (${failed.detail})` : ""}`,
+        {
+          supervisorExit,
+          failed: failed?.steps,
+          failedDetail: failed?.detail,
+        }
+      );
+    if (failed !== undefined) tellFailedSteps(kind, failed);
+    return kind;
+  };
+  const answered = async (limitMs: number): Promise<EndConfirmed> => {
     let answer: EndAnswer | undefined;
     let unanswered: unknown;
     try {
@@ -1080,41 +1194,43 @@ export function superviseTree(
         `the supervisor ended without confirming that its programs ended${refusal ? ` (${refusal})` : ""}${protocolFailure ? ` (${protocolFailure})` : ""}${controlFailure ? ` (control channel: ${controlFailure})` : ""}`,
         { protocolFailure, protocolBreak, controlFailure, supervisorExit }
       );
-    if (answer.kind === "left")
-      throw new TreeStopFailure(
-        "TREE_LEFT",
-        `programs of this tree did not end (left: ${answer.detail})`,
-        {
-          left: answer.detail,
-          leftReason: answer.reason,
-          ...(answer.reason === "UNCHECKED" && { unchecked: answer.unchecked }),
-          ...(answer.reason === "TREE_NOT_ENDED" && {
-            programs: {
-              group: answer.group,
-              outside: answer.outside,
-              listed: programsLeft,
-            },
-            unchecked: answer.unchecked,
-          }),
-        }
-      );
-    if (supervisorExit?.code !== 0)
-      throw new TreeStopFailure(
-        "SUPERVISOR_EXIT",
-        `the supervisor confirmed the end but exited with ${supervisorExit?.signal ?? `code ${supervisorExit?.code}`}${answer.failed ? ` (${answer.failed.detail})` : ""}`,
-        {
-          supervisorExit,
-          failed: answer.failed?.steps,
-          failedDetail: answer.failed?.detail,
-        }
-      );
-    if (answer.failed !== undefined)
-      diagnostic(
-        "warn",
-        "process.tree-ended-after-failures",
-        "a tree ended, but steps on the way to its end failed",
-        { fields: { failed: answer.failed.steps } }
-      );
+    switch (answer.kind) {
+      case "left":
+        throw new TreeStopFailure(
+          "TREE_LEFT",
+          `programs of this tree did not end (left: ${answer.detail})`,
+          {
+            left: answer.detail,
+            leftReason: answer.reason,
+            ...(answer.reason === "UNCHECKED" && {
+              unchecked: answer.unchecked,
+            }),
+            ...(answer.reason === "TREE_NOT_ENDED" && {
+              programs: {
+                group: answer.group,
+                outside: answer.outside,
+                listed: programsLeft,
+              },
+              unchecked: answer.unchecked,
+            }),
+          }
+        );
+      case "ended":
+      case "supervisor-gone":
+        return confirmed(answer);
+    }
+  };
+  /** 제 트리를 끄는 실행기의 답이다. 실행기가 사라졌다는 답은 정리에만 있고, 전이 표가 그 밖의 자리에서 거절한다. */
+  const treeEnded = async (limitMs: number) => {
+    const answer = await answered(limitMs);
+    switch (answer) {
+      case "ended":
+        return;
+      case "supervisor-gone":
+        return invariantBroken(
+          "a supervisor told of its own tree that its supervisor is gone"
+        );
+    }
   };
   const stopThroughSupervisor = async (graceMs: number) => {
     // 약속을 어겨 끝난 실행기에는 끄기를 보내지 않고 답 없음으로 판단한다.
@@ -1123,7 +1239,7 @@ export function superviseTree(
       phase = next;
       send(`stop ${graceMs}`);
     }
-    await answered(graceMs + supervisorStopLimitMs);
+    await treeEnded(graceMs + supervisorStopLimitMs);
   };
   const programEnd = async (what: string) => {
     try {
@@ -1170,7 +1286,7 @@ export function superviseTree(
         return;
       case "start-unknown":
         // 끝의 답 없이 끝난 실행기라 확인하지 못한 끝으로 거절한다.
-        await answered(supervisorStopLimitMs);
+        await treeEnded(supervisorStopLimitMs);
         return;
       case "running":
         await stopThroughSupervisor(graceMs);
@@ -1178,6 +1294,11 @@ export function superviseTree(
         return;
     }
   };
+  /** 시작의 답을 받은 뒤에 보낸다: 그 전에 쓰면 거절하고 닫은 실행기에 대한 쓰기의 실패가 이미 온 거절의 까닭을 버린다. */
+  const tellLeader = (message: "interrupt" | "kill-leader") =>
+    void started.then(({ kind }) => {
+      if (kind === "running" && !leaderDone) send(message);
+    });
   let stopping: Promise<void> | undefined;
 
   const tree: SupervisedTree = {
@@ -1186,12 +1307,8 @@ export function superviseTree(
     started,
     supervisorStart,
     exited,
-    interrupt: () => {
-      if (!leaderDone) send("interrupt");
-    },
-    killLeader: () => {
-      if (!leaderDone) send("kill-leader");
-    },
+    interrupt: () => tellLeader("interrupt"),
+    killLeader: () => tellLeader("kill-leader"),
     stop: (stopOptions) => {
       if (!stopping) {
         stopping = stopTree(stopOptions?.graceMs ?? stopGraceMs);

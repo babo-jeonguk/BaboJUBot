@@ -6,12 +6,17 @@ import {
   acquireListener,
   awaitedLater,
 } from "@babojubot/process/test-cleanup";
-import { describe, expect, it, vi } from "vitest";
-import { stageTierMs } from "@babojubot/process/test-support";
+import { describe, expect, it } from "vitest";
+import { manualClock, stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { InvariantBroken } from "@babojubot/contracts";
-import { listeningAddress } from "@babojubot/process";
-import { fakeClock, neverAborted, outcomeAfterDrain } from "../test/support.ts";
+import { listeningAddress, realClock } from "@babojubot/process";
+import {
+  drainClock,
+  fakeClock,
+  neverAborted,
+  outcomeAfterDrain,
+} from "../test/support.ts";
 import {
   createServerWork,
   track,
@@ -66,7 +71,7 @@ describe("trackHandlers", () => {
     ["a route added to the app later", "/later"],
     ["a route added later to a router mounted empty", "/mounted/later"],
   ])("counts %s", async (_name, path) => {
-    const work = createServerWork();
+    const work = createServerWork({ clock: realClock });
     const app = express();
     const mounted = express.Router();
     app.use("/mounted", mounted);
@@ -106,17 +111,19 @@ describe("trackHandlers", () => {
     (when) => {
       const app = express();
       const mounted = Object.assign(express.Router(), { stack: new Map() });
-      if (when === "after") trackHandlers(app, createServerWork());
+      if (when === "after")
+        trackHandlers(app, createServerWork({ clock: realClock }));
       expect(() => {
         app.use("/mounted", mounted);
-        if (when === "before") trackHandlers(app, createServerWork());
+        if (when === "before")
+          trackHandlers(app, createServerWork({ clock: realClock }));
       }).toThrow(InvariantBroken);
     }
   );
 
   it("keeps error handlers registered before and after tracking as error handlers", async () => {
     const failures = { before: new Error("before"), after: new Error("after") };
-    const work = createServerWork();
+    const work = createServerWork({ clock: realClock });
     const app = express();
     const caught: express.ErrorRequestHandler = (error, _req, res, _next) => {
       res.status(500).json({ caught: error instanceof Error && error.message });
@@ -147,7 +154,7 @@ describe("trackHandlers", () => {
 // 끝나기 전에는 `idle`이 풀리지 않아야 요청을 보낸 쪽이 끊긴 연결 대신 오류 응답을 받는다.
 describe("stopping while a request fails", () => {
   it("lets the failed request get its error response before idle lets the server close its connections", async () => {
-    const work = createServerWork();
+    const work = createServerWork({ clock: realClock });
     const app = express();
     trackHandlers(app, work);
     const entered = owner.signal();
@@ -197,7 +204,7 @@ describe("stopping while a request fails", () => {
   });
 
   it("keeps counting a response the client does not read until the client leaves", async () => {
-    const work = createServerWork();
+    const work = createServerWork({ clock: realClock });
     const app = express();
     trackHandlers(app, work);
     // 리눅스 TCP 보내기·받기 버퍼 상한(기본 수 MB)과 Node 읽기 버퍼를 다 합쳐도 넘는 크기라, 읽지 않는 클라이언트에게는 다 보내지지 않는다.
@@ -238,22 +245,23 @@ function heldWork(work: ServerWork, name: WorkName, log: string[]) {
 // 먼저 풀리는 틀린 구현은 여기서 드러난다. 실제 시계나 입출력으로 미루는 틀린 구현은 이 판정이 잡지 못한다.
 describe("waiting for idle", () => {
   it("resolves at once when nothing is counted", async () => {
-    await createServerWork().idle();
+    await createServerWork({ clock: realClock }).idle();
   });
 
   it("waits for the counted work, including work counted while it waits", async () => {
     fakeClock(owner);
-    const work = createServerWork();
+    const clock = manualClock();
+    const work = createServerWork({ clock });
     const log: string[] = [];
     const first = heldWork(work, { kind: "wake_lookup" }, log);
     const idle = awaitedLater(work.idle().then(() => void log.push("idle")));
     const second = heldWork(work, agent("a"), log);
-    await vi.runAllTimersAsync();
+    await drainClock(clock);
     expect(log).toEqual([]);
 
     first.release();
     await first.ended;
-    await vi.runAllTimersAsync();
+    await drainClock(clock);
     expect(log).toEqual(["wake_lookup ended"]);
     expect(work.pending()).toEqual([agent("a")]);
 
@@ -266,7 +274,8 @@ describe("waiting for idle", () => {
 
   it("waits only for the work it was asked about, including such work that starts while it waits", async () => {
     fakeClock(owner);
-    const work = createServerWork();
+    const clock = manualClock();
+    const work = createServerWork({ clock });
     const log: string[] = [];
     const response = heldWork(work, { kind: "response", route: "GET /" }, log);
     const ofAgents = (name: WorkName) => name.kind === "agent";
@@ -276,16 +285,16 @@ describe("waiting for idle", () => {
     const idle = work.idle(ofAgents);
     const second = heldWork(work, agent("b"), log);
     first.release();
-    expect(await outcomeAfterDrain(idle)).toBe("pending");
+    expect(await outcomeAfterDrain(idle, clock)).toBe("pending");
     second.release();
-    expect(await outcomeAfterDrain(idle)).toBe("resolved");
+    expect(await outcomeAfterDrain(idle, clock)).toBe("resolved");
     expect(work.pending()).toEqual([{ kind: "response", route: "GET /" }]);
     response.release();
     await response.ended;
   });
 
   it("ignores ending the same work twice", () => {
-    const work = createServerWork();
+    const work = createServerWork({ clock: realClock });
     const end = work.begin(agent("a"));
     work.begin(agent("a"));
     end();
@@ -297,7 +306,7 @@ describe("waiting for idle", () => {
 // 센 일이 끝난 것은 그 일을 기다린 쪽이 다음 줄을 실행하기 전에 반영된다. 끝난 일을 아직 도는 것으로 알리면 종료 진단과 대기가 틀린다.
 describe("counting tracked work", () => {
   it("stops counting a promise before whoever awaited it goes on", async () => {
-    const work = createServerWork();
+    const work = createServerWork({ clock: realClock });
     await track(work, agent("a"), () => Promise.resolve());
     expect(work.pending()).toEqual([]);
     const failed = new Error("failed");
@@ -308,7 +317,7 @@ describe("counting tracked work", () => {
   });
 
   it("stops counting synchronous work that returns or throws", () => {
-    const work = createServerWork();
+    const work = createServerWork({ clock: realClock });
     const failed = new Error("failed");
     expect(track(work, agent("a"), () => "done")).toBe("done");
     expect(() =>
@@ -322,14 +331,14 @@ describe("counting tracked work", () => {
 
 describe("periodic checks", () => {
   it("runs the check at each interval until it is stopped", () => {
-    fakeClock(owner);
-    const work = createServerWork();
+    const clock = manualClock();
+    const work = createServerWork({ clock });
     let runs = 0;
     const stop = work.every("heartbeats", 1_000, () => void runs++);
-    vi.advanceTimersByTime(2_000);
+    clock.advance(2_000);
     expect(runs).toBe(2);
     stop();
-    vi.advanceTimersByTime(2_000);
+    clock.advance(2_000);
     expect(runs).toBe(2);
   });
 });

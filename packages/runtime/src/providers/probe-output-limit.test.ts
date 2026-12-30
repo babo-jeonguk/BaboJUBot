@@ -1,3 +1,4 @@
+import { realClock, type Clock } from "@babojubot/process";
 import { mkdir, readFile, symlink } from "node:fs/promises";
 import path from "node:path";
 import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
@@ -36,7 +37,12 @@ declare module "@babojubot/process/test-support" {
 
 const folders = testFolders({ tier: "process" });
 const providers = providerOwnership(folders);
-type Options = { dataDir: string; command: [string, ...string[]] };
+type Options = {
+  dataDir: string;
+  command: [string, ...string[]];
+  clock: Clock;
+  now: () => Date;
+};
 const antigravity = providers.owning(
   createAntigravityProvider,
   antigravityCallLimits
@@ -58,6 +64,8 @@ const printing = (
   { text, exit, stream }: { text: string; exit: number; stream: string }
 ): Options => ({
   dataDir,
+  clock: realClock,
+  now: () => new Date(),
   command: [
     process.execPath,
     "-e",

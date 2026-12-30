@@ -126,7 +126,11 @@ import {
 import { findLead, planOrganizationCreation } from "@babojubot/core";
 import { createFakeChannel, createFakeProvider } from "@babojubot/runtime";
 import express, { type ErrorRequestHandler } from "express";
-import { listeningAddress, type LateWork } from "@babojubot/process";
+import {
+  listeningAddress,
+  type Clock,
+  type LateWork,
+} from "@babojubot/process";
 import type { z } from "zod";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -184,6 +188,8 @@ export type ServerOptions = {
   work: ServerWork;
   /** 서버가 결과를 먼저 정하고 끝을 기다리지 않는 일의 장부. 닫기가 마지막에 그 끝을 본다. */
   lateWork: LateWork;
+  /** 이 서버의 시한과 정기 확인을 재는 시계. */
+  clock: Clock;
   /** 아직 듣지 않는 서버. 시작이 받으면 시작이 듣게 하고, 시작이 실패하든 서버를 끄든 닫는다. */
   server: http.Server;
   port: number;
@@ -251,6 +257,7 @@ export async function startServer({
   db,
   work,
   lateWork,
+  clock,
   server,
   port,
   host = "127.0.0.1",
@@ -303,6 +310,7 @@ export async function startServer({
     readIsolated: async () => (await readProviderDefaults(db)).isolated,
     hostUrl: () => heard().url,
     lateWork,
+    clock,
   });
   const readiness = new ReadinessMonitor({
     save: (provider, check, checkedAt) =>
@@ -311,18 +319,21 @@ export async function startServer({
     hub,
     now,
     lateWork,
+    clock,
     before: (connection, signal) => gate.readiness(connection, signal),
   });
   const registry = createProviderRegistry(connections, {
+    clock,
     checking: (id) => readiness.checking(id),
   });
-  const workspaces = new Workspaces(dataDir, db);
+  const workspaces = new Workspaces(dataDir, db, clock);
   const dispatcher = new RunDispatcher({
     db,
     hub,
     providers: registry.adapters,
     now,
     work,
+    clock,
     assemble: createRunRequestAssembler({
       db,
       place: (provider, waiting) => gate.place(connectionOf(provider), waiting),
@@ -339,6 +350,7 @@ export async function startServer({
     dispatcher,
     now,
     work,
+    clock,
     place: (provider) => gate.place(connectionOf(provider)),
   });
   const heartbeats = new HeartbeatScheduler({
@@ -1331,14 +1343,14 @@ export async function startServer({
     };
     // 감독 실행기를 준비하지 못해도 서버는 뜨고, 실행 시도는 띄우지 않고 그 이유로 실패한다.
     // 남은 실행 시도의 복구도 표식 정리를 실행기로 하므로 먼저 준비한다.
-    await prepareRunSupervisor();
+    await prepareRunSupervisor(clock);
     // 결과를 받지 못한 끼워 넣기를 줄 세운 메시지로 되돌리고 남은 실행 시도를 복구한다. 그 뒤에 heartbeat가 새 깨우기를 만든다.
-    await recoverProviderProcesses(dataDir);
+    await recoverProviderProcesses(dataDir, clock);
     // 지난 실행이 남긴 이 제품 폴더의 컨테이너를 실행 시도를 시작하기 전에 지운다. Docker 환경이 없으면 건너뛴다.
     const containers = await gate.removeOrphans();
     // 남은 폴더는 그 폴더를 쓰던 프로그램과 컨테이너의 끝을 위에서 확인한 뒤에 지운다.
-    await collectRunFolders(dataDir, containers);
-    await cleanupAntigravityWorkspaces(dataDir);
+    await collectRunFolders(dataDir, containers, clock);
+    await cleanupAntigravityWorkspaces(dataDir, clock);
     await recoverInterruptedSteers(db);
     await compactions.recover();
     await dispatcher.start();

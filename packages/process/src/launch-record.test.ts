@@ -1,3 +1,4 @@
+import { realClock } from "./clock.ts";
 import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -55,6 +56,7 @@ async function recordedTree() {
             writeFileSync(recordFile(folder, identity.lease), "{}");
           },
         },
+        clock: realClock,
       }),
     (launched, deadline) =>
       deadline.within(launched.stop(), "LAUNCH_RECORD_STOP"),

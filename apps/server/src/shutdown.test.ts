@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -52,6 +53,7 @@ describe("closeStarted", () => {
         server: resource("server", calls),
         handle: resource("database", calls),
       }),
+      realClock,
       report
     );
     expect(ok).toBe(true);
@@ -64,6 +66,7 @@ describe("closeStarted", () => {
     const { reports, report } = reporter();
     const ok = await closeStarted(
       Promise.resolve({ handle: resource("database", calls) }),
+      realClock,
       report
     );
     expect(ok).toBe(true);
@@ -80,6 +83,7 @@ describe("closeStarted", () => {
         server: resource("server", calls, error),
         handle: resource("database", calls),
       }),
+      realClock,
       report
     );
     expect(ok).toBe(false);
@@ -96,6 +100,7 @@ describe("closeStarted", () => {
         server: resource("server", calls),
         handle: resource("database", calls, error),
       }),
+      realClock,
       report
     );
     expect(ok).toBe(false);
@@ -115,6 +120,7 @@ describe("closeStarted", () => {
         server: resource("server", calls, serverError),
         handle: resource("database", calls, databaseError),
       }),
+      realClock,
       report
     );
     expect(ok).toBe(false);
@@ -147,7 +153,7 @@ describe("closeStarted", () => {
       )
     );
     const closing = owner.acquire(
-      () => closeStarted(started, report, (tell) => (where = tell)),
+      () => closeStarted(started, realClock, report, (tell) => (where = tell)),
       "ends by itself",
       "closing what started"
     );
@@ -191,7 +197,7 @@ describe("closeStarted", () => {
   it("reports a failed start and has nothing left to close", async () => {
     const { reports, report } = reporter();
     const error = new Error("start failed");
-    const ok = await closeStarted(Promise.reject(error), report);
+    const ok = await closeStarted(Promise.reject(error), realClock, report);
     expect(ok).toBe(false);
     expect(reports).toEqual([[{ stage: "start" }, error]]);
   });

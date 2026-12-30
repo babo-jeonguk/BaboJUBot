@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { invariantBroken } from "@babojubot/contracts/failure";
+import { realClock } from "@babojubot/process";
 import { createServerWork, type WorkName } from "@babojubot/server";
 import { LiveCheckFailure } from "./live-check-failure.ts";
 import { runsSettled } from "./runs-settled.ts";
@@ -24,7 +25,7 @@ for (const name of [
 ] satisfies WorkName[])
   for (const seen of [["a"], []])
     test(`looks again when a ${name.kind} started while it read ${seen.length} agent(s) with wakes`, async () => {
-      const work = createServerWork();
+      const work = createServerWork({ clock: realClock });
       const { read, left } = scriptedReads(
         () => {
           const end = work.begin(name);
@@ -41,7 +42,7 @@ for (const name of [
     });
 
 test("fails with the number of agents left when nothing that could run them is running", async () => {
-  const work = createServerWork();
+  const work = createServerWork({ clock: realClock });
   work.begin({ kind: "response", route: "GET /" });
   const { read } = scriptedReads(() => ["a", "b"]);
   await assert.rejects(runsSettled(work, read), (error) => {

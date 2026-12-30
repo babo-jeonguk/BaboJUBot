@@ -1,4 +1,8 @@
-import { createLateWork, listeningAddress } from "@babojubot/process";
+import {
+  createLateWork,
+  listeningAddress,
+  realClock,
+} from "@babojubot/process";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import {
   lstat,
@@ -160,7 +164,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay: attachedRelayHub(folders),
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   const upstreamSeen: (string | undefined)[] = [];
   const upstream = await listen((req, res) => {
@@ -173,6 +177,8 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     command: dumper,
     container,
     relay: { upstream, verified: true },
+    clock: realClock,
+    now: () => new Date(),
   });
   const provider = providers.ownProvider(created, connection.limits);
   const relay = present(

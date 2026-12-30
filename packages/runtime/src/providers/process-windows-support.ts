@@ -30,7 +30,9 @@ export function windowsSupervisorHelpers(
   owner: TieredOwner,
   options: {
     folderStage: WindowsFolderStage;
-    prepareSupervisor: typeof processModule.prepareSupervisor;
+    prepareSupervisor: (prepared?: {
+      file: string;
+    }) => Promise<PreparedSupervisor>;
     preparingProcessMs: number;
   }
 ) {

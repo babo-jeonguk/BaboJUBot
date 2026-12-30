@@ -1,5 +1,6 @@
 import { relayIdentityHeaders } from "@babojubot/runtime";
 import { completeStored, type AfterCommitDeps } from "./after-commit.ts";
+import { repeatOn, type Clock } from "@babojubot/process";
 import express from "express";
 import {
   type OrgToolName,
@@ -67,6 +68,7 @@ export class CompactionScheduler {
     now: () => Date;
     place: (provider: string) => Promise<Placement>;
     work: ServerWork;
+    clock: Clock;
   };
   constructor(options: CompactionScheduler["options"]) {
     this.options = options;
@@ -155,9 +157,8 @@ export class CompactionScheduler {
   private async execute(
     lease: NonNullable<Awaited<ReturnType<typeof claimCompaction>>>
   ) {
-    const { db, providers, place, now, work } = this.options;
+    const { db, providers, place, work, clock } = this.options;
     const leaseCheck = { kind: "lease_check", leaseId: lease.id } as const;
-    const deadline = now().getTime() + compactionTimeLimitMs;
     const { token, digest } = issueRunToken(),
       controller = new AbortController();
     this.tokens.set(digest, {
@@ -166,11 +167,11 @@ export class CompactionScheduler {
       organizationId: lease.organizationId,
     });
     this.controllers.set(lease.id, controller);
-    const check = setInterval(() => {
-      if (now().getTime() >= deadline) {
-        controller.abort();
-        return;
-      }
+    const limit = clock.setTimeout(
+      () => controller.abort(),
+      compactionTimeLimitMs
+    );
+    const stopChecking = repeatOn(clock, 250, () => {
       void track(work, leaseCheck, () =>
         compactionLeaseActive(db, lease.id)
           .then((active) => {
@@ -186,7 +187,9 @@ export class CompactionScheduler {
             controller.abort();
           })
       );
-    }, 250);
+    });
+    // 멈춘 뒤의 답은 쓸 곳이 없다. 프로바이더가 늦게 끝나도 그동안 다시 묻지 않는다.
+    controller.signal.addEventListener("abort", stopChecking, { once: true });
     let result: { ok: boolean; nextSession: SessionState | null } = {
       ok: false,
       nextSession: null,
@@ -233,7 +236,8 @@ export class CompactionScheduler {
       );
       /* Provider failures stay out of Run activity; the server log keeps only the failure code. */
     } finally {
-      clearInterval(check);
+      stopChecking();
+      clock.clearTimeout(limit);
       this.tokens.delete(digest);
       this.controllers.delete(lease.id);
     }

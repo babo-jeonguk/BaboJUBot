@@ -1,3 +1,4 @@
+import { realClock } from "./clock.ts";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import {
@@ -11,7 +12,8 @@ import {
 } from "node:fs/promises";
 import { createServer, type ListenOptions } from "node:net";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { Duplex } from "node:stream";
+import { assert, describe, expect, it } from "vitest";
 import { hasErrorCode, orIfMissing, failureCode } from "@babojubot/contracts";
 import { readCommand, runCommand } from "./bounded-command.ts";
 import { failureOf } from "./failure-of-support.ts";
@@ -83,6 +85,7 @@ const run = (command: string, args: string[]): Promise<Ended> =>
         limitMs: stageTierMs.step,
         maxOutputBytes: 4096,
         signal,
+        clock: realClock,
       }).then(
         ({ code, signal: endedBy, stdout, stderr }) => ({
           end: endedBy ?? `exit ${code}`,
@@ -209,6 +212,17 @@ async function refusedListening<Code extends string>(
   );
   return refused;
 }
+
+/** 넷째 핸들을 읽기 시작했다고 알리고, 표준 입력으로 청을 받으면 그 핸들에 쓰고, 그 핸들로 조각을 받으면 그 쓰기가 나갔는지 알린다. */
+const writesWhileReading = `const { Socket } = require("node:net");
+const control = new Socket({ fd: 3 });
+let written = false;
+control.once("data", () => { console.log(written ? "written" : "still writing"); process.exit(0); });
+process.stdin.once("data", () => {
+  control.write("an answer", () => { written = true; });
+  setImmediate(() => console.log("asked"));
+});
+setImmediate(() => console.log("reading"));`;
 
 const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   "file-path-socket": {
@@ -377,7 +391,8 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       const file = path.join(await folder(), "program");
       await done(() => writeFile(file, "#!/bin/sh\n", { mode: 0o600 }));
       return answer(
-        () => runCommand(file, [], { limitMs: stageTierMs.step }),
+        () =>
+          runCommand(file, [], { limitMs: stageTierMs.step, clock: realClock }),
         "EACCES",
         "ENOENT"
       );
@@ -407,13 +422,54 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
               "-e",
               `process.stdout.write("x".repeat(${size})); process.exit(0);`,
             ],
-            { limitMs: stageTierMs.step, maxOutputBytes: size + 1, signal }
+            {
+              limitMs: stageTierMs.step,
+              maxOutputBytes: size + 1,
+              signal,
+              clock: realClock,
+            }
           ),
         { cancel: { endMs: stageTierMs.step } }
       );
       const received = `exit ${code} after ${stdout.length} bytes`;
       if (code !== 0 || stdout.length === 0) return received;
       return { seen: stdout.length < size ? "cut" : "whole", received };
+    },
+  },
+  // Windows의 자식 쪽 통로는 동기 핸들이라 걸린 읽기가 끝나야 쓰기가 나간다. 받은 자리에서 바로 쓰면 다음 읽기가 걸리기 전이라(libuv `uv__process_pipe_read_req`),
+  // 읽기가 걸린 뒤 다른 통로로 쓰기를 청한다. 쓰기가 끝났으면 `asked`보다 먼저 안다.
+  "writing-while-reading-a-pipe": {
+    has: "written",
+    lacks: ["still writing"],
+    seen: async () => {
+      const child = owner.ownChild(() =>
+        spawn(process.execPath, ["-e", writesWhileReading], {
+          stdio: ["pipe", "pipe", "ignore", "pipe"],
+        })
+      );
+      const { stdin } = child;
+      const control = child.stdio[3];
+      assert(stdin && control instanceof Duplex);
+      control.resume();
+      const lines = new OutputLines(child);
+      const over = owner.observe(lines, "end");
+      const reading = owner.observe(lines, "line", {
+        until: lineMatching("reading"),
+      });
+      const asked = owner.observe(lines, "line", {
+        until: lineMatching("asked"),
+      });
+      const answered = owner.observe(lines, "line", {
+        until: lineMatching(/writ/),
+      });
+      await owner.wait(reading, "NEED_CHILD_READY", { unless: over });
+      stdin.write("write now");
+      await owner.wait(asked, "NEED_CHILD_READY", { unless: over });
+      control.write("go on");
+      const [line] = await owner.wait(answered, "NEED_BEHAVIOUR", {
+        unless: over,
+      });
+      return line;
     },
   },
   "quotes-in-file-names": {

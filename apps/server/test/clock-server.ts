@@ -1,4 +1,4 @@
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -73,13 +73,13 @@ const stop = () => {
   stopping = true;
   const endLate = async () => {
     console.error(`[clock-server] shutdown did not finish in ${deadlineMs}ms`);
-    process.exit(await afterOutput(1, "urgent"));
+    process.exit(await afterOutput(1, { urgent: realClock }));
   };
   setTimeout(() => {
     endLate().catch(breakFake);
   }, deadlineMs);
   // 서버와 DB를 제품 진입점과 같은 순서로 닫는다. 하나가 실패해도 나머지를 닫고, 실패는 알린 뒤 실패 코드로 끝낸다.
-  void closeStarted(startup, reportFailedStep).then(
+  void closeStarted(startup, realClock, reportFailedStep).then(
     async (ok) => process.exit(await afterOutput(ok ? 0 : 1)),
     async (error: unknown) => {
       console.error("[clock-server] shutdown failed", error);
@@ -90,13 +90,13 @@ const stop = () => {
 onStopRequest(process, stop);
 
 const startup = (async () => {
-  const handle = await openEphemeralDatabase();
+  const handle = await openEphemeralDatabase(realClock);
   if (stopping) return { handle, server: undefined };
   try {
     const started = await startServer({
       db: handle.db,
-      work: createServerWork(),
-      lateWork: createLateWork(),
+      work: createServerWork({ clock: realClock }),
+      lateWork: createLateWork({ clock: realClock }),
       server: http.createServer(),
       port: Number(env.PORT ?? 0),
       host: env.HOST ?? "127.0.0.1",
@@ -105,6 +105,7 @@ const startup = (async () => {
       ),
       now: () => new Date(clock),
       webDistDir: path.join(repoRoot, "apps/web/dist"),
+      clock: realClock,
     });
     return { handle, server: started };
   } catch (error) {

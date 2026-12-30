@@ -18,7 +18,7 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { providerUsage } from "./usage.ts";
-import { realClock, TreeLaunchRefused, type Clock } from "@babojubot/process";
+import { TreeLaunchRefused, type Clock } from "@babojubot/process";
 import {
   probeTimeoutMs,
   startupLimitMs,
@@ -98,7 +98,10 @@ const relayToken = (accessToken: string) => ({
 });
 const refreshWindowMs = 10 * 60 * 1000;
 /** 곧 끝나면 `undefined`가 아니라 `expiring`이 참이다. */
-function accessOf(text: string): { token?: string; expiring: boolean } {
+function accessOf(
+  text: string,
+  now: Date
+): { token?: string; expiring: boolean } {
   const token = orIfUnreadable(
     () => fieldsOf(fieldsOf(JSON.parse(text)).token),
     undefined
@@ -111,7 +114,8 @@ function accessOf(text: string): { token?: string; expiring: boolean } {
       typeof token.access_token === "string" && token.access_token
         ? token.access_token
         : undefined,
-    expiring: Number.isFinite(expiry) && expiry - Date.now() <= refreshWindowMs,
+    expiring:
+      Number.isFinite(expiry) && expiry - now.getTime() <= refreshWindowMs,
   };
 }
 /** 입력은 이미 캐시 읽기를 뺀 값이다(1.5.4). */
@@ -133,7 +137,10 @@ const failure = (error = "프로바이더를 실행하지 못했습니다."): Ru
   nextSession: null,
 });
 /** Called before admission on server startup. Unowned files are left for execute to report. */
-export async function cleanupAntigravityWorkspaces(dataDir: string) {
+export async function cleanupAntigravityWorkspaces(
+  dataDir: string,
+  clock: Clock
+) {
   const organizations = path.join(dataDir, "organizations");
   const entries =
     (await continueAfterFailure(
@@ -157,7 +164,7 @@ export async function cleanupAntigravityWorkspaces(dataDir: string) {
     // 설정 폴더가 없으면 지울 것이 없으므로 정리 프로세스를 띄우지 않는다.
     if (await missing(path.join(shared, ".agents"))) continue;
     await continueAfterFailure(
-      () => clearOwnedConfig(shared),
+      () => clearOwnedConfig(shared, clock),
       (error) =>
         diagnostic(
           "warn",
@@ -187,10 +194,12 @@ export function createAntigravityProvider(options: {
   container?: ContainerSettings;
   /** 시험·합성 검증이 상류를 바꾸고 검증 여부를 정한다. 제품은 기본값(공식 상류, 검증됨)을 쓴다. */
   relay?: { upstream?: string; verified?: boolean };
-  clock?: Clock;
+  clock: Clock;
+  /** 바깥이 준 만료 시각과 견주는 지금. */
+  now: () => Date;
 }): ProviderConnection {
   const connectionId = options.id ?? "antigravity";
-  const clock = options.clock ?? realClock;
+  const { clock, now } = options;
   const command = options.command ?? commandFor(connectionId, "agy");
   const login = fileLogin(options.dataDir, connectionId, {
     label: "Antigravity",
@@ -243,10 +252,10 @@ export function createAntigravityProvider(options: {
       refreshing = undefined;
     }));
   const currentAccess = async () => {
-    let current = accessOf(await login.read());
+    let current = accessOf(await login.read(), now());
     if (current.expiring) {
       await refreshLogin();
-      current = accessOf(await login.read());
+      current = accessOf(await login.read(), now());
       if (current.expiring)
         throw new RuntimeFailure(
           "LOGIN_STILL_NEEDS_REFRESH",
@@ -256,6 +265,7 @@ export function createAntigravityProvider(options: {
     return current.token;
   };
   const relay = createCredentialRelay({
+    clock,
     profile: {
       ...antigravityRelayProfile,
       upstream: options.relay?.upstream ?? antigravityRelayProfile.upstream,
@@ -356,6 +366,7 @@ export function createAntigravityProvider(options: {
             parent: os.tmpdir(),
             name: "babojubot-attempt",
             container: true,
+            clock,
           },
           {
             kind: "attempt folder",
@@ -383,6 +394,7 @@ export function createAntigravityProvider(options: {
             parent: os.tmpdir(),
             name: "babojubot-agy-log",
             container: false,
+            clock,
           },
           {
             kind: "log folder",

@@ -1,5 +1,5 @@
 import { only } from "@babojubot/contracts/testing";
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -24,7 +24,7 @@ import { RuntimeFailure } from "./runtime-failure.ts";
 import { sharedRelayHub } from "./shared-relay-hub-support.ts";
 import { startProcess } from "./start-process.ts";
 import { providerOwnership } from "./test-folders.ts";
-import { runEndMs } from "./end-limits-support.ts";
+import { containerRunEndMs, runEndMs } from "./end-limits-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -98,7 +98,7 @@ async function container({
     image: "babojubot-runner",
     owner: "owner-test",
     relay,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   return {
     root,
@@ -111,6 +111,7 @@ async function container({
       cwd: root,
       env: {},
       onFrame: async () => {},
+      clock: realClock,
       container: {
         settings,
         mounts,
@@ -188,7 +189,9 @@ it(
     await folders.step("RUN_LIMITS_IO", () =>
       writeFile(path.join(root, "calls.jsonl"), "")
     );
-    expect(() => startProcess(options)).toThrow(
+    expect(() =>
+      providers.ownRun(() => startProcess(options), containerRunEndMs)
+    ).toThrow(
       failureOf(RuntimeFailure, { code: "CONTAINER_MOUNT_PATH_COMMA" })
     );
     expect(opened).toEqual([
@@ -221,7 +224,9 @@ it(
     });
     const { lateWork } = options.container.settings;
     lateWork.beginClose();
-    expect(() => startProcess(options)).toThrow(
+    expect(() =>
+      providers.ownRun(() => startProcess(options), containerRunEndMs)
+    ).toThrow(
       failureOf(RuntimeFailure, { code: "CONTAINER_MOUNT_PATH_COMMA" })
     );
     const order: string[] = [];
@@ -255,6 +260,7 @@ it("ends as failed when asking what else it received throws", async () => {
         alsoHandling: () => {
           throw feedBroke;
         },
+        clock: realClock,
       }),
     runEndMs
   );

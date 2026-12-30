@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { expect, it, vi } from "vitest";
 import { startProcess } from "./start-process.ts";
 import { testFolders } from "@babojubot/process/testing";
@@ -28,6 +29,7 @@ it("keeps why a program could not start next to the short cause", async () => {
         cwd: process.cwd(),
         env: { PATH: process.env.PATH },
         onFrame: async () => {},
+        clock: realClock,
       }),
     runEndMs
   );

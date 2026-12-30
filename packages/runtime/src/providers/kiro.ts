@@ -5,7 +5,7 @@ import type {
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { realClock, type Clock } from "@babojubot/process";
+import type { Clock } from "@babojubot/process";
 import { fieldsOf } from "@babojubot/contracts";
 import { commandFor, probeTimeoutMs, runProbe } from "./process.ts";
 import {
@@ -113,11 +113,11 @@ export function createKiroProvider(options: {
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
-  clock?: Clock;
+  clock: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "kiro";
   const command = options.command ?? commandFor(connectionId, "kiro-cli");
-  const clock = options.clock ?? realClock;
+  const { clock } = options;
   const env = () => hostProviderEnvironment(connectionId);
   const probe = (args: string[], signal: AbortSignal, timeout: number) =>
     runProbe(command, args, {

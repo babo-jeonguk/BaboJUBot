@@ -20,7 +20,7 @@ import {
   type Database,
 } from "@babojubot/db";
 import { openRegularFile, publishFile } from "@babojubot/files";
-import { runForAnswer, type TreeSignal } from "@babojubot/process";
+import { runForAnswer, type Clock, type TreeSignal } from "@babojubot/process";
 import { acceptQueryLeft } from "@babojubot/runtime";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import {
@@ -136,7 +136,11 @@ export class PinnedReaderFailure extends Error {
 /** 파일을 읽는 프로세스가 이 상한에 닿으면 그 트리를 끄고 끝난 것을 확인한 뒤 서버 쪽 문제로 던진다. */
 export const pinnedReadLimitMs = 30_000;
 
-async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
+async function readPinned(
+  start: string,
+  args: string[],
+  clock: Clock
+): Promise<PinnedRead> {
   const run = await runForAnswer(
     {
       command: [process.execPath],
@@ -144,11 +148,12 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
       cwd: start,
       // 서버의 실행 옵션(NODE_OPTIONS 등)을 넘기지 않는다. Windows는 시스템 폴더 위치만 있으면 된다.
       env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
+      clock,
       limitMs: pinnedReadLimitMs,
       maxOutputBytes: artifactFileMaxBytes + 64 * 1024,
       overflow: "stop",
     },
-    acceptQueryLeft
+    acceptQueryLeft(clock)
   );
   // 띄우지 못했거나 시간·출력 상한에 닿았으면 서버 쪽 문제다.
   if (!run.started)
@@ -200,9 +205,12 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
 export class Workspaces {
   private readonly root: string;
   private readonly db: Database;
-  constructor(root: string, db: Database) {
+  private readonly clock: Clock;
+  /** `clock`은 파일을 읽는 프로세스의 상한을 잰다. */
+  constructor(root: string, db: Database, clock: Clock) {
     this.root = root;
     this.db = db;
+    this.clock = clock;
   }
   organization(id: string) {
     return path.resolve(this.root, "organizations", id, "shared");
@@ -279,12 +287,16 @@ export class Workspaces {
     const organizations = await realpath(
       path.resolve(this.root, "organizations")
     );
-    const read = await readPinned(organizations, [
-      orgId,
-      requested,
-      this.organization(orgId),
-      path.join(organizations, orgId, "shared"),
-    ]);
+    const read = await readPinned(
+      organizations,
+      [
+        orgId,
+        requested,
+        this.organization(orgId),
+        path.join(organizations, orgId, "shared"),
+      ],
+      this.clock
+    );
     if (!read.ok) return read;
     const { parts, name, bytes } = read;
     const extension = path.extname(name).toLowerCase();

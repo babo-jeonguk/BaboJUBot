@@ -58,7 +58,7 @@ console.log(
   })
 );
 const startedAt = realClock.now();
-await prepareSupervisor();
+await prepareSupervisor({ clock: realClock });
 const checked = await preflight({
   home: await mkdtemp(path.join(tmpdir(), "babojubot-chaos-preflight-")),
   signal: stop.signal,

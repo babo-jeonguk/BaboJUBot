@@ -1,7 +1,7 @@
 import { access, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { listeningAddress, type Clock } from "@babojubot/process";
+import { listeningAddress, type Clock, realClock } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -95,6 +95,8 @@ async function run(
     createAntigravityProvider({
       dataDir: root,
       command: [...fake("replay.mjs"), fixture],
+      clock: realClock,
+      now: () => new Date(),
     }).adapter.execute(
       {
         ...request(),
@@ -114,7 +116,7 @@ async function runPeer(
     signal = new AbortController().signal,
     model,
     afterClose,
-    clock,
+    clock = realClock,
   }: {
     signal?: AbortSignal;
     model?: string;
@@ -134,7 +136,8 @@ async function runPeer(
     createAntigravityProvider({
       dataDir: root,
       command: fake.written(script),
-      ...(clock && { clock }),
+      clock,
+      now: () => new Date(),
     }).adapter.execute(
       {
         ...request(),
@@ -316,6 +319,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       createAntigravityProvider({
         dataDir: root,
         command: fake.written(script),
+        clock: realClock,
+        now: () => new Date(),
       }).adapter.execute(
         {
           ...request(),
@@ -724,6 +729,8 @@ describe("the model list", () => {
     return createAntigravityProvider({
       dataDir: root,
       command: fake.written(program),
+      clock: realClock,
+      now: () => new Date(),
     }).listModels;
   };
   const { signal } = new AbortController();

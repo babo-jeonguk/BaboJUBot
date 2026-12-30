@@ -8,12 +8,17 @@ import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { TreeStopFailure, unconfirmedEnd } from "@babojubot/process";
+import { realClock, TreeStopFailure, unconfirmedEnd } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
 import { makeFolder } from "./owned-folder.ts";
-import { runsLeft, runRecord, recoverProviderProcesses } from "./recovery.ts";
+import {
+  collectRunFolders,
+  runsLeft,
+  runRecord,
+  recoverProviderProcesses,
+} from "./recovery.ts";
 import {
   cleanThroughSupervisor,
   leaseVariable,
@@ -114,6 +119,9 @@ const lease = vi.hoisted(() => ({
   fails: undefined as
     | { lease: string; failedAt: string[]; failure?: TreeStopFailure }
     | undefined,
+  /** 그 표식의 정리에 이 답을 낸다. */
+  answers: undefined as
+    { lease: string; answer: "ended" | "supervisor-gone" } | undefined,
   stopped: [] as unknown[],
   requests: [] as CleanRequest[],
   /** 정리의 답을 이 약속 뒤로 미룬다. 받는 값은 지금까지 온 정리 요청의 수다. */
@@ -128,7 +136,7 @@ vi.mock("@babojubot/process/recovery", async (original) => {
     supervisorBoot: () =>
       lease.bootUntold ? undefined : real.supervisorBoot(),
     cleanThroughSupervisor: async (request: CleanRequest) => {
-      const { requests, stopped, fails, arrived } = lease;
+      const { requests, stopped, fails, answers, arrived } = lease;
       requests.push(request);
       await arrived?.(requests.length);
       stopped.push(request.lease);
@@ -142,9 +150,23 @@ vi.mock("@babojubot/process/recovery", async (original) => {
           )
         );
       }
+      if (request.lease === answers?.lease) return answers.answer;
       return real.cleanThroughSupervisor(request);
     },
   };
+});
+const removal = vi.hoisted(() => ({
+  /** 있으면 그 폴더의 지우기가 이 오류로 실패한다. */
+  refused: undefined as { folder: string; error: Error } | undefined,
+}));
+vi.mock("@babojubot/process/remove-folder", async (original) => {
+  const real =
+    await original<typeof import("@babojubot/process/remove-folder")>();
+  const refusing: typeof real.removeFolder = async (folder, options) => {
+    if (folder === removal.refused?.folder) throw removal.refused.error;
+    await real.removeFolder(folder, options);
+  };
+  return { ...real, removeFolder: refusing };
 });
 
 const folders = testFolders({ tier: "process" });
@@ -152,6 +174,8 @@ const folders = testFolders({ tier: "process" });
 beforeEach(() => {
   folders.restore(() => {
     lease.fails = undefined;
+    lease.answers = undefined;
+    removal.refused = undefined;
     lease.stopped = [];
     lease.requests = [];
     lease.arrived = undefined;
@@ -160,9 +184,13 @@ beforeEach(() => {
 });
 // 구성원이 살아 있는 동안 그룹 번호는 다른 그룹에 쓰이지 않는다.
 const recover = (dataDir: string) =>
-  folders.step("RECOVERY_RUN", () => recoverProviderProcesses(dataDir), {
-    cap: reportAfter(recoveryMs),
-  });
+  folders.step(
+    "RECOVERY_RUN",
+    () => recoverProviderProcesses(dataDir, realClock),
+    {
+      cap: reportAfter(recoveryMs),
+    }
+  );
 let members = 0;
 /** `leader`는 구성원을 자기 그룹에 띄우고, 구성원이 연결을 쥐었다고 알린 뒤 끝나는 대표의 문장이다. */
 function leavingMember(lifelines: TieredLifelineWatch) {
@@ -265,6 +293,60 @@ async function bystander() {
   };
 }
 
+// Windows에서는 사라진 실행기의 트리가 아직 끝나는 중일 수 있고, 그 끝은 다시 물어도 볼 수 없다.
+it("forgets a run whose supervisor is gone, and leaves a folder it cannot remove yet to the next start", async () => {
+  const { root, directory } = await records();
+  const folder = makeFolder({
+    home: path.dirname(directory),
+    parent: root,
+    name: "babojubot-attempt",
+    container: false,
+    clock: realClock,
+  });
+  folder.abandon();
+  const value = crypto.randomUUID();
+  await writeJson(path.join(directory, `${value}.json`), {
+    pid: await finishedPid(),
+    start: testStart(),
+    boot: supervisorBoot(),
+    lease: value,
+    folders: [folder.record],
+  });
+  lease.answers = { lease: value, answer: "supervisor-gone" };
+  removal.refused = {
+    folder: folder.path,
+    error: Object.assign(new Error("injected: busy"), { code: "EBUSY" }),
+  };
+  const start = async () => {
+    await recover(root);
+    await folders.step("RECOVERY_RUN", () =>
+      collectRunFolders(root, "confirmed", realClock)
+    );
+  };
+  const warned = quietWarnings();
+  await start();
+  expect(await list(directory)).toEqual([`${folder.record}.folder`]);
+  expect(entryState(folder.path)).toBe("present");
+  expect(warned.seen()).toEqual([
+    {
+      event: "recovery.folder-kept",
+      fields: {
+        provider: "claude",
+        record: folder.record,
+        why: "failed",
+        containers: "confirmed",
+      },
+      cause: "EBUSY",
+    },
+  ]);
+
+  removal.refused = undefined;
+  await start();
+  expect(await list(directory)).toEqual([]);
+  expect(entryState(folder.path)).toBe("absent");
+  expect(askedLeases()).toEqual([value]);
+});
+
 // 시작 시각은 언제 물어도 같으므로 비교에 여유를 두지 않는다.
 it("leaves a process whose start differs from the recorded one", async () => {
   const { root, directory } = await records();
@@ -345,18 +427,19 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
   const serverFile = path.join(root, "server.mjs");
   await write(
     serverFile,
-    `import { launchTree, prepareSupervisor } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
+    `import { launchTree, prepareSupervisor, realClock } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
      import { runRecord } from ${JSON.stringify(new URL("./recovery.ts", import.meta.url).href)};
-     const supervisor = await prepareSupervisor();
+     const supervisor = await prepareSupervisor({ clock: realClock });
      if (!supervisor.ok) throw supervisor;
      const home = ${JSON.stringify(home)};
      const tree = launchTree({
+       clock: realClock,
        command: [process.execPath, "-e", ${JSON.stringify(script)}],
        args: [],
        cwd: process.cwd(),
        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
        stdio: ["ignore", "pipe", "ignore"],
-       record: runRecord(home, []),
+       record: runRecord(home, [], realClock),
      });
      tree.stdout.pipe(process.stdout);`
   );
@@ -458,6 +541,7 @@ describe(
         cleanThroughSupervisor({
           lease: saved.lease,
           recorded: { pid: saved.pid, start: saved.start },
+          clock: realClock,
         })
       );
       await run.ended();
@@ -742,7 +826,7 @@ const recheck = () =>
     cap: reportAfter(recoveryMs),
   });
 const remove = (file: string) =>
-  folders.step("RECOVERY_IO", () => removeFolder(file));
+  folders.step("RECOVERY_IO", () => removeFolder(file, { clock: realClock }));
 const leaves = (pid: number, name?: string) =>
   new TreeStopFailure("TREE_LEFT", "a program did not end", {
     leftReason: "TREE_NOT_ENDED",
@@ -847,9 +931,9 @@ describe("what recovery could not settle", () => {
       start: testStart(),
       boot: supervisorBoot(),
     };
-    runRecord(path.join(root, "providers/claude"), []).save(run);
+    runRecord(path.join(root, "providers/claude"), [], realClock).save(run);
     // 실행기가 시작 시각을 읽지 못했다.
-    runRecord(path.join(root, "providers/codex"), []).save({
+    runRecord(path.join(root, "providers/codex"), [], realClock).save({
       ...run,
       start: undefined,
     });
@@ -933,9 +1017,17 @@ describe("what recovery could not settle", () => {
       boot: supervisorBoot(),
     }));
     for (const run of runs) {
-      runRecord(home, []).save(run);
-      acceptLeftRun(await leftRun(run, leaves(run.pid)), recorded(home));
-      acceptLeftRun(await leftRun(run, leaves(run.pid)), recorded(home));
+      runRecord(home, [], realClock).save(run);
+      acceptLeftRun(
+        await leftRun(run, leaves(run.pid)),
+        realClock,
+        recorded(home)
+      );
+      acceptLeftRun(
+        await leftRun(run, leaves(run.pid)),
+        realClock,
+        recorded(home)
+      );
     }
     const mine = () =>
       cleanupList
@@ -951,7 +1043,7 @@ describe("what recovery could not settle", () => {
       ...present(runs[1], "the second run"),
       lease: crypto.randomUUID(),
     };
-    runRecord(home, []).save(reused);
+    runRecord(home, [], realClock).save(reused);
     await recheck();
     expect(mine()).toEqual([]);
     expect(askedLeases()).toEqual(runs.map((run) => run.lease));
@@ -967,6 +1059,7 @@ describe("what recovery could not settle", () => {
       parent: root,
       name: "babojubot-attempt",
       container: false,
+      clock: realClock,
     });
     const run = {
       pid: await finishedPid(),
@@ -974,11 +1067,11 @@ describe("what recovery could not settle", () => {
       start: testStart(),
       boot: supervisorBoot(),
     };
-    runRecord(home, [folder]).save(run);
+    runRecord(home, [folder], realClock).save(run);
     folder.abandon();
     const left = await leftRun(run, leaves(process.pid));
     let restEnded = false;
-    acceptLeftRun(left, { home, restEnded: () => restEnded });
+    acceptLeftRun(left, realClock, { home, restEnded: () => restEnded });
     await recheck();
     expect(programsNotice(process.pid)).toBeUndefined();
     expect((await list(directory)).sort()).toEqual(
@@ -988,7 +1081,7 @@ describe("what recovery could not settle", () => {
 
     // 같은 실행이 나머지까지 끝난 뒤에는 기록과 폴더가 함께 없어진다.
     restEnded = true;
-    acceptLeftRun(left, { home, restEnded: () => restEnded });
+    acceptLeftRun(left, realClock, { home, restEnded: () => restEnded });
     await recheck();
     expect(await list(directory)).toEqual([]);
     expect(entryState(folder.path)).toBe("absent");
@@ -1000,7 +1093,8 @@ describe("what recovery could not settle", () => {
       await leftRun(
         { pid: process.pid, lease: crypto.randomUUID() },
         uncheckedLeft()
-      )
+      ),
+      realClock
     );
     expect(cleanupList.notices()).toEqual(before);
   });
@@ -1025,6 +1119,7 @@ describe("what recovery could not settle", () => {
       if (startedHere)
         acceptLeftRun(
           await leftRun(run, fails.failure),
+          realClock,
           recorded(path.join(root, "providers/claude"))
         );
       else await recover(root);

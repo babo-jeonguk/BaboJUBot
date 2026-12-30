@@ -1,5 +1,9 @@
 import { only, present } from "@babojubot/contracts/testing";
-import { createLateWork, listeningAddress } from "@babojubot/process";
+import {
+  createLateWork,
+  listeningAddress,
+  realClock,
+} from "@babojubot/process";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -127,7 +131,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay: relayHub,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   const requestFor = async (
     organizationId: string,
@@ -194,6 +198,8 @@ async function isolatedSetup(connection: (typeof connections)[number]) {
     dataDir: env.root,
     command: env.dumper,
     container: env.container,
+    clock: realClock,
+    now: () => new Date(),
   });
   const provider = providers.ownProvider(created, connection.limits);
   return { ...env, provider };
@@ -222,6 +228,8 @@ async function relayedSetup(connection: (typeof connections)[number]) {
     command: env.dumper,
     container: env.container,
     relay: { upstream, verified: true },
+    clock: realClock,
+    now: () => new Date(),
   });
   const provider = providers.ownProvider(created, connection.limits);
   const relay = present(provider.credentialRelay, "the credential relay");

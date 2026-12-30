@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { only, present } from "@babojubot/contracts/testing";
 import { readdir, readFile, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -56,6 +57,7 @@ it("reports a missing program without exposing credentials or raw process errors
   const provider = createClaudeProvider({
     dataDir: await home(),
     command: ["/missing/claude"],
+    clock: realClock,
   });
   expect(
     await folders.within(
@@ -86,6 +88,7 @@ it("finishes a duplex stream, normalizes missing usage and publishes no raw cont
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-finish.synthetic.json"),
     ],
+    clock: realClock,
   });
   const activities: unknown[] = [];
   const result = await folders.within(
@@ -118,6 +121,7 @@ it("interrupts through the protocol and deletes attempt credentials after proces
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-cancel.synthetic.json"),
     ],
+    clock: realClock,
   });
   const controller = new AbortController();
   const input = request();
@@ -165,6 +169,7 @@ it("delivers steering to the active stream and rejects unknown and finished runs
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-steer.synthetic.json"),
     ],
+    clock: realClock,
   });
   const input = request();
   const message = {
@@ -251,6 +256,7 @@ async function costPeer(root: string, scene: unknown) {
   return createClaudeProvider({
     dataDir: root,
     command: [...fake("claude-cost-state.synthetic.mjs"), file],
+    clock: realClock,
   });
 }
 it("resumes the requested session and subtracts the cost Claude saved for it", async () => {
@@ -261,6 +267,7 @@ it("resumes the requested session and subtracts the cost Claude saved for it", a
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-resume.synthetic.json"),
     ],
+    clock: realClock,
   });
   const input = request();
   await saveCost(
@@ -292,6 +299,7 @@ it("does not guess a resumed session's cost when Claude's saved cost cannot be r
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-resume.synthetic.json"),
     ],
+    clock: realClock,
   });
   const input = request();
   // A copy of the cost in the session state is not Claude's record and is not used.
@@ -753,6 +761,7 @@ it("records the latest primary-session token size, request timestamp and cache T
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-finish.synthetic.json"),
     ],
+    clock: realClock,
   });
   const result = await folders.within(
     provider.adapter.execute(input, {
@@ -811,6 +820,7 @@ it("compacts the saved launch with the same session and requires a compact bound
   const provider = createClaudeProvider({
     dataDir: root,
     command: [...fake("replay.mjs"), fixture],
+    clock: realClock,
   });
   expect(provider.adapter.capabilities.precompact).toBe(true);
   const session = {
@@ -881,6 +891,7 @@ it("waits for an orphaned child to exit before settling cancellation", async () 
       ...fake("claude-orphan.synthetic.mjs"),
       lifelines.hold("orphan", 'process.send("ready");'),
     ],
+    clock: realClock,
   });
   const input = request();
   const result = await folders.within(
@@ -905,6 +916,7 @@ it("compacts through the real compact protocol output", async () => {
       "--recording",
       path.resolve("test-fixtures/claude-recorded.json"),
     ],
+    clock: realClock,
   });
   const session = {
     id: "session-one",
@@ -936,6 +948,7 @@ it("keeps the run open for a background command and finishes with the turn that 
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-background-recorded.json"),
     ],
+    clock: realClock,
   });
   const input = request();
   let steeredAfterFirstTurn: string | undefined;
@@ -987,6 +1000,7 @@ it("finishes with its result when a foreground task never reports back", async (
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-foreground-task.synthetic.json"),
     ],
+    clock: realClock,
   });
   const activities = heardActivities();
   const result = await folders.within(
@@ -1010,6 +1024,7 @@ it("cancels a run that is waiting for a background command", async () => {
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/claude-background-hang.synthetic.json"),
     ],
+    clock: realClock,
   });
   const controller = new AbortController();
   const activities = heardActivities((activity) => {
@@ -1061,6 +1076,7 @@ async function runBackgroundLost(
   const provider = createClaudeProvider({
     dataDir: root,
     command: [...fake("replay.mjs"), file],
+    clock: realClock,
   });
   return folders.within(
     provider.adapter.execute(request(), {

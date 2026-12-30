@@ -1,35 +1,9 @@
 // node 기본 모듈을 값으로 불러오지 않는다: 그 경계를 대역하는 `vi.mock` factory가 불러오는 지원 파일도 이것을 쓰고, 대역이 만들어지기 전에 자기 자신을 기다리면 불러오는 단계에서 멈춘다.
 
 import { combinedFailure } from "@babojubot/contracts/failure";
-import { realTimer, type Clock, type TimerUse } from "./clock.ts";
+import { realClock, type Clock } from "./clock.ts";
 import type { CallSite, WaitingCoded } from "./stage-timeout-support.ts";
-import { withinOn, type Timers } from "./within.ts";
-
-// 시험이 가짜 시계를 켜도 상한은 실제 시간으로 잰다. Node `setTimeout`의 이름공간 값은 바꿀 수 있는 속성이라 함수 형으로만 받는다.
-const realSetTimeout: (
-  callback: () => void,
-  ms: number
-) => ReturnType<typeof setTimeout> = setTimeout;
-const realClearTimeout = clearTimeout;
-// 모듈을 불러올 때의 실제 단조 시계(ms). 기한의 남은 시간을 만료 타이머와 같은 기준으로 잰다: 벽시계(`Date.now`)는 시험이 가짜 시각을
-// 켜거나(`vi.setSystemTime`) 시스템 시각이 바뀌면 타이머와 갈린다.
-const realNow: () => number = performance.now.bind(performance);
-
-/** 자기가 건 타이머만 푸는 실제 타이머. */
-function ownedTimers(): Timers {
-  const own = new WeakMap<object, ReturnType<typeof setTimeout>>();
-  return {
-    setTimeout: (callback: () => void, ms: number, use?: TimerUse) => {
-      const timer = realTimer(realSetTimeout, callback, ms, use);
-      own.set(timer, timer);
-      return timer;
-    },
-    clearTimeout: (handle: unknown) => {
-      if (typeof handle === "object" && handle !== null)
-        realClearTimeout(own.get(handle));
-    },
-  };
-}
+import { withinOn } from "./within.ts";
 
 /** 패키지 안 seam: 실제 시간으로 재고, 시한이 지나면 부른 module이 만든 실패(`expired`)로 거절한다. 패키지 exports에 넣지 않는다. */
 export function realWithin<T>(
@@ -37,7 +11,7 @@ export function realWithin<T>(
   ms: number,
   expired: () => Error
 ): Promise<T> {
-  return withinOn(ownedTimers(), promise, ms, expired);
+  return withinOn(realClock, promise, ms, expired);
 }
 
 type Check<T> = () => T | undefined | Promise<T | undefined>;
@@ -128,9 +102,6 @@ const uncaught: LateFailure = (failure) =>
   queueMicrotask(() => {
     throw failure;
   });
-
-/** 실제 단조 시계: 시험이 가짜 시계나 가짜 시각을 켜도 실제 시간으로 잰다. 패키지 exports에 넣지 않는다. */
-export const realMonotonicClock: Clock = { now: realNow, ...ownedTimers() };
 
 // 손으로 만든 객체가 기한으로 넘어가지 않게 하는 표시. 값으로는 `openStagedDeadline`만 붙인다.
 const coded: unique symbol = Symbol("stage deadline");

@@ -1,4 +1,4 @@
-import { realClock, type Clock } from "./clock.ts";
+import type { Timers } from "./within.ts";
 
 /** 닫기가 남은 일을 기다리는 시간의 상한. */
 export const lateWorkLimitMs = 5_000;
@@ -19,9 +19,12 @@ export type LateWork = {
 };
 
 export function createLateWork({
+  clock,
   limitMs = lateWorkLimitMs,
-  clock = realClock,
-}: { limitMs?: number; clock?: Clock } = {}): LateWork {
+}: {
+  clock: Timers;
+  limitMs?: number;
+}): LateWork {
   const running = new Map<symbol, string>();
   const closing = new AbortController();
   let changed = Promise.withResolvers<void>();

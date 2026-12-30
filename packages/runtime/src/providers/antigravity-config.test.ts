@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { only, present } from "@babojubot/contracts/testing";
 import { execFile } from "node:child_process";
 import {
@@ -118,6 +119,8 @@ async function workspace(created?: string) {
     createAntigravityProvider({
       dataDir: root,
       command: [...fake("quirky-cli.synthetic.mjs"), "antigravity", "plain"],
+      clock: realClock,
+      now: () => new Date(),
     }).adapter.execute(
       {
         ...request(),
@@ -323,7 +326,7 @@ it.each([
     ).toBe(content);
     await folders.step(
       "AGY_CONFIG_RUN",
-      () => cleanupAntigravityWorkspaces(root),
+      () => cleanupAntigravityWorkspaces(root, realClock),
       { cap: stageTierMs.boot }
     );
     expect(
@@ -355,7 +358,7 @@ it("clears only leftovers carrying our mark at server start", async () => {
     });
     await folders.step(
       "AGY_CONFIG_RUN",
-      () => cleanupAntigravityWorkspaces(root),
+      () => cleanupAntigravityWorkspaces(root, realClock),
       { cap: stageTierMs.boot }
     );
     expect(
@@ -383,7 +386,7 @@ it("keeps the reasons given before the configuration script was stopped, with wh
   tree = faked;
   const failed = await folders.rejection(
     folders.acquire(
-      () => clearOwnedConfig(cwd),
+      () => clearOwnedConfig(cwd, realClock),
       "ends by itself",
       "clearing the owned config"
     ),
@@ -439,7 +442,7 @@ it.each([
     expect(
       await folders.rejection(
         folders.acquire(
-          () => clearOwnedConfig(cwd),
+          () => clearOwnedConfig(cwd, realClock),
           "ends by itself",
           "clearing the owned config"
         ),
@@ -466,7 +469,7 @@ it("takes a finished cleanup as done even when its output was cut off", async ()
   };
   await folders.within(
     folders.acquire(
-      () => clearOwnedConfig(cwd),
+      () => clearOwnedConfig(cwd, realClock),
       "ends by itself",
       "clearing the owned config"
     ),
@@ -689,7 +692,7 @@ it(
     tree = faked;
     const failed = await folders.rejection(
       folders.acquire(
-        () => clearOwnedConfig(cwd),
+        () => clearOwnedConfig(cwd, realClock),
         "ends by itself",
         "clearing the owned config"
       ),

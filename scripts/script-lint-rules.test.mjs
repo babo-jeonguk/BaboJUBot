@@ -668,7 +668,7 @@ const boundedCommands = [
 ];
 
 const pgCtlRule = ["product/no-pg-ctl-run"];
-/** 제품에서 `pg_ctl`이 문구가 아닌 곳에 쓰인 모양. */
+/** `pg_ctl`의 경로를 쓴 모양. */
 const pgCtlRuns = [
   `const { pg_ctl: pgCtl } = await getBinaries();\nawait runCommand(pgCtl, ["stop"], { limitMs: 1 });\n`,
   `const { pg_ctl } = await getBinaries();\nlaunchTree({ command: [pg_ctl], args: [] });\n`,
@@ -680,33 +680,24 @@ const pgCtlRuns = [
   `await runCommand(\`/usr/lib/postgresql/bin/pg_ctl\`, ["stop"], { limitMs: 1 });\n`,
   `await runCommand((await getBinaries())[\`pg_ctl\`], ["status"], { limitMs: 1 });\n`,
   `await runCommand("C:\\\\pgsql\\\\bin\\\\PG_CTL.EXE", ["stop"], { limitMs: 1 });\n`,
+  // 사용자에게 끄라고 알리는 글이다.
+  `const { pg_ctl: pgCtl } = await getBinaries();\nexport const manual = \`Stop it with: "\${pgCtl}" stop\`;\n`,
 ];
 
-test("product code names pg_ctl only in the text it tells the user", async () => {
+test("product and test code uses pg_ctl neither to run it nor in the text it tells the user", async () => {
   for (const code of pgCtlRuns) {
     for (const place of [
       "packages/db/src/embedded.ts",
       "apps/server/src/main.ts",
+      "packages/db/src/testing.ts",
+      "packages/db/src/client.test.ts",
     ])
       assert.deepEqual(
         await idsOf(code, place, pgCtlRule),
         [diagnostic("product/no-pg-ctl-run", "run")],
         `${place}: ${code}`
       );
-    assert.deepEqual(
-      await idsOf(code, "packages/db/src/testing.ts", pgCtlRule),
-      [],
-      code
-    );
   }
-  assert.deepEqual(
-    await idsOf(
-      `const { postgres, pg_ctl: pgCtl } = await getBinaries();\nexport const manual = \`Stop it with: "\${pgCtl}" stop\`;\nlaunchTree({ command: [postgres], args: [] });\n`,
-      "packages/db/src/embedded.ts",
-      pgCtlRule
-    ),
-    []
-  );
 });
 
 test("launch owners end short commands at their time limit", async () => {
@@ -915,7 +906,7 @@ test("other modules reach runtime and the process package only through their lis
     // 화면 제품 코드는 DB·runtime·프로세스 바탕의 타입도 가져오지 않는다. 화면 시험은 DB 패키지에서 끝 확인의 입구만 쓴다.
     ...[
       `import type { Database } from "@babojubot/db";\nexport type Shown = Database;\n`,
-      `import type { ClusterEnd } from "@babojubot/db/admin";\nexport type Shown = ClusterEnd;\n`,
+      `import type { ClusterUse } from "@babojubot/db/admin";\nexport type Shown = ClusterUse;\n`,
       `const db = await import("@babojubot/db");\nvoid db;\n`,
       `import type { Clock } from "@babojubot/process";\nexport type Shown = Clock;\n`,
       `import type { AgentRuntime } from "@babojubot/runtime";\nexport type Shown = AgentRuntime;\n`,
@@ -954,7 +945,7 @@ test("other modules reach runtime and the process package only through their lis
       "apps/web/e2e/home.spec.ts",
     ].map((place) => [
       place,
-      `import { awaitClusterEnd } from "@babojubot/db/admin";\nimport { openClusterEnd } from "@babojubot/db/cluster-end";\nimport { entryState } from "@babojubot/process/test-support";\nvoid [awaitClusterEnd, openClusterEnd, entryState];\n`,
+      `import { awaitClusterUse } from "@babojubot/db/admin";\nimport { openClusterUse } from "@babojubot/db/cluster-use";\nimport { entryState } from "@babojubot/process/test-support";\nvoid [awaitClusterUse, openClusterUse, entryState];\n`,
     ]),
     [
       "packages/db/src/embedded.ts",
@@ -1564,7 +1555,7 @@ test("a process ends only by handing process.exit the awaited code of afterOutpu
   for (const place of places) {
     for (const code of [
       `process.exit(await afterOutput(0));`,
-      `process.exit(await afterOutput(1, "urgent"));`,
+      `process.exit(await afterOutput(1, { urgent: realClock }));`,
       `process.exit(await afterOutput(({ stdout }) => (stdout ? 0 : 4)));`,
       `process.exitCode = await afterOutput(0);`,
     ])

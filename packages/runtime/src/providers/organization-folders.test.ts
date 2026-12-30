@@ -19,7 +19,12 @@ import {
 } from "@babojubot/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { environmentSchema, jsonLines, runMountsIn } from "../testing.ts";
-import { createLateWork, folderHolds } from "@babojubot/process";
+import {
+  createLateWork,
+  folderHolds,
+  realClock,
+  type Clock,
+} from "@babojubot/process";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
@@ -88,6 +93,8 @@ type Create = (options: {
   dataDir: string;
   command?: readonly [string, ...string[]];
   container?: ContainerSettings;
+  clock: Clock;
+  now: () => Date;
 }) => OwnedProvider<ProviderConnection>;
 type Source = (options: Parameters<Create>[0]) => ProviderConnection;
 const connections: [
@@ -173,7 +180,7 @@ async function setup() {
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay: relayHub,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   const requestFor = async (
     organizationId: string,
@@ -228,7 +235,12 @@ describe.each(connections)(
     const containerProvider = providers.owning(source, containerLimits);
     it("runs each organization with its own product folder of the connection on this machine", async () => {
       const env = await setup();
-      const provider = create({ dataDir: env.root, command: env.dumper });
+      const provider = create({
+        dataDir: env.root,
+        command: env.dumper,
+        clock: realClock,
+        now: () => new Date(),
+      });
       const a = crypto.randomUUID(),
         b = crypto.randomUUID();
       await folders.within(
@@ -279,6 +291,8 @@ describe.each(connections)(
           dataDir: env.root,
           command: env.dumper,
           container: env.container,
+          clock: realClock,
+          now: () => new Date(),
         });
         const a = crypto.randomUUID(),
           b = crypto.randomUUID();
@@ -346,11 +360,15 @@ describe.each(connections)(
         const host = create({
           dataDir: env.root,
           command: env.dumper,
+          clock: realClock,
+          now: () => new Date(),
         });
         const containerized = containerProvider({
           dataDir: env.root,
           command: env.dumper,
           container: env.container,
+          clock: realClock,
+          now: () => new Date(),
         });
         await folders.within(
           host.adapter.execute(await env.requestFor(a), control()),
@@ -380,7 +398,12 @@ describe.each(connections)(
 
     it("keeps readiness on the connection folder that no container sees", async () => {
       const env = await setup();
-      const provider = create({ dataDir: env.root, command: env.dumper });
+      const provider = create({
+        dataDir: env.root,
+        command: env.dumper,
+        clock: realClock,
+        now: () => new Date(),
+      });
       await folders.within(
         provider.adapter.checkReadiness(new AbortController().signal),
         "PROVIDER_EXECUTE"
@@ -399,6 +422,7 @@ describe("Claude", () => {
     const provider = createClaudeProvider({
       dataDir: env.root,
       command: env.dumper,
+      clock: realClock,
     });
     const organizationId = crypto.randomUUID();
     await folders.within(
@@ -436,6 +460,7 @@ describe("Claude", () => {
     const provider = createClaudeProvider({
       dataDir: env.root,
       command: env.dumper,
+      clock: realClock,
     });
     await folders.within(
       provider.adapter.execute(
@@ -460,6 +485,8 @@ describe("Codex", () => {
     const provider = createCodexProvider({
       dataDir: env.root,
       command: env.dumper,
+      clock: realClock,
+      now: () => new Date(),
     });
     const organizationId = crypto.randomUUID();
     await folders.within(
@@ -515,6 +542,8 @@ describe("Codex", () => {
     const provider = createCodexProvider({
       dataDir: env.root,
       command: env.dumper,
+      clock: realClock,
+      now: () => new Date(),
     });
     await folders.within(
       provider.adapter.checkReadiness(new AbortController().signal),
@@ -575,6 +604,7 @@ describe("OpenCode", () => {
     const provider = createOpenCodeProvider({
       dataDir: env.root,
       command: fake("opencode-simulator.mjs"),
+      clock: realClock,
     });
     const result = await folders.within(
       provider.adapter.execute(await env.requestFor(organizationId), control()),
@@ -628,6 +658,7 @@ describe("OpenCode", () => {
     const provider = createOpenCodeProvider({
       dataDir: env.root,
       command: fake("opencode-simulator.mjs"),
+      clock: realClock,
     });
     const result = await folders.within(
       provider.adapter.execute(await env.requestFor(organizationId), control()),
@@ -664,6 +695,7 @@ describe("OpenCode", () => {
         dataDir: env.root,
         command: [path.join(env.root, "missing-opencode")],
         container: env.container,
+        clock: realClock,
       });
       const result = await folders.within(
         provider.adapter.execute(
@@ -685,6 +717,8 @@ describe("Antigravity", () => {
     createAntigravityProvider({
       dataDir: root,
       command: fake("antigravity-simulator.mjs"),
+      clock: realClock,
+      now: () => new Date(),
     });
 
   it("links every organization's login file to the connection's one login and moves an older login there", async () => {

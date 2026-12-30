@@ -8,6 +8,7 @@ import {
   testFolders,
   TestResourceFailure,
 } from "@babojubot/process/testing";
+import { manualClock } from "@babojubot/process/test-support";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkName } from "../src/server-work.ts";
@@ -59,10 +60,12 @@ function drainOver(...answers: (() => string[])[]) {
     doubles.lookups = undefined;
   }, "restoring the scripted lookups");
   doubles.lookups = lookups;
-  const watched = watchedWork();
+  const clock = manualClock();
+  const watched = watchedWork(clock);
   let running = true;
   return {
     ...watched,
+    clock,
     drain: () => watched.drain(lookups.db, () => running),
     stopServer: () => {
       running = false;
@@ -134,7 +137,7 @@ describe("the drain over a scripted database", () => {
     "waits for $kind work that a microtask queued before the drain starts and holds",
     async (name) => {
       fakeClock(owner);
-      const { work, drain, lookupsLeft } = drainOver(
+      const { work, clock, drain, lookupsLeft } = drainOver(
         () => [],
         () => []
       );
@@ -143,7 +146,7 @@ describe("the drain over a scripted database", () => {
         held.ends = work.begin(name);
       });
       const drained = awaitedLater(drain());
-      expect(await outcomeAfterDrain(drained)).toBe("pending");
+      expect(await outcomeAfterDrain(drained, clock)).toBe("pending");
       held.ends();
       await drained;
       expect(lookupsLeft()).toBe(0);
@@ -176,13 +179,13 @@ describe("the drain over a scripted database", () => {
     "waits for a running $kind that may still wake what is left",
     async (name) => {
       fakeClock(owner);
-      const { work, drain, lookupsLeft } = drainOver(
+      const { work, clock, drain, lookupsLeft } = drainOver(
         () => ["a"],
         () => []
       );
       const end = work.begin(name);
       const drained = awaitedLater(drain());
-      expect(await outcomeAfterDrain(drained)).toBe("pending");
+      expect(await outcomeAfterDrain(drained, clock)).toBe("pending");
       expect(lookupsLeft()).toBe(1);
       end();
       await drained;
@@ -212,33 +215,35 @@ describe("the drain over a scripted database", () => {
 describe("watching one agent", () => {
   it("waits for the handling that started after the watch, not for other agents", async () => {
     fakeClock(owner);
-    const { work, watchAgent } = watchedWork();
+    const clock = manualClock();
+    const { work, watchAgent } = watchedWork(clock);
     work.begin({ kind: "agent", agentId: "b" });
     const watching = await watchAgent("a");
     const end = work.begin({ kind: "agent", agentId: "a" });
     const handled = awaitedLater(watching.handled());
-    expect(await outcomeAfterDrain(handled)).toBe("pending");
+    expect(await outcomeAfterDrain(handled, clock)).toBe("pending");
     end();
     await handled;
   });
 
   it("begins to watch only once the handling already running has ended, and counts only what starts after", async () => {
     fakeClock(owner);
-    const { work, watchAgent } = watchedWork();
+    const clock = manualClock();
+    const { work, watchAgent } = watchedWork(clock);
     const endEarlier = work.begin({ kind: "agent", agentId: "a" });
     const beginning = awaitedLater(watchAgent("a"));
-    expect(await outcomeAfterDrain(beginning)).toBe("pending");
+    expect(await outcomeAfterDrain(beginning, clock)).toBe("pending");
     endEarlier();
     const watching = await beginning;
     const end = work.begin({ kind: "agent", agentId: "a" });
     const handled = awaitedLater(watching.handled());
-    expect(await outcomeAfterDrain(handled)).toBe("pending");
+    expect(await outcomeAfterDrain(handled, clock)).toBe("pending");
     end();
     await handled;
   });
 
   it("fails when no handling started since the watch, even if one ended before it", async () => {
-    const { work, watchAgent } = watchedWork();
+    const { work, watchAgent } = watchedWork(manualClock());
     work.begin({ kind: "agent", agentId: "a" })();
     const watching = await watchAgent("a");
     await expect(watching.handled()).rejects.toEqual(
@@ -252,7 +257,8 @@ describe("watching one agent", () => {
 describe("running a periodic check", () => {
   it("runs the check the server installed and waits for what that check started", async () => {
     fakeClock(owner);
-    const { work, runCheck } = watchedWork();
+    const clock = manualClock();
+    const { work, runCheck } = watchedWork(clock);
     const lease = { ends: () => {} };
     const uninstall = work.every("compactions", 1_000, () => {
       const endCheck = work.begin({
@@ -264,15 +270,15 @@ describe("running a periodic check", () => {
     });
     owner.atClose(uninstall);
     const ran = awaitedLater(runCheck("compactions"));
-    // 가짜 시계가 정기 확인을 더 돌리지 않게 뗀다.
+    // 손 시계가 정기 확인을 더 돌리지 않게 뗀다.
     uninstall();
-    expect(await outcomeAfterDrain(ran)).toBe("pending");
+    expect(await outcomeAfterDrain(ran, clock)).toBe("pending");
     lease.ends();
     await ran;
   });
 
   it("fails for a check the server did not install or already removed", async () => {
-    const { work, runCheck } = watchedWork();
+    const { work, runCheck } = watchedWork(manualClock());
     const missing = failureOf(WatchedWorkFailure, {
       detail: { code: "CHECK_NOT_INSTALLED", check: "heartbeats" },
     });

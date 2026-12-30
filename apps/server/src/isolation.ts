@@ -17,7 +17,7 @@ import {
   type DockerEnvironment,
   type RelayHooks,
 } from "@babojubot/runtime";
-import type { LateWork } from "@babojubot/process";
+import type { Clock, LateWork } from "@babojubot/process";
 import { authority } from "./request-source.ts";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import { track, type ServerWork } from "./server-work.ts";
@@ -85,6 +85,7 @@ type Safety =
   | { status: "safe"; toolsBaseUrl: string }
   | { status: "unsafe" | "unavailable" };
 
+/** 넘으면 격리 환경 없음이다. */
 export const isolationCheckTimeoutMs = 60_000;
 
 /** 확인은 한 번 하고 결과를 나눠 쓰며 준비 확인을 다시 할 때 새로 한다. 닫으면 진행 중인 확인을 끝내고 그 뒤로는 확인하지 않는다. */
@@ -93,9 +94,9 @@ export class IsolationGate {
   readonly #protectedPorts: () => number[];
   readonly #readIsolated: () => Promise<boolean>;
   readonly #hostUrl: () => string;
-  readonly #timeoutMs: number;
   readonly #windows: boolean;
   readonly #lateWork: LateWork;
+  readonly #clock: Clock;
   readonly #lifetime = new AbortController();
   #current: Promise<Safety> | undefined;
   /** 아직 없는 확인을 기다리는 실행 시도만 진행 문구를 남긴다. */
@@ -108,8 +109,7 @@ export class IsolationGate {
     readIsolated: () => Promise<boolean>;
     hostUrl: () => string;
     lateWork: LateWork;
-    /** 넘으면 격리 환경 없음이다. */
-    timeoutMs?: number;
+    clock: Clock;
     platform?: NodeJS.Platform;
   }) {
     this.#docker = options.docker;
@@ -117,7 +117,7 @@ export class IsolationGate {
     this.#readIsolated = options.readIsolated;
     this.#hostUrl = options.hostUrl;
     this.#lateWork = options.lateWork;
-    this.#timeoutMs = options.timeoutMs ?? isolationCheckTimeoutMs;
+    this.#clock = options.clock;
     this.#windows = (options.platform ?? process.platform) === "win32";
   }
 
@@ -209,14 +209,14 @@ export class IsolationGate {
     if (!docker || this.#windows || this.#lifetime.signal.aborted)
       return { status: "unavailable" };
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: unknown;
     let closed: (() => void) | undefined;
     const ended = new Promise<Safety>((resolve) => {
       const end = (reason: Error) => {
         controller.abort(reason);
         resolve({ status: "unavailable" });
       };
-      timer = setTimeout(() => {
+      timer = this.#clock.setTimeout(() => {
         const timedOut = new ServerOperationFailure(
           "ISOLATION_CHECK_TIMED_OUT",
           "isolation safety check timed out"
@@ -225,10 +225,10 @@ export class IsolationGate {
           "error",
           "isolation.safety-check-timeout",
           "the safety check did not finish in time",
-          { fields: { timeoutMs: this.#timeoutMs }, cause: timedOut }
+          { fields: { timeoutMs: isolationCheckTimeoutMs }, cause: timedOut }
         );
         end(timedOut);
-      }, this.#timeoutMs);
+      }, isolationCheckTimeoutMs);
       closed = () =>
         end(
           new ServerOperationFailure(
@@ -246,7 +246,7 @@ export class IsolationGate {
         ended,
       ]);
     } finally {
-      clearTimeout(timer);
+      this.#clock.clearTimeout(timer);
       if (closed) this.#lifetime.signal.removeEventListener("abort", closed);
     }
   }

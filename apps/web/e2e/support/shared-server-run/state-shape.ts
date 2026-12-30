@@ -1,4 +1,4 @@
-import type { ClusterEnd } from "@babojubot/db/admin";
+import type { ClusterUse } from "@babojubot/db/admin";
 import { z } from "zod";
 
 // 안쪽 실행이 바깥 시험(../shared-server.spec.ts)에 넘기는 상태 파일의 모양.
@@ -19,15 +19,18 @@ const sharedCleanupSchema = z.discriminatedUnion("ended", [
 ]);
 export type SharedCleanup = z.infer<typeof sharedCleanupSchema>;
 
-const postgresEnds = [
-  "ended",
-  "unconfirmed",
-] as const satisfies readonly ClusterEnd["end"][];
+const postgresUses = [
+  "released",
+  "never-initialised",
+  "held",
+  "no-evidence",
+  "unreadable",
+] as const satisfies readonly ClusterUse["state"][];
 
-/** 정리가 끝난 뒤 본 서버의 종료 코드와 그 Postgres의 끝. */
+/** 정리가 끝난 뒤 본 서버의 종료 코드와 그 Postgres가 폴더를 놓았는지. */
 const sharedServerAfterSchema = z.strictObject({
   serverExit: z.number().nullable(),
-  postgres: z.enum(postgresEnds),
+  postgres: z.enum(postgresUses),
 });
 export type SharedServerAfter = z.infer<typeof sharedServerAfterSchema>;
 

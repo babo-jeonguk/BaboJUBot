@@ -1,4 +1,4 @@
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import http from "node:http";
 import path from "node:path";
 import {
@@ -67,20 +67,23 @@ if (!model && provider !== "opencode") {
 }
 const connection = factories[provider]({
   dataDir: path.resolve(process.env.BABOJUBOT_HOME),
+  clock: realClock,
+  now: () => new Date(),
 });
 const controller = new AbortController();
 // 준비 확인도 프로그램을 띄운다. 감독 실행기는 서버 시작이 준비하므로 그 전에는 직접 준비한다.
-await prepareRunSupervisor();
+await prepareRunSupervisor(realClock);
 const ready = await connection.adapter.checkReadiness(controller.signal);
 console.log("readiness:", ready);
 if (ready.status === "not_ready") process.exit(await afterOutput(1));
-const work = createServerWork();
+const work = createServerWork({ clock: realClock });
 /** @param {{ database: DatabaseHandle, workspace: string }} started */
 const startSmokeServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
     work,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
+    clock: realClock,
     server: http.createServer(),
     dataDir: workspace,
     port: 0,
@@ -208,7 +211,8 @@ function succeeded(status) {
 await withCheckServer(
   {
     prefix: "babojubot-smoke-",
-    openDatabase: openEphemeralDatabase,
+    openDatabase: () => openEphemeralDatabase(realClock),
+    timers: realClock,
     startServer: startSmokeServer,
   },
   smoke

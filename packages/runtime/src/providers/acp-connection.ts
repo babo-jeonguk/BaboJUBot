@@ -1,4 +1,3 @@
-import { realClock, type Clock } from "@babojubot/process";
 import {
   openJsonRpcConnection,
   ProtocolViolation,
@@ -32,19 +31,16 @@ export function openAcpConnection({
   clientCapabilityMeta,
   onSessionUpdate,
   allowsTools,
-  clock = realClock,
   ...launch
 }: JsonRpcLaunch & {
   clientCapabilityMeta?: Record<string, unknown>;
   onSessionUpdate: (params: Record<string, unknown>) => void;
   /** 권한 요청이 온 순간 묻는다. 거짓이면 취소됨으로 답한다. */
   allowsTools: () => boolean;
-  /** 요청의 시한과 취소 뒤의 유예만 잰다. 프로세스 정리 타이머에는 넘기지 않는다. */
-  clock?: Clock;
 }) {
+  const { clock } = launch;
   const connection = openJsonRpcConnection({
     ...launch,
-    clock,
     header: "2.0",
     onNotification: ({ method, params }) => {
       if (method === "session/update") onSessionUpdate(params);

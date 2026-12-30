@@ -3,7 +3,7 @@ import { chmodSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { attemptAll } from "@babojubot/contracts";
-import type { ClusterEnd } from "@babojubot/db/admin";
+import type { ClusterUse } from "@babojubot/db/admin";
 import { realClock } from "@babojubot/process";
 import { fakePrograms } from "@babojubot/process/fake-program";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -27,7 +27,7 @@ import {
   ServerProcessFailure,
   startServerProcess,
   stopWaitMs,
-  type PostgresEnds,
+  type PostgresUse,
 } from "./server-process.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -47,8 +47,11 @@ const fakeStateSchema = z.strictObject({
   temp: z.string(),
   outputHeld: z.boolean(),
 });
-type UnconfirmedEnd = Extract<ClusterEnd, { end: "unconfirmed" }>;
-const held: UnconfirmedEnd = { end: "unconfirmed", why: "held" };
+type NotReleased = Exclude<
+  ClusterUse,
+  { state: "released" | "never-initialised" }
+>;
+const held: NotReleased = { state: "held" };
 const label = "고장 난 시험 서버";
 /** 가짜 서버의 출력(`ServerProcessFailure`의 `output`): 아무것도 내지 않았을 때와 시작 줄만 냈을 때. */
 const noOutput = 'stdout="" stderr=""';
@@ -64,7 +67,7 @@ const failureFrom = (work: Promise<unknown>): Promise<unknown> =>
  * 가짜 서버와 그것이 띄운 프로그램. 프로그램은 시험의 연결을 쥐고, 시험의 소유자(`owner`)가 그 연결로 끝낸다. 도움은 시험 대상
  * 회차(`rounds`)의 소유자로 부르고, 본문이 그 정리를 `rounds.finish`로 기다려 정리의 실패를 받는다.
  *
- * 가짜 Postgres는 서버와 함께 끝난다. `left`를 주면 서버보다 오래 살고, DB 패키지는 그 끝을 물을 때마다 그렇게 답한다.
+ * 가짜 Postgres는 서버와 함께 끝난다. `left`를 주면 서버보다 오래 살고, DB 패키지는 물을 때마다 그렇게 답한다.
  */
 async function misbehaving(
   owner: TieredOwner,
@@ -80,7 +83,7 @@ async function misbehaving(
     | "leave-data-on-stop"
     | "exit-before-ready-undeletable"
     | "exit-before-ready-without-temp",
-  left?: UnconfirmedEnd
+  left?: NotReleased
 ) {
   const dir = await owner.within(
     owner.make("babojubot-misbehave-"),
@@ -113,19 +116,19 @@ async function misbehaving(
       "the misbehaving server's leftovers could not be ended"
     );
   }, "the misbehaving server's leftovers");
-  /** 도움이 Postgres의 끝을 물은 폴더와 기다린 상한. */
+  /** 도움이 놓였는지 물은 폴더와 기다린 상한. */
   const asked: { dataDir: string; limitMs: number }[] = [];
   let postgresOver = false;
-  const postgresEnds: PostgresEnds = {
-    awaitEnd: async (dataDir, limitMs) => {
+  const postgresUse: PostgresUse = {
+    awaitUse: async (dataDir, limitMs) => {
       asked.push({ dataDir, limitMs });
       if (left) return left;
       await lifelines.closed("postgres");
       postgresOver = true;
-      return { end: "ended" };
+      return { state: "released" };
     },
     open: () => ({
-      look: () => left ?? (postgresOver ? { end: "ended" } : held),
+      look: () => left ?? (postgresOver ? { state: "released" } : held),
       close: () => {},
     }),
   };
@@ -142,7 +145,7 @@ async function misbehaving(
       },
       label,
       stopFailureExpected,
-      postgresEnds,
+      postgresUse,
     });
   return {
     state,
@@ -360,10 +363,10 @@ test("a Postgres that outlives its removed data is still named and keeps the fol
 const unread = () => new Error("the evidence could not be read");
 for (const left of [
   held,
-  { end: "unconfirmed", why: "no-evidence" },
-  { end: "unconfirmed", why: "unreadable", cause: unread() },
+  { state: "no-evidence" },
+  { state: "unreadable", cause: unread() },
 ] as const)
-  test(`a Postgres whose end is not confirmed after its server failed is waited for, not signalled, and keeps the folder (${left.why})`, async ({
+  test(`a Postgres not seen to let go after its server failed is waited for, not signalled, and keeps the folder (${left.state})`, async ({
     owner,
   }) => {
     const fake = await misbehaving(owner, "exit-before-ready", left);
@@ -374,22 +377,21 @@ for (const left of [
       ...folderKept(folder, {
         kind: "postgres_unconfirmed",
         dataDir,
-        why: left.why,
+        why: left.state,
       }),
-      cause: "cause" in left ? left.cause : undefined,
+      ...("cause" in left && { cause: left.cause }),
     });
     expect(fake.asked).toEqual([{ dataDir, limitMs: stageTierMs.step }]);
     await fake.postgresRuns();
     expect(kept).toBe("present");
   });
 
-test("an end that cannot be read after a clean stop is not told as a Postgres left running", async ({
+test("a folder that cannot be read after a clean stop is not told as a Postgres left running", async ({
   owner,
 }) => {
   const cause = unread();
   const fake = await misbehaving(owner, "remove-data-on-stop", {
-    end: "unconfirmed",
-    why: "unreadable",
+    state: "unreadable",
     cause,
   });
   const { folder, dataDir, stop } = await fake.start();

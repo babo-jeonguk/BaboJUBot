@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -15,7 +15,11 @@ import {
   neverAborted,
   supervisorStartLimitMs,
 } from "@babojubot/process/test-cleanup";
-import { manualClock, stageTierMs } from "@babojubot/process/test-support";
+import {
+  entryState,
+  manualClock,
+  stageTierMs,
+} from "@babojubot/process/test-support";
 import {
   chaosServer,
   ChaosServerFailure,
@@ -73,7 +77,7 @@ function fakeTree({
 /** @param {TieredOwner} owner */
 async function serverOn(
   owner,
-  { readyMs = 60_000, prepare = async () => {}, launch }
+  { readyMs = 60_000, prepare = async () => {}, database = "ephemeral", launch }
 ) {
   const clock = manualClock();
   const harnessDir = await owner.within(
@@ -84,7 +88,7 @@ async function serverOn(
     home: harnessDir,
     harnessDir,
     connection: "fake-live",
-    database: "ephemeral",
+    database,
     readyMs,
     timers: clock,
     prepare,
@@ -627,5 +631,34 @@ ownedTest(
       `path: ${inspect(missing)}`,
     ])
       assert.ok(result.stderr.includes(property), result.stderr);
+  }
+);
+
+// 잠금 파일이 없는 것은 그 폴더를 쓰는 Postgres가 없다는 증거가 아니다.
+ownedTest(
+  "keeps the home of a scene when nothing tells whether its Postgres let go, even without a lock file",
+  "quick",
+  async (owner) => {
+    const { server, harnessDir: home } = await serverOn(owner, {
+      database: "persistent",
+      launch: () => fakeTree().tree,
+    });
+    mkdirSync(path.join(home, "postgres"));
+    writeFileSync(path.join(home, "postgres", "PG_VERSION"), "18\n");
+    const failure = await owner.rejection(
+      owner.acquire(
+        () => server.dispose(),
+        "ends by itself",
+        "the scene cleanup"
+      ),
+      "SCRIPT_TEST_FOLDER"
+    );
+    assert.deepEqual(
+      combinedParts(failure).map((part) =>
+        part instanceof ChaosServerFailure ? part.detail : part
+      ),
+      [{ code: "POSTGRES_UNCONFIRMED", state: "no-evidence" }]
+    );
+    assert.equal(entryState(home), "present");
   }
 );

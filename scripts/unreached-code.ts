@@ -395,8 +395,18 @@ export function analyzeUnreached(
     }
     for (const [index, signature] of target.getCallSignatures().entries()) {
       const other = given.getCallSignatures()[index];
-      if (other)
-        handOver(signature.getReturnType(), other.getReturnType(), depth + 1);
+      if (!other) continue;
+      handOver(signature.getReturnType(), other.getReturnType(), depth + 1);
+      // 넘어온 함수가 인수를 읽으므로, 인수는 받는 형에서 그 함수로 흐른다.
+      for (const [at, parameter] of other.getParameters().entries()) {
+        const argument = signature.getParameters()[at];
+        if (argument)
+          handOver(
+            checker.getTypeOfSymbol(parameter),
+            checker.getTypeOfSymbol(argument),
+            depth + 1
+          );
+      }
     }
   }
 

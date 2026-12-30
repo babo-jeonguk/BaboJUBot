@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { Socket } from "node:net";
 import { afterOutput } from "../src/after-output.ts";
+import { realClock } from "../src/clock.ts";
 import {
   protocolBreakExit,
   type FakeSupervisor,
@@ -28,6 +29,7 @@ import {
   supervisorProtocol,
 } from "../src/supervised.ts";
 import { breakFake, FakeFault } from "./fake-end.ts";
+import { hold } from "./lifeline.mjs";
 
 const isTexts = isListOf(isText);
 const isFakeSupervisor: Is<FakeSupervisor> = isObjectOf({
@@ -47,10 +49,10 @@ const isFakeSupervisor: Is<FakeSupervisor> = isObjectOf({
       kind: isOneOf("when-stopped"),
       replies: isFilledListOf(isText),
       exitCode: isNumber,
-      lingerMs: isNumber,
+      gate: isMaybe(isObjectOf({ port: isNumber, name: isText })),
     })
   ),
-  termLog: isMaybe(isText),
+  endLog: isMaybe(isText),
 });
 
 const isWholeNumber = (text: string) =>
@@ -88,13 +90,17 @@ function run(config: FakeSupervisor) {
   const choose = (sendRest: (leave: () => void) => void, code: number) => {
     if (ending) return;
     ending = true;
-    const leave = async () => process.exit(await afterOutput(code, "urgent"));
+    const leave = async () =>
+      process.exit(await afterOutput(code, { urgent: realClock }));
     sendRest(() => void leave().catch(breakFake));
   };
   const end = (code: number) => choose((leave) => leave(), code);
   const broke = () => end(protocolBreakExit);
-  const { termLog } = config;
-  if (termLog) process.on("SIGTERM", () => appendFileSync(termLog, "TERM\n"));
+  const { endLog } = config;
+  if (endLog !== undefined) {
+    process.on("SIGTERM", () => appendFileSync(endLog, "TERM\n"));
+    process.on("exit", (code) => appendFileSync(endLog, `exit ${code}\n`));
+  }
   say(config.hello ?? `babojubot-supervisor ${supervisorProtocol} - -`);
   const env = { ...process.env };
   let phase: "requesting" | "started" | "stopping" = "requesting";
@@ -128,7 +134,8 @@ function run(config: FakeSupervisor) {
       );
   };
   const requested = (message: string) => {
-    if (message === "start") return start();
+    // 정리만 청하면 띄울 대표가 없는 시작과 같이 답한다.
+    if (message === "start" || message === "clean") return start();
     const entry = requestEntry(message);
     if (entry === undefined) return broke();
     if (entry === "env") {
@@ -150,13 +157,15 @@ function run(config: FakeSupervisor) {
       case "stop-unanswered":
         return;
       case "when-stopped": {
-        const { replies, lingerMs, exitCode } = answered;
+        const { replies, gate, exitCode } = answered;
         choose((leave) => {
           for (const [index, reply] of replies.entries())
             say(
               reply,
               index === replies.length - 1
-                ? () => setTimeout(leave, lingerMs)
+                ? gate === undefined
+                  ? leave
+                  : () => hold(gate.port, gate.name, () => {}, exitCode)
                 : undefined
             );
         }, exitCode);

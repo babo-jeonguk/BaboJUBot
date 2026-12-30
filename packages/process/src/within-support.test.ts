@@ -3,11 +3,11 @@ import { attemptEach, combinedFailure } from "@babojubot/contracts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testFolders } from "./test-folders.ts";
+import { realClock } from "./clock.ts";
 import { manualClock } from "./test-support.ts";
 import {
   LateStageFailure,
   openStagedDeadline,
-  realMonotonicClock,
   type StageCode,
 } from "./within-support.ts";
 import type { WaitingCoded } from "./stage-timeout-support.ts";
@@ -289,7 +289,7 @@ it("measures the time left in real time while a test moves the clock", async () 
     vi.useRealTimers();
   }, "restoring the real clock");
   vi.useFakeTimers({ toFake: ["Date"] });
-  const { deadline, bound, close } = openedOn(realMonotonicClock, 5_000);
+  const { deadline, bound, close } = openedOn(realClock, 5_000);
   await expect(
     bound(async () => {
       vi.setSystemTime(Date.now() + 60_000);

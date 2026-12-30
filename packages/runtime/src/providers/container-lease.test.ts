@@ -45,7 +45,7 @@ async function fakeEngine(files: Record<string, string> = {}) {
     image: "babojubot-runner",
     owner: "owner-test",
     relay: attachedRelayHub(folders),
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   const calls = () =>
     folders.step("CONTAINER_LEASE_IO", async () =>

@@ -247,7 +247,7 @@ async function runScene({
     budgetFile,
     readyMs: serverReadyMs,
     timers: realClock,
-    prepare: prepareSupervisor,
+    prepare: () => prepareSupervisor({ clock: realClock }),
     launch: launchTree,
   });
   /** 장면이 시킨 명령이 들어오는 연결. 서버를 띄우기 전에 듣고, 정리가 닫는다. */

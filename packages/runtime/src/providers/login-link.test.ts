@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { only } from "@babojubot/contracts/testing";
 import {
   chmod,
@@ -204,6 +205,8 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
       const provider = createAntigravityProvider({
         dataDir: env.root,
         command: fake("antigravity-simulator.mjs"),
+        clock: realClock,
+        now: () => new Date(),
       });
       expect(
         await folders.within(
@@ -255,6 +258,8 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
       const provider = createCodexProvider({
         dataDir: env.root,
         command: fake.written(script),
+        clock: realClock,
+        now: () => new Date(),
       });
       const input = await env.requestFor();
       await folders.within(
@@ -293,6 +298,8 @@ describe.each(["EPERM", "ENOTSUP", "EOPNOTSUPP"])(
             createAntigravityProvider({
               dataDir: env.root,
               command: fake("antigravity-simulator.mjs"),
+              clock: realClock,
+              now: () => new Date(),
             }).adapter.checkReadiness(new AbortController().signal),
             "LOGIN_LINK_READINESS"
           )
@@ -338,10 +345,14 @@ describe("a file left at an organization's login place", () => {
           ? createCodexProvider({
               dataDir: env.root,
               command: [process.execPath, "-e", ""],
+              clock: realClock,
+              now: () => new Date(),
             })
           : createAntigravityProvider({
               dataDir: env.root,
               command: fake("antigravity-simulator.mjs"),
+              clock: realClock,
+              now: () => new Date(),
             });
       await folders.within(
         provider.adapter.execute(input, control()),
@@ -390,6 +401,8 @@ describe("a file left at an organization's login place", () => {
     const provider = createCodexProvider({
       dataDir: env.root,
       command: [process.execPath, "-e", ""],
+      clock: realClock,
+      now: () => new Date(),
     });
     await folders.within(
       provider.adapter.execute(await env.requestFor(), control()),
@@ -435,6 +448,8 @@ describe("a machine that stops being able to create links", () => {
     const provider = createAntigravityProvider({
       dataDir: env.root,
       command: fake("antigravity-simulator.mjs"),
+      clock: realClock,
+      now: () => new Date(),
     });
     const a = crypto.randomUUID(),
       b = crypto.randomUUID();
@@ -500,6 +515,8 @@ describe("a machine that stops being able to create links", () => {
     const provider = createCodexProvider({
       dataDir: env.root,
       command: reader.command,
+      clock: realClock,
+      now: () => new Date(),
     });
     const a = crypto.randomUUID();
     await folders.within(

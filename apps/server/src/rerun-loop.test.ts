@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import {
   failureOf,
   neverAborted,
@@ -284,7 +285,7 @@ describe("RerunLoop", () => {
 
   it("holds one registration from the first request until the reruns and onIdle end", async () => {
     const checks = heldChecks();
-    const work = createServerWork();
+    const work = createServerWork({ clock: realClock });
     const begun = { count: 0 };
     const atIdle: number[] = [];
     const loop = new RerunLoop(
@@ -556,7 +557,7 @@ describe("RerunLoop", () => {
 
 /** 키마다 등록을 적는 장부. 도는 키와 그 끝을 이것으로 본다. */
 function workByKey() {
-  const work = createServerWork();
+  const work = createServerWork({ clock: realClock });
   const of = (key: string) => (name: WorkName) =>
     name.kind === "agent" && name.agentId === key;
   return {

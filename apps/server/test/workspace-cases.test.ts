@@ -16,7 +16,7 @@ import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { unusedDatabase } from "@babojubot/db/testing";
-import { readCommand } from "@babojubot/process";
+import { readCommand, realClock } from "@babojubot/process";
 import {
   plannedStepsPreload,
   type PlannedAction,
@@ -127,7 +127,7 @@ async function world() {
     await mkdir(path.join(root, "outside-dir"));
     await writeFile(path.join(root, "outside-dir", "a.md"), outsideBytes);
   });
-  const workspaces = new Workspaces(root, unusedDatabase());
+  const workspaces = new Workspaces(root, unusedDatabase(), realClock);
   const checkSecret = (requested: string, result: ArtifactFileRead) => {
     if (result.ok)
       expect(
@@ -206,6 +206,7 @@ const run = async (
           maxOutputBytes: 64 * 1024,
           env: { ...process.env, ...env },
           signal,
+          clock: realClock,
         }),
       { cancel: { endMs: stageTierMs.step } }
     );
@@ -1260,6 +1261,7 @@ const allow = async (target: string, folder: boolean) => {
   const result = await readCommand("icacls", args, {
     limitMs: insideStepMs,
     maxOutputBytes: 64 * 1024,
+    clock: realClock,
   });
   if (result.code !== 0)
     throw new RestoreCommandFailure({
@@ -1817,7 +1819,7 @@ it("C36 matches the working folder part with its exact case and names inside the
         acquireTreeCall(
           folders,
           () =>
-            new Workspaces(parent, unusedDatabase()).readArtifact(
+            new Workspaces(parent, unusedDatabase(), realClock).readArtifact(
               A,
               path.join(twin, "a.md")
             ),

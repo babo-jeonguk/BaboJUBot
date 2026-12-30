@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import type { ProviderConnection } from "@babojubot/contracts";
 import { failureOf } from "@babojubot/process/testing";
 import { createFakeProvider } from "@babojubot/runtime";
@@ -32,7 +33,9 @@ it.each([
 ])(
   "refuses to start with a connection list that has $what",
   ({ connections }) => {
-    expect(() => createProviderRegistry(connections)).toThrow(
+    expect(() =>
+      createProviderRegistry(connections, { clock: realClock })
+    ).toThrow(
       failureOf(ServerStartRefused, {
         code: "PROVIDER_CONNECTIONS_INVALID",
       })

@@ -8,7 +8,7 @@ import path from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import { launchTree, listenAttempt } from "@babojubot/process";
+import { launchTree, listenAttempt, realClock } from "@babojubot/process";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import { entryState, StageTimeout } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
@@ -17,7 +17,7 @@ import {
   hasErrorCode,
   overviewSchema,
 } from "@babojubot/contracts";
-import { openClusterEnd } from "@babojubot/db/cluster-end";
+import { openClusterUse } from "@babojubot/db/cluster-use";
 import { render } from "./boot-check-output.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -152,11 +152,11 @@ ownedTest(
   needs("signal-handling")
 );
 
-/** 서버가 띄운 Postgres 하나가 끝났고 폴더가 남지 않았다. */
-const nothingLeft = { folders: [], postgres: [{ end: "ended" }] };
+/** 서버가 띄운 Postgres 하나의 폴더가 놓였고, 만든 폴더가 남지 않았다. */
+const nothingLeft = { folders: [], postgres: [{ state: "released" }] };
 
-/** `postgres`는 서버가 띄운 Postgres마다 본 끝이다. 서버가 뜬 적이 없으면 비어 있고, 이것은 끝난 것을 본 것과 다르다. */
-/** @typedef {{ folders: string[], postgres: import("@babojubot/db/admin").ClusterEnd[] }} Leftovers */
+/** `postgres`는 서버가 띄운 Postgres마다 그 폴더를 본 답이다. 서버가 뜬 적이 없으면 비어 있고, 이것은 놓인 것을 본 것과 다르다. */
+/** @typedef {{ folders: string[], postgres: import("@babojubot/db/admin").ClusterUse[] }} Leftovers */
 
 /** @typedef {{ code: number | null, signal: import("@babojubot/process").TreeExit["signal"] }} Exit */
 
@@ -186,6 +186,7 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
         cwd: root,
         env: { ...env, TMPDIR: scope, TMP: scope, TEMP: scope },
         stdio: ["ignore", "pipe", "pipe"],
+        clock: realClock,
       }),
     async (launched, deadline) => {
       await deadline.within(launched.stop(), "BOOT_CHECK_TREE_STOP");
@@ -211,14 +212,14 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
   const { stdout, stderr } = tree;
   assert.ok(stdout && stderr, "the boot check tree has no output pipes");
   const outputs = { stdout: "", stderr: "" };
-  /** @type {import("@babojubot/db/cluster-end").OpenClusterEnd[]} */
+  /** @type {import("@babojubot/db/cluster-use").OpenClusterUse[]} */
   const postgres = [];
   stdout.setEncoding("utf8");
   stderr.setEncoding("utf8");
   stdout.on("data", (chunk) => {
     outputs.stdout += chunk;
     if (postgres.length === 0 && outputs.stdout.includes("\n"))
-      postgres.push(...bootedPostgres(owner, scope));
+      postgres.push(...bootedClusterUses(owner, scope));
     onStdout?.(outputs.stdout, tree);
   });
   stderr.on("data", (chunk) => {
@@ -233,7 +234,7 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
   const left = await owner.step("BOOT_CHECK_LEFTOVERS", async () => ({
     // 소유자가 만든 폴더라 늘 있다. 없으면 읽기가 실패해 시험이 실패한다.
     folders: readdirSync(scope),
-    postgres: postgres.map((end) => end.look()),
+    postgres: postgres.map((use) => use.look()),
   }));
   await owner.end(tree);
   return { start, exit, ...outputs, left };
@@ -271,19 +272,19 @@ async function exitOf(owner, tree, outputs) {
 }
 
 /**
- * boot-check가 만든 홈마다 그 Postgres의 끝을 볼 것을 연다. 첫 출력 줄(서버가 떴거나, 뜨기 전에 멈춤) 때 부른다: 그 뒤에는 boot-check가
+ * boot-check가 만든 홈마다 그 Postgres의 폴더가 놓였는지 볼 것을 연다. 첫 출력 줄(서버가 떴거나, 뜨기 전에 멈춤) 때 부른다: 그 뒤에는 boot-check가
  * 폴더를 지운다.
- * @type {(owner: TieredOwner, scope: string) => import("@babojubot/db/cluster-end").OpenClusterEnd[]}
+ * @type {(owner: TieredOwner, scope: string) => import("@babojubot/db/cluster-use").OpenClusterUse[]}
  */
-function bootedPostgres(owner, scope) {
+function bootedClusterUses(owner, scope) {
   return readdirSync(scope).flatMap((home) => {
     const dataDir = path.join(scope, home, "postgres");
     if (entryState(dataDir) === "absent") return [];
     return [
       owner.acquire(
-        () => openClusterEnd(dataDir),
-        async (end) => end.close(),
-        "the opened end of the boot check's Postgres"
+        () => openClusterUse(dataDir),
+        async (use) => use.close(),
+        "the opened use of the boot check's Postgres folder"
       ),
     ];
   });

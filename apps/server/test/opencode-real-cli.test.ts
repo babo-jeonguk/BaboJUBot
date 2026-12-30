@@ -37,7 +37,7 @@ import {
   type ModelRequest,
 } from "./local-model.ts";
 import { allOwned, neverAborted, serveTest } from "./support.ts";
-import { readCommand } from "@babojubot/process";
+import { readCommand, realClock } from "@babojubot/process";
 import { probeEnvironment, stageTierMs } from "@babojubot/process/test-support";
 import { fakePrograms } from "@babojubot/process/fake-program";
 import { needs, testFolders } from "@babojubot/process/testing";
@@ -71,6 +71,7 @@ async function versionOf(candidate: string) {
         limitMs: stageTierMs.step,
         maxOutputBytes: 64 * 1024,
         signal,
+        clock: realClock,
       }),
     { cancel: { endMs: stageTierMs.step } }
   );
@@ -199,6 +200,7 @@ async function served() {
           program,
           model.url,
         ],
+        clock: realClock,
       }),
     ],
   });

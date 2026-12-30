@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Clock } from "@babojubot/process";
+import { realClock, type Clock } from "@babojubot/process";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import {
   pointsArgument,
@@ -53,7 +53,11 @@ export const cliAdapters = (
   fake: LaunchFake
 ) => ({
   claude: providers.owning(
-    (dataDir: string, variant: string, { points, clock }: Scene = {}) =>
+    (
+      dataDir: string,
+      variant: string,
+      { points, clock = realClock }: Scene = {}
+    ) =>
       createClaudeProvider({
         dataDir,
         command: quirky(fake, "claude", variant, points),
@@ -62,20 +66,30 @@ export const cliAdapters = (
     claudeCallLimits
   ),
   codex: providers.owning(
-    (dataDir: string, variant: string, { points, clock }: Scene = {}) =>
+    (
+      dataDir: string,
+      variant: string,
+      { points, clock = realClock }: Scene = {}
+    ) =>
       createCodexProvider({
         dataDir,
         command: quirky(fake, "codex", variant, points),
         clock,
+        now: () => new Date(),
       }),
     codexCallLimits
   ),
   antigravity: providers.owning(
-    (dataDir: string, variant: string, { points, clock }: Scene = {}) =>
+    (
+      dataDir: string,
+      variant: string,
+      { points, clock = realClock }: Scene = {}
+    ) =>
       createAntigravityProvider({
         dataDir,
         command: quirky(fake, "antigravity", variant, points),
         clock,
+        now: () => new Date(),
       }),
     antigravityCallLimits
   ),

@@ -1,6 +1,7 @@
 {
   "extends": "../../tsconfig.base.json",
   "include": [
+    "test-fixtures",
     "src",
     "drizzle.config.ts",
     "vitest.config.*",

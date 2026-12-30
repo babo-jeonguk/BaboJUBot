@@ -9,6 +9,7 @@ import { z } from "zod";
 import { combinedFailure, hasErrorCode } from "@babojubot/contracts";
 import {
   prepareSupervisor,
+  realClock,
   runTree,
   TreeLaunchRefused,
 } from "@babojubot/process";
@@ -70,7 +71,8 @@ const providers = providerOwnership(owner);
 const { temp, prepareSupervisorForTest, restoreSupervisor, ended, marker } =
   windowsSupervisorHelpers(owner, {
     folderStage: "PROCESS_WINDOWS_FOLDER",
-    prepareSupervisor,
+    prepareSupervisor: (prepared) =>
+      prepareSupervisor({ ...prepared, clock: realClock }),
     preparingProcessMs,
   });
 
@@ -131,6 +133,7 @@ function run(
             reported.fire();
           }
         },
+        clock: realClock,
       }),
     runEndMs
   );
@@ -192,6 +195,7 @@ async function throughSupervisor(launch: Launch): Promise<LaunchEnd> {
           signal,
           maxOutputBytes: 1 << 20,
           overflow: "stop",
+          clock: realClock,
         }),
       "the program started through the supervisor",
       { cap: ownedTreeRunCapMs(limitMs), endMs: ownedTreeRunEndMs }
@@ -781,14 +785,15 @@ describe("startProcess on Windows", needs("windows-job"), () => {
     await owner.step("PROCESS_WINDOWS_IO", () =>
       writeFile(
         serverFile,
-        `import { prepareSupervisor } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
+        `import { prepareSupervisor, realClock } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
        import { startProcess } from ${JSON.stringify(url("start-process.ts"))};
-       const supervisor = await prepareSupervisor();
+       const supervisor = await prepareSupervisor({ clock: realClock });
        if (!supervisor.ok) throw supervisor;
        const program = ${JSON.stringify(
          `${lifelines.hold(programName, `console.log(JSON.stringify({ program: ${JSON.stringify(programName)} }));`)} ${left.script} setInterval(() => {}, 1000);`
        )};
        startProcess({
+         clock: realClock,
          command: [process.execPath, "-e", program],
          args: [],
          cwd: process.cwd(),
@@ -837,7 +842,10 @@ describe("startProcess on Windows", needs("windows-job"), () => {
     const prepared = await owner.step(
       "SUPERVISOR_PREPARE",
       () => {
-        changed.prepare = prepareSupervisor({ file: missing });
+        changed.prepare = prepareSupervisor({
+          file: missing,
+          clock: realClock,
+        });
         return changed.prepare;
       },
       { cap: reportAfter(preparingProcessMs) }

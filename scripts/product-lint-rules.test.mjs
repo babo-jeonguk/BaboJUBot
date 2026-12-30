@@ -2018,16 +2018,193 @@ test("a provider times nothing on a global timer, however it takes the timer", a
   assert.deepEqual(wrong, []);
 });
 
-test("the timer rule judges the providers' product code only", async () => {
-  const code = `setTimeout(() => {}, 5);\n`;
-  for (const [place, expected] of /** @type {const} */ ([
-    ["packages/runtime/src/providers.ts", [globalTimer]],
-    ["packages/runtime/src/providers/relay.ts", [globalTimer]],
-    ["packages/runtime/src/providers/relay.test.ts", []],
-    ["packages/runtime/src/providers/test-folders.ts", []],
-    ["packages/process/src/clock.ts", []],
+const ownClockRules = ["product/no-own-clock"];
+const clockRead = diagnostic("product/no-own-clock", "read");
+const idleTimer = diagnostic("product/no-own-clock", "idle");
+const chosenClock = diagnostic("product/no-own-clock", "chosen");
+const clockPlaces = [
+  "packages/db/src/embedded.ts",
+  "packages/process/src/launch.ts",
+  "packages/runtime/src/providers.ts",
+  "packages/runtime/src/providers/relay.ts",
+  "packages/contracts/src/dashboard.ts",
+  "packages/core/src/worker.ts",
+  "packages/files/src/publish-file.ts",
+  "apps/server/src/dispatcher.ts",
+  "apps/server/src/main.ts",
+];
+/** 시계를 만드는 자리와 시험 쪽 파일. */
+const clocklessPlaces = [
+  "packages/process/src/clock.ts",
+  "packages/process/src/launch.test.ts",
+  "packages/db/src/cluster-use-support.ts",
+  "packages/runtime/src/providers/relay.test.ts",
+  "packages/runtime/src/providers/test-folders.ts",
+  "apps/server/src/readiness.test.ts",
+  "apps/server/test/support.ts",
+];
+/** 어긋난 사례를 모아 한 번에 보인다. */
+const ownClockCases = () => {
+  /** @type {string[]} */
+  const wrong = [];
+  const check = async (code, place, expected, what) => {
+    const found = await idsOf(code, place, ownClockRules);
+    if (!isDeepStrictEqual(found, expected))
+      wrong.push(`${place}: ${what} (${JSON.stringify(found)})`);
+  };
+  return { wrong, check };
+};
+
+test("product code reads the time that decides a result only from the clock it was given", async () => {
+  const { wrong, check } = ownClockCases();
+  const [place] = clockPlaces;
+  for (const value of [
+    { global: "Date", path: ["now"] },
+    { global: "performance", path: ["now"] },
+    { module: "node:perf_hooks", path: ["performance", "now"] },
+    { global: "process", path: ["hrtime"] },
+    { global: "process", path: ["uptime"] },
+    { module: "node:process", path: ["hrtime"] },
+  ])
+    for (const { shape, code, same } of accessShapes({
+      value,
+      use: (made) => `export const started = ${made}();\n`,
+    }))
+      await check(
+        code,
+        place,
+        same ? [clockRead] : [],
+        `${[value.global ?? value.module, ...value.path].join(".")} ${shape}`
+      );
+  for (const [shape, code] of Object.entries({
+    "a clock made of the real one": `export const clock = { now: performance.now.bind(performance) };\n`,
+    "a read handed on": `export const wait = (now = Date.now) => now();\n`,
+    "the big number form": `export const started = process.hrtime.bigint();\n`,
+    "a re-export": `export { performance } from "node:perf_hooks";\n`,
+  }))
+    await check(code, place, [clockRead], shape);
+  for (const [shape, code] of Object.entries({
+    "the clock handed in": `import type { Clock } from "@babojubot/process";\nexport const started = (clock: Clock) => clock.now();\n`,
+    "a time stored": `export const row = { updatedAt: new Date() };\n`,
+    "a stored time read": `export const age = (row: { at: Date }) => row.at.getTime();\n`,
+    "a type of node:perf_hooks": `import type { PerformanceEntry } from "node:perf_hooks";\nexport type Entry = PerformanceEntry;\n`,
+  }))
+    await check(code, place, [], shape);
+  assert.deepEqual(wrong, []);
+});
+
+test("product code takes the real clock from its caller and never chooses it", async () => {
+  const { wrong, check } = ownClockCases();
+  const [db, own] = clockPlaces;
+  for (const [shape, place, code] of /** @type {const} */ ([
+    [
+      "a default",
+      db,
+      `import { realClock } from "@babojubot/process";\nexport const wait = (clock = realClock) => clock.now();\n`,
+    ],
+    [
+      "a default inside the clock's own package",
+      own,
+      `import { realClock } from "./clock.ts";\nexport const wait = (clock = realClock) => clock.now();\n`,
+    ],
+    [
+      "another name",
+      db,
+      `import { realClock as clock } from "@babojubot/process";\nclock.now();\n`,
+    ],
+    [
+      "a namespace import",
+      db,
+      `import * as parts from "@babojubot/process";\nparts.realClock.now();\n`,
+    ],
+    [
+      "a dynamic import",
+      db,
+      `const { realClock } = await import("@babojubot/process");\nrealClock.now();\n`,
+    ],
   ]))
-    await reportedAs(code, place, timerRules, [...expected], place);
+    await check(code, place, [chosenClock], shape);
+  for (const [shape, code] of Object.entries({
+    "the package's entry": `export { realClock, type Clock } from "./clock.ts";\n`,
+    "the clock handed in under that name": `import type { Clock } from "./clock.ts";\nexport const wait = (realClock: Clock) => realClock.now();\n`,
+    "the type of the real clock": `import type { realClock } from "./clock.ts";\nexport type Real = typeof realClock;\n`,
+  }))
+    await check(code, own, [], shape);
+  assert.deepEqual(wrong, []);
+});
+
+test("product code sets no idle limit of Node's own on a connection", async () => {
+  const { wrong, check } = ownClockCases();
+  const [place] = clockPlaces;
+  for (const [shape, code] of Object.entries({
+    "a socket just made": `import net from "node:net";\nnet.connect(1).setTimeout(5);\n`,
+    "a socket handed in": `import type { Socket } from "node:net";\nexport const limit = (socket: Socket) => socket.setTimeout(5);\n`,
+    "an optional socket": `import type { Socket } from "node:net";\nexport const limit = (socket?: Socket) => socket?.setTimeout(5);\n`,
+    "a narrowed socket": `import type { Socket } from "node:net";\nexport const limit = (socket: Pick<Socket, "setTimeout">) => socket.setTimeout(5);\n`,
+    "a socket of a class of our own": `import { Socket } from "node:net";\nclass Own extends Socket {}\nnew Own().setTimeout(5);\n`,
+    "a TLS socket": `import type { TLSSocket } from "node:tls";\nexport const limit = (socket: TLSSocket) => socket.setTimeout(5);\n`,
+    "a written key": `import type { Socket } from "node:net";\nexport const limit = (socket: Socket) => socket["setTimeout"](5);\n`,
+    "a method taken by destructuring": `import type { Socket } from "node:net";\nexport const limit = (socket: Socket) => {\n  const { setTimeout: idle } = socket;\n  idle.call(socket, 5);\n};\n`,
+    "a method bound": `import type { Socket } from "node:net";\nexport const limit = (socket: Socket) => socket.setTimeout.bind(socket);\n`,
+    "an HTTP request": `import http from "node:http";\nhttp.request("http://127.0.0.1").setTimeout(5);\n`,
+    "an HTTP answer": `import type { ServerResponse } from "node:http";\nexport const limit = (answer: ServerResponse) => answer.setTimeout(5);\n`,
+    "an HTTP server": `import type { Server } from "node:http";\nexport const limit = (server: Server) => server.setTimeout(5);\n`,
+  }))
+    await check(code, place, [idleTimer], shape);
+  for (const [shape, code] of Object.entries({
+    "the clock handed in": `import type { Clock } from "@babojubot/process";\nexport const wait = (clock: Clock) => clock.setTimeout(() => {}, 5);\n`,
+    "a method of the same name": `export const wait = (own: { setTimeout(ms: number): void }) => own.setTimeout(5);\n`,
+    "the type of a timer": `export type Handle = ReturnType<typeof setTimeout>;\n`,
+    "a socket closed": `import type { Socket } from "node:net";\nexport const end = (socket: Socket) => socket.destroy();\n`,
+  }))
+    await check(code, place, [], shape);
+  assert.deepEqual(wrong, []);
+});
+
+test("a program that nobody imports chooses the real clock only at its own top level", async () => {
+  const { wrong, check } = ownClockCases();
+  const place = "apps/server/src/main.ts";
+  const taken = `import { createLateWork, realClock } from "@babojubot/process";\n`;
+  for (const [shape, code] of Object.entries({
+    "a clock kept for all its parts": `${taken}const clock = realClock;\ncreateLateWork({ clock });\n`,
+    "a clock handed on at once": `${taken}createLateWork({ clock: realClock });\n`,
+  }))
+    await check(code, place, [], shape);
+  for (const [shape, code] of Object.entries({
+    "a file that exports": `${taken}export const work = createLateWork({ clock: realClock });\n`,
+    "a file that exports what it has": `${taken}const work = createLateWork({ clock: realClock });\nexport { work };\n`,
+    "a file that exports by default": `${taken}export default createLateWork({ clock: realClock });\n`,
+    "a default of a function": `${taken}const make = (clock = realClock) => createLateWork({ clock });\nmake();\n`,
+    "a clock chosen inside a function": `${taken}const make = () => createLateWork({ clock: realClock });\nmake();\n`,
+    "a clock chosen for want of another": `${taken}declare const given: typeof realClock | undefined;\ncreateLateWork({ clock: given ?? realClock });\n`,
+  }))
+    await check(code, place, [chosenClock], shape);
+  await check(
+    `setTimeout(() => {}, 5);\n`,
+    place,
+    [],
+    "a timer, which the other rule judges"
+  );
+  assert.deepEqual(wrong, []);
+});
+
+test("both clock rules judge every package, even one not made yet, and leave the clock itself alone", async () => {
+  for (const [code, rules, found] of /** @type {const} */ ([
+    [`setTimeout(() => {}, 5);\n`, timerRules, globalTimer],
+    [`export const started = performance.now();\n`, ownClockRules, clockRead],
+  ])) {
+    for (const place of clockPlaces)
+      await reportedAs(code, place, rules, [found], place);
+    for (const place of clocklessPlaces)
+      await reportedAs(code, place, rules, [], place);
+  }
+  // 없는 패키지의 파일은 타입 정보가 없어 검사하지 못하므로, 그 자리가 받는 설정을 본다.
+  const configured = new ESLint({ cwd: repository });
+  const later = await configured.calculateConfigForFile(
+    "packages/not-made-yet/src/index.ts"
+  );
+  for (const rule of [...timerRules, ...ownClockRules])
+    assert.equal(later.rules?.[rule]?.[0], 2, rule);
 });
 
 const failureNameRules = ["product/named-failure"];

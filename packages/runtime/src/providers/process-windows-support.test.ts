@@ -1,4 +1,3 @@
-import type { prepareSupervisor } from "@babojubot/process";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import {
   StageTimeout,
@@ -30,7 +29,9 @@ it("refuses the next preparation when restoring the supervisor times out", async
   const restoreCalled = folders.signal();
   const held = folders.gate();
   const baseline = "the baseline supervisor";
-  const prepareSupervisorMock = vi.fn<typeof prepareSupervisor>((options) => {
+  const prepareSupervisorMock = vi.fn<
+    Parameters<typeof windowsSupervisorHelpers>[1]["prepareSupervisor"]
+  >((options) => {
     if (options?.file !== baseline)
       return Promise.resolve({ ok: true, file: "the current supervisor" });
     restoreCalled.fire();

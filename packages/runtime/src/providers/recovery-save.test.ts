@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { present } from "@babojubot/contracts/testing";
 import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
@@ -106,7 +107,7 @@ it("saves everything a restart needs in one write, before it returns", async () 
   const { home, directory } = await connectionHome();
   const run = told();
   const saved = await folders.step("RECOVERY_SAVE_RECORD", async () => {
-    runRecord(home, []).save(run);
+    runRecord(home, [], realClock).save(run);
     return savedIn(directory);
   });
   expect(saved).toEqual([{ name: `${run.lease}.json`, ...run, folders: [] }]);
@@ -128,7 +129,7 @@ it("throws the failure to place the record, not the failure to remove its tempor
   rename.removal = removal;
   const failed = await folders.rejection(
     folders.acquire(
-      async () => runRecord(home, []).save(run),
+      async () => runRecord(home, [], realClock).save(run),
       "ends by itself",
       "recording the process"
     ),
@@ -153,7 +154,7 @@ it("keeps the records of two runs apart whose supervisors had the same number", 
   }));
   const [first] = await folders.step("RECOVERY_SAVE_RECORD", async () =>
     runs.map((run) => {
-      const record = runRecord(home, []);
+      const record = runRecord(home, [], realClock);
       record.save(run);
       return record;
     })
@@ -174,7 +175,7 @@ it("tells of the record of an ended run that could not be removed, until it is r
   const { home, directory } = await connectionHome();
   const run = told();
   const file = path.join(directory, `${run.lease}.json`);
-  const record = runRecord(home, []);
+  const record = runRecord(home, [], realClock);
   await folders.step("RECOVERY_SAVE_RECORD", async () => {
     record.save(run);
   });

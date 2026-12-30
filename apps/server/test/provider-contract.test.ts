@@ -22,9 +22,10 @@ import {
   type Script,
 } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
-import { watchDiagnostics } from "@babojubot/process/test-support";
+import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import { readinessCheckTimeoutMs } from "../src/readiness.ts";
 import {
   leadOf,
   chatMessages,
@@ -43,6 +44,8 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 실행 시도나 준비 확인이 시험이 세운 gate에 닿기까지. */
     PROVIDER_CONTRACT_RUN_HELD: Record<string, never>;
+    /** 붙잡은 준비 확인의 시한이 서버의 시계에 걸리기까지. */
+    PROVIDER_CONTRACT_CHECK_LIMIT_ARMED: Record<string, never>;
   }
 }
 
@@ -89,10 +92,12 @@ async function serverWith({
   fake = {},
   fake2 = {},
   wrap = (adapter) => adapter,
+  clock,
 }: {
   fake?: FakeProviderSettings;
   fake2?: FakeProviderSettings;
   wrap?: (adapter: RuntimeAdapter, id: string) => RuntimeAdapter;
+  clock?: ReturnType<typeof manualClock>;
 } = {}) {
   const agents = scriptedAgents({ created: idle });
   const tokens = new Map<string, string>();
@@ -112,6 +117,7 @@ async function serverWith({
   };
   const t = await serveTest(owner, {
     providers: [connection("fake", fake), connection("fake-2", fake2)],
+    clock,
   });
   return { agents, tokens, t };
 }
@@ -397,7 +403,10 @@ describe("provider readiness", () => {
     // 검사가 시작할 때까지의 확인 수. 그 전(서버 시작의 확인)은 -1이다.
     let started = -1;
     let checks = 0;
+    // 붙잡은 확인이 제 시한에 끝나지 않게 서버의 시계는 움직이지 않는다.
+    const clock = manualClock();
     const { t } = await serverWith({
+      clock,
       wrap: (adapter, id) =>
         id === "fake-2"
           ? {
@@ -419,6 +428,9 @@ describe("provider readiness", () => {
     await owner.wait(older.arrived, "PROVIDER_CONTRACT_RUN_HELD", {
       unless: first,
     });
+    await owner.step("PROVIDER_CONTRACT_CHECK_LIMIT_ARMED", () =>
+      clock.whenScheduled(readinessCheckTimeoutMs)
+    );
     const second = await t.request("POST", "/api/providers/fake-2/readiness");
     expect(
       answered(second, 200, providerSettingsSchema).providers[1]?.readiness
@@ -439,7 +451,10 @@ describe("provider readiness", () => {
   it("does not hold runs for a slow check and never moves an agent off a provider that is not ready", async () => {
     const slow = owner.gate();
     let checks = 0;
+    // 붙잡은 확인이 제 시한에 끝나지 않게 서버의 시계는 움직이지 않는다.
+    const clock = manualClock();
     const { t } = await serverWith({
+      clock,
       wrap: (adapter, id) =>
         id === "fake-2"
           ? {
@@ -458,6 +473,9 @@ describe("provider readiness", () => {
     await owner.wait(slow.arrived, "PROVIDER_CONTRACT_RUN_HELD", {
       unless: rechecking,
     });
+    await owner.step("PROVIDER_CONTRACT_CHECK_LIMIT_ARMED", () =>
+      clock.whenScheduled(readinessCheckTimeoutMs)
+    );
     expect(await readinessOf(t, "fake-2")).toMatchObject({
       status: "not_ready",
       checking: true,

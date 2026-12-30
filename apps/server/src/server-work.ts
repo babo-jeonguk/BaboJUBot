@@ -1,5 +1,6 @@
 import http from "node:http";
 import { invariantBroken, isRecord } from "@babojubot/contracts";
+import { repeatOn, type Clock } from "@babojubot/process";
 import type express from "express";
 
 export type PeriodicCheck = "heartbeats" | "compactions" | "notifications";
@@ -35,7 +36,8 @@ export interface ServerWork {
   every(check: PeriodicCheck, ms: number, run: () => void): () => void;
 }
 
-export function createServerWork(): ServerWork {
+/** `clock`은 정기 확인의 사이를 잰다. */
+export function createServerWork({ clock }: { clock: Clock }): ServerWork {
   const running = new Map<symbol, WorkName>();
   const waiters = new Set<{
     of: (name: WorkName) => boolean;
@@ -61,11 +63,8 @@ export function createServerWork(): ServerWork {
       return new Promise((resolve) => waiters.add({ of, resolve }));
     },
     pending: () => [...running.values()],
-    every(_check, ms, run) {
-      const timer = setInterval(run, ms);
-      timer.unref();
-      return () => clearInterval(timer);
-    },
+    every: (_check, ms, run) =>
+      repeatOn(clock, ms, run, { holdsProcess: false }),
   };
 }
 

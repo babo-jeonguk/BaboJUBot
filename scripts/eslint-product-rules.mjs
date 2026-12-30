@@ -796,6 +796,7 @@ export const processNonLaunchers = [
   "TimeoutFailure",
   "withinOn",
   "pauseOn",
+  "repeatOn",
   "createLateWork",
   "TestResourceFailure",
   "TestResourceMisuse",
@@ -815,6 +816,8 @@ export const processNonLaunchers = [
   "listenAttempt",
   "listeningAddress",
   "fakePrograms",
+  "encodeMessage",
+  "MessageReader",
   "shellLauncher",
   "FakeProgramBroken",
   "endActed",
@@ -1154,7 +1157,7 @@ const exitAfterOutput = {
     },
     schema: [],
     messages: {
-      exit: '`process.exit()`은 파이프로 이어진 표준 출력·오류에 아직 쓰지 못한 출력을 버립니다. `process.exit(await afterOutput(코드))`(@babojubot/process/after-output) 모양으로만 끝내세요. 막힌 출력을 기다릴 수 없는 비상 종료는 `afterOutput(코드, "urgent")`입니다. 저장소의 모듈을 가져올 수 없는 프로그램은 `process.exitCode`를 정하고 붙드는 것을 놓아 스스로 끝나게 합니다. 다른 이름을 붙이거나 함수로 넘기지 않습니다.',
+      exit: "`process.exit()`은 파이프로 이어진 표준 출력·오류에 아직 쓰지 못한 출력을 버립니다. `process.exit(await afterOutput(코드))`(@babojubot/process/after-output) 모양으로만 끝내세요. 막힌 출력을 기다릴 수 없는 비상 종료는 `afterOutput(코드, { urgent: 시계 })`입니다. 저장소의 모듈을 가져올 수 없는 프로그램은 `process.exitCode`를 정하고 붙드는 것을 놓아 스스로 끝나게 합니다. 다른 이름을 붙이거나 함수로 넘기지 않습니다.",
     },
   },
   create(context) {
@@ -1194,13 +1197,9 @@ const exitAfterOutput = {
 };
 
 const pgCtlFile = /(?:^|[\\/])pg_ctl(?:\.exe)?$/i;
-/** 사용자에게 알리는 글에 끼운 자리. 그 값 하나뿐인 글은 값 그대로라 글이 아니다. */
-const insideText = ({ parent }) =>
-  parent.type === "TemplateLiteral" &&
-  parent.quasis.some(({ value }) => value.cooked !== "");
-
 /**
- * 부르는 모양이 아니라 `pg_ctl`의 경로를 글이 아닌 곳에 쓰는 자리를 본다. 알려진 한계: 글로 이은 명령 줄은 따라가지 않으며 리뷰가 본다.
+ * 부르는 모양이 아니라 `pg_ctl`의 경로를 쓰는 자리를 본다. 사용자에게 알리는 글도 같다: 잠금 파일만 보고 끄라고 하면 남의 프로그램을 끄게
+ * 할 수 있다. 알려진 한계: 이름을 글 속에 바로 적은 것은 따라가지 않으며 리뷰가 본다.
  */
 const noPgCtlRun = {
   meta: {
@@ -1212,14 +1211,14 @@ const noPgCtlRun = {
     },
     schema: [],
     messages: {
-      run: "제품이 pg_ctl을 돌립니다. pg_ctl은 잠금 파일의 번호로 신호하므로 그 사이 번호가 다른 프로그램에 다시 주어질 수 있고, 서버가 갑자기 끝나면 Postgres를 끌 쪽이 남지 않습니다. 켜기는 launchTree(@babojubot/process), 끄기는 그 트리의 stop(), 끝의 확인은 awaitClusterEnd(cluster-end.ts)로 하세요. 경로는 사용자가 직접 끄는 명령을 알리는 글에만 씁니다.",
+      run: "pg_ctl을 돌리거나 그 경로를 씁니다. pg_ctl은 잠금 파일의 번호로 신호하므로 그 사이 번호가 다른 프로그램에 다시 주어질 수 있고, 서버가 갑자기 끝나면 Postgres를 끌 쪽이 남지 않습니다. 켜기는 launchTree(@babojubot/process), 끄기와 끝의 확인은 그 트리의 stop()(시험이 갑자기 죽이는 것은 killLeader()), 남이 폴더를 쥐었는지는 awaitClusterUse(cluster-use.ts)로 하세요. 사용자에게도 이 명령으로 끄라고 하지 않고, 폴더를 쓰는 인스턴스가 있는지 확인하라고 알립니다.",
     },
   },
   create(context) {
     const report = (node) => context.report({ node, messageId: "run" });
     const isPgCtl = ({ key, property }) => {
       const name = key ?? property;
-      return (name.name ?? stringOf(name)) === "pg_ctl";
+      return pgCtlFile.test(name.name ?? stringOf(name) ?? "");
     };
     const pathText = (node) => {
       if (
@@ -1237,11 +1236,11 @@ const noPgCtlRun = {
           for (const variable of context.sourceCode.getDeclaredVariables(node))
             if (property.value === variable.identifiers[0])
               for (const { identifier, init } of variable.references)
-                if (!init && !insideText(identifier)) report(identifier);
+                if (!init) report(identifier);
         }
       },
       MemberExpression(node) {
-        if (isPgCtl(node) && !insideText(node)) report(node);
+        if (isPgCtl(node)) report(node);
       },
       Literal: pathText,
       TemplateLiteral: pathText,
@@ -3504,12 +3503,12 @@ const noGlobalTimer = {
     /** @type {"problem"} */
     type: "problem",
     docs: {
-      description: "time a provider's work on the clock it was given",
+      description: "time product work on the clock it was given",
     },
     schema: [],
     messages: {
       timer:
-        "프로바이더가 전역 타이머를 꺼내 씁니다. 받은 시계가 아니라 온 프로세스의 시계로 재므로, 시계를 넣는 시험은 그 시한을 보지 못하고 조용히 통과합니다. 받은 `Clock`(@babojubot/process)의 `setTimeout`·`clearTimeout`을 쓰세요.",
+        "전역 타이머를 꺼내 씁니다. 받은 시계가 아니라 온 프로세스의 시계로 재므로, 시계를 넣는 시험은 그 시한을 보지 못하고 조용히 통과합니다. 받은 `Clock`(@babojubot/process)의 `setTimeout`·`clearTimeout`을 쓰세요.",
     },
   },
   create(context) {
@@ -3546,6 +3545,114 @@ const noGlobalTimer = {
       },
       ...taken,
     });
+  },
+};
+
+/** `new Date()`는 저장할 시각이라 막지 않는다. 그 값을 `getTime()`으로 바꿔 재는 것은 보지 못한다. */
+const ownClockReads = new Set(["Date.now", "performance.now"]);
+const processClockReads = ["hrtime", "uptime"];
+/** Node의 연결·요청·서버가 스스로 재는 시한. 타이머 함수의 선언(timers)은 no-global-timer가 본다. */
+const nodeIdleTimers = /[\\/]@types[\\/]node[\\/](?!timers\b)/;
+
+/** 아무것도 내보내지 않는 파일은 부르는 쪽이 없는 프로그램이라, 시계를 넘겨받을 곳이 없다. */
+const isProgram = (sourceCode) =>
+  sourceCode.ast.body.every(({ type }) => !type.startsWith("Export"));
+
+/** 가장 바깥 자리에서 그대로 두거나 넘긴다. 함수 안이나 `??`·기본값처럼 빠뜨린 시계를 메우는 자리는 아니다. */
+function handedOn({ parent }, scope) {
+  if (scope.variableScope.type !== "module") return false;
+  switch (parent.type) {
+    case "VariableDeclarator":
+    case "Property":
+    case "CallExpression":
+    case "NewExpression":
+    case "TSTypeQuery":
+      return true;
+    default:
+      return false;
+  }
+}
+
+const noOwnClock = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "decide by time only on the clock that was given, not on one read or armed here",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      read: "실제 시계를 직접 읽습니다. 마감이 받은 시계의 타이머와 다른 시계로 흘러, 시계를 넣는 시험이 실제 시간과 겨룹니다. 받은 `Clock`(@babojubot/process)의 `now()`를 쓰세요. 저장할 시각은 `new Date()`입니다.",
+      chosen:
+        "실제 시계를 스스로 고릅니다. 기본값이 있으면 시계를 빠뜨린 호출이 형 검사를 통과하고 실제 시간으로 흐릅니다. 시계를 필수로 받고, 실제 시계는 프로그램을 조립하는 자리(아무것도 내보내지 않는 파일의 가장 바깥)가 한 번 골라 넘기세요.",
+      idle: "Node가 스스로 재는 시한(`setTimeout` 메서드)을 겁니다. 받은 시계로 옮길 수 없고, 연결이 오간 때마다 다시 재므로 전체 시한도 아닙니다. 받은 `Clock`(@babojubot/process)의 `setTimeout`으로 재고, 지나면 그 연결을 끊으세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const report = (node) => context.report({ node, messageId: "read" });
+    /** @param {import("./eslint-imports.mjs").Origin | undefined} origin */
+    const judge = (node, origin) => {
+      const messageId = !origin
+        ? undefined
+        : ownClockReads.has([origin.global, ...origin.path].join("."))
+          ? "read"
+          : origin.module !== undefined &&
+              origin.path.length === 1 &&
+              origin.path[0] === "realClock"
+            ? "chosen"
+            : undefined;
+      if (messageId) context.report({ node, messageId });
+      return messageId !== undefined;
+    };
+    const taken = takenByPattern(sourceCode, judge);
+    return combineVisitors(
+      membersByDeclaration(
+        context,
+        "product/no-own-clock",
+        (name, declaration) =>
+          name === "setTimeout" &&
+          nodeIdleTimers.test(declaration.getSourceFile().fileName),
+        "idle"
+      ),
+      processReferences(
+        sourceCode,
+        new Map(processClockReads.map((name) => [name, report]))
+      ),
+      taken,
+      {
+        MemberExpression(node) {
+          judge(node, originOf(sourceCode.getScope(node), node));
+        },
+        ImportSpecifier(node) {
+          if (node.importKind === "type" || node.parent.importKind === "type")
+            return;
+          const [chosen] = sourceCode.getDeclaredVariables(node);
+          if (
+            node.imported.name === "realClock" &&
+            isProgram(sourceCode) &&
+            chosen?.references.every(({ identifier, from }) =>
+              handedOn(identifier, from)
+            )
+          )
+            return;
+          judge(node, originOf(sourceCode.getScope(node), node.local));
+        },
+        ExportSpecifier(node) {
+          const { source } = node.parent;
+          if (
+            source &&
+            moduleName(source.value) === "perf_hooks" &&
+            node.exportKind !== "type" &&
+            node.parent.exportKind !== "type" &&
+            node.local.name === "performance"
+          )
+            report(node);
+        },
+      }
+    );
   },
 };
 
@@ -3900,6 +4007,7 @@ export default {
     "no-folded-union-branch": noFoldedUnionBranch,
     "no-hand-poll": noHandPoll,
     "no-global-timer": noGlobalTimer,
+    "no-own-clock": noOwnClock,
     "no-dot-dot-prefix": noDotDotPrefix,
     "folder-removal": folderRemoval,
     "after-commit-only": afterCommitOnly,

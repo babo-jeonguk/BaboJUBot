@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { realClock, type Clock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import {
   failureOf,
@@ -10,11 +11,12 @@ import {
 } from "@babojubot/process/testing";
 import {
   entryState,
+  manualClock,
   stageTierMs,
   watchDiagnostics,
 } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
-import { logName, ownerDir, prepareClusterEnd } from "./cluster-end.ts";
+import { logName, ownerDir, prepareClusterUse } from "./cluster-use.ts";
 import {
   EmbeddedPostgresFailure,
   ephemeralCluster,
@@ -153,8 +155,8 @@ const logged = () => watchDiagnostics(owner, "error", "warn");
 
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
-/** 아무도 쥐지 않은 통로를 둔다. 이 폴더에는 Postgres를 띄운 적이 없고, 통로가 없으면 끝을 확인하지 못한 폴더로 남는다. */
-const nobodyHolds = (dataDir: string) => prepareClusterEnd(dataDir);
+/** 아무도 쥐지 않은 통로를 둔다. 이 폴더에는 Postgres를 띄운 적이 없고, 통로가 없으면 놓였는지 확인하지 못한 폴더로 남는다. */
+const nobodyHolds = (dataDir: string) => prepareClusterUse(dataDir, realClock);
 /** 주인 기록 폴더의 기록들(통로는 뺀다). */
 const recordsIn = (owners: string) =>
   fs
@@ -182,7 +184,7 @@ async function refusedCreation(
   // 지우기를 실패시킨 폴더는 시험 정리가 지운다. 정리는 그 폴더를 쓰는 시작 호출의 끝을 확인한 뒤에 지운다.
   const options = await owner.within(
     owner.acquire(
-      () => ephemeralCluster(),
+      () => ephemeralCluster(realClock),
       { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
       "a temporary cluster folder"
     ),
@@ -200,7 +202,11 @@ async function refusedCreation(
   };
   const failure = await acquireEmbeddedCluster(owner, options, {
     start: () =>
-      madeCalls.run(armed, () => startEmbeddedCluster(options), owner),
+      madeCalls.run(
+        armed,
+        () => startEmbeddedCluster(options, realClock),
+        owner
+      ),
     what: "a cluster start that should fail",
     refused: true,
   });
@@ -275,7 +281,7 @@ describe("a temporary cluster whose cleanup fails after a failed start", () => {
     expect(
       await owner.rejection(
         owner.acquire(
-          () => madeCalls.run(arming, () => ephemeralCluster(), owner),
+          () => madeCalls.run(arming, () => ephemeralCluster(realClock), owner),
           { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
           "a temporary cluster creation that should fail"
         ),
@@ -411,7 +417,7 @@ describe("an owner record that names no owner connection", () => {
     const logs = logged();
     await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
         "a new temporary cluster folder"
       ),
@@ -465,7 +471,7 @@ describe("a leftover temporary cluster whose owner record cannot be read", () =>
 
     const options = await owner.within(
       owner.acquire(
-        () => ephemeralCluster(),
+        () => ephemeralCluster(realClock),
         { removeFolders: ({ dataDir }) => clusterFolders(dataDir) },
         "a new temporary cluster folder"
       ),
@@ -553,7 +559,7 @@ describe("a lock file that cannot be read for a moment", () => {
     expect(fault.times).toBe(0);
   });
 
-  // 통로를 새로 두는 것은 잠금 파일이 없음을 본 때뿐이다. 도는 Postgres가 있으면 새 통로는 아무도 쥐지 않아 끝난 것으로 보인다.
+  // 이미 있는 cluster에는 통로를 새로 두지 않는다. 앞 Postgres가 돌아도 새 통로는 아무도 쥐지 않아 놓은 것으로 보인다.
   it(
     "is not taken as the lock file of a Postgres that shut down",
     needs("fifo"),
@@ -568,12 +574,9 @@ describe("a lock file that cannot be read for a moment", () => {
       });
       expect(fault.times).toBe(0);
       expect(await scene(cluster.look)).toEqual({
-        end: "unconfirmed",
-        why: "no-evidence",
+        state: "no-evidence",
       });
       await owner.end(started);
-      // 시험의 정리도 통로로 끝을 본다. 끝난 것을 본 뒤라 새로 두어도 된다.
-      await scene(() => prepareClusterEnd(dataDir));
     }
   );
 
@@ -584,22 +587,20 @@ describe("a lock file that cannot be read for a moment", () => {
     "ends the start at its limit with the last failed read when it stays so $when",
     async ({ dead }) => {
       const dataDir = dead ? (await deadCluster()).dataDir : await newDataDir();
-      // 시작의 상한만 이 시계로 잰다. 다시 보는 간격과 Postgres는 실제 시간으로 돈다.
-      owner.restore(() => {
-        vi.useRealTimers();
-      }, "the clock of the start limit");
-      vi.useFakeTimers({ toFake: ["performance"] });
+      // 시작의 상한만 손으로 옮긴다. 다시 보는 간격과 Postgres는 실제 시간으로 돈다.
+      const limit = manualClock();
+      const clock: Clock = { ...realClock, now: limit.now };
+      const options = { dataDir, persistent: true };
       const refusedOnce = owner.signal();
       const fault = refuseLockReads(dataDir, Infinity, () => {
         refusedOnce.fire();
       });
       const refusal = owner.acquire(
         () =>
-          acquireEmbeddedCluster(
-            owner,
-            { dataDir, persistent: true },
-            { refused: true }
-          ),
+          acquireEmbeddedCluster(owner, options, {
+            refused: true,
+            start: () => startEmbeddedCluster(options, clock),
+          }),
         "ends by itself",
         "the refused start"
       );
@@ -607,7 +608,7 @@ describe("a lock file that cannot be read for a moment", () => {
         cap: stageTierMs.boot,
         unless: refusal,
       });
-      vi.advanceTimersByTime(startLimitMs);
+      limit.advance(startLimitMs);
       expect(await owner.within(refusal, "LOCK_READ_REFUSED")).toEqual(
         failureOf(EmbeddedPostgresFailure, {
           detail: { code: "EMBEDDED_START_TIMEOUT", limitMs: startLimitMs },

@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { present } from "@babojubot/contracts/testing";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -74,6 +75,8 @@ it("initializes an app-server, runs a turn, and keeps unreported usage null", as
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-finish.synthetic.json"),
     ],
+    clock: realClock,
+    now: () => new Date(),
   });
   const result = await folders.within(
     provider.adapter.execute(request(), {
@@ -103,6 +106,8 @@ it("accepts steering only after the expected turn acknowledgment", async () => {
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-steer.synthetic.json"),
     ],
+    clock: realClock,
+    now: () => new Date(),
   });
   const input = request();
   const message = {
@@ -145,6 +150,8 @@ it("resumes the requested thread and reports only this attempt usage", async () 
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-resume.synthetic.json"),
     ],
+    clock: realClock,
+    now: () => new Date(),
   });
   const input = request();
   input.previousSession = {
@@ -178,6 +185,8 @@ it("checks version and product login without starting a model turn", async () =>
       ...fake("replay.mjs"),
       path.resolve("test-fixtures/codex-finish.synthetic.json"),
     ],
+    clock: realClock,
+    now: () => new Date(),
   });
   expect(
     await folders.within(
@@ -239,6 +248,8 @@ it("reads the app-server model catalog without starting a model turn", async () 
   const provider = createCodexProvider({
     dataDir: root,
     command: [...fake("replay.mjs"), fixture],
+    clock: realClock,
+    now: () => new Date(),
   });
   expect(
     await folders.within(
@@ -301,6 +312,8 @@ describe("usage numbers outside the contract", () => {
       createCodexProvider({
         dataDir: root,
         command: [...fake("replay.mjs"), file],
+        clock: realClock,
+        now: () => new Date(),
       }).adapter.execute(input, {
         signal: new AbortController().signal,
         emit: async () => {},
@@ -480,6 +493,8 @@ describe("usage numbers outside the contract", () => {
       createCodexProvider({
         dataDir: root,
         command: [...fake("replay.mjs"), file],
+        clock: realClock,
+        now: () => new Date(),
       }).adapter.execute(input, {
         signal: controller.signal,
         emit: async () => {
@@ -539,7 +554,7 @@ describe("one app-server connection per call", () => {
   async function scripted(
     steps: Record<string, Step[]>,
     timeouts?: CodexOptions["timeouts"],
-    clock?: Clock
+    clock: Clock = realClock
   ) {
     const lifelines = await acquireLifelines(folders);
     const root = await folders.within(
@@ -568,7 +583,8 @@ describe("one app-server connection per call", () => {
         dataDir: root,
         command: [...fake("codex-peer.synthetic.mjs"), script],
         ...(timeouts ? { timeouts } : {}),
-        ...(clock ? { clock } : {}),
+        clock,
+        now: () => new Date(),
       }),
       codexCallLimits
     );
@@ -693,6 +709,8 @@ describe("one app-server connection per call", () => {
       const provider = createCodexProvider({
         dataDir: root,
         command: [path.join(root, "missing-codex")],
+        clock: realClock,
+        now: () => new Date(),
       });
       expect(
         await folders.rejection(
@@ -711,6 +729,8 @@ describe("one app-server connection per call", () => {
       const provider = createCodexProvider({
         dataDir: root,
         command: [process.execPath, "-e", ""],
+        clock: realClock,
+        now: () => new Date(),
       });
       expect(
         await folders.rejection(

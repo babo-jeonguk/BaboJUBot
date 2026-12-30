@@ -5,9 +5,10 @@ import {
   type ProviderReadinessCheck,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import type { LateWork } from "@babojubot/process";
+import type { Clock, LateWork } from "@babojubot/process";
 import type { EventHub } from "./event-hub.ts";
 
+/** 연결 확인이 넘으면 `unknown`·`check_timeout`이다. 격리 안전 확인은 이 시간에 넣지 않는다. */
 export const readinessCheckTimeoutMs = 30_000;
 
 /** 같은 연결의 확인이 겹치면 마지막에 시작한 확인의 결과만 저장한다. 연결별 저장은 하나씩 하므로 늦게 끝난 옛 확인이 새 결과를 덮지 않는다. */
@@ -20,7 +21,6 @@ export class ReadinessMonitor {
   readonly #connections: ReadonlyMap<string, ProviderConnection>;
   readonly #hub: Pick<EventHub, "publishSettingsChanged">;
   readonly #now: () => Date;
-  readonly #timeoutMs: number;
   readonly #before:
     | ((
         connection: ProviderConnection,
@@ -28,6 +28,7 @@ export class ReadinessMonitor {
       ) => Promise<ProviderReadinessCheck | null>)
     | undefined;
   readonly #lateWork: LateWork;
+  readonly #clock: Clock;
   readonly #latest = new Map<string, number>();
   /** 마지막에 시작한 확인이 끝나면 확인 중이 아니다. */
   readonly #settled = new Map<string, number>();
@@ -49,10 +50,9 @@ export class ReadinessMonitor {
     /** 확인 중 표시는 저장과 상관없이 바뀌므로 commit 뒤 할 일을 거치지 않는다. */
     hub: Pick<EventHub, "publishSettingsChanged">;
     now: () => Date;
-    /** 넘으면 `unknown`·`check_timeout`이다. 격리 안전 확인은 이 시간에 넣지 않는다. */
-    timeoutMs?: number;
     /** 결과를 먼저 정하고 떠난 확인도 여기 올라 있다. */
     lateWork: LateWork;
+    clock: Clock;
     /** 격리를 켰는데 안전 확인을 통과하지 못했으면 준비안됨, 아니면 `null`이다. `signal` 뒤에는 새 단계를 시작하지 않는다. */
     before?: (
       connection: ProviderConnection,
@@ -63,9 +63,9 @@ export class ReadinessMonitor {
     this.#connections = new Map(options.connections.map((c) => [c.id, c]));
     this.#hub = options.hub;
     this.#now = options.now;
-    this.#timeoutMs = options.timeoutMs ?? readinessCheckTimeoutMs;
     this.#before = options.before;
     this.#lateWork = options.lateWork;
+    this.#clock = options.clock;
     this.#stop = AbortSignal.any([
       this.#closing.signal,
       options.lateWork.signal,
@@ -135,7 +135,7 @@ export class ReadinessMonitor {
       controller.abort();
     };
     this.#stop.addEventListener("abort", stop, { once: true });
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timer: unknown;
     /** 끄는 중이면 확인을 기다리지 않는다(그 결과는 저장하지 않는다). 떠난 확인은 남은 일의 장부가 본다. */
     const leave = (work: Promise<unknown>) => {
       reportLateFailure(connection.id, work, controller.signal);
@@ -159,10 +159,10 @@ export class ReadinessMonitor {
           checking,
           stopped.promise,
           new Promise<"timeout">((resolve) => {
-            timer = setTimeout(() => {
+            timer = this.#clock.setTimeout(() => {
               resolve("timeout");
               controller.abort();
-            }, this.#timeoutMs);
+            }, readinessCheckTimeoutMs);
           }),
         ]);
         if (checked === "stopped") return leave(checking);
@@ -190,7 +190,7 @@ export class ReadinessMonitor {
       );
       return { status: "unknown", reason: "check_failed" };
     } finally {
-      clearTimeout(timer);
+      this.#clock.clearTimeout(timer);
       this.#stop.removeEventListener("abort", stop);
     }
   }

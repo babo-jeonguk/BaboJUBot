@@ -23,9 +23,10 @@ export function createGrokProvider(options: {
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
-  clock?: Clock;
+  clock: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "grok";
+  const { clock } = options;
   const command = options.command ?? commandFor(connectionId, "grok");
   const env = () => hostProviderEnvironment(connectionId);
   const probe = (args: string[], signal: AbortSignal) =>
@@ -35,6 +36,7 @@ export function createGrokProvider(options: {
       signal,
       timeout: probeTimeoutMs,
       maxBuffer: 1024 * 1024,
+      clock,
     });
   const adapter: ProviderConnection["adapter"] = {
     capabilities: {
@@ -81,7 +83,7 @@ export function createGrokProvider(options: {
           // `--no-leader`는 공유 리더 데몬에 붙지 않고 독립 프로세스로 띄워 감독 실행기가 트리 수명을 소유하게 한다.
           args: ["agent", "--no-leader", "stdio"],
           env: env(),
-          ...(options.clock && { clock: options.clock }),
+          clock,
         },
         request,
         control

@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
-import { createLateWork, listeningAddress } from "@babojubot/process";
+import {
+  createLateWork,
+  listeningAddress,
+  realClock,
+} from "@babojubot/process";
 import {
   chmod,
   mkdir,
@@ -143,9 +147,12 @@ async function dockerScene(relay: RelayHub = relayHub) {
     image: imageId,
     owner: `test-${crypto.randomUUID().slice(0, 8)}`,
     relay,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
-  return { settings, environment: createDockerEnvironment(settings) };
+  return {
+    settings,
+    environment: createDockerEnvironment(settings, realClock),
+  };
 }
 type DockerScene = Awaited<ReturnType<typeof dockerScene>>;
 
@@ -176,7 +183,8 @@ async function dockerOutput(settings: ContainerSettings, args: string[]) {
   const result = await folders.within(
     providers.ownCall(
       neverAborted,
-      (signal) => runDocker(settings, args, dockerCommandLimitMs, signal),
+      (signal) =>
+        runDocker(settings, args, realClock, dockerCommandLimitMs, signal),
       // 멈춤 신호를 받은 docker 명령은 그 명령의 트리를 끄고 돌아온다.
       probeEndMs,
       dockerCommandEndMs()
@@ -284,6 +292,7 @@ async function inContainer(
         onFrame: async (frame) => {
           frames.push(frame);
         },
+        clock: realClock,
       }),
     containerRunEndMs,
     { cap: reportAfter(scriptMs + containerRunEndMs) }
@@ -419,7 +428,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
     const org = await organization(root);
     const other = await organization(root);
     await folders.step("REAL_DOCKER_IO", async () => {
-      await removeFolder(org.shared);
+      await removeFolder(org.shared, { clock: realClock });
       await symlink(other.shared, org.shared);
     });
     const before = await dockerOutput(scene.settings, ["ps", "-aq"]);
@@ -624,6 +633,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
             await Promise.allSettled(answers);
             child.end();
           },
+          clock: realClock,
         }),
       containerRunEndMs,
       wholeRun
@@ -652,6 +662,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
             seen.endAsked = true;
             child.end();
           },
+          clock: realClock,
         }),
       containerRunEndMs,
       wholeRun
@@ -731,6 +742,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
             parent: os.tmpdir(),
             name: "babojubot-attempt",
             container: true,
+            clock: realClock,
           },
           { kind: "attempt folder", connection: "claude" }
         ),
@@ -765,6 +777,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
             looks.push(frame);
             (looks.length === 1 ? first : second).fire();
           },
+          clock: realClock,
         }),
       containerRunEndMs,
       wholeRun

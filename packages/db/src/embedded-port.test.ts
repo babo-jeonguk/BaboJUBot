@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import net from "node:net";
+import path from "node:path";
 import { only } from "@babojubot/contracts/testing";
-import { listeningAddress } from "@babojubot/process";
+import { listeningAddress, realClock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { withClient } from "./client.ts";
+import { logName } from "./cluster-use.ts";
 import {
   EmbeddedPostgresFailure,
   clusterUrl,
@@ -45,6 +47,21 @@ vi.mock("./ports.ts", async (importOriginal) => {
   };
 });
 
+/** 있으면 `file`을 지우는 일은 `failure`로 실패한다. */
+const kept = vi.hoisted(() => ({
+  log: undefined as { file: string; failure: Error } | undefined,
+}));
+vi.mock("node:fs/promises", async (original) => {
+  const real = await original<typeof import("node:fs/promises")>();
+  const { beforeCall } = await import("@babojubot/contracts/testing");
+  const rm = beforeCall(real.rm, ([file]) => {
+    const { log } = kept;
+    if (log !== undefined && file === log.file) throw log.failure;
+    return undefined;
+  });
+  return { ...real, rm, default: { ...real, rm } };
+});
+
 const owner = testFolders({ tier: "process" });
 const nonEmptyText = expect.toSatisfy(
   (tail: unknown) => typeof tail === "string" && tail.trim() !== ""
@@ -57,7 +74,11 @@ function startScene(
 ) {
   return {
     start: () =>
-      portCalls.run(arming, () => startEmbeddedCluster(options), owner),
+      portCalls.run(
+        arming,
+        () => startEmbeddedCluster(options, realClock),
+        owner
+      ),
     what: "the embedded cluster",
   };
 }
@@ -166,5 +187,44 @@ describe("embedded Postgres port", () => {
     expect(arming.picked).toEqual(
       Array.from({ length: portAttempts }, () => taken.port)
     );
+  });
+
+  // 지난 로그를 지우지 못하면 새 로그가 그 뒤에 이어진다. 지난 실패를 이번 실패의 까닭으로 읽으면 port를 바꿔 다시 켠다.
+  it("does not take a bind failure of an earlier start for its own when that log could not be removed", async () => {
+    const dataDir = await temporaryDataDir();
+    const options = { dataDir, persistent: true };
+    await owner.end(await startArmed({ candidates: [], picked: [] }, options));
+    const log = path.join(dataDir, logName);
+    await owner.step("EMBEDDED_PORT_FS", async () =>
+      fs.writeFileSync(
+        log,
+        'LOG:  could not bind IPv4 address "127.0.0.1": Address already in use\nFATAL:  could not create any TCP/IP sockets\n'
+      )
+    );
+    kept.log = { file: log, failure: new Error("injected: the log is kept") };
+    owner.atClose(() => {
+      kept.log = undefined;
+    });
+    const arming: PortArming = { candidates: [], picked: [] };
+    const refused = await acquireEmbeddedCluster(owner, options, {
+      start: () =>
+        portCalls.run(
+          arming,
+          () => startEmbeddedCluster(options, realClock, ["no_such_setting=1"]),
+          owner
+        ),
+      what: "the embedded cluster",
+      refused: true,
+    });
+    expect(refused).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_EXITED_BEFORE_READY",
+          reason: "unclassified",
+          logTail: nonEmptyText,
+        },
+      })
+    );
+    expect(arming.picked).toHaveLength(1);
   });
 });

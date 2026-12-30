@@ -17,7 +17,6 @@ import {
   knownProgramsEnded,
   OutputOpenAfterEnd,
   pauseOn,
-  realClock,
   runTree,
   TreeLaunchRefused,
   TreeStopFailure,
@@ -480,6 +479,7 @@ export const daemonCommandLimitMs = 60_000;
 export async function runDocker(
   settings: ContainerSettings,
   args: string[],
+  clock: Clock,
   timeoutMs = dockerCommandLimitMs,
   signal?: AbortSignal
 ): Promise<DockerResult> {
@@ -494,6 +494,7 @@ export async function runDocker(
       ...(signal ? { signal } : {}),
       maxOutputBytes: 1024 * 1024,
       overflow: "stop",
+      clock,
     });
   } catch (error) {
     return { code: null, stdout: "", ...withoutResult(error) };
@@ -682,9 +683,13 @@ export async function removeContainer(
   let lastInspected: DockerResult | undefined;
   for (let attempt = 0; attempt < removeContainerAttempts; attempt++) {
     if (attempt > 0) await pauseOn(clock, removeContainerPauseMs, awake);
-    const removed = await runDocker(settings, ["rm", "-f", name]);
+    const removed = await runDocker(settings, ["rm", "-f", name], clock);
     if (removed.code !== 0) lastFailure = removed;
-    const inspected = await runDocker(settings, ["container", "inspect", name]);
+    const inspected = await runDocker(
+      settings,
+      ["container", "inspect", name],
+      clock
+    );
     lastInspected = inspected;
     if (
       inspected.code !== 0 &&
@@ -721,13 +726,14 @@ const notRemoved = (ids: readonly string[]) =>
 /** 지난 실행의 컨테이너 하나. 다시 확인은 그 ID만 묻는다: 그 사이 시작한 실행의 컨테이너를 지우지 않는다. */
 function leftoverContainer(
   settings: ContainerSettings,
-  id: string
+  id: string,
+  clock: Clock
 ): CleanupSubject {
   const subject: CleanupSubject = {
     key: `container:${id}`,
     target: { kind: "container", container: id },
     async recheck() {
-      const removal = await removeContainer(settings, id, realClock);
+      const removal = await removeContainer(settings, id, clock);
       switch (removal) {
         case "gone":
           return { kind: "resolved" };
@@ -1007,7 +1013,8 @@ function probeFailureFields(failure: ProbeFailure) {
 }
 
 export function createDockerEnvironment(
-  settings: ContainerSettings
+  settings: ContainerSettings,
+  clock: Clock
 ): DockerEnvironment {
   return {
     settings,
@@ -1019,6 +1026,7 @@ export function createDockerEnvironment(
         const context = await runDocker(
           settings,
           ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+          clock,
           daemonCommandLimitMs,
           signal
         );
@@ -1045,6 +1053,7 @@ export function createDockerEnvironment(
       const info = await runDocker(
         settings,
         ["info", "--format", "{{json .}}"],
+        clock,
         daemonCommandLimitMs,
         signal
       );
@@ -1108,6 +1117,7 @@ export function createDockerEnvironment(
           '{{ index .Config.Labels "babojubot.runner" }}',
           settings.image,
         ],
+        clock,
         daemonCommandLimitMs,
         signal
       );
@@ -1130,14 +1140,13 @@ export function createDockerEnvironment(
           "runner image is outdated; rebuild it with pnpm runner:build"
         );
     },
-    probe: (input, signal) => probeIsolation(settings, input, signal),
+    probe: (input, signal) => probeIsolation(settings, input, signal, clock),
     async removeOrphans() {
-      const listed = await runDocker(settings, [
-        "ps",
-        "-aq",
-        "--filter",
-        `label=babojubot.owner=${settings.owner}`,
-      ]);
+      const listed = await runDocker(
+        settings,
+        ["ps", "-aq", "--filter", `label=babojubot.owner=${settings.owner}`],
+        clock
+      );
       if (listed.code !== 0)
         throw new DockerCommandFailure(
           "LEFTOVER_LIST_FAILED",
@@ -1149,13 +1158,13 @@ export function createDockerEnvironment(
         .split("\n")
         .map((line) => line.trim())
         .filter(Boolean))
-        switch (await removeContainer(settings, id, realClock)) {
+        switch (await removeContainer(settings, id, clock)) {
           case "gone":
             break;
           case "kept":
           case "unknown":
             failed.push(id);
-            cleanupList.accept(leftoverContainer(settings, id));
+            cleanupList.accept(leftoverContainer(settings, id, clock));
             break;
         }
       if (failed.length) throw notRemoved(failed);
@@ -1166,9 +1175,10 @@ export function createDockerEnvironment(
 async function probeIsolation(
   settings: ContainerSettings,
   input: IsolationProbe,
-  signal: AbortSignal
+  signal: AbortSignal,
+  clock: Clock
 ): Promise<IsolationProbeResult> {
-  const lease = reserveContainer(settings, realClock, {
+  const lease = reserveContainer(settings, clock, {
     prefix: "babojubot-probe",
     signal,
   });
@@ -1208,6 +1218,7 @@ async function probeIsolation(
                 args: ["-e", probeScript, JSON.stringify(input)],
                 relay: relay.directory,
               }),
+              clock,
               probeRunLimitMs,
               signal
             ),
@@ -1232,7 +1243,7 @@ async function probeIsolation(
           );
         output = finished.stdout;
       },
-      () => relayClosed(relay, realClock),
+      () => relayClosed(relay, clock),
       () => lease.end(),
     ],
     "the isolation probe could not finish"

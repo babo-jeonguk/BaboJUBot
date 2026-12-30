@@ -18,7 +18,12 @@ import {
   answered,
   type Reply,
 } from "@babojubot/contracts/testing";
-import { createFakeProviders, type Script } from "@babojubot/runtime";
+import {
+  createFakeProviders,
+  modelListWaitMs,
+  type Script,
+} from "@babojubot/runtime";
+import { manualClock } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
@@ -38,6 +43,8 @@ declare module "@babojubot/process/test-support" {
     APPROVAL_PROVIDERS_LEAD_HELD: Record<string, never>;
     /** 선행 결정의 모델 목록 조회가 시험의 붙잡기에 닿기까지. */
     APPROVAL_PROVIDERS_MODEL_LIST_HELD: Record<string, never>;
+    /** 붙잡은 목록을 기다리는 시한이 서버의 시계에 걸리기까지. */
+    APPROVAL_PROVIDERS_LIST_LIMIT_ARMED: Record<string, never>;
   }
 }
 
@@ -440,7 +447,10 @@ describe("Lead provider proposals in the initial research approval", () => {
  * 연구 진행 중인 조직에서 Lead 실행 시도 하나를 멈춰 두고 그 토큰으로 조직 도구를 직접 부른다. 연결 둘이 같은 가짜 adapter를 쓴다.
  * 끝나면 실행 시도를 보내 준다.
  */
-async function leadSession(name: string) {
+async function leadSession(
+  name: string,
+  clock?: ReturnType<typeof manualClock>
+) {
   const agents = scriptedAgents();
   const tokens = new Map<string, string>();
   // `fake-2`는 받아 오는 모델 목록을 쓴다. 테스트가 목록을 바꿔 연결의 모델이 사라진 뒤를 본다.
@@ -459,6 +469,7 @@ async function leadSession(name: string) {
     }),
   });
   const t = await serveTest(owner, {
+    clock,
     providers: [
       fake,
       {
@@ -809,7 +820,9 @@ describe("one worker request decided through the dashboard and the channel at on
   ] as const)(
     "settles it once: a decision through the %s held on the model list loses to one through the %s",
     async (heldVia, winnerVia) => {
-      const s = await leadSession(`${heldVia} 대기 작업자 결정 조직`);
+      // 붙잡은 목록 받기가 제 시한에 끝나지 않게 서버의 시계는 움직이지 않는다.
+      const clock = manualClock();
+      const s = await leadSession(`${heldVia} 대기 작업자 결정 조직`, clock);
       const { eventsOf } = serverHelpers(() => s.t);
       answered(
         await s.t.request(
@@ -838,6 +851,9 @@ describe("one worker request decided through the dashboard and the channel at on
       await owner.wait(gate.arrived, "APPROVAL_PROVIDERS_MODEL_LIST_HELD", {
         unless: held,
       });
+      await owner.step("APPROVAL_PROVIDERS_LIST_LIMIT_ARMED", () =>
+        clock.whenScheduled(modelListWaitMs)
+      );
       const won = await decideVia(s.t, winnerVia, s.org.id, approvalId, {
         decision: "reject",
         note: "지금은 아니요",

@@ -5,7 +5,12 @@ import { probeTimeoutMs, runProbe } from "./process.ts";
 import { probeExitCode, ProbeFailure } from "./probe-failure.ts";
 import { startProcess } from "./start-process.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
-import { endLimitMs, OutputOpenAfterEnd, type Clock } from "@babojubot/process";
+import {
+  endLimitMs,
+  OutputOpenAfterEnd,
+  type Clock,
+  realClock,
+} from "@babojubot/process";
 import {
   lifelineHolder,
   neverAborted,
@@ -90,6 +95,7 @@ const run = async (
           frames.push(frame);
           await options.onFrame?.(frame);
         },
+        clock: realClock,
       }),
     runEndMs
   );
@@ -163,6 +169,7 @@ it("skips only the line that is over the limit, across chunks", async () => {
           frames.push(frame);
           if (isDeepStrictEqual(frame, { n: 1 })) child.write({ go: true });
         },
+        clock: realClock,
       }),
     runEndMs
   );
@@ -265,7 +272,7 @@ describe("runProbe", () => {
     program: string | readonly [string, ...string[]],
     timeout = probeArgTimeoutMs,
     signal = neverAborted,
-    clock?: Clock
+    clock: Clock = realClock
   ) =>
     runProbe(
       typeof program === "string" ? [process.execPath, "-e", program] : program,
@@ -394,6 +401,7 @@ describe("runProbe", () => {
           cwd: process.cwd(),
           env: { PATH: process.env.PATH },
           onFrame: async () => {},
+          clock: realClock,
         }),
       runEndMs
     );
@@ -430,6 +438,7 @@ describe("runProbe", () => {
             signal,
             timeout: probeArgTimeoutMs,
             maxBuffer: 1024,
+            clock: realClock,
           }),
         probeEndMs
       ),
@@ -553,6 +562,7 @@ describe("runProbe", () => {
               signal: AbortSignal.any([controller.signal, signal]),
               timeout: probeTimeoutMs,
               maxBuffer: 1024,
+              clock: realClock,
             }
           ),
         "ends by itself",

@@ -27,7 +27,7 @@ import {
   TestResourceFailure,
   TestResourceMisuse,
 } from "./resource-owner-failure-support.ts";
-import { realMonotonicClock } from "./within-support.ts";
+import { realClock } from "./clock.ts";
 import { GatedListen } from "./gated-listen-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout-support.ts";
@@ -141,7 +141,7 @@ async function peer(resources: TieredOwner, port: number) {
 }
 
 /** 시험이 직접 정리해 그 실패를 보는 회차의 생명선. 정리의 결과는 `finish`가 준다. */
-async function watchedRound(clock: Clock = realMonotonicClock) {
+async function watchedRound(clock: Clock = realClock) {
   const rounds = testedRoundsOn(owner, clock, "process");
   const lifelines = await acquireLifelines(rounds.owner);
   return {
@@ -367,7 +367,7 @@ test("fails the round for an answer to a question it never asked", async () => {
 
 // 정리가 이 연결을 끊은 것은 그 프로그램의 끝이 아니다: 끝을 기다리던 단계는 확인하지 못했다고 실패한다.
 test("does not take a connection the test cut as the program's end", async () => {
-  const rounds = testedRoundsOn(owner, realMonotonicClock, "process");
+  const rounds = testedRoundsOn(owner, realClock, "process");
   const watched: { lifelines?: TieredLifelineWatch } = {};
   let seen: unknown;
   rounds.owner.own(async (deadline) => {

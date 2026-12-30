@@ -7,11 +7,14 @@ import { invariantBroken } from "@babojubot/contracts/failure";
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import type { claimCompaction, ClaimedRun, Database } from "@babojubot/db";
 import { unusedDatabase } from "@babojubot/db/testing";
-import { watchDiagnostics } from "@babojubot/process/test-support";
+import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { createScriptedRuntime } from "@babojubot/runtime";
 import { describe, expect, it, vi } from "vitest";
-import { CompactionScheduler } from "../src/compaction.ts";
+import {
+  CompactionScheduler,
+  compactionTimeLimitMs,
+} from "../src/compaction.ts";
 import { RunDispatcher } from "../src/dispatcher.ts";
 import { EventHub } from "../src/event-hub.ts";
 import { createServerWork } from "../src/server-work.ts";
@@ -21,6 +24,10 @@ declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 대역 DB의 조회나 저장이 시험의 붙잡기(gate)에 닿기까지. */
     CLOSING_CALL_HELD: Record<string, never>;
+    /** 압축이 멈춤 신호를 받기까지. */
+    CLOSING_COMPACTION_STOPPED: Record<string, never>;
+    /** 압축의 자격 확인이 걸리기까지. */
+    CLOSING_LEASE_CHECK_ARMED: Record<string, never>;
     /** 닫는 대상을 시작하기까지. */
     CLOSING_STARTED: Record<string, never>;
     /** 붙잡은 일을 놓은 뒤 닫기가 끝나기까지. */
@@ -33,6 +40,7 @@ declare module "@babojubot/process/test-support" {
 const owner = testFolders({ tier: "quick" });
 
 type Gate = ReturnType<typeof owner.gate>;
+type ManualClock = ReturnType<typeof manualClock>;
 /** 한 시험의 대역 DB 상태. 다른 db로 온 호출은 다루지 않는다. */
 type Script = {
   db: Database;
@@ -44,7 +52,11 @@ type Script = {
   savesFail: boolean;
   heldCall: "wake_lookup" | "run_activity" | "lease_check" | "run_end";
   claimed: ClaimedRun | undefined;
-  lease: Lease;
+  /** 정기 확인에 한 번만 내준다. */
+  lease: Lease | undefined;
+  /** 압축의 자격을 물은 횟수와, 그때의 답. */
+  leaseChecks: number;
+  leaseActive: boolean;
 };
 type Lease = NonNullable<Awaited<ReturnType<typeof claimCompaction>>>;
 const doubles = vi.hoisted(() => ({ script: undefined as Script | undefined }));
@@ -124,13 +136,18 @@ vi.mock("@babojubot/db", async (original) => {
       { id: "session", organizationId: "org", agentId: "agent" },
     ],
     claimCompaction: async (db: unknown) => {
-      const { script } = doubles;
-      return own(script, db).lease;
+      const { script: current } = doubles;
+      const script = own(current, db);
+      const { lease: claimed } = script;
+      script.lease = undefined;
+      return claimed;
     },
     compactionLeaseActive: async (db: unknown) => {
-      const { script } = doubles;
-      await passing(own(script, db), "lease_check");
-      return true;
+      const { script: current } = doubles;
+      const script = own(current, db);
+      script.leaseChecks++;
+      await passing(script, "lease_check");
+      return script.leaseActive;
     },
     finishCompaction: async () => undefined,
   } satisfies Partial<typeof real>;
@@ -219,6 +236,8 @@ function scripted(heldCall: Script["heldCall"], claimed?: ClaimedRun): Script {
     heldCall,
     claimed,
     lease,
+    leaseChecks: 0,
+    leaseActive: true,
   };
   owner.restore(() => {
     if (doubles.script === script) doubles.script = undefined;
@@ -237,7 +256,7 @@ const acquireClosing = <T extends { close(): Promise<void> }>(make: () => T) =>
     "the scheduler being closed"
   );
 
-const acquireDispatcher = (script: Script) =>
+const acquireDispatcher = (script: Script, clock: ManualClock) =>
   acquireClosing(
     () =>
       new RunDispatcher({
@@ -245,39 +264,41 @@ const acquireDispatcher = (script: Script) =>
         hub: new EventHub(),
         providers: new Map<string, RuntimeAdapter>(),
         now,
-        work: createServerWork(),
+        work: createServerWork({ clock }),
         assemble: async (_claimed, _token, progress) => {
           progress?.("요청을 준비하고 있습니다.");
           return runRequest();
         },
         settleIntent: async () => ({ kind: "run_finished" }),
+        clock,
       })
   );
 
 /** 붙잡은 일이 있는 동안 닫기가 끝나지 않고, 놓으면 끝나는지 본다. */
 async function expectCloseWaits(
   script: Script,
-  closing: { close(): Promise<void> }
+  closing: { close(): Promise<void> },
+  clock: ManualClock
 ) {
   await owner.wait(script.held.arrived, "CLOSING_CALL_HELD");
   const closed = closing.close();
   const observed = owner.observe(closed, "the close");
-  expect(await outcomeAfterDrain(closed)).toBe("pending");
+  expect(await outcomeAfterDrain(closed, clock)).toBe("pending");
   script.held.open();
   await owner.wait(observed, "CLOSING_CLOSED");
 }
 
 describe("closing the dispatcher", () => {
   it("waits for the lookup of waiting agents it is trying again", async () => {
-    // 재시도 사이의 기다림(`node:timers/promises`)은 실제 시계로 지난다.
-    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    fakeClock(owner);
+    const clock = manualClock();
     const script = scripted("wake_lookup");
-    const dispatcher = acquireDispatcher(script);
+    const dispatcher = acquireDispatcher(script, clock);
     await owner.step("CLOSING_STARTED", () => dispatcher.start());
     await owner.step("CLOSING_STARTED", () =>
       dispatcher.kickOrganization("org")
     );
-    await expectCloseWaits(script, dispatcher);
+    await expectCloseWaits(script, dispatcher, clock);
     expect(script.lookups).toBe(2);
   });
 
@@ -299,25 +320,26 @@ describe("closing the dispatcher", () => {
       ]),
     ],
   ])("waits for the progress text %s", async (_name, claimed) => {
-    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    fakeClock(owner);
+    const clock = manualClock();
     const script = scripted("run_activity", claimed);
-    const dispatcher = acquireDispatcher(script);
+    const dispatcher = acquireDispatcher(script, clock);
     await owner.step("CLOSING_STARTED", () => dispatcher.start());
-    await expectCloseWaits(script, dispatcher);
+    await expectCloseWaits(script, dispatcher, clock);
   });
 });
 
 describe("a run whose end cannot be saved while closing", () => {
   // 시계를 움직이지 않는다: 닫기는 시도 사이의 쉼만 깨우고 시도 횟수는 줄이지 않는다.
   it("tries to save it as often as ever, without the pauses between", async () => {
-    fakeClock(owner, { toFake: ["setTimeout", "clearTimeout"] });
+    const clock = manualClock();
     const errors = watchDiagnostics(owner, "error");
     const script = scripted(
       "run_end",
       claimedRun([{ kind: "heartbeat", wakeId: "wake" }])
     );
     script.savesFail = true;
-    const dispatcher = acquireDispatcher(script);
+    const dispatcher = acquireDispatcher(script, clock);
     await owner.step("CLOSING_STARTED", () => dispatcher.start());
     await owner.wait(script.held.arrived, "CLOSING_CALL_HELD");
     const closed = owner.observe(dispatcher.close(), "the close");
@@ -336,54 +358,114 @@ describe("a run whose end cannot be saved while closing", () => {
   });
 });
 
+const acquireCompactions = (
+  script: Script,
+  clock: ManualClock,
+  precompact: NonNullable<RuntimeAdapter["precompact"]>
+) =>
+  acquireClosing(
+    () =>
+      new CompactionScheduler({
+        db: script.db,
+        hub: {
+          publish: uncalled("hub.publish"),
+          publishSettingsChanged: uncalled("hub.publishSettingsChanged"),
+        },
+        dispatcher: {
+          cancel: uncalled("dispatcher.cancel"),
+          kick: uncalled("dispatcher.kick"),
+          kickOrganization: uncalled("dispatcher.kickOrganization"),
+          kickProvider: uncalled("dispatcher.kickProvider"),
+        },
+        now,
+        work: createServerWork({ clock }),
+        place: async () => ({
+          execution: "host",
+          toolsBaseUrl: "http://127.0.0.1:1",
+        }),
+        providers: new Map<string, RuntimeAdapter>([
+          [
+            "compacting",
+            {
+              ...createScriptedRuntime({
+                settings: { capabilities: { precompact: true } },
+              }),
+              precompact,
+            } satisfies RuntimeAdapter,
+          ],
+        ]),
+        clock,
+      })
+  );
+
+// 멈춘 뒤에도 끝나지 않는 연결이 있다. 답을 쓸 곳이 없는 물음을 그동안 DB에 이어 보내지 않는다.
+describe("a compaction that goes on after it was stopped", () => {
+  it.each(["its time limit", "the loss of its lease", "the close"] as const)(
+    "is not checked again after %s",
+    async (stoppedBy) => {
+      fakeClock(owner);
+      const clock = manualClock();
+      // 자격 확인은 붙잡지 않는다.
+      const script = scripted("run_end");
+      const going = owner.gate();
+      const stopped = owner.signal();
+      const compactions = acquireCompactions(
+        script,
+        clock,
+        async (_input, signal) => {
+          signal.addEventListener("abort", stopped.fire, { once: true });
+          await going.wait(neverAborted);
+          return { ok: false, nextSession: null };
+        }
+      );
+      compactions.start();
+      clock.advance(1_000);
+      await owner.wait(going.arrived, "CLOSING_CALL_HELD");
+      clock.advance(250);
+      expect(script.leaseChecks).toBe(1);
+      switch (stoppedBy) {
+        case "its time limit":
+          clock.advance(compactionTimeLimitMs);
+          break;
+        case "the loss of its lease":
+          script.leaseActive = false;
+          clock.advance(250);
+          break;
+        case "the close":
+          owner.observe(compactions.close(), "the close");
+          break;
+      }
+      await owner.wait(stopped.arrived, "CLOSING_COMPACTION_STOPPED");
+      const asked = script.leaseChecks;
+      clock.advance(1_000);
+      expect(script.leaseChecks).toBe(asked);
+      going.open();
+    }
+  );
+});
+
 describe("closing the compactions", () => {
   it("waits for the lease check of a compaction it stopped", async () => {
-    fakeClock(owner, {
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
-    });
+    fakeClock(owner);
+    const clock = manualClock();
     const script = scripted("lease_check");
-    const compactions = acquireClosing(
-      () =>
-        new CompactionScheduler({
-          db: script.db,
-          hub: {
-            publish: uncalled("hub.publish"),
-            publishSettingsChanged: uncalled("hub.publishSettingsChanged"),
-          },
-          dispatcher: {
-            cancel: uncalled("dispatcher.cancel"),
-            kick: uncalled("dispatcher.kick"),
-            kickOrganization: uncalled("dispatcher.kickOrganization"),
-            kickProvider: uncalled("dispatcher.kickProvider"),
-          },
-          now,
-          work: createServerWork(),
-          place: async () => ({
-            execution: "host",
-            toolsBaseUrl: "http://127.0.0.1:1",
-          }),
-          providers: new Map<string, RuntimeAdapter>([
-            [
-              "compacting",
-              {
-                ...createScriptedRuntime({
-                  settings: { capabilities: { precompact: true } },
-                }),
-                precompact: (_input, signal) =>
-                  new Promise((resolve) =>
-                    signal.addEventListener("abort", () =>
-                      resolve({ ok: false, nextSession: null })
-                    )
-                  ),
-              } satisfies RuntimeAdapter,
-            ],
-          ]),
-        })
+    const compactions = acquireCompactions(
+      script,
+      clock,
+      (_input, signal) =>
+        new Promise((resolve) =>
+          signal.addEventListener("abort", () =>
+            resolve({ ok: false, nextSession: null })
+          )
+        )
     );
     compactions.start();
     // 정기 확인이 압축을 시작한 뒤, 그 압축의 자격 확인이 한 번 돈다.
-    await vi.advanceTimersByTimeAsync(1_000);
-    await vi.advanceTimersByTimeAsync(250);
-    await expectCloseWaits(script, compactions);
+    clock.advance(1_000);
+    await owner.step("CLOSING_LEASE_CHECK_ARMED", () =>
+      clock.whenScheduled(250)
+    );
+    clock.advance(250);
+    await expectCloseWaits(script, compactions, clock);
   });
 });

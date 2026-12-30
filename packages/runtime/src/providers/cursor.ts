@@ -78,9 +78,10 @@ export function createCursorProvider(options: {
   command?: readonly [string, ...string[]];
   id?: string;
   label?: string;
-  clock?: Clock;
+  clock: Clock;
 }): ProviderConnection {
   const connectionId = options.id ?? "cursor";
+  const { clock } = options;
   const command = options.command ?? commandFor(connectionId, "agent");
   const env = () => hostProviderEnvironment(connectionId);
   const probe = (args: string[], signal: AbortSignal) =>
@@ -90,6 +91,7 @@ export function createCursorProvider(options: {
       signal,
       timeout: probeTimeoutMs,
       maxBuffer: 1024 * 1024,
+      clock,
     });
 
   const adapter: ProviderConnection["adapter"] = {
@@ -134,7 +136,7 @@ export function createCursorProvider(options: {
           args: ["acp"],
           env: env(),
           clientCapabilityMeta: cursorClientCapabilityMeta,
-          ...(options.clock && { clock: options.clock }),
+          clock,
         },
         model === request.model ? request : { ...request, model },
         control
@@ -159,7 +161,7 @@ export function createCursorProvider(options: {
           env: env(),
           clientCapabilityMeta: cursorClientCapabilityMeta,
           catalogExtensionMethod: "cursor/list_available_models",
-          ...(options.clock && { clock: options.clock }),
+          clock,
         },
         signal
       );

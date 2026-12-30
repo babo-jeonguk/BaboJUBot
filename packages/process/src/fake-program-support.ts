@@ -10,6 +10,9 @@ import {
 } from "../test-fixtures/fake-record.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 
+// 서버와 실행기 사이에 서는 시험 프로그램이 둘의 말을 같은 틀로 읽고 쓴다.
+export { encodeMessage, MessageReader } from "./supervised.ts";
+
 type FakeProgramBrokenDetail = {
   code: "FAKE_PROGRAM_BROKEN";
   program: string;

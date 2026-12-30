@@ -5,6 +5,7 @@ import {
   BoundChildFailure,
   CommandOutputOpen,
   type BoundedRun,
+  realClock,
 } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
@@ -80,7 +81,8 @@ async function place() {
 
 const initdbCall = (arming: TreeArming, dataDir: string) =>
   owner.acquire(
-    () => treeCalls.run(arming, () => initialiseDataDir(dataDir), owner),
+    () =>
+      treeCalls.run(arming, () => initialiseDataDir(dataDir, realClock), owner),
     "ends by itself",
     "the initdb call",
     {
@@ -98,7 +100,7 @@ const realRefusal = (arming: TreeArming, dataDir: string) =>
 const refusal = (arming: TreeArming, dataDir: string) =>
   owner.step("INITDB_CALL", () =>
     treeCalls
-      .run(arming, () => initialiseDataDir(dataDir), owner)
+      .run(arming, () => initialiseDataDir(dataDir, realClock), owner)
       .then(
         () => undefined,
         (error: unknown) => error

@@ -14,14 +14,14 @@ import type {
   TieredAcquire,
   Unthenable,
 } from "./acquire-types-support.ts";
-import type { Clock } from "./clock.ts";
+import { realClock, type Clock } from "./clock.ts";
 import {
   ObservationTicket,
   Ticket,
   type Observing,
 } from "./owner-ticket-support.ts";
 import { folderHolds } from "./folder-holds.ts";
-import { removeFolder } from "./remove-folder.ts";
+import { isTransientFileFailure, removeFolder } from "./remove-folder.ts";
 import {
   TestResourceFailure,
   refuseNonDuration,
@@ -67,13 +67,15 @@ import {
 import {
   LateStageFailure,
   openStagedDeadline,
-  realMonotonicClock,
   realWithin,
   type StageCode,
   type StageCodes,
   type StageDeadline,
 } from "./within-support.ts";
 import { pauseOn, withinOn } from "./within.ts";
+
+/** 폴더 지우기를 다시 하기 전의 쉼. 시도마다 이만큼씩 늘어난다. */
+const removeRetryDelayMs = 100;
 
 /** 사슬을 만드는 입구의 열쇠: 시험 파일은 소유자에서 이것을 부르지 않고 `separateCleanup`만 쓴다. */
 const separating = Symbol("separate cleanup");
@@ -278,10 +280,11 @@ export function tieredRoundsOn(
   tier: TierName,
   {
     lateFailure = uncaughtLate,
-    removeFolder: remove = (folder) => removeFolder(folder, { retries: 0 }),
+    removeFolder: remove = (folder) =>
+      removeFolder(folder, { clock: realClock, retries: 0 }),
     sharedMs,
     backstop = realWithin,
-    guardClock = realMonotonicClock,
+    guardClock = realClock,
     testedWait,
   }: {
     lateFailure?: (failure: Error) => void;
@@ -471,33 +474,29 @@ export function tieredRoundsOn(
               },
             },
             // 일시 오류의 다시 하기는 횟수가 아니라 이 단계의 기한이 끝낸다: 기한이 지나면 쉬기가 그 실패로 거절되고 타이머를 거둔다.
-            (deadline) =>
-              removeFolder(folder, {
-                retries: Infinity,
-                rm: async (target) => {
-                  try {
-                    await remove(target);
-                  } catch (error) {
-                    last = error;
-                    throw error;
-                  }
-                },
-                wait: async (ms) => {
+            async (deadline) => {
+              for (let attempt = 1; ; attempt++) {
+                try {
+                  return await remove(folder);
+                } catch (error) {
+                  if (!isTransientFileFailure(error)) throw error;
+                  last = error;
                   // 기한 뒤에 끝난 시도의 일시 오류는 쉬지 않고 그대로 낸다(늦은 실패로 간다).
-                  if (atLimit !== undefined && last !== atLimit.cause)
-                    throw last;
-                  const pause = new AbortController();
-                  try {
-                    await deadline.within(
-                      pauseOn(clock, ms, pause.signal),
-                      "FOLDER_REMOVE",
-                      { what: "a pause before the next try" }
-                    );
-                  } finally {
-                    pause.abort();
-                  }
-                },
-              })
+                  if (atLimit !== undefined && error !== atLimit.cause)
+                    throw error;
+                }
+                const pause = new AbortController();
+                try {
+                  await deadline.within(
+                    pauseOn(clock, removeRetryDelayMs * attempt, pause.signal),
+                    "FOLDER_REMOVE",
+                    { what: "a pause before the next try" }
+                  );
+                } finally {
+                  pause.abort();
+                }
+              }
+            }
           );
         })
       );
@@ -1183,7 +1182,7 @@ export function tieredRoundsOn(
       }
     );
     const closing: Promise<Closed> = (
-      clock === realMonotonicClock
+      clock === realClock
         ? cleaned
         : backstop(cleaned, backstopMs, () => {
             backstopped.failure = stageTimeout(

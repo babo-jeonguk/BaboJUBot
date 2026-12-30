@@ -14,6 +14,7 @@ import {
   CommandOutputOpen,
   readCommand,
   type BoundedRun,
+  type Clock,
 } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
@@ -35,7 +36,10 @@ const creating = new Set<string>();
  * `dataDir` 옆 새 폴더에서 initdb를 돌리고, initdb 트리 전체가 끝나고 성공한 뒤에만 그 cluster를 `dataDir` 자리로 옮긴다.
  * 자리가 없거나 빈 폴더여야 한다. 내용이 있으면 아무것도 지우지 않고 거절한다.
  */
-export async function initialiseDataDir(dataDir: string): Promise<void> {
+export async function initialiseDataDir(
+  dataDir: string,
+  clock: Clock
+): Promise<void> {
   const target = path.resolve(dataDir);
   if (creating.has(target))
     throw new EmbeddedPostgresFailure(
@@ -44,7 +48,7 @@ export async function initialiseDataDir(dataDir: string): Promise<void> {
     );
   creating.add(target);
   try {
-    await create(target);
+    await create(target, clock);
   } finally {
     creating.delete(target);
   }
@@ -75,7 +79,7 @@ const conflict = (
     `${target} already has content, so embedded Postgres was not created there${"stagePath" in stage ? `; the new cluster was left in ${stage.stagePath}` : ""}`
   );
 
-async function create(target: string) {
+async function create(target: string, clock: Clock) {
   const before = await placeOf(target);
   switch (before) {
     case "absent":
@@ -107,6 +111,7 @@ async function create(target: string) {
         cwd: stage,
         env: { ...process.env, LC_MESSAGES: "C" },
         limitMs: initdbLimitMs,
+        clock,
         maxOutputBytes: initdbOutputBytes,
       }
     );
@@ -121,6 +126,7 @@ async function create(target: string) {
         : endUnconfirmed(target, stage, error.run, error);
     throw await failedIn(
       stage,
+      clock,
       createFailed,
       `could not create embedded Postgres in ${target}`,
       error
@@ -134,10 +140,11 @@ async function create(target: string) {
   if (run.code !== 0)
     throw await failedIn(
       stage,
+      clock,
       createFailed,
       `could not create embedded Postgres in ${target}: ${outputTail(run)}`
     );
-  await publish(target, stage, data);
+  await publish(target, stage, data, clock);
 }
 
 /** initdb는 띄운 postgres를 기다린 뒤 끝난다. 스스로 끝났으면 그 트리가 끝난 것으로 본다. */
@@ -191,12 +198,13 @@ function outputTail(run: BoundedRun) {
 /** initdb 트리가 끝난 뒤의 실패: 옆 폴더를 지우고, 지우지 못하면 그 자리와 원인을 함께 남긴다. */
 async function failedIn(
   stage: string,
+  clock: Clock,
   detail: (stage: InitStage) => EmbeddedFailureDetail,
   message: string,
   cause?: unknown
 ) {
   try {
-    await removeFolder(stage);
+    await removeFolder(stage, { clock });
   } catch (removeError) {
     return new EmbeddedPostgresFailure(
       detail({ stage: "removal-failed", stagePath: stage }),
@@ -220,7 +228,12 @@ async function failedIn(
  * 빈 자리는 치우고 옮긴다. 옮기기는 내용이 있는 폴더를 덮지 않는다(POSIX는 ENOTEMPTY·EEXIST, Windows는 있는 대상을 거절).
  * 치운 뒤 옮기기 전에 남이 만든 빈 폴더는 POSIX에서 덮일 수 있다(잃는 내용 없음). 실패하면 아무것도 지우지 않는다.
  */
-async function publish(target: string, stage: string, data: string) {
+async function publish(
+  target: string,
+  stage: string,
+  data: string,
+  clock: Clock
+) {
   const kept: InitStage = { stage: "kept", stagePath: stage };
   const now = await placeOf(target).catch((error: unknown) => {
     throw publishFailed(target, "reservation", error, kept);
@@ -245,7 +258,7 @@ async function publish(target: string, stage: string, data: string) {
     throw publishFailed(target, "rename", error, kept);
   });
   await continueAfterFailure(
-    () => removeFolder(stage),
+    () => removeFolder(stage, { clock }),
     (error) =>
       diagnostic(
         "error",

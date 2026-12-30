@@ -11,8 +11,8 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { manualClock } from "@babojubot/process/test-support";
 import {
-  clusterEndMs,
-  earlierEndMs,
+  clusterReleaseMs,
+  earlierReleaseMs,
   initdbLimitMs,
   startLimitMs,
 } from "@babojubot/db/admin";
@@ -60,7 +60,7 @@ ownedTest(
       "check clean start:open after another killed server",
       "close:handle",
       "stop servers",
-      "check Postgres end",
+      "check Postgres release",
       "removeFolder",
     ]);
   }
@@ -82,20 +82,20 @@ ownedTest(
       open: async () => {
         await opening.wait(neverAborted);
         clock.advance(
-          Math.max(initdbLimitMs, earlierEndMs) +
+          Math.max(initdbLimitMs, earlierReleaseMs) +
             startLimitMs +
             ensureDatabaseMs
         );
         return "handle";
       },
       close: () => {
-        clock.advance(embeddedStopMs + clusterEndMs);
+        clock.advance(embeddedStopMs + clusterReleaseMs);
       },
       stopServers: () => {
         clock.advance(served * treeStopMs);
       },
-      expectPostgresEnd: () => {
-        clock.advance(earlierEndMs);
+      expectPostgresReleased: () => {
+        clock.advance(earlierReleaseMs);
       },
       removeFolder: () => {
         clock.advance(folderRemoveMs);
@@ -138,7 +138,7 @@ ownedTest(
       "stop requested",
       "check closed",
       "stop servers",
-      "check Postgres end",
+      "check Postgres release",
       "removeFolder",
     ]);
   }
@@ -166,7 +166,7 @@ ownedTest(
       "serve:first start",
       "stop requested",
       "stop servers",
-      "check Postgres end",
+      "check Postgres release",
       "removeFolder",
     ]);
   }
@@ -193,7 +193,7 @@ ownedTest(
     assert.deepEqual(after(events, "serve:start after a killed server"), [
       "stop requested",
       "stop servers",
-      "check Postgres end",
+      "check Postgres release",
       "removeFolder",
     ]);
     assertFailures(failures, [stepStopped("start after a killed server")]);
@@ -263,6 +263,7 @@ ownedTest(
     const closing = owner.gate();
     const stillRunning = new BootCheckFailure({
       code: "STILL_RUNNING_AFTER_CLOSE",
+      seen: "held",
     });
     const { ops, requestStop, reached, reports } = fakeRun(owner, {
       close: () => closing.wait(neverAborted),
@@ -334,7 +335,7 @@ ownedTest(
       "close:handle",
       "check closed",
       "stop servers",
-      "check Postgres end",
+      "check Postgres release",
       "removeFolder",
     ]);
   }
@@ -364,7 +365,7 @@ ownedTest(
       "check clean start:start after a killed server",
       "open:start",
       "stop servers",
-      "check Postgres end",
+      "check Postgres release",
       "removeFolder",
     ]);
   }
@@ -377,6 +378,7 @@ ownedTest(
     const outlived = new BootCheckFailure({
       code: "POSTGRES_OUTLIVED_SERVER",
       ms: 10,
+      seen: "held",
     });
     const { events, ops, reports, notes } = fakeRun(owner, {
       expectSelfEnded: () => {
@@ -392,7 +394,7 @@ ownedTest(
       "serve:first start",
       "check self end",
       "stop servers",
-      "check Postgres end",
+      "check Postgres release",
       "removeFolder",
     ]);
   }
@@ -420,7 +422,7 @@ ownedTest(
       "check clean start:open after another killed server",
       "close:handle",
       "stop servers",
-      "check Postgres end",
+      "check Postgres release",
     ]);
     const [stepFailure, cleanupFailure, ...rest] = failures;
     assert.equal(stepFailure, notClean);
@@ -467,7 +469,7 @@ ownedTest(
   "quick",
   async (owner) => {
     const { ops, requestStop, reports } = fakeRun(owner, {
-      expectPostgresEnd: () => requestStop(sigterm),
+      expectPostgresReleased: () => requestStop(sigterm),
     });
     const { code, failures } = await flow(owner, ops);
     assert.equal(code, 1);
@@ -604,9 +606,9 @@ function fakeRun(owner, overrides = {}) {
         await overrides.stopServers?.();
       },
     ],
-    expectPostgresEnd: async () => {
-      record("check Postgres end");
-      await overrides.expectPostgresEnd?.();
+    expectPostgresReleased: async () => {
+      record("check Postgres release");
+      await overrides.expectPostgresReleased?.();
     },
     async removeFolder() {
       record("removeFolder");

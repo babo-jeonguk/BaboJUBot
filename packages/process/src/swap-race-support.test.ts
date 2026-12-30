@@ -1,3 +1,4 @@
+import { realClock } from "./clock.ts";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -73,6 +74,7 @@ const race = (plan: SwapRacePlan) =>
             FILE: path.join(plan.from, "a"),
             PLAN: JSON.stringify(plan),
           },
+          clock: realClock,
         }
       ),
     { cap: reportAfter(stageTierMs.step) }

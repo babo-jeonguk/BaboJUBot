@@ -1,4 +1,5 @@
 import { failureMessage } from "@babojubot/contracts";
+import type { NotReleased } from "@babojubot/db/admin";
 import type { TreeStart } from "@babojubot/process";
 
 type StartFailure = Exclude<TreeStart, { kind: "running" }>["failure"];
@@ -6,6 +7,9 @@ type StartFailure = Exclude<TreeStart, { kind: "running" }>["failure"];
 /** boot-check가 멈춘 이유. 시한이 지났거나 신호를 받았다. */
 export type StopReason =
   { code: "DEADLINE"; ms: number } | { code: "SIGNAL"; signal: string };
+
+/** 폴더가 놓인 것을 보지 못했을 때 본 것. 쥔 프로세스를 본 것은 `held`뿐이다. */
+type Unreleased = NotReleased["state"];
 
 /** 실패의 결과 줄. 사람용 글은 `render`만 만들고, 실행마다 바뀌는 진단(pid·출력 꼬리)은 detail, 받은 외부 오류는 cause로 stderr에 간다. */
 export type BootCheckFailureResult =
@@ -34,12 +38,12 @@ export type BootCheckFailureResult =
   | { code: "OVERVIEW_NOT_JSON"; step: string }
   | { code: "OVERVIEW_CONTRACT"; step: string }
   | { code: "SERVER_NOT_KILLED"; step: string; ms: number }
-  | { code: "POSTGRES_OUTLIVED_SERVER"; ms: number }
+  | { code: "POSTGRES_OUTLIVED_SERVER"; ms: number; seen: Unreleased }
   | { code: "NOT_CLEAN_START"; step: string }
   | { code: "RUNNING_NOT_SEEN" }
-  | { code: "STILL_RUNNING_AFTER_CLOSE" }
+  | { code: "STILL_RUNNING_AFTER_CLOSE"; seen: Unreleased }
   | { code: "NOT_CLOSED_NORMALLY" }
-  | { code: "POSTGRES_NOT_STOPPED"; ms: number }
+  | { code: "POSTGRES_NOT_STOPPED"; ms: number; seen: Unreleased }
   | { code: "STEP_FAILED"; step: string }
   | { code: "FOLDER_LEFT"; folder: string }
   | { code: "TREE_MAY_REMAIN" }
@@ -123,6 +127,19 @@ function stopText(stop: StopReason): string {
   }
 }
 
+function unreleased(seen: Unreleased, when: string, ms?: number): string {
+  const unconfirmed = (why: string) =>
+    `whether the folder of the embedded Postgres was let go could not be confirmed (${why}) ${when}`;
+  switch (seen) {
+    case "held":
+      return `the folder of the embedded Postgres was still held ${ms === undefined ? "" : `${ms}ms `}${when}`;
+    case "no-evidence":
+      return unconfirmed("there is nothing to see it by");
+    case "unreadable":
+      return unconfirmed("it could not be looked at");
+  }
+}
+
 function line(result: BootCheckResult): string {
   switch (result.code) {
     case "SERVER_READY":
@@ -162,17 +179,21 @@ function line(result: BootCheckResult): string {
     case "SERVER_NOT_KILLED":
       return `${result.step}: the killed server did not exit within ${result.ms}ms`;
     case "POSTGRES_OUTLIVED_SERVER":
-      return `the embedded Postgres did not end within ${result.ms}ms after its server was killed`;
+      return unreleased(result.seen, "after its server was killed", result.ms);
     case "NOT_CLEAN_START":
       return `${result.step}: Postgres did not start from a normal stop`;
     case "RUNNING_NOT_SEEN":
-      return "the running embedded Postgres was not seen as running";
+      return "the running embedded Postgres was not seen to hold its folder";
     case "STILL_RUNNING_AFTER_CLOSE":
-      return "the embedded Postgres was still running after close";
+      return unreleased(result.seen, "after close");
     case "NOT_CLOSED_NORMALLY":
       return "the embedded Postgres did not shut down normally on close";
     case "POSTGRES_NOT_STOPPED":
-      return `the embedded Postgres did not end within ${result.ms}ms of stopping its servers`;
+      return unreleased(
+        result.seen,
+        "after its servers were stopped",
+        result.ms
+      );
     case "STEP_FAILED":
       return `${result.step}: failed with an unexpected error (details on stderr)`;
     case "FOLDER_LEFT":

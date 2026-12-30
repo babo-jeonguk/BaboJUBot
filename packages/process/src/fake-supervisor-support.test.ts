@@ -29,7 +29,6 @@ const answering: FakeSupervisor = {
     kind: "when-stopped",
     replies: ["ended"],
     exitCode: 0,
-    lingerMs: 0,
   },
 };
 
@@ -79,7 +78,6 @@ it.each<{ when: string; ending: FakeSupervisor["ending"]; sent: string[] }>([
       kind: "when-stopped",
       replies: ["ended"],
       exitCode: 0,
-      lingerMs: 0,
     },
     sent: ["start", "stop 100", "hello there"],
   },

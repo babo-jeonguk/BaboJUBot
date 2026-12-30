@@ -4,6 +4,7 @@ import { readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { realClock } from "@babojubot/process";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { neverAborted } from "@babojubot/process/test-cleanup";
 import { entryState, manualClock } from "@babojubot/process/test-support";
@@ -36,6 +37,7 @@ function resources(failing = [], owner) {
     closeFailures,
     options: {
       prefix: "babojubot-check-server-",
+      timers: realClock,
       openDatabase: async () => ({ close: closer("database") }),
       startServer: async ({ workspace }) => {
         owner?.adopt(workspace);

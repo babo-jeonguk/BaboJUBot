@@ -1,3 +1,4 @@
+import { realClock, type Clock } from "@babojubot/process";
 import { readFile, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -68,6 +69,7 @@ export const testAcpSessionOptions = (
   command,
   args: ["acp"],
   env: { ...process.env },
+  clock: realClock,
 });
 
 type AcpSessionRun = { result: RunResult; activity: unknown[] };
@@ -187,6 +189,7 @@ type AcpReplayResult = {
 type ProviderCreator = (options: {
   dataDir: string;
   command?: readonly [string, ...string[]];
+  clock: Clock;
 }) => OwnedProvider<ProviderConnection>;
 
 type ProviderAcpReplayOptions = {
@@ -243,6 +246,7 @@ export async function runProviderAcpReplay(
     createProvider({
       dataDir: root,
       command: [...ownedFakes(owner)("replay.mjs"), fixture],
+      clock: realClock,
     }).adapter.execute(
       {
         ...request(),

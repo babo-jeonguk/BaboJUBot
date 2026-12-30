@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
@@ -86,6 +87,7 @@ describe("unknown output", () => {
     const provider = createOpenCodeProvider({
       dataDir: await home(),
       command: [...fake("opencode-simulator.mjs"), "--sse-crlf"],
+      clock: realClock,
     });
     const result = await folders.within(
       provider.adapter.execute(request(), control()),
@@ -98,6 +100,7 @@ describe("unknown output", () => {
     const provider = createOpenCodeProvider({
       dataDir: await home(),
       command: [...fake("opencode-simulator.mjs"), "--sse-noise"],
+      clock: realClock,
     });
     const result = await folders.within(
       provider.adapter.execute(request(), control()),
@@ -165,6 +168,7 @@ describe("failures around the run", () => {
     const { adapter } = createClaudeProvider({
       dataDir,
       command: [process.execPath, "-e", "process.stdin.pause()"],
+      clock: realClock,
     });
     const result = await folders.within(
       adapter.execute(request(), control()),
@@ -380,6 +384,7 @@ describe("a session that cannot be resumed", () => {
     const provider = createOpenCodeProvider({
       dataDir: await home(),
       command: fake("opencode-simulator.mjs"),
+      clock: realClock,
     });
     const result = await folders.within(
       provider.adapter.execute(withSession("bad-format"), control()),
@@ -472,6 +477,7 @@ describe("connections", () => {
     const provider = createOpenCodeProvider({
       dataDir: await home(),
       command: [...fake("opencode-simulator.mjs"), "--no-free"],
+      clock: realClock,
     });
     const result = await folders.within(
       provider.adapter.execute(request(), control()),

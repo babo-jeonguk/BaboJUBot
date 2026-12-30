@@ -2,7 +2,7 @@
 import { mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchTree, prepareSupervisor } from "@babojubot/process";
+import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { afterOutput } from "@babojubot/process/after-output";
 import { GitFailure, headCommit } from "./git.ts";
 import {
@@ -68,7 +68,7 @@ const started = Date.now();
 let end;
 try {
   // 준비하지 못하면 launchTree가 그 이유로 거절한다.
-  await prepareSupervisor();
+  await prepareSupervisor({ clock: realClock });
   end = await volumeRunEnd(
     launchTree({
       command: ["pnpm"],
@@ -83,6 +83,7 @@ try {
         BABOJUBOT_TEST_REPORTS: vitestReports,
       },
       stdio: ["ignore", 1, 2],
+      clock: realClock,
     })
   );
 } catch (error) {

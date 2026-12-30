@@ -239,6 +239,7 @@ function doubleParts(on: Pick<TieredOwner, "acquire"> = owner) {
     () => ({
       hub: createRelayHub({
         recordHome: path.join(testRunFolder(), "relay-records"),
+        clock: realClock,
       }),
       works: record,
     }),
@@ -548,7 +549,7 @@ function fakeDocker(
       image: "babojubot-runner-test",
       owner: "owner-test",
       relay: hub,
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
     },
     // 데몬 확인은 자원 없이 정한 대로 답하므로 기록할 일이 없다. 깨진 데몬의 실패는 장면이 고른 것이다.
     async checkDaemon() {
@@ -692,6 +693,7 @@ function realConnection(
     },
     verified: credential.verified,
     credential: async () => "real-account-secret",
+    clock: realClock,
   });
   const received: RunRequest[] = [];
   return {

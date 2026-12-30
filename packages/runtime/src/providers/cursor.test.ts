@@ -1,4 +1,4 @@
-import { listeningAddress } from "@babojubot/process";
+import { listeningAddress, realClock } from "@babojubot/process";
 import { present } from "@babojubot/contracts/testing";
 import { access, readFile, realpath, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -224,7 +224,7 @@ describe("Cursor Agent ACP", () => {
       folders.make("cursor-meta-"),
       "CURSOR_FOLDER"
     );
-    const provider = createCursorProvider({ dataDir: root });
+    const provider = createCursorProvider({ dataDir: root, clock: realClock });
     expect(provider.isolatable).toBe(true);
     expect(provider.credentialRelay).toBeUndefined();
     expect(provider.models).toEqual([]);
@@ -248,6 +248,7 @@ describe("Cursor Agent ACP", () => {
       createCursorProvider({
         dataDir: root,
         command: fake.written(canary),
+        clock: realClock,
       }).adapter.execute(
         {
           ...request(),
@@ -364,6 +365,7 @@ describe("Cursor Agent ACP", () => {
       createCursorProvider({
         dataDir: root,
         command: fake.written(script),
+        clock: realClock,
       }).adapter.execute(
         {
           ...request(),
@@ -421,6 +423,7 @@ describe("Cursor Agent ACP", () => {
       createCursorProvider({
         dataDir: root,
         command: fake.written(script),
+        clock: realClock,
       }).adapter.execute(
         {
           ...request(),
@@ -471,6 +474,7 @@ describe("Cursor readiness", () => {
             dataDir: root,
             id: `cursor-${mode}`,
             command: [...fake.written(fixture.program), mode],
+            clock: realClock,
           }).adapter.checkReadiness(new AbortController().signal),
           "CURSOR_READY"
         ),
@@ -584,6 +588,7 @@ describe("Cursor readiness", () => {
       dataDir: root,
       id: "cursor-missing",
       command: [path.join(root, "missing-agent")],
+      clock: realClock,
     });
     expect(
       await folders.within(
@@ -627,6 +632,7 @@ describe("Cursor readiness that did not end on its own", () => {
           dataDir: root,
           id: "cursor-aborted",
           command: fake.written(program),
+          clock: realClock,
         }).adapter.checkReadiness(controller.signal),
         "CURSOR_READY"
       )
@@ -666,6 +672,7 @@ describe("Cursor ACP model discovery", () => {
     const provider = createCursorProvider({
       dataDir: root,
       command: fake.written(script),
+      clock: realClock,
     });
     expect(await folders.within(listing(provider), "CURSOR_LIST")).toEqual([
       { id: "default", label: "Auto" },
@@ -716,6 +723,7 @@ describe("Cursor ACP model discovery", () => {
     const provider = createCursorProvider({
       dataDir: root,
       command: fake.written(script),
+      clock: realClock,
     });
     expect(await folders.within(listing(provider), "CURSOR_LIST")).toEqual([
       { id: "default", label: "Auto" },
@@ -746,6 +754,7 @@ describe("Cursor ACP model discovery", () => {
     const provider = createCursorProvider({
       dataDir: root,
       command: fake.written(script),
+      clock: realClock,
     });
     expect(await folders.within(listing(provider), "CURSOR_LIST")).toEqual([
       { id: "default", label: "Auto" },
@@ -1082,6 +1091,7 @@ describe("Cursor ACP model discovery", () => {
         dataDir: root,
         id: `cursor-${label}`,
         command: fake.written(script),
+        clock: realClock,
       }).listModels;
       expect(await refusal(listModels(new AbortController().signal))).toEqual(
         failureOf(ModelListFailure, { code: "SESSION_LIST_SHAPE" })
@@ -1106,6 +1116,7 @@ describe("Cursor ACP model discovery", () => {
       dataDir: root,
       id: "cursor-rpc-err",
       command: fake.written(script),
+      clock: realClock,
     }).listModels;
     expect(await refusal(listModels(new AbortController().signal))).toEqual(
       failureOf(ModelListFailure, { code: "REJECTED", rpcCode: -32000 })
@@ -1170,6 +1181,7 @@ describe("Cursor ACP model discovery", () => {
               dataDir: root,
               id: `cursor-malformed-${label}`,
               command: fake.written(malformed.script),
+              clock: realClock,
             })
           )
         )
@@ -1202,6 +1214,7 @@ describe("Cursor ACP model discovery", () => {
             dataDir: emptyRoot,
             id: "cursor-empty",
             command: fake.written(empty.script),
+            clock: realClock,
           })
         )
       )
@@ -1228,6 +1241,7 @@ describe("Cursor ACP model discovery", () => {
       dataDir,
       id: "cursor-cancelled",
       command: [path.join(root, "never-started")],
+      clock: realClock,
     });
     expect(await refusal(provider.listModels(AbortSignal.abort()))).toEqual(
       failureOf(ModelListFailure, { code: "ABORTED" })
@@ -1253,6 +1267,7 @@ describe("Cursor ACP model discovery", () => {
       dataDir: inFlightRoot,
       id: "cursor-abort-inflight",
       command: fake.written(inFlight.script),
+      clock: realClock,
     }).listModels;
     const pendingInFlight = inFlightList(inFlightController.signal);
     expect(await refusal(pendingInFlight)).toEqual(
@@ -1281,6 +1296,7 @@ describe("Cursor ACP model discovery", () => {
       dataDir: cleanupRoot,
       id: "cursor-abort-cleanup",
       command: fake.written(cleanup.script),
+      clock: realClock,
     }).listModels;
     expect(await refusal(cleanupList(cleanupController.signal))).toEqual(
       failureOf(ModelListFailure, { code: "ABORTED" })
@@ -1310,6 +1326,7 @@ describe("Cursor ACP model discovery", () => {
       dataDir: root,
       id: "cursor-cleanup-fail",
       command: fake.written(script),
+      clock: realClock,
     }).listModels;
     // 같은 peer의 응답은 정리가 성공하면 목록이 된다. 그래서 아래 실패는 응답 해석이 아니라 정리 실패에서 온다.
     expect(
@@ -1349,6 +1366,7 @@ describe("Cursor ACP model discovery", () => {
       dataDir: root,
       id: "cursor-both-fail",
       command: fake.written(script),
+      clock: realClock,
     }).listModels;
     const warnSpy = watchDiagnostics(folders, "warn");
     expect(
@@ -1427,6 +1445,7 @@ describe("Cursor ACP model discovery", () => {
                 dataDir: root,
                 id: "cursor-ending",
                 command: fake.written(script),
+                clock: realClock,
               })
             )
         );
@@ -1476,6 +1495,7 @@ describe("Cursor ACP model discovery", () => {
             dataDir: root,
             id: "cursor-ask-after",
             command: fake.written(script),
+            clock: realClock,
           })
         ),
         "CURSOR_LIST"
@@ -1503,6 +1523,7 @@ describe("Cursor ACP model discovery", () => {
             dataDir: root,
             id: "cursor-no-answer",
             command: fake.written(script),
+            clock: realClock,
           })
         )
       )
@@ -1624,6 +1645,7 @@ describe("Cursor ACP model discovery", () => {
               dataDir: root,
               id: `cursor-rpc-${label}`,
               command: fake.written(script),
+              clock: realClock,
             })
           )
         )
@@ -1673,6 +1695,7 @@ describe("Cursor ACP model discovery", () => {
               dataDir: root,
               id: `cursor-error-${label}`,
               command: fake.written(script),
+              clock: realClock,
             })
           )
         )
@@ -1706,6 +1729,7 @@ describe("Cursor ACP model discovery", () => {
             dataDir: root,
             id: "cursor-late-update",
             command: fake.written(script),
+            clock: realClock,
           })
         ),
         "CURSOR_LIST"
@@ -1746,6 +1770,7 @@ describe("Cursor ACP model discovery", () => {
               dataDir: root,
               id: "cursor-outside-update",
               command: fake.written(script),
+              clock: realClock,
             })
           ),
           "CURSOR_LIST"
@@ -1780,6 +1805,7 @@ describe("Cursor ACP model discovery", () => {
             dataDir: root,
             id: "cursor-late-answer",
             command: fake.written(script),
+            clock: realClock,
           }).listModels(controller.signal)
         )
       ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
@@ -1811,6 +1837,7 @@ describe("Cursor ACP model discovery", () => {
             dataDir: root,
             id: "cursor-own-stop",
             command: fake.written(script),
+            clock: realClock,
           })
         ),
         "CURSOR_LIST"
@@ -1842,6 +1869,7 @@ describe("Cursor ACP model discovery", () => {
           dataDir: root,
           id: "cursor-fail-abort",
           command: fake.written(script),
+          clock: realClock,
         }).listModels(controller.signal)
       )
     ).toEqual(failureOf(ModelListFailure, { code: "CATALOG_SHAPE" }));

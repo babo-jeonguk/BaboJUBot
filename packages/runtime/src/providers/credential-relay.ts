@@ -16,6 +16,7 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { inFolder, type Folder } from "@babojubot/files";
+import type { Clock } from "@babojubot/process";
 import { relayIdentityHeaders } from "./relay.ts";
 import { passAnswer } from "./answer-flow.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
@@ -196,10 +197,10 @@ export function createCredentialRelay(options: {
   /** 권한을 확인한 요청에서만 부른다. */
   credential: () => Promise<string | null | undefined>;
   verified: boolean;
-  now?: () => number;
+  /** 권한의 수명을 잰다. */
+  clock: Clock;
 }): CredentialRelay {
-  const { profile } = options;
-  const now = options.now ?? Date.now;
+  const { profile, clock } = options;
   const upstream = new URL(profile.upstream);
   const client = upstream.protocol === "https:" ? https : http;
   const dropped = new Set([
@@ -288,14 +289,14 @@ export function createCredentialRelay(options: {
         );
       // 거두지 못하고 만료된 권한을 정리한다.
       for (const [granted, state] of grants)
-        if (state.expiresAt <= now()) revoke(granted, false);
+        if (state.expiresAt <= clock.now()) revoke(granted, false);
       const token = randomBytes(32).toString("base64url");
       const failure = new AbortController();
       const stop = () => revoke(token, false);
       grants.set(token, {
         organizationId,
         runId,
-        expiresAt: now() + grantLifetimeMs,
+        expiresAt: clock.now() + grantLifetimeMs,
         inflight: new Set(),
         failure,
         release: () => signal.removeEventListener("abort", stop),
@@ -322,7 +323,7 @@ export function createCredentialRelay(options: {
         if (!known || others.length > 0)
           return deny(res, 401, "relay_grant_invalid");
         const { token, state } = known;
-        if (state.expiresAt <= now()) {
+        if (state.expiresAt <= clock.now()) {
           revoke(token, false);
           return deny(res, 401, "relay_grant_invalid");
         }

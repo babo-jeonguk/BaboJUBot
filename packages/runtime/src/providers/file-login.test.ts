@@ -1,3 +1,4 @@
+import { realClock } from "@babojubot/process";
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import {
   chmod,
@@ -52,6 +53,7 @@ const attemptAt = (folder: string) =>
       parent: folder,
       name: "babojubot-attempt",
       container: false,
+      clock: realClock,
     },
     { kind: "attempt folder", connection: "test" }
   );
