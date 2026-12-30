@@ -162,17 +162,17 @@ function line(result: BootCheckResult): string {
     case "SERVER_NOT_KILLED":
       return `${result.step}: the killed server did not exit within ${result.ms}ms`;
     case "POSTGRES_OUTLIVED_SERVER":
-      return `the embedded Postgres did not end within ${result.ms}ms after its server was killed`;
+      return `the embedded Postgres did not let go of its folder within ${result.ms}ms after its server was killed`;
     case "NOT_CLEAN_START":
       return `${result.step}: Postgres did not start from a normal stop`;
     case "RUNNING_NOT_SEEN":
-      return "the running embedded Postgres was not seen as running";
+      return "the running embedded Postgres was not seen to hold its folder";
     case "STILL_RUNNING_AFTER_CLOSE":
-      return "the embedded Postgres was still running after close";
+      return "the embedded Postgres still held its folder after close";
     case "NOT_CLOSED_NORMALLY":
       return "the embedded Postgres did not shut down normally on close";
     case "POSTGRES_NOT_STOPPED":
-      return `the embedded Postgres did not end within ${result.ms}ms of stopping its servers`;
+      return `the embedded Postgres did not let go of its folder within ${result.ms}ms of stopping its servers`;
     case "STEP_FAILED":
       return `${result.step}: failed with an unexpected error (details on stderr)`;
     case "FOLDER_LEFT":

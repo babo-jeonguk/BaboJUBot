@@ -8,7 +8,7 @@ import {
   writeState,
 } from "./state.ts";
 import type { SharedServerAfter } from "./state-shape.ts";
-import { openClusterUse } from "@babojubot/db/cluster-end";
+import { openClusterUse } from "@babojubot/db/cluster-use";
 
 // 공용 서버가 뜨면 안쪽 시험이 서버에 닿을 주소와 바깥 시험이 볼 폴더를 적고, 정리가 끝나면 그 결과와 그때 본 서버의 끝과 Postgres가 폴더를 놓았는지를 적는다.
 // SHARED_SERVER_RUN_FAIL_SETUP이면 준비를 마치기 전에(자원을 얻은 뒤) 실패한다.

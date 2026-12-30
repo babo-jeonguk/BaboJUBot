@@ -8,7 +8,7 @@ import {
   pipeOf,
   useSeen,
   type ClusterUse,
-} from "./cluster-end.ts";
+} from "./cluster-use.ts";
 
 /** 폴더가 지워진 뒤에도 그것을 쥔 것이 있는지 본다. `close`로 놓는다. */
 export type OpenClusterUse = { look: () => ClusterUse; close: () => void };

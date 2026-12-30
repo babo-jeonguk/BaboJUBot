@@ -948,7 +948,7 @@ test("other modules reach runtime and the process package only through their lis
       "apps/web/e2e/home.spec.ts",
     ].map((place) => [
       place,
-      `import { awaitClusterUse } from "@babojubot/db/admin";\nimport { openClusterUse } from "@babojubot/db/cluster-end";\nimport { entryState } from "@babojubot/process/test-support";\nvoid [awaitClusterUse, openClusterUse, entryState];\n`,
+      `import { awaitClusterUse } from "@babojubot/db/admin";\nimport { openClusterUse } from "@babojubot/db/cluster-use";\nimport { entryState } from "@babojubot/process/test-support";\nvoid [awaitClusterUse, openClusterUse, entryState];\n`,
     ]),
     [
       "packages/db/src/embedded.ts",

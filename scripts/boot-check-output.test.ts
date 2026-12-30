@@ -106,7 +106,7 @@ const lines: {
   },
   POSTGRES_OUTLIVED_SERVER: {
     result: { code: "POSTGRES_OUTLIVED_SERVER", ms: 10 },
-    text: "the embedded Postgres did not end within 10ms after its server was killed",
+    text: "the embedded Postgres did not let go of its folder within 10ms after its server was killed",
   },
   NOT_CLEAN_START: {
     result: { code: "NOT_CLEAN_START", step },
@@ -114,11 +114,11 @@ const lines: {
   },
   RUNNING_NOT_SEEN: {
     result: { code: "RUNNING_NOT_SEEN" },
-    text: "the running embedded Postgres was not seen as running",
+    text: "the running embedded Postgres was not seen to hold its folder",
   },
   STILL_RUNNING_AFTER_CLOSE: {
     result: { code: "STILL_RUNNING_AFTER_CLOSE" },
-    text: "the embedded Postgres was still running after close",
+    text: "the embedded Postgres still held its folder after close",
   },
   NOT_CLOSED_NORMALLY: {
     result: { code: "NOT_CLOSED_NORMALLY" },
@@ -126,7 +126,7 @@ const lines: {
   },
   POSTGRES_NOT_STOPPED: {
     result: { code: "POSTGRES_NOT_STOPPED", ms: 10 },
-    text: "the embedded Postgres did not end within 10ms of stopping its servers",
+    text: "the embedded Postgres did not let go of its folder within 10ms of stopping its servers",
   },
   STEP_FAILED: {
     result: { code: "STEP_FAILED", step },

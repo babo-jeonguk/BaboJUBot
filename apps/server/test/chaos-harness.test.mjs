@@ -46,7 +46,7 @@ import {
   settled,
 } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
-import { awaitClusterUse } from "@babojubot/db/admin";
+import { awaitClusterUse, notReleased } from "@babojubot/db/admin";
 import {
   launchTree,
   listeningAddress,
@@ -65,7 +65,7 @@ import {
 import { bodyTierMs, stageTierMs } from "@babojubot/process/test-tiers";
 import { testedRound } from "./support.ts";
 import { testRunFolder } from "@babojubot/process/run-folder";
-import { openClusterUse } from "@babojubot/db/cluster-end";
+import { openClusterUse } from "@babojubot/db/cluster-use";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { gatedRun } from "../../../scripts/live/test-fixtures/gated-run.ts";
 
@@ -130,9 +130,10 @@ class SceneHomeFailure extends Error {
 const homePostgres = (/** @type {string} */ home) =>
   path.join(home, "postgres");
 
-/** @param {string} home @param {import("@babojubot/db/admin").ClusterUse} seen */
-const requireHomePostgresEnded = (home, seen) => {
-  if (seen.state !== "released" && seen.state !== "never-initialised")
+/** @param {string} home @param {import("@babojubot/db/admin").ClusterUse} use */
+const requireHomePostgresReleased = (home, use) => {
+  const seen = notReleased(use);
+  if (seen)
     throw new SceneHomeFailure(
       { code: "HOME_POSTGRES_REMAINS", home, why: seen.state },
       "cause" in seen ? { cause: seen.cause } : undefined
@@ -140,11 +141,11 @@ const requireHomePostgresEnded = (home, seen) => {
 };
 
 /**
- * 지워질 홈의 Postgres의 끝을 보도록 그 통로를 미리 연다. 제품은 cluster를 만들기 전에 통로를 만들므로, 서버가 끝난 뒤에 통로가 없으면 그
+ * 지워질 홈을 Postgres가 놓았는지 보도록 그 통로를 미리 연다. 제품은 cluster를 만들기 전에 통로를 만들므로, 서버가 끝난 뒤에 통로가 없으면 그
  * 홈에서 Postgres를 띄운 적이 없다.
  * @param {string} home
  */
-const openHomePostgresEnd = (home) =>
+const openHomePostgresUse = (home) =>
   orIfMissing(
     () => openClusterUse(homePostgres(home)),
     hasErrorCode("ENOENT"),
@@ -159,11 +160,11 @@ function acquireSceneServer(by, home, create, releaseCap = limits.cleanupMs) {
   return by.acquire(
     async () => create(),
     async (server, deadline) => {
-      /** @type {ReturnType<typeof openHomePostgresEnd>} */
+      /** @type {ReturnType<typeof openHomePostgresUse>} */
       let postgres;
       await attemptAll([
         () => {
-          postgres = openHomePostgresEnd(home);
+          postgres = openHomePostgresUse(home);
         },
         async () => {
           const { home: end } = await deadline.within(
@@ -176,7 +177,7 @@ function acquireSceneServer(by, home, create, releaseCap = limits.cleanupMs) {
             throw new SceneHomeFailure({ code: "HOME_STILL_THERE", home });
         },
         () => {
-          if (postgres) requireHomePostgresEnded(home, postgres.look());
+          if (postgres) requireHomePostgresReleased(home, postgres.look());
         },
         () => postgres?.close(),
       ]);
@@ -796,7 +797,7 @@ describe("chaos harness on a fake connection", () => {
     /** @type {string | undefined} */
     let home;
     /** @type {ReturnType<typeof watchClusterUse> | undefined} */
-    let postgresEnd;
+    let postgresUse;
     // 실행의 시한은 시험 시계로 잰다: 본문이 멈춤을 기다리기 시작한 뒤 장면 시한만큼 민다.
     const clock = manualClock();
     const held = owner.signal();
@@ -811,7 +812,7 @@ describe("chaos harness on a fake connection", () => {
         await sceneTools.startLongRun(ctx, org);
         // 서버만 강제로 끝낸다. 내장 DB는 남는다.
         await ctx.server.kill();
-        postgresEnd = watchClusterUse(owner, {
+        postgresUse = watchClusterUse(owner, {
           dataDir: homePostgres(ctx.home),
         });
         held.fire();
@@ -829,11 +830,11 @@ describe("chaos harness on a fake connection", () => {
       unless: run,
     });
     const sceneHome = present(home, "the home of the scene");
-    const seenPostgresEnd = present(
-      postgresEnd,
+    const seenPostgresUse = present(
+      postgresUse,
       "the watch of the scene's Postgres"
     );
-    expect(seenPostgresEnd()).toMatchObject({ state: "held" });
+    expect(seenPostgresUse()).toMatchObject({ state: "held" });
     clock.advance(limits.sceneMs);
     const { summary } = await owner.within(run, "CHAOS_RUN");
     const [scene] = summary.scenes;
@@ -863,7 +864,7 @@ describe("chaos harness on a fake connection", () => {
       problems: 0,
       failures: [],
     });
-    expect(seenPostgresEnd()).toEqual({ state: "released" });
+    expect(seenPostgresUse()).toEqual({ state: "released" });
     expect(entryState(sceneHome)).toBe("absent");
   });
 
@@ -1583,7 +1584,7 @@ describe("chaos harness on a fake connection", () => {
       scene.cleanup,
       `the scene server using ${madeHome} was not confirmed ended, so its home is kept`
     ).toMatchObject({ serverStopped: true, harness: "removed" });
-    requireHomePostgresEnded(
+    requireHomePostgresReleased(
       madeHome,
       await owner.step("CHAOS_HOME_POSTGRES", () =>
         awaitClusterUse(homePostgres(madeHome), 0)

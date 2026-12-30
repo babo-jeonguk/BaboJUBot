@@ -51,10 +51,12 @@ import {
 import {
   awaitClusterUse,
   logName,
+  notReleased,
   ownerDir,
   ownerSuffix,
   type ClusterUse,
-} from "./cluster-end.ts";
+  type NotReleased,
+} from "./cluster-use.ts";
 import {
   clusterUrl,
   ephemeralCluster,
@@ -65,7 +67,7 @@ import {
   type DatabaseHandle,
 } from "./client.ts";
 import {
-  clusterEndMs,
+  clusterReleaseMs,
   fastStopGraceMs,
   EmbeddedPostgresFailure,
   temporaryPrefix,
@@ -73,7 +75,6 @@ import {
   type EmbeddedFailureDetail,
   type EmbeddedOptions,
 } from "./embedded.ts";
-import type { NotReleasedReason } from "./embedded-failure.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { databaseLimits } from "./local-sql.ts";
 import {
@@ -106,7 +107,7 @@ import {
   readJson,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { openClusterUse } from "./cluster-end-support.ts";
+import { openClusterUse } from "./cluster-use-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -128,7 +129,7 @@ declare module "@babojubot/process/test-support" {
     EMBEDDED_START: Record<string, never>;
     /** 내장 Postgres를 멈추는 단계. 진행은 제품이 알린 정지의 상태다. */
     EMBEDDED_STOP: Record<string, never>;
-    /** 폴더를 쓰던 Postgres가 모두 끝났는지 보는 단계. */
+    /** 폴더를 쓰던 Postgres가 그것을 놓았는지 보는 단계. */
     POSTGRES_STATUS: Record<string, never>;
     /** 시험이 맡은 자리에 남은 Postgres를 즉시 정지하는 단계. */
     LEFTOVER_POSTGRES_STOP: Record<string, never>;
@@ -161,7 +162,7 @@ export {
 
 /** 시험이 내장 Postgres를 놓는 상한: 정지 한 번에 보고 여유를 더한다. 앞뒤의 연결 닫기·주인 기록 정리·폴더 지우기는 제품 상한이 없어 들지 않는다. */
 export const embeddedReleaseMs = reportAfter(
-  treeStopLimitMs(fastStopGraceMs) + clusterEndMs
+  treeStopLimitMs(fastStopGraceMs) + clusterReleaseMs
 );
 
 export type TestDatabase = DatabaseHandle;
@@ -202,11 +203,8 @@ export async function listConversationMessages(
 export class ClusterReleaseUnconfirmed extends Error {
   override readonly name = "ClusterReleaseUnconfirmed";
   readonly dataDir: string;
-  readonly why: NotReleasedReason;
-  constructor(
-    dataDir: string,
-    seen: Extract<ClusterUse, { state: NotReleasedReason }>
-  ) {
+  readonly why: NotReleased["state"];
+  constructor(dataDir: string, seen: NotReleased) {
     super(
       `a Postgres may still use ${dataDir} (${seen.state})`,
       "cause" in seen ? { cause: seen.cause } : undefined
@@ -217,8 +215,8 @@ export class ClusterReleaseUnconfirmed extends Error {
 }
 
 function requireReleased(dataDir: string, seen: ClusterUse) {
-  if (seen.state !== "released" && seen.state !== "never-initialised")
-    throw new ClusterReleaseUnconfirmed(dataDir, seen);
+  const blocked = notReleased(seen);
+  if (blocked) throw new ClusterReleaseUnconfirmed(dataDir, blocked);
 }
 
 /** 거절된 시작의 끝을 확인하지 못함: initdb 트리의 끝을 모르는 실패라, 그것이 띄운 postgres가 옆 폴더에 쓸 수 있다. 정리는 폴더를 남긴다. */
@@ -264,7 +262,7 @@ type EmbeddedOwner = Pick<
 >;
 /**
  * 시작의 놓기는 제품 정지 상한의 합(`embeddedReleaseMs`)을 받는다. 시작이 거절되면 같은 획득의 판정이 그 폴더를 쓰던
- * Postgres가 모두 끝났음을 확인하고, 판정의 실패는 폴더를 남긴다. 결과는 한 번만 서서 정지와 판정 중 하나만 돈다(정리 길이에도 하나로 센다).
+ * Postgres가 그것을 놓았음을 확인하고, 판정의 실패는 폴더를 남긴다. 결과는 한 번만 서서 정지와 판정 중 하나만 돈다(정리 길이에도 하나로 센다).
  */
 async function acquireEmbedded<T, V>(
   owner: EmbeddedOwner,
@@ -281,7 +279,7 @@ async function acquireEmbedded<T, V>(
     requireReleased(
       dataDir,
       await deadline.within(
-        awaitClusterUse(dataDir, clusterEndMs),
+        awaitClusterUse(dataDir, clusterReleaseMs),
         "POSTGRES_STATUS"
       )
     );
@@ -290,7 +288,7 @@ async function acquireEmbedded<T, V>(
   const starting = owner.acquire(() => opening.start(), opening.release, what, {
     cap: stageTierMs.boot,
     releaseCap: embeddedReleaseMs,
-    // 거절된 시작의 판정은 그 폴더를 쓰던 Postgres의 끝을 보는 단계 하나다.
+    // 거절된 시작의 판정은 그 폴더를 쓰던 Postgres가 놓았는지 보는 단계 하나다.
     judgementCap: stageTierMs.step,
     failedStart: (failure: unknown, deadline: StageDeadline) => {
       refuseUnconfirmedStartEnd(failure, dataDir);
@@ -488,7 +486,7 @@ async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
   const failures = await attemptEach([
     () => deadline.within(sendImmediateStop(place), "LEFTOVER_POSTGRES_STOP"),
     async () => {
-      const limitMs = Math.min(clusterEndMs, deadline.remainingMs());
+      const limitMs = Math.min(clusterReleaseMs, deadline.remainingMs());
       await deadline.within(awaitRelease(dataDir, limitMs), "POSTGRES_STATUS");
       released = true;
     },
@@ -530,7 +528,7 @@ function clusterAt(place: ClusterPlace): TestCluster {
     dataDir,
     look: () => awaitClusterUse(dataDir, 0),
     firstStarted: (signal) => untilFirstStart(dataDir, signal),
-    released: () => awaitRelease(dataDir, clusterEndMs),
+    released: () => awaitRelease(dataDir, clusterReleaseMs),
     stopNow: async () => {
       if (place.lockReplaced)
         throw new ClusterSceneFailure("CLUSTER_NOT_OWNED", dataDir);

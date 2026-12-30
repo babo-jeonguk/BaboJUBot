@@ -15,7 +15,7 @@ import {
   watchDiagnostics,
 } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
-import { logName, ownerDir, prepareClusterEnd } from "./cluster-end.ts";
+import { logName, ownerDir, prepareClusterUse } from "./cluster-use.ts";
 import {
   EmbeddedPostgresFailure,
   ephemeralCluster,
@@ -154,8 +154,8 @@ const logged = () => watchDiagnostics(owner, "error", "warn");
 
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
-/** 아무도 쥐지 않은 통로를 둔다. 이 폴더에는 Postgres를 띄운 적이 없고, 통로가 없으면 끝을 확인하지 못한 폴더로 남는다. */
-const nobodyHolds = (dataDir: string) => prepareClusterEnd(dataDir);
+/** 아무도 쥐지 않은 통로를 둔다. 이 폴더에는 Postgres를 띄운 적이 없고, 통로가 없으면 놓였는지 확인하지 못한 폴더로 남는다. */
+const nobodyHolds = (dataDir: string) => prepareClusterUse(dataDir);
 /** 주인 기록 폴더의 기록들(통로는 뺀다). */
 const recordsIn = (owners: string) =>
   fs
@@ -558,7 +558,7 @@ describe("a lock file that cannot be read for a moment", () => {
     expect(fault.times).toBe(0);
   });
 
-  // 통로를 새로 두는 것은 잠금 파일이 없음을 본 때뿐이다. 도는 Postgres가 있으면 새 통로는 아무도 쥐지 않아 끝난 것으로 보인다.
+  // 이미 있는 cluster에는 통로를 새로 두지 않는다. 앞 Postgres가 돌아도 새 통로는 아무도 쥐지 않아 놓은 것으로 보인다.
   it(
     "is not taken as the lock file of a Postgres that shut down",
     needs("fifo"),
@@ -576,8 +576,8 @@ describe("a lock file that cannot be read for a moment", () => {
         state: "no-evidence",
       });
       await owner.end(started);
-      // 시험의 정리도 통로로 끝을 본다. 끝난 것을 본 뒤라 새로 두어도 된다.
-      await scene(() => prepareClusterEnd(dataDir));
+      // 시험의 정리도 통로로 본다. 정지한 뒤라 새로 두어도 된다.
+      await scene(() => prepareClusterUse(dataDir));
     }
   );
 

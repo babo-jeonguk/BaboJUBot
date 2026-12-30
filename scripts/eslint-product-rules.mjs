@@ -1208,7 +1208,7 @@ const noPgCtlRun = {
     },
     schema: [],
     messages: {
-      run: "제품이 pg_ctl을 돌립니다. pg_ctl은 잠금 파일의 번호로 신호하므로 그 사이 번호가 다른 프로그램에 다시 주어질 수 있고, 서버가 갑자기 끝나면 Postgres를 끌 쪽이 남지 않습니다. 켜기는 launchTree(@babojubot/process), 끄기와 끝의 확인은 그 트리의 stop(), 남이 폴더를 쥐었는지는 awaitClusterUse(cluster-end.ts)로 하세요. 사용자에게도 이 명령으로 끄라고 하지 않고, 폴더를 쓰는 인스턴스가 있는지 확인하라고 알립니다.",
+      run: "제품이 pg_ctl을 돌립니다. pg_ctl은 잠금 파일의 번호로 신호하므로 그 사이 번호가 다른 프로그램에 다시 주어질 수 있고, 서버가 갑자기 끝나면 Postgres를 끌 쪽이 남지 않습니다. 켜기는 launchTree(@babojubot/process), 끄기와 끝의 확인은 그 트리의 stop(), 남이 폴더를 쥐었는지는 awaitClusterUse(cluster-use.ts)로 하세요. 사용자에게도 이 명령으로 끄라고 하지 않고, 폴더를 쓰는 인스턴스가 있는지 확인하라고 알립니다.",
     },
   },
   create(context) {

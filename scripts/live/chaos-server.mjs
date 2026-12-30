@@ -363,7 +363,7 @@ export function chaosServer({
       homeFailure: undefined,
     };
     const { openEphemeralDatabase } = await import("@babojubot/db");
-    const { awaitClusterUse, earlierEndMs } =
+    const { awaitClusterUse, earlierReleaseMs, notReleased } =
       await import("@babojubot/db/admin");
     const pgDir = path.join(home, "postgres");
     await cleanUpScene({
@@ -380,11 +380,10 @@ export function chaosServer({
               const found = await awaitClusterUse(pgDir, 0);
               leftovers.postgres = found.state === "held";
               // 서버를 잃은 감독 실행기가 끈다. 놓인 것을 보지 못하면 홈을 남긴다.
-              const seen = await awaitClusterUse(pgDir, earlierEndMs);
-              if (
-                seen.state !== "released" &&
-                seen.state !== "never-initialised"
-              )
+              const seen = notReleased(
+                await awaitClusterUse(pgDir, earlierReleaseMs)
+              );
+              if (seen)
                 throw new ChaosServerFailure(
                   { code: "POSTGRES_UNCONFIRMED", state: seen.state },
                   "cause" in seen ? { cause: seen.cause } : undefined

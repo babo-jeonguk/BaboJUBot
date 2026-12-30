@@ -9,7 +9,7 @@ import { failureOf, testFolders } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { withClient } from "./client.ts";
-import { logName } from "./cluster-end.ts";
+import { logName } from "./cluster-use.ts";
 import {
   EmbeddedPostgresFailure,
   clusterUrl,

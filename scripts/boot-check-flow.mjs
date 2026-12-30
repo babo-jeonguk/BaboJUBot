@@ -57,7 +57,7 @@ export async function runBootCheckFlow({
   close,
   expectClosed,
   stopServers,
-  expectPostgresEnd,
+  expectPostgresReleased,
   removeFolder,
 }) {
   let handle;
@@ -108,11 +108,11 @@ export async function runBootCheckFlow({
       }
     },
     // 끄기가 모두 성공해야 폴더를 지운다: 끄지 못한 프로세스가 쓰는 폴더는 남긴다.
-    // Postgres는 서버가 끝나면 스스로 끝나므로, 서버를 모두 끈 뒤 그 끝만 본다.
+    // Postgres는 서버가 끝나면 스스로 끝나므로, 서버를 모두 끈 뒤 폴더를 놓았는지만 본다.
     async () => {
       try {
         await attemptAll(
-          [closeOpened, ...stopServers(), expectPostgresEnd],
+          [closeOpened, ...stopServers(), expectPostgresReleased],
           "the boot check could not stop everything it started"
         );
         await removeFolder();

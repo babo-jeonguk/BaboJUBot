@@ -24,6 +24,25 @@ export type ClusterUse =
   | { state: "no-evidence" }
   | { state: "unreadable"; cause: unknown };
 
+/** 폴더가 놓인 것을 보지 못한 답: 아직 쥔 프로세스가 있음, 볼 통로가 없음, 보지 못함. */
+export type NotReleased = Exclude<
+  ClusterUse,
+  { state: "released" | "never-initialised" }
+>;
+
+/** 놓인 것을 보지 못했으면 그 답을, 놓였거나 쥔 적이 없으면 `undefined`를 준다. */
+export function notReleased(seen: ClusterUse): NotReleased | undefined {
+  switch (seen.state) {
+    case "released":
+    case "never-initialised":
+      return undefined;
+    case "held":
+    case "no-evidence":
+    case "unreadable":
+      return seen;
+  }
+}
+
 export const ownerSuffix = ".owner";
 export const logName = "postgres.log";
 
@@ -118,7 +137,7 @@ export function lookAtLog(dataDir: string): ClusterUse {
 }
 
 /** 통로를 만든다(있으면 그대로). cluster를 만들기 전에만 부른다: 이미 있는 cluster의 Postgres는 새 통로를 쥐지 않아 놓은 것으로 보인다. */
-export async function prepareClusterEnd(dataDir: string): Promise<void> {
+export async function prepareClusterUse(dataDir: string): Promise<void> {
   if (windows) return;
   const pipe = pipeOf(dataDir);
   await orWithoutPipe(dataDir, async () => {
@@ -139,7 +158,7 @@ export async function prepareClusterEnd(dataDir: string): Promise<void> {
 }
 
 /** 새 Postgres에 물려줄 통로의 쓰는 쪽. 부른 쪽이 Postgres를 띄운 뒤 닫는다. 통로가 없으면 만들지 않으며, 그 cluster를 누가 쥐었는지는 볼 수 없다. */
-export async function holdClusterEnd(
+export async function holdClusterUse(
   dataDir: string
 ): Promise<number | undefined> {
   if (windows) return undefined;
@@ -170,8 +189,8 @@ function orWithoutPipe<T>(
       }
       diagnostic(
         "error",
-        "db.cluster-end-unwatched",
-        "the end of this embedded Postgres cannot be confirmed; if its folder is temporary, it will be left",
+        "db.cluster-use-unwatched",
+        "what holds the folder of this embedded Postgres cannot be seen; if the folder is temporary, it will be left",
         { fields: { dataDir }, cause: error }
       );
     }

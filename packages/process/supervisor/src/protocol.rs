@@ -1461,7 +1461,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
     }
 
-    // The end of embedded Postgres is seen by this (`packages/db/src/cluster-end.ts`).
+    // Whether embedded Postgres holds its folder is seen by this (`packages/db/src/cluster-use.ts`).
     #[cfg(windows)]
     #[test]
     fn an_open_output_keeps_its_name_unlike_a_file_opened_with_shared_delete() {

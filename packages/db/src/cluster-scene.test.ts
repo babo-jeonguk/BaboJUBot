@@ -11,11 +11,11 @@ import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   awaitClusterUse,
-  holdClusterEnd,
+  holdClusterUse,
   logName,
   ownerDir,
-  prepareClusterEnd,
-} from "./cluster-end.ts";
+  prepareClusterUse,
+} from "./cluster-use.ts";
 import { startEmbeddedCluster } from "./client.ts";
 import {
   ClusterReleaseUnconfirmed,
@@ -41,7 +41,7 @@ declare module "@babojubot/process/test-support" {
 const ran = vi.hoisted(() => ({
   commands: [] as (readonly string[])[],
   /** 있으면 제품과 도움이 준 상한 대신 놓기를 기다릴 짧은 상한. */
-  endLimitMs: undefined as number | undefined,
+  releaseLimitMs: undefined as number | undefined,
   /** 있으면 이 파일을 읽을 때마다 부른다. 읽기는 진짜로 한다. */
   watchedRead: undefined as { file: string; read: () => void } | undefined,
 }));
@@ -55,11 +55,11 @@ vi.mock("node:fs/promises", async (original) => {
   });
   return { ...real, readFile, default: { ...real, readFile } };
 });
-vi.mock("./cluster-end.ts", async (original) => {
-  const real = await original<typeof import("./cluster-end.ts")>();
+vi.mock("./cluster-use.ts", async (original) => {
+  const real = await original<typeof import("./cluster-use.ts")>();
   const useWithin: typeof real.awaitClusterUse = (dataDir, limitMs) => {
-    const { endLimitMs = limitMs } = ran;
-    return real.awaitClusterUse(dataDir, Math.min(limitMs, endLimitMs));
+    const { releaseLimitMs = limitMs } = ran;
+    return real.awaitClusterUse(dataDir, Math.min(limitMs, releaseLimitMs));
   };
   return { ...real, awaitClusterUse: useWithin };
 });
@@ -89,7 +89,7 @@ const fixture = <T>(work: () => T | Promise<T>): Promise<T> =>
 const folder = () =>
   owner.within(owner.make("babojubot-cluster-scene-"), "CLUSTER_SCENE_FIXTURE");
 
-/** Postgres가 돌 수 있는 폴더로 보이게 한다. 통로는 `prepareClusterEnd`로 따로 둔다. */
+/** Postgres가 돌 수 있는 폴더로 보이게 한다. 통로는 `prepareClusterUse`로 따로 둔다. */
 const lookLikeCluster = (dataDir: string) =>
   fixture(() => {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -130,7 +130,7 @@ const holding = (dataDir: string) =>
   owner.within(
     owner.acquire(
       async () => ({
-        held: present(await holdClusterEnd(dataDir), "the writing end"),
+        held: present(await holdClusterUse(dataDir), "the writing end"),
       }),
       async ({ held }) => fs.closeSync(held),
       "the held pipe"
@@ -141,7 +141,7 @@ const holding = (dataDir: string) =>
 /** 통로는 있고 아직 아무도 쥐지 않은 cluster 폴더. */
 async function quietCluster(dataDir: string) {
   await lookLikeCluster(dataDir);
-  await fixture(() => prepareClusterEnd(dataDir));
+  await fixture(() => prepareClusterUse(dataDir));
 }
 
 it(
@@ -229,9 +229,9 @@ it(
     ownCluster(rounds.owner, dataDir);
     await quietCluster(dataDir);
     await holding(dataDir);
-    ran.endLimitMs = 100;
+    ran.releaseLimitMs = 100;
     owner.atClose(() => {
-      ran.endLimitMs = undefined;
+      ran.releaseLimitMs = undefined;
     });
     expect(await rounds.settle()).toEqual([
       failureOf(AggregateError, {

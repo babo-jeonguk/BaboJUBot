@@ -3,7 +3,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import { awaitClusterUse, type ClusterUse } from "@babojubot/db/admin";
+import {
+  awaitClusterUse,
+  notReleased,
+  type ClusterUse,
+  type NotReleased,
+} from "@babojubot/db/admin";
 import { realClock } from "@babojubot/process";
 import {
   observeWithin,
@@ -12,7 +17,7 @@ import {
   reportAfter,
 } from "@babojubot/process/test-cleanup";
 import { OutputLines, stageTierMs } from "@babojubot/process/test-support";
-import { openClusterUse, type OpenClusterUse } from "@babojubot/db/cluster-end";
+import { openClusterUse, type OpenClusterUse } from "@babojubot/db/cluster-use";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -22,8 +27,8 @@ declare module "@babojubot/process/test-support" {
     WEB_SERVER_READY: Record<string, never>;
     /** 서버 프로세스의 종료. */
     WEB_SERVER_EXIT: Record<string, never>;
-    /** 서버의 내장 Postgres가 끝나기까지. */
-    WEB_SERVER_POSTGRES_END: Record<string, never>;
+    /** 서버의 내장 Postgres가 폴더를 놓기까지. */
+    WEB_SERVER_POSTGRES_USE: Record<string, never>;
   }
 }
 
@@ -58,7 +63,7 @@ type FolderKeptReason =
   | {
       kind: "postgres_unconfirmed";
       dataDir: string;
-      why: Exclude<ClusterUse["state"], "released" | "never-initialised">;
+      why: NotReleased["state"];
     };
 
 /** `output`은 그때까지 받은 서버의 stdout·stderr다. */
@@ -88,19 +93,6 @@ export type ServerProcessFailureDetail =
   | { code: "END_UNSEEN"; label: string; pid: number | undefined }
   /** 뜬 서버의 임시 내장 Postgres 폴더가 하나가 아니다. */
   | { code: "POSTGRES_COUNT"; label: string; dataDirs: string[] };
-
-/** 폴더가 놓인 것을 보지 못한 답. 놓였거나 쥔 적이 없으면 없다. */
-function notReleased(seen: ClusterUse) {
-  switch (seen.state) {
-    case "released":
-    case "never-initialised":
-      return undefined;
-    case "held":
-    case "no-evidence":
-    case "unreadable":
-      return seen;
-  }
-}
 
 const exitNamed = ({ code, signal }: Exit) => `code ${code}, signal ${signal}`;
 
@@ -230,13 +222,13 @@ export async function startServerProcess(
     ready?: true;
     exit?: Exit;
     stopped?: true;
-    /** 뜬 Postgres의 폴더와 그 끝. 폴더가 지워진 뒤에도 답한다. */
+    /** 뜬 Postgres의 폴더와 그것을 쥔 것. 폴더가 지워진 뒤에도 답한다. */
     postgres?: OpenClusterUse & { dataDir: string };
   } = {};
   const heardExit = () => state.exit;
   owner.own(
     async () => state.postgres?.close(),
-    `${label}의 내장 Postgres의 끝`
+    `${label}의 내장 Postgres가 폴더를 놓았는지 보는 것`
   );
 
   // 정리는 맡긴 차례의 거꾸로 돈다. 사이에 기다림을 두지 않아, 띄운 서버가 맡기지 않은 채 남는 때가 없다.
@@ -415,7 +407,7 @@ export async function startServerProcess(
                 [dataDir, await postgresUse.awaitUse(dataDir, limitMs)] as const
             )
           ),
-          "WEB_SERVER_POSTGRES_END"
+          "WEB_SERVER_POSTGRES_USE"
         );
         for (const [dataDir, use] of answers) uses.set(dataDir, use);
       },

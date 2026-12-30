@@ -65,7 +65,7 @@ Phase 1 Memory Port consists of a `core` interface and a minimal `db` implementa
 - **Layer import scoping (`product/package-import-scope`):** Restricts which entry points each layer may import, evaluated by resolved target file. A package's own product code importing its entry file by package name or relative path follows the same allowlist, while relative imports of internal modules re-exported by the entry point remain allowed.
 - **Lightweight failure entry point:** `@babojubot/contracts/failure` exports only failure-classification helpers so lightweight spawned test scripts avoid loading Zod schemas.
 - **Diagnostic entry point:** `@babojubot/contracts/diagnostic` writes one line per diagnostic, `[group.event] fixed text {fields} (cause code)`. A cause that combines several failures gives their codes joined as `A+B`. It depends only on `failure.ts`, so helper processes can load it too.
-- **DB entry points:** `@babojubot/db` (product code), `/testing` and `/test-cluster` (tests), `/admin` (`withClient`, `agentSessions` for incident reproduction and live-model test scripts; for tools that wait on embedded Postgres, its stop/start limits such as `fastStopGraceMs` and `startLimitMs`, and `awaitClusterUse`, which tells whether anything still holds its folder), and `/cluster-end` (`openClusterUse`, the same check for tests that go on looking after the folder is removed). The web E2E tests take only these two functions. Product code may import only `@babojubot/db`.
+- **DB entry points:** `@babojubot/db` (product code), `/testing` and `/test-cluster` (tests), `/admin` (`withClient`, `agentSessions` for incident reproduction and live-model test scripts; for tools that wait on embedded Postgres, its stop/start limits such as `fastStopGraceMs` and `startLimitMs`, and `awaitClusterUse`, which tells whether anything still holds its folder, with `notReleased`, which picks the answers that keep a folder), and `/cluster-use` (`openClusterUse`, the same check for tests that go on looking after the folder is removed). The web E2E tests take only these three functions. Product code may import only `@babojubot/db`.
 - **Runtime entry points:** `@babojubot/runtime` (product code), `/testing` and `/runtime-contract` (tests), and `/docker-fixture` (the script that prepares the Docker test image). `@babojubot/db` never imports `@babojubot/runtime`, even in tests.
 
 ### Process and Files Dependency Direction
@@ -107,7 +107,7 @@ All other callers terminate spawned process trees solely through the `stop()` ha
 
 A cleanup that ends what a Run left accepts only a Run that has ended: `LeftRun`, made by `unconfirmedEnd` when a stop is refused, or a record an earlier server wrote. A live Run of this server has neither, so a recheck cannot end it.
 
-The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. Embedded Postgres follows the same rule: its supervisor is the only one that stops it, and a start that finds a Postgres still holding the data folder waits for its end and then refuses, without signalling it.
+The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. Embedded Postgres follows the same rule: its supervisor is the only one that stops it, and a start that finds a Postgres still holding the data folder waits for the folder to be let go and then refuses, without signalling it.
 
 ## Seams
 

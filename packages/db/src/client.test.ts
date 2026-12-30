@@ -16,13 +16,13 @@ import { describe, expect, it, vi } from "vitest";
 import { ephemeralCluster, openDatabase } from "./client.ts";
 import {
   awaitClusterUse,
-  holdClusterEnd,
+  holdClusterUse,
   ownerDir,
-  prepareClusterEnd,
-} from "./cluster-end.ts";
+  prepareClusterUse,
+} from "./cluster-use.ts";
 import {
-  clusterEndMs,
-  earlierEndMs,
+  clusterReleaseMs,
+  earlierReleaseMs,
   EmbeddedPostgresFailure,
   startEmbeddedCluster,
   type EmbeddedCluster,
@@ -165,8 +165,8 @@ vi.mock("@babojubot/process", async (original) => {
 const seen = vi.hoisted(() => ({
   looks: [] as { dataDir: string; limitMs: number }[],
 }));
-vi.mock("./cluster-end.ts", async (original) => {
-  const real = await original<typeof import("./cluster-end.ts")>();
+vi.mock("./cluster-use.ts", async (original) => {
+  const real = await original<typeof import("./cluster-use.ts")>();
   const lookedAtUse: typeof real.awaitClusterUse = (dataDir, limitMs) => {
     const { earlierLimitMs = limitMs } = holds;
     seen.looks.push({ dataDir, limitMs });
@@ -518,17 +518,17 @@ describe("embedded Postgres lifetime", () => {
         "CLIENT_FIXTURE_IO"
       );
       const dataDir = path.join(root, "data");
-      // 제품의 통로가 없으므로, 이 시험의 통로를 Postgres에 물려주어 그 끝을 본다.
+      // 제품의 통로가 없으므로, 이 시험의 통로를 Postgres에 물려주어 폴더를 놓았는지 본다.
       const witness = path.join(root, "witness");
       await fixture(async () => {
         fs.mkdirSync(dataDir);
         fs.mkdirSync(ownerDir(witness));
-        await prepareClusterEnd(witness);
+        await prepareClusterUse(witness);
       });
       const written = await owner.within(
         owner.acquire(
           async () => ({
-            held: present(await holdClusterEnd(witness), "the writing end"),
+            held: present(await holdClusterUse(witness), "the writing end"),
           }),
           async ({ held }) => fs.closeSync(held),
           "the writing end given to Postgres"
@@ -569,17 +569,17 @@ describe("embedded Postgres lifetime", () => {
       ).toEqual(["present", "present"]);
       expect(warned.seen()).toEqual([
         {
-          event: "db.cluster-end-unwatched",
+          event: "db.cluster-use-unwatched",
           fields: { dataDir },
           cause: "ENOENT",
         },
       ]);
       // 모두 끝난 것을 이 시험이 따로 본 뒤 아무도 쥐지 않은 통로를 두어, 정리의 정지가 폴더를 지우게 한다.
       expect(
-        await status(() => awaitClusterUse(witness, clusterEndMs))
+        await status(() => awaitClusterUse(witness, clusterReleaseMs))
       ).toEqual({ state: "released" });
       vi.unstubAllEnvs();
-      await fixture(() => prepareClusterEnd(dataDir));
+      await fixture(() => prepareClusterUse(dataDir));
     }
   );
 
@@ -703,7 +703,7 @@ describe("a Postgres left by a killed process", () => {
     expect(await startedAt(url)).toBe(running);
   });
 
-  // 자식이 Postgres를 띄운 뒤 준비 줄 전에 죽어도 정리는 그 Postgres가 끝난 것을 본 뒤에 폴더를 지운다.
+  // 자식이 Postgres를 띄운 뒤 준비 줄 전에 죽어도 정리는 그 Postgres가 폴더를 놓은 것을 본 뒤에 지운다.
   it("sees the end of the Postgres a child started when the child dies before its ready line", async () => {
     const dataDir = await acquireClusterFolder(owner);
     const rounds = testedRoundsOn(owner, realClock, "process");
@@ -744,7 +744,7 @@ describe("a Postgres left by a killed process", () => {
       console.log("ready");
     `);
     const owners = `${dataDir}.owner`;
-    // 그 폴더에는 Postgres의 끝을 알리는 통로도 있다.
+    // 그 폴더에는 쥔 것을 보는 통로도 있다.
     const generation = only(
       await fixture(() =>
         fs.readdirSync(owners).filter((name) => name !== "alive")
@@ -855,7 +855,7 @@ describe("a Postgres left by a killed process", () => {
         code: "EMBEDDED_POSTGRES_UNCONFIRMED",
         why: "held",
       });
-      expect(limitsGivenTo(dataDir)).toEqual([0, earlierEndMs]);
+      expect(limitsGivenTo(dataDir)).toEqual([0, earlierReleaseMs]);
       await owner.end(holding);
       await owner.end(await acquireEmbeddedDatabase(owner, options));
     }
@@ -876,7 +876,7 @@ describe("a Postgres left by a killed process", () => {
       await owner.end(handle);
       expect(await fixture(() => entryState(pipe))).toBe("absent");
       // 닫기가 끝을 확인했다. 지운 통로를 되돌려 이 시험의 정리가 폴더를 볼 수 있게 한다.
-      await fixture(() => prepareClusterEnd(cluster.dataDir));
+      await fixture(() => prepareClusterUse(cluster.dataDir));
     }
   );
 
@@ -1186,7 +1186,7 @@ async function recordOwner(
 ) {
   await fixture(async () => {
     const dir = `${dataDir}.owner`;
-    // 통로는 둔다: 그 폴더를 쓰던 Postgres의 끝은 기록을 바꿔도 그대로 보인다.
+    // 통로는 둔다: 그 폴더를 쥔 것은 기록을 바꿔도 그대로 보인다.
     fs.mkdirSync(dir, { recursive: true });
     for (const name of fs.readdirSync(dir))
       if (name !== "alive") fs.rmSync(path.join(dir, name));
@@ -1213,7 +1213,7 @@ async function temporaryClusters() {
   return ownTemporaryClusters(owner, base);
 }
 
-/** 임시 cluster를 켠 프로세스를 강제로 끝내고, 그 Postgres가 스스로 끝난 것을 본다. */
+/** 임시 cluster를 켠 프로세스를 강제로 끝내고, 그 폴더가 놓인 것을 본다. */
 async function killedTemporary(
   clusters: Awaited<ReturnType<typeof temporaryClusters>>
 ) {
@@ -1232,7 +1232,7 @@ const holdingEnd = (dataDir: string) =>
   owner.within(
     owner.acquire(
       async () => ({
-        held: present(await holdClusterEnd(dataDir), "the writing end"),
+        held: present(await holdClusterUse(dataDir), "the writing end"),
       }),
       async ({ held }) => fs.closeSync(held),
       "the held pipe"

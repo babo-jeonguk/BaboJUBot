@@ -10,8 +10,9 @@ import {
 import { attemptEach } from "@babojubot/contracts";
 import {
   awaitClusterUse,
-  clusterEndMs,
-  earlierEndMs,
+  notReleased,
+  clusterReleaseMs,
+  earlierReleaseMs,
   lastRunLog,
 } from "@babojubot/db/admin";
 import {
@@ -115,8 +116,8 @@ function expectCleanStart(label) {
  * @param {import("./boot-check-output.ts").BootCheckFailureResult} result
  */
 async function expectReleased(limitMs, result) {
-  const seen = await awaitClusterUse(dataDir, limitMs);
-  if (seen.state === "released" || seen.state === "never-initialised") return;
+  const seen = notReleased(await awaitClusterUse(dataDir, limitMs));
+  if (seen === undefined) return;
   throw new BootCheckFailure(result, {
     ...("cause" in seen && { cause: seen.cause }),
     detail: `the folder of Postgres: ${seen.state}`,
@@ -141,7 +142,7 @@ function expectNormalStop() {
 }
 
 /** 다 끈 뒤의 확인: 서버를 잃은 실행기가 Postgres를 끄는 중일 수 있어 그 상한까지 기다린다. */
-const expectPostgresEnd = () =>
+const expectPostgresReleased = () =>
   expectReleased(cleanupTimeoutMs, {
     code: "POSTGRES_NOT_STOPPED",
     ms: cleanupTimeoutMs,
@@ -183,7 +184,7 @@ async function killServerAndExit(reason) {
   const failures = stops.flatMap((each) =>
     each.status === "rejected" ? [each.reason] : []
   );
-  failures.push(...(await attemptEach([expectPostgresEnd])));
+  failures.push(...(await attemptEach([expectPostgresReleased])));
   for (const failure of failures) {
     report(
       failure instanceof BootCheckFailure
@@ -193,7 +194,7 @@ async function killServerAndExit(reason) {
     note(inspect(failure));
   }
   report({ code: "FOLDER_LEFT", folder: home });
-  // 유예는 이 비상 정리가 시작되는 때다. 끝은 트리 끄기와 Postgres의 끝 기다리기의 제 상한이 정한다.
+  // 유예는 이 비상 정리가 시작되는 때다. 끝은 트리 끄기와 Postgres가 폴더를 놓기까지의 제 상한이 정한다.
   process.exit(await afterOutput(1, "urgent"));
 }
 
@@ -233,9 +234,9 @@ const { code } = await runBootCheckFlow({
   folder: home,
   serve: serveAndKill,
   expectSelfEnded: () =>
-    expectReleased(earlierEndMs, {
+    expectReleased(earlierReleaseMs, {
       code: "POSTGRES_OUTLIVED_SERVER",
-      ms: earlierEndMs,
+      ms: earlierReleaseMs,
     }),
   expectCleanStart,
   open: async () => {
@@ -259,12 +260,14 @@ const { code } = await runBootCheckFlow({
   },
   close: (handle) => handle.close(),
   expectClosed: async () => {
-    await expectReleased(clusterEndMs, { code: "STILL_RUNNING_AFTER_CLOSE" });
+    await expectReleased(clusterReleaseMs, {
+      code: "STILL_RUNNING_AFTER_CLOSE",
+    });
     expectNormalStop();
     report({ code: "CLOSED_NORMALLY" });
   },
   stopServers: () => servers.map((tree) => () => tree.stop()),
-  expectPostgresEnd,
+  expectPostgresReleased,
   // 내장 Postgres를 멈춘 직후 Windows가 잠깐 쥐는 파일을 기다리려고 다시 시도를 5번으로 둔다.
   // 이 서버는 실제 프로바이더 연결 없이 뜨므로(BABOJUBOT_PROVIDERS 빈 값) 프로바이더 프로그램과 그 복구 기록은 생기지 않는다.
   removeFolder: () => removeFolderWithin(home, { retries: 5 }),

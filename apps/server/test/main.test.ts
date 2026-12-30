@@ -240,14 +240,14 @@ ${member.code}`,
     );
     await child.ready();
     await lifelines.connected("the group member");
-    const postgresEnd = watchClusterUse(owner, onlyCluster(clusters));
+    const postgresUse = watchClusterUse(owner, onlyCluster(clusters));
     present(child.stdin, "the terminal's input").write(`${ask}\n`);
     const { code } = await waitExit(child);
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
     expect(await owner.wait(heard, "MAIN_MEMBER_REPORT")).toBe(signal);
-    expect(postgresEnd()).toEqual({ state: "released" });
+    expect(postgresUse()).toEqual({ state: "released" });
   }
 );
 
@@ -468,14 +468,14 @@ it("finishes its own shutdown on a stop request from the parent and leaves no te
     { ipc: true }
   );
   await child.ready();
-  const postgresEnd = watchClusterUse(owner, onlyCluster(clusters));
-  expect(postgresEnd()).toMatchObject({ state: "held" });
+  const postgresUse = watchClusterUse(owner, onlyCluster(clusters));
+  expect(postgresUse()).toMatchObject({ state: "held" });
   child.send(stopRequest);
   const { code } = await waitExit(child);
   await outputClosed(child);
   expect(code, child.stderrText()).toBe(0);
   expect(child.stderrText()).toBe("");
-  expect(postgresEnd()).toEqual({ state: "released" });
+  expect(postgresUse()).toEqual({ state: "released" });
   expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
 });
 
@@ -488,13 +488,13 @@ it("finishes its own shutdown when the parent's channel closes", async () => {
     { ipc: true }
   );
   await child.ready();
-  const postgresEnd = watchClusterUse(owner, onlyCluster(clusters));
+  const postgresUse = watchClusterUse(owner, onlyCluster(clusters));
   child.disconnect();
   const { code } = await waitExit(child);
   await outputClosed(child);
   expect(code, child.stderrText()).toBe(0);
   expect(child.stderrText()).toBe("");
-  expect(postgresEnd()).toEqual({ state: "released" });
+  expect(postgresUse()).toEqual({ state: "released" });
   expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
 });
 

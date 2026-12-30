@@ -702,10 +702,10 @@ permissions:
     resource: "*/packages/contracts/src/testing.ts"
     effect: deny
   - action: edit
-    resource: "packages/db/src/cluster-end-support.ts"
+    resource: "packages/db/src/cluster-use-support.ts"
     effect: deny
   - action: edit
-    resource: "*/packages/db/src/cluster-end-support.ts"
+    resource: "*/packages/db/src/cluster-use-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/acquire-types-support.ts"

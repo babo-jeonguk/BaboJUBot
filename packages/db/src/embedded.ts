@@ -33,12 +33,13 @@ import {
 } from "@babojubot/process/remove-folder";
 import {
   awaitClusterUse,
-  holdClusterEnd,
+  holdClusterUse,
   logName,
+  notReleased,
   ownerDir,
   ownerSuffix,
-  prepareClusterEnd,
-} from "./cluster-end.ts";
+  prepareClusterUse,
+} from "./cluster-use.ts";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import { initialiseDataDir } from "./initdb.ts";
 import { candidatePort } from "./ports.ts";
@@ -76,11 +77,11 @@ export const fastStopGraceMs = 30_000;
 /** 이 프로세스가 정지하지 못하고 끝났을 때 실행기가 주는 유예. Windows의 실행기는 함께 끝나 주지 못한다. */
 const lostGraceMs = 10_000;
 /** 앞 프로세스가 켠 Postgres가 폴더를 놓기를 기다리는 상한: 그 실행기가 시작한 끄기의 가장 긴 상한이다. */
-export const earlierEndMs = supervisorEndMs(
+export const earlierReleaseMs = supervisorEndMs(
   Math.max(fastStopGraceMs, lostGraceMs)
 );
 /** 정지한 cluster의 폴더가 놓이기를 기다리는 상한. */
-export const clusterEndMs = 10_000;
+export const clusterReleaseMs = 10_000;
 /** 준비를 다시 보는 간격. */
 const lookAgainMs = 10;
 
@@ -122,7 +123,7 @@ export async function startEmbeddedCluster(
       if (!persistent) throw temporaryOverCluster(dataDir);
       await awaitEarlierRelease(dataDir);
     } else {
-      await prepareClusterEnd(dataDir);
+      await prepareClusterUse(dataDir);
       await initialiseDataDir(dataDir);
     }
   } catch (error) {
@@ -153,7 +154,7 @@ export async function startEmbeddedCluster(
     if (persistent) await releaseOwner(dataDir, lease);
     else {
       stopPhase = "removing its temporary folder";
-      await removeTemporary(dataDir, clusterEndMs);
+      await removeTemporary(dataDir, clusterReleaseMs);
     }
     stopPhase = "stopped";
   };
@@ -255,14 +256,14 @@ const hadContent = (error: unknown) =>
   error instanceof EmbeddedPostgresFailure &&
   error.detail.code === "EMBEDDED_INIT_TARGET_CONFLICT";
 
-/** 띄운 프로그램이 postmaster다. 이 프로세스가 끝나면 실행기가 끈다. 끝을 알릴 통로는 표준 입력으로 물려준다. */
+/** 띄운 프로그램이 postmaster다. 이 프로세스가 끝나면 실행기가 끈다. 폴더를 쥔 것을 볼 통로는 표준 입력으로 물려준다. */
 async function launchPostmaster(
   postgres: string,
   dataDir: string,
   log: string,
   args: readonly string[]
 ): Promise<LaunchedTree> {
-  const input = await holdClusterEnd(dataDir);
+  const input = await holdClusterUse(dataDir);
   try {
     return launchTree({
       command: [postgres],
@@ -403,9 +404,9 @@ async function awaitEarlierRelease(dataDir: string) {
       "warn",
       "db.earlier-postgres-awaited",
       "waiting for the Postgres of an earlier process to let go of its folder",
-      { fields: { dataDir, limitMs: earlierEndMs } }
+      { fields: { dataDir, limitMs: earlierReleaseMs } }
     );
-    seen = await awaitClusterUse(dataDir, earlierEndMs);
+    seen = await awaitClusterUse(dataDir, earlierReleaseMs);
   }
   switch (seen.state) {
     case "released":
@@ -507,8 +508,8 @@ async function removeTemporary(dataDir: string, releaseMs: number) {
   await attemptAll(
     [
       async () => {
-        const seen = await awaitClusterUse(dataDir, releaseMs);
-        if (seen.state !== "released" && seen.state !== "never-initialised")
+        const seen = notReleased(await awaitClusterUse(dataDir, releaseMs));
+        if (seen)
           throw new EmbeddedPostgresFailure(
             { code: "EMBEDDED_END_UNCONFIRMED", why: seen.state },
             `whether the temporary Postgres in ${dataDir} let go of its folder could not be confirmed, so the folder was left`,
