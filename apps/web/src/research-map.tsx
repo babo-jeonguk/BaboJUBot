@@ -64,6 +64,7 @@ import {
   useTasks,
   type MapEdit,
 } from "./api.ts";
+import { elementsOf } from "./elements.ts";
 import { Markdown } from "./markdown.tsx";
 import { useToast } from "./toast.tsx";
 import {
@@ -920,17 +921,17 @@ function MapWorkspace({
     if (wasOpen.current && !open && focusInPanel.current) {
       focusInPanel.current = false;
       const id = openedFrom.current;
+      const firstInMap = (selector: string) =>
+        canvas.current
+          ? elementsOf(HTMLElement, canvas.current, selector)[0]
+          : undefined;
       // 노드가 남았는지는 조회 결과로 본다. React Flow는 사라진 노드의 DOM을 한 박자 뒤에 지운다.
       const target =
         (id &&
           index.byId.has(id) &&
-          canvas.current?.querySelector<HTMLElement>(
-            `.react-flow__node[data-id="${CSS.escape(id)}"]`
-          )) ||
+          firstInMap(`.react-flow__node[data-id="${CSS.escape(id)}"]`)) ||
         (!id && addRoot.current) ||
-        canvas.current?.querySelector<HTMLElement>(
-          ".react-flow__controls-fitview"
-        );
+        firstInMap(".react-flow__controls-fitview");
       target?.focus();
     }
     wasOpen.current = open;

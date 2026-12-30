@@ -41,6 +41,7 @@ import {
   useStartConversation,
   type QueuedMessageCommand,
 } from "./api.ts";
+import { elementsOf } from "./elements.ts";
 import { Markdown } from "./markdown.tsx";
 import {
   afterListChange,
@@ -557,9 +558,9 @@ function useTranscriptScroll({
     if (!el || loadingOlder || !hasOlder) return;
     armed.current = false;
     const top = el.getBoundingClientRect().top;
-    const visible = [
-      ...el.querySelectorAll<HTMLElement>("[data-message-id]"),
-    ].find((m) => m.getBoundingClientRect().bottom > top);
+    const visible = elementsOf(HTMLElement, el, "[data-message-id]").find(
+      (m) => m.getBoundingClientRect().bottom > top
+    );
     const id = visible?.dataset.messageId;
     anchor.current =
       visible && id !== undefined
@@ -588,7 +589,9 @@ function useTranscriptScroll({
     });
     switch (change.scroll) {
       case "restore_anchor": {
-        const target = el.querySelector<HTMLElement>(
+        const [target] = elementsOf(
+          HTMLElement,
+          el,
           `[data-message-id="${CSS.escape(change.anchor.id)}"]`
         );
         if (target) {

@@ -8,6 +8,7 @@ import type {
   RunStatus,
 } from "@babojubot/contracts";
 import { useEffect, useId, useRef } from "react";
+import { elementsOf } from "./elements.ts";
 import "./agent-face.css";
 
 export type FaceMood = "idle" | "working" | "worried" | "sleepy";
@@ -431,7 +432,7 @@ function useLookAt(
     const svg = ref.current;
     if (!enabled || !svg) return;
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const pupils = () => svg.querySelectorAll<SVGGElement>(".face-pupil");
+    const pupils = () => elementsOf(SVGGElement, svg, ".face-pupil");
     const watch: Watcher = (px, py) => {
       const box = svg.getBoundingClientRect();
       if (!box.width) return;
