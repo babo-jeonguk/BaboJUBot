@@ -340,7 +340,7 @@ describe("embedded Postgres lifetime", () => {
       "POSTGRES_ENDED"
     );
     expect(exit).toEqual({ code: null, signal: "SIGKILL" });
-    // 실행기는 트리를 끄기 전에는 끝난 대표를 거두지 않고, 그동안 폴더를 쥔 것으로 보인다.
+    // 실행기는 이 프로세스가 정지를 청할 때까지 폴더를 함께 쥔다. 처음 청하는 것은 아래의 닫기다.
     expect(await status(cluster.look)).toEqual({ state: "held" });
 
     await owner.end(handle);

@@ -2,7 +2,7 @@
 // 예산 제한, 결과 판정, 증거 검사, 그리고 가짜 연결·임시 홈·임시 DB로 강제 종료·시간 초과·중단 뒤 정리를 본다.
 import { spawn } from "node:child_process";
 import http from "node:http";
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -71,6 +71,23 @@ import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { gatedRun } from "../../../scripts/live/test-fixtures/gated-run.ts";
 
 const owner = testFolders({ tier: "system" });
+
+/** 폴더가 놓이기를 기다리기 시작할 때마다 부른다. 한 번만 보는 것(상한 0)은 알리지 않는다. */
+const looks = vi.hoisted(() => ({
+  onWait: /** @type {((dataDir: string) => void) | undefined} */ (undefined),
+}));
+vi.mock("@babojubot/db/admin", async (original) => {
+  /** @type {typeof import("@babojubot/db/admin")} */
+  const real = await original();
+  return {
+    ...real,
+    /** @type {typeof real.awaitClusterUse} */
+    awaitClusterUse: (dataDir, limitMs, clock) => {
+      if (limitMs > 0) looks.onWait?.(dataDir);
+      return real.awaitClusterUse(dataDir, limitMs, clock);
+    },
+  };
+});
 
 const ids = scenes.map((s) => s.id);
 const launchAll = { scenes: ids, maxLiveRuns: 24 };
@@ -811,7 +828,7 @@ describe("chaos harness on a fake connection", () => {
         home = ctx.home;
         const org = await sceneTools.setupOrg(ctx, "Chaos hang");
         await sceneTools.startLongRun(ctx, org);
-        // 서버만 강제로 끝낸다. 내장 DB는 남는다.
+        // 서버만 강제로 끝낸다. 내장 DB는 감독 실행기가 끈다.
         await ctx.server.kill();
         postgresUse = watchClusterUse(owner, {
           dataDir: homePostgres(ctx.home),
@@ -835,7 +852,6 @@ describe("chaos harness on a fake connection", () => {
       postgresUse,
       "the watch of the scene's Postgres"
     );
-    expect(seenPostgresUse()).toMatchObject({ state: "held" });
     clock.advance(limits.sceneMs);
     const { summary } = await owner.within(run, "CHAOS_RUN");
     const [scene] = summary.scenes;
@@ -857,7 +873,8 @@ describe("chaos harness on a fake connection", () => {
       serverStopped: true,
       home: "removed",
       harness: "removed",
-      postgresLeft: true,
+      // 실행기가 정리보다 먼저 껐으면 거짓이다. 남은 것을 본 정리는 아래 `waits until the folder of a killed server`가 본다.
+      postgresLeft: expect.any(Boolean),
       providerRecordsFound: 0,
       providerRecordsLeft: 0,
       commandsSeen: 0,
@@ -1734,8 +1751,11 @@ describe("scene server cleanup", () => {
     }
   );
 
-  /** 임시 DB를 쓰는 실제 장면 서버를 띄워 강제로 끝낸다. 임시 DB는 이 시험의 임시 폴더에 생긴다. */
-  const killedTemporaryScene = async () => {
+  /**
+   * 실제 장면 서버를 띄운다. 임시 DB는 이 시험의 임시 폴더에 생긴다.
+   * @param {"persistent" | "ephemeral"} database
+   */
+  const startedScene = async (database) => {
     const temp = await owner.within(owner.make("bbjb-ct-"), "CHAOS_FOLDER");
     owner.restore(() => {
       vi.unstubAllEnvs();
@@ -1754,7 +1774,7 @@ describe("scene server cleanup", () => {
           home,
           harnessDir,
           connection: "fake-live",
-          database: "ephemeral",
+          database,
           readyMs: limits.serverReadyMs,
           timers: realClock,
           prepare: () => prepareSupervisor({ clock: realClock }),
@@ -1767,23 +1787,67 @@ describe("scene server cleanup", () => {
       cap: stageTierMs.boot,
       cancel: { endMs: limits.cleanupMs },
     });
-    const [made, ...others] = clusters.dataDirs();
+    const [made, ...others] =
+      database === "persistent" ? [homePostgres(home)] : clusters.dataDirs();
     expect(others).toEqual([]);
-    const dataDir = present(made, "the temporary Postgres of the scene");
+    const dataDir = present(made, "the Postgres of the scene");
     const seen = watchClusterUse(owner, { dataDir });
-    await owner.step("CHAOS_SERVER_KILLED", () => server.kill());
     return { server, clusters, dataDir, seen };
   };
+  const killed = (/** @type {{ kill: () => Promise<unknown> }} */ server) =>
+    owner.step("CHAOS_SERVER_KILLED", () => server.kill());
   const disposal = { cap: limits.cleanupMs };
 
   it(
-    "waits for the temporary Postgres of a killed server to let go, and removes it",
+    "removes the temporary Postgres of a killed server",
     needs("fifo"),
     async () => {
-      const { server, clusters, seen } = await killedTemporaryScene();
-      expect(seen()).toEqual({ state: "held" });
+      const { server, clusters, seen } = await startedScene("ephemeral");
+      await killed(server);
       await owner.step("CHAOS_SCENE_DISPOSE", () => server.dispose(), disposal);
+      expect(seen()).toEqual({ state: "released" });
       expect(clusters.dataDirs()).toEqual([]);
+    }
+  );
+
+  // 감독 실행기가 놓는 때는 정할 수 없다. 이 시험이 같은 통로를 함께 쥐고, 정리가 기다리기 시작한 뒤에 놓는다.
+  it.each(/** @type {const} */ (["persistent", "ephemeral"]))(
+    "waits until the folder of a killed server's %s Postgres is let go, and removes it",
+    needs("fifo"),
+    async (database) => {
+      const { server, dataDir, seen } = await startedScene(database);
+      const held = owner.acquire(
+        () => ({ fd: openSync(`${dataDir}.owner/alive`, "r+") }),
+        async ({ fd }) => closeSync(fd),
+        "the pipe held with Postgres"
+      );
+      await killed(server);
+      const waits = owner.signal();
+      looks.onWait = (looked) => {
+        if (looked === dataDir) waits.fire();
+      };
+      owner.atClose(() => {
+        looks.onWait = undefined;
+      });
+      const disposing = owner.acquire(
+        () => server.dispose(),
+        "ends by itself",
+        "the disposal of the scene server",
+        disposal
+      );
+      await owner.wait(waits.arrived, "CHAOS_RELEASE_AWAITED", {
+        unless: disposing,
+      });
+      expect(seen()).toEqual({ state: "held" });
+      expect(entryState(dataDir)).toBe("present");
+      await owner.end(held);
+      expect(
+        await owner.within(disposing, "CHAOS_SCENE_DISPOSE")
+      ).toMatchObject({
+        postgres: database === "persistent",
+        home: "removed",
+      });
+      expect(entryState(dataDir)).toBe("absent");
     }
   );
 
@@ -1791,11 +1855,22 @@ describe("scene server cleanup", () => {
     "fails the cleanup when the product left the temporary Postgres of a killed server",
     needs("fifo"),
     async () => {
-      const { server, clusters, dataDir } = await killedTemporaryScene();
+      const { server, clusters, dataDir } = await startedScene("ephemeral");
+      await killed(server);
       // 증거가 없으면 놓였는지 볼 수 없어, 제품은 폴더를 남기고 알리기만 한다. 되돌려 두면 이 시험의 정리가 다시 치운다.
       const evidence = `${dataDir}.owner/alive`;
       const aside = `${dataDir}.aside`;
-      await owner.step("CHAOS_FOLDER", () => rename(evidence, aside));
+      const moved = await owner.within(
+        owner.acquire(
+          async () => {
+            await rename(evidence, aside);
+            return { back: () => rename(aside, evidence) };
+          },
+          ({ back }) => back(),
+          "the moved evidence"
+        ),
+        "CHAOS_FOLDER"
+      );
       const disposing = owner.acquire(
         () => server.dispose(),
         "ends by itself",
@@ -1803,7 +1878,7 @@ describe("scene server cleanup", () => {
         disposal
       );
       const failure = await owner.rejection(disposing, "CHAOS_SCENE_DISPOSE");
-      await owner.step("CHAOS_FOLDER", () => rename(aside, evidence));
+      await owner.end(moved);
       expect(failure).toEqual(
         failureOf(ChaosServerFailure, {
           detail: { code: "TEMPORARY_POSTGRES_KEPT", dataDirs: [dataDir] },

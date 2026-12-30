@@ -21,6 +21,8 @@ declare module "@babojubot/process/test-support" {
     CHAOS_SCENE_SERVER: Record<string, never>;
     /** 장면 서버의 정리(`dispose`)가 끝나기까지. */
     CHAOS_SCENE_DISPOSE: Record<string, never>;
+    /** 장면 서버의 정리가 폴더가 놓이기를 기다리기 시작하기까지. */
+    CHAOS_RELEASE_AWAITED: Record<string, never>;
     /** 장면 서버의 시작이 끝나거나 거절되기까지. */
     CHAOS_SERVER_START: Record<string, never>;
     /** 장면 서버가 서버 프로그램을 띄우기까지. */
