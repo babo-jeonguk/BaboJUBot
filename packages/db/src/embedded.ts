@@ -101,13 +101,13 @@ export const temporaryPrefix = "babojubot-pg-";
 type Owner = { pid: number; persistent: boolean; handle?: string };
 type OwnerConnection = { handle: string; server: net.Server };
 /** 폴더 하나의 주인 자격. 그 폴더의 기록을 내려놓고 연결을 닫고 임시 폴더를 지우는 일은 이것으로만 한다. */
-type Lease = {
+type Lease = Readonly<{
   dataDir: string;
   persistent: boolean;
   generation: number;
   previous: Owner | undefined;
   connection: OwnerConnection;
-};
+}>;
 
 /** `stop`이 돌아오면 postgres는 끝났다. `stopping`은 정리 시한이 지났을 때 어디서 멈췄는지 알린다. */
 export type EmbeddedCluster = {
