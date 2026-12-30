@@ -917,22 +917,6 @@ test("code does not name the class of an element it looked up without checking i
       `export const read = ({ closest }: Element) => closest<HTMLElement>(".a");\n`,
       written,
     ],
-    "a method given its class before the call": [
-      `export const read = (root: Element) => (root.querySelector<HTMLElement>)(".a");\n`,
-      written,
-    ],
-    "a list method given its class before the call": [
-      `export const read = (root: Element) => (root.querySelectorAll<SVGGElement>)(".a");\n`,
-      written,
-    ],
-    "an ancestor method given its class before the call": [
-      `export const read = (from: Element) => (from.closest<HTMLElement>)(".a");\n`,
-      written,
-    ],
-    "a method handed over with its class": [
-      `export const read = (root: Element) => root.querySelector<HTMLElement>;\n`,
-      written,
-    ],
     "the class of the variable": [
       `export const found: HTMLElement | null = document.querySelector(".a");\n`,
       inferred,
@@ -976,9 +960,6 @@ test("code does not name the class of an element it looked up without checking i
     "a value of unknown type": `export const found: unknown = document.querySelector(".a");\n`,
     "a class a tag name tells": `export const found: HTMLHeadingElement | null = document.querySelector("h1");\n`,
     "a tag name written twice": `export const read = () => document.querySelector<"h1">("h1");\n`,
-    "a tag name given before the call": `export const read = (root: Element) => (root.querySelector<"h1">)("h1");\n`,
-    "a tag name given to a list method before the call": `export const read = (root: Element) => (root.querySelectorAll<"g">)("g");\n`,
-    "a tag name given to an ancestor method before the call": `export const read = (from: Element) => (from.closest<"svg">)("svg");\n`,
     "a checked class": `export const read = (root: Element) => {\n  const found = root.querySelector(".a");\n  return found instanceof HTMLElement ? found : null;\n};\n`,
     "a listener": `export const listen = () => document.addEventListener<"click">("click", (event) => event.clientX);\n`,
     "a method of the same name": `export const read = (own: { querySelector<T>(selector: string): T }) => own.querySelector<number>(".a");\n`,

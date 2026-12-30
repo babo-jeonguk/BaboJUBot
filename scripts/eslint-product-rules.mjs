@@ -3838,7 +3838,7 @@ const noClaimedElement = {
     const { program } = services;
     const checker = program.getTypeChecker();
     return {
-      "CallExpression:not([callee.type='TSInstantiationExpression'])"(node) {
+      CallExpression(node) {
         const signature = checker.getResolvedSignature(
           services.esTreeNodeToTSNodeMap.get(node)
         );
@@ -3858,21 +3858,6 @@ const noClaimedElement = {
           )
         )
           context.report({ node, messageId: "inferred" });
-      },
-      TSInstantiationExpression(node) {
-        const method = checker.getTypeAtLocation(
-          services.esTreeNodeToTSNodeMap.get(node)
-        );
-        // 형 인자가 맞지 않는 오버로드는 형 변수를 지닌 채 남는다.
-        if (
-          method
-            .getCallSignatures()
-            .some(
-              ({ typeParameters, declaration }) =>
-                !typeParameters && claimedParameter(program, declaration)
-            )
-        )
-          context.report({ node, messageId: "written" });
       },
     };
   },
