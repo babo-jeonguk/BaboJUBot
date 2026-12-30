@@ -1019,6 +1019,7 @@ describe("a Postgres left by a killed process", () => {
   );
 
   // 주인 기록과 잠금 파일이 지워진 채 도는 Postgres다. 새 Postgres는 그것이 쥔 공유 메모리로 안다.
+  // 그 앞 Postgres는 1분마다 잠금 파일을 살펴 없으면 스스로 끝나므로(`postmaster.c`의 `ServerLoop`) 시험은 그 안에 끝나야 한다.
   it(
     "tells that the shared memory refused the start when the lock file is gone",
     needs("fifo"),
