@@ -232,7 +232,7 @@ Server (Node.js)
    │       marker <value> / recorded <pid> <start> / clean
    │       stop <grace ms>
    │    <- babojubot-supervisor <v> <start> <boot>
-   │       ok <pid> | failed: <why> | not-started <code>: <why>
+   │       ok <pid> | failed[ <code>]: <why> | not-started <code>: <why>
    │       exit <code> | exit-signal <name>
    │       ended[ <steps>: <what>] | supervisor-gone[ <steps>: <what>]
    │       left-program <place> <pid>[ <name>] ... left <reason>[ <counts>]: <what>
@@ -249,14 +249,14 @@ Rust Supervisor (own session; does NOT carry BABOJUBOT_PROCESS_LEASE)
   - **Supervisor → server:**
     - `babojubot-supervisor <protocol> <start> <boot>`: written first, before launching the program, reporting this Supervisor's protocol version, its own start time in the system's finest unit (Linux: clock ticks after boot; macOS: microseconds since the epoch; Windows: creation time in 100-nanosecond intervals since 1601), and the system's ID of this boot. `-` stands for a value the system does not have (Windows boot), `-:<code>` for one that could not be read. Restart recovery uses these values to distinguish this Supervisor from another process later.
     - `ok <pid>`: the program is running with process ID `<pid>`.
-    - `failed: <why>`: Supervisor setup failed so the program did not run; nothing follows.
+    - `failed[ <code>]: <why>`: Supervisor setup failed so the program did not run; nothing follows. `<code>` is there only when the Supervisor could not hold the stream it was asked to (`HoldRefused::code` in `src/protocol.rs`).
     - `not-started <code>: <why>`: the program failed to start (`<code>` is an errno name such as `ENOENT`); nothing follows.
     - `exit <code>` | `exit-signal <name>`: the program ended; descendants it started keep running until `stop`.
     - `ended[ <steps>: <what>]`: reply to `stop` or `clean` that nothing remains (to `stop`, only after the program exits). `<steps>` names, comma-separated, the kinds of steps that failed on the way without changing that result: `CHANNEL_FAILED`, `MESSAGE_REFUSED`, `SIGNAL_REFUSED`, `LOOK_FAILED`.
     - `supervisor-gone[ <steps>: <what>]`: the reply to `clean` on Windows, never to `stop`. The recorded Supervisor is gone, so the system began to end its Job, but whether every program in it has ended was not seen. Asking again would give the same answer.
     - `left <reason>[ <counts>]: <what>`: the reply when the end is not confirmed. `<reason>` is the code of the cause (`Cause::code` in `src/leftover.rs`). `TREE_NOT_ENDED` counts the programs in the process group, those outside it, and those that could not be checked; `UNCHECKED` counts only the last kind: within what this Supervisor could look at, only programs it could not check are left. Only as the reply of the Supervisor that ran the program does it also confirm that the program and its process group ended; the reply to `clean` does not, since that Supervisor cannot see the group.
     - `left-program <group|outside> <pid>[ <name>]`: comes before `left TREE_NOT_ENDED`, one per program confirmed to be the Run's, for the first `16`. `<name>` is the file name of its executable, up to `64` bytes.
-    - The server treats an unknown reason or step as a protocol violation. The Supervisor exits right after its reply, with code `3` when the control channel failed or the server broke the protocol.
+    - The server treats an unknown code, reason or step as a protocol violation. The Supervisor exits right after its reply, with code `3` when the control channel failed or the server broke the protocol.
   - **Server → supervisor:**
     - Before launch: `env <NAME>=<VALUE>`, `marker <VALUE>`, `record <PATH>` (this Run's record, which must come after `marker` and be named after it; the Supervisor removes it only when the server is gone and the tree ended), and `start`. A program that is not an AI Run may add how it is stopped and started (see **Trees stopped by an interrupt** below). Restart recovery sends `clean` in place of `start`, preceded by both `marker <VALUE>` and `recorded <PID> <START>`.
     - After launch: `stop <grace ms>` (end the tree, report, and exit), `kill-leader` (end only the program itself, as in a crash), and `interrupt` (`SIGINT` to the program's process group; no-op on Windows). The server sends the last two only once the Supervisor has answered that the program runs; asked earlier, they wait for that answer.
@@ -265,6 +265,7 @@ Rust Supervisor (own session; does NOT carry BABOJUBOT_PROCESS_LEASE)
   - **`protocol-vectors.txt`:**
     - `ok <message hex, or - when empty> <encoded hex>`: the message encodes to these bytes and decodes back from them.
     - `bad <code> <encoded hex>`: readers reject these bytes with this refusal code (leading zero, missing `:` or `,`, non-digit length, over the 1 MiB limit, or not UTF-8).
+    - `failed <code, or - without one> <message hex>`: the answer that nothing was started; the server reads the same code.
     - `hello <start> <boot> <message hex>`: the Supervisor's first message for these values (`protocol::hello`), which the server parses as the current protocol and the same values (`readSupervisorLine`).
     - `old-hello <message hex>`: a first message of an earlier protocol; the Supervisor never writes it, and the server rejects it as requiring a rebuild.
     - `ended <steps, or - for none> <message hex>`, `supervisor-gone <steps, or - for none> <message hex>` and `left <reason> <message hex>`: the final reply for these steps or this reason (`leftover::end_messages`, `leftover::gone_messages`), which the server reads back as the same; both sides check that every reason has a row.

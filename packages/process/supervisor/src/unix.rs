@@ -4,7 +4,9 @@ use crate::leftover::{
     StopFailure, StopResult, after_failures, end_messages,
 };
 use crate::marked::{self, Holder};
-use crate::protocol::{self, Channel, Exit, First, Read, Termination, Tree, Witness};
+use crate::protocol::{
+    self, Channel, Exit, First, HoldRefused, Read, Refusal, Termination, Tree, Witness,
+};
 use crate::recorded::{self, Recorded};
 use std::ffi::OsString;
 use std::fs::File;
@@ -1027,27 +1029,27 @@ fn start_program(
 }
 
 /// The program gets the input itself. This copy is kept from it: it is closed when the program starts (`FD_CLOEXEC`).
-fn held_stream(witness: Witness) -> Result<File, String> {
+fn held_stream(witness: Witness) -> Result<File, HoldRefused> {
     match witness {
         Witness::Input => held_pipe(io::stdin()),
-        Witness::Output => Err("this system does not hold the output".to_owned()),
+        Witness::Output => Err(HoldRefused::Unsupported),
     }
 }
 
-fn held_pipe(input: impl AsFd) -> Result<File, String> {
-    let failed =
-        |error: io::Error| format!("the input to hold until the stop could not be kept: {error}");
-    let held = File::from(input.as_fd().try_clone_to_owned().map_err(failed)?);
-    if !held.metadata().map_err(failed)?.file_type().is_fifo() {
-        return Err("the input to hold until the stop is not a pipe".to_owned());
+fn held_pipe(input: impl AsFd) -> Result<File, HoldRefused> {
+    let held = input.as_fd().try_clone_to_owned();
+    let held = File::from(held.map_err(HoldRefused::Failed)?);
+    let about = held.metadata().map_err(HoldRefused::Failed)?;
+    if !about.file_type().is_fifo() {
+        return Err(HoldRefused::NotAPipe);
     }
     // SAFETY: fcntl reads the flags of a descriptor this value owns.
     let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
     if flags < 0 {
-        return Err(failed(io::Error::last_os_error()));
+        return Err(HoldRefused::Failed(io::Error::last_os_error()));
     }
     if flags & libc::O_ACCMODE == libc::O_RDONLY {
-        return Err("the input to hold until the stop is not a pipe's writing end".to_owned());
+        return Err(HoldRefused::NotWritable);
     }
     Ok(held)
 }
@@ -1142,15 +1144,15 @@ pub fn run() -> i32 {
             return protocol::leave(&control, 0);
         }
         protocol::StartRequest::Ended => return protocol::leave(&control, 1),
-        protocol::StartRequest::Refused(why) => {
-            control.write_message(&format!("failed: {why}"));
+        protocol::StartRequest::Refused(refusal) => {
+            control.write_message(&refusal.message());
             return protocol::leave(&control, 1);
         }
     };
     let witness = match start_request.witness.map(held_stream).transpose() {
         Ok(witness) => witness,
-        Err(why) => {
-            control.write_message(&format!("failed: {why}"));
+        Err(refused) => {
+            control.write_message(&Refusal::Hold(refused).message());
             return protocol::leave(&control, 1);
         }
     };

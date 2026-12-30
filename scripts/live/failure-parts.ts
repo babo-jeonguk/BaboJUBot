@@ -23,6 +23,8 @@ function startDetail(
       return { ...base, recordFailure: failure.failure };
     case "PROTOCOL_BROKEN":
       return { ...base, protocol: failure.protocol.code };
+    case "STREAM_NOT_HELD":
+      return { ...base, refused: failure.refused };
     case "SUPERVISOR_FAILED":
     case "SUPERVISOR_ENDED":
     case "STOPPED_BEFORE_START":

@@ -4,7 +4,9 @@ use crate::attempt;
 use crate::leftover::{
     Cause, Ended, Leftover, OsFailure, StopFailure, StopResult, after_failures, gone_messages,
 };
-use crate::protocol::{self, Channel, Exit, InterruptPipe, Read, Termination, Tree, Witness};
+use crate::protocol::{
+    self, Channel, Exit, HoldRefused, InterruptPipe, Read, Refusal, Termination, Tree, Witness,
+};
 use crate::recorded::{self, Recorded};
 use std::ffi::c_void;
 use std::fs::File;
@@ -211,6 +213,7 @@ impl Channel for Control {
 
 enum StartFailure {
     Failed(String),
+    NotHeld(HoldRefused),
     NotStarted(&'static str, String),
 }
 
@@ -829,14 +832,12 @@ fn opened_output(request: &protocol::Start) -> Result<Option<File>, StartFailure
 /// inherit this handle.
 fn held_stream(witness: Witness, output: Option<&File>) -> Result<File, StartFailure> {
     match (witness, output) {
-        (Witness::Output, Some(output)) => output.try_clone().map_err(|error| {
-            StartFailure::Failed(format!(
-                "the output file to hold until the stop could not be kept: {error}"
-            ))
-        }),
-        (Witness::Output, None) | (Witness::Input, _) => Err(StartFailure::Failed(
-            "the stream to hold until the stop is not the output file".to_owned(),
-        )),
+        (Witness::Output, Some(output)) => output
+            .try_clone()
+            .map_err(|error| StartFailure::NotHeld(HoldRefused::Failed(error))),
+        (Witness::Output, None) | (Witness::Input, _) => {
+            Err(StartFailure::NotHeld(HoldRefused::Unsupported))
+        }
     }
 }
 
@@ -975,8 +976,8 @@ pub fn run() -> i32 {
             return protocol::leave(&control, 0);
         }
         protocol::StartRequest::Ended => return protocol::leave(&control, 1),
-        protocol::StartRequest::Refused(why) => {
-            control.write_message(&format!("failed: {why}"));
+        protocol::StartRequest::Refused(refusal) => {
+            control.write_message(&refusal.message());
             return protocol::leave(&control, 1);
         }
     };
@@ -996,6 +997,10 @@ pub fn run() -> i32 {
         Ok(started) => started,
         Err(StartFailure::Failed(why)) => {
             control.write_message(&format!("failed: {why}"));
+            return protocol::leave(&control, 1);
+        }
+        Err(StartFailure::NotHeld(refused)) => {
+            control.write_message(&Refusal::Hold(refused).message());
             return protocol::leave(&control, 1);
         }
         Err(StartFailure::NotStarted(code, why)) => {

@@ -43,6 +43,7 @@ import { stageTierMs, reportAfter } from "./test-tiers.ts";
 import {
   SpawnStartFailure,
   trialLimitMs,
+  type HoldRefusal,
   type StartUnknown,
   type SupervisedTree,
 } from "./supervised.ts";
@@ -874,6 +875,7 @@ describe("what a supervisor holds until its tree is stopped", () => {
   /** 청한 것을 쥐지 못하면 프로그램을 띄우지 않는다. `ask`는 그 답이 오기 전에 부른다. */
   async function refusesToStart(
     io: { fifo: number } | "the other system's",
+    refused: HoldRefusal,
     ask: (tree: SupervisedTree) => void = () => {}
   ) {
     const tree = ownedTree({
@@ -896,19 +898,19 @@ describe("what a supervisor holds until its tree is stopped", () => {
       )
     ).toMatchObject({
       kind: "not-started",
-      failure: { code: "SUPERVISOR_FAILED" },
+      failure: { code: "STREAM_NOT_HELD", refused },
     });
     await stopped(tree);
     expect(entryState(ran())).toBe("absent");
   }
 
   it("must be what this system can hold, or nothing starts", () =>
-    refusesToStart("the other system's"));
+    refusesToStart("the other system's", "HOLD_UNSUPPORTED"));
 
   it("tells why nothing started though the supervisor closed as it refused", () =>
     brokenPipes.run(
       { kind: "closed-at-refusal" },
-      () => refusesToStart("the other system's"),
+      () => refusesToStart("the other system's", "HOLD_UNSUPPORTED"),
       owner
     ));
 
@@ -917,7 +919,10 @@ describe("what a supervisor holds until its tree is stopped", () => {
     (ask) =>
       brokenPipes.run(
         { kind: "closed-at-refusal" },
-        () => refusesToStart("the other system's", (tree) => tree[ask]()),
+        () =>
+          refusesToStart("the other system's", "HOLD_UNSUPPORTED", (tree) =>
+            tree[ask]()
+          ),
         owner
       )
   );
@@ -928,7 +933,10 @@ describe("what a supervisor holds until its tree is stopped", () => {
     async () => {
       const file = path.join(dataDir, "plain");
       await owner.step("LAUNCH_SCRIPT_WRITE", () => writeFile(file, ""));
-      await refusesToStart({ fifo: opened(file, "r+", "a plain file").fd });
+      await refusesToStart(
+        { fifo: opened(file, "r+", "a plain file").fd },
+        "HOLD_NOT_A_PIPE"
+      );
     }
   );
 
@@ -942,7 +950,7 @@ describe("what a supervisor holds until its tree is stopped", () => {
         constants.O_RDONLY | constants.O_NONBLOCK,
         "a reading end"
       );
-      await refusesToStart({ fifo: reading.fd });
+      await refusesToStart({ fifo: reading.fd }, "HOLD_NOT_WRITABLE");
     }
   );
 });

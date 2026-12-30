@@ -114,6 +114,7 @@ export type NotStarted =
   | { code: "NOT_STARTED"; errno: string } // 프로그램이 시작하지 못했다
   | { code: "SUPERVISOR_SPAWN_FAILED"; failure: string } // 띄우기 오류의 code나 class 이름
   | { code: "SUPERVISOR_FAILED" } // 실행기가 `failed:`로 답했다
+  | { code: "STREAM_NOT_HELD"; refused: HoldRefusal }
   | StartWithheld;
 
 /** 기록하는 실행에 서버가 시작을 청하지 않은 까닭. */
@@ -161,6 +162,15 @@ export type TreeStopCode =
   | "SUPERVISOR_NOT_ENDED"
   | "PROGRAM_END_UNREPORTED"
   | "SUPERVISOR_UNAVAILABLE";
+/** 끌 때까지 쥘 자리를 쥐지 못한 까닭. 실행기 `protocol.rs`의 `HoldRefused`와 시험 벡터로 맞춘다. */
+export const holdRefusals = [
+  "HOLD_UNSUPPORTED",
+  "HOLD_NOT_A_PIPE",
+  "HOLD_NOT_WRITABLE",
+  "HOLD_FAILED",
+] as const;
+export type HoldRefusal = (typeof holdRefusals)[number];
+
 /** 끄기 뒤 프로그램이 남은 이유. 실행기 `protocol.rs`의 `LeftReason`과 시험 벡터로 맞춘다. */
 export const leftReasons = [
   "TREE_NOT_ENDED",
@@ -354,7 +364,7 @@ export type SupervisorMessage =
   /** 다른 판의 첫 메시지. 판 번호 뒤는 그 판의 것이라 읽지 않는다. */
   | { kind: "other-protocol"; protocol: number }
   | { kind: "ok"; pid: number }
-  | { kind: "failed"; reason: string }
+  | { kind: "failed"; reason: string; refused?: HoldRefusal }
   | { kind: "not-started"; code: string; reason: string }
   | { kind: "exit"; code: number | null; signal: TreeSignal | null }
   | EndedMessage
@@ -483,6 +493,13 @@ const lineReaders: readonly LineReader[] = [
   (line) => {
     const [, reason] = /^failed: (.*)$/.exec(line) ?? [];
     return reason === undefined ? undefined : { kind: "failed", reason };
+  },
+  (line) => {
+    const [, code, reason] = /^failed ([A-Z_]+): (.*)$/.exec(line) ?? [];
+    const refused = holdRefusals.find((each) => each === code);
+    return refused === undefined || reason === undefined
+      ? undefined
+      : { kind: "failed", reason, refused };
   },
   (line) => {
     const [, code, reason] = /^not-started ([A-Z0-9]+): (.*)$/.exec(line) ?? [];
@@ -1026,7 +1043,9 @@ export function superviseTree(
           reportStart({
             kind: "not-started",
             reason: message.reason,
-            failure: { code: "SUPERVISOR_FAILED" },
+            failure: message.refused
+              ? { code: "STREAM_NOT_HELD", refused: message.refused }
+              : { code: "SUPERVISOR_FAILED" },
           });
           break;
         case "not-started": {

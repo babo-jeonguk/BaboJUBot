@@ -6,6 +6,7 @@ import {
   endAnswers,
   ControlMessageMalformed,
   encodeMessage,
+  holdRefusals,
   knownProgramsEnded,
   leftReasons,
   MessageReader,
@@ -36,6 +37,7 @@ type Shape = Record<string, (fields: number) => boolean>;
 const vectorShape: Shape = {
   ok: (fields) => fields === 2,
   bad: (fields) => fields === 2,
+  failed: (fields) => fields === 2,
   hello: (fields) => fields === 3,
   "old-hello": (fields) => fields === 1,
   ended: (fields) => fields === 2,
@@ -76,7 +78,7 @@ it("finds a kind with no rows and rows of an unknown kind or shape", () => {
   expect(
     offShape(
       parse(
-        "ok - 303a2c\nhello - - 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00"
+        "ok - 303a2c\nfailed - 00\nhello - - 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00"
       ),
       vectorShape
     )
@@ -84,7 +86,7 @@ it("finds a kind with no rows and rows of an unknown kind or shape", () => {
   expect(
     offShape(
       parse(
-        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
+        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nfailed - 00\nhello 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
       ),
       vectorShape
     )
@@ -166,6 +168,30 @@ describe("control channel framing", () => {
       expect(
         readSupervisorLine(`babojubot-supervisor ${supervisorProtocol}${rest}`)
       ).toBeUndefined();
+    }
+  );
+
+  const failedRows = cellsOf(vectors, "failed");
+  for (const cell of failedRows) {
+    const refused = cell(1);
+    const text = textOf(cell(2));
+    it(`reads why nothing was started ${JSON.stringify(text)}`, () => {
+      expect(readSupervisorLine(text)).toEqual({
+        kind: "failed",
+        reason: text.slice(text.indexOf(": ") + 2),
+        ...(refused !== "-" && { refused }),
+      });
+    });
+  }
+  it("knows every refusal to hold a stream the supervisor writes, and only those", () => {
+    expect(
+      new Set(failedRows.map((cell) => cell(1)).filter((code) => code !== "-"))
+    ).toEqual(new Set(holdRefusals));
+  });
+  it.each(["failed SOMETHING_NEW: x", "failed HOLD_FAILED", "failed : x"])(
+    "refuses the start's answer %j",
+    (line) => {
+      expect(readSupervisorLine(line)).toBeUndefined();
     }
   );
 

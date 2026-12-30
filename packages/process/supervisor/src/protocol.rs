@@ -232,6 +232,70 @@ pub enum Witness {
     Output,
 }
 
+/// Why this supervisor cannot hold the stream it was asked to. The server reads the code.
+#[derive(Debug)]
+pub enum HoldRefused {
+    Unsupported,
+    #[cfg_attr(windows, allow(dead_code))]
+    NotAPipe,
+    #[cfg_attr(windows, allow(dead_code))]
+    NotWritable,
+    Failed(std::io::Error),
+}
+
+impl HoldRefused {
+    pub fn code(&self) -> &'static str {
+        match self {
+            HoldRefused::Unsupported => "HOLD_UNSUPPORTED",
+            HoldRefused::NotAPipe => "HOLD_NOT_A_PIPE",
+            HoldRefused::NotWritable => "HOLD_NOT_WRITABLE",
+            HoldRefused::Failed(_) => "HOLD_FAILED",
+        }
+    }
+}
+
+impl std::fmt::Display for HoldRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HoldRefused::Unsupported => {
+                write!(f, "this system cannot hold the stream until the stop")
+            }
+            HoldRefused::NotAPipe => {
+                write!(f, "the input to hold until the stop is not a pipe")
+            }
+            HoldRefused::NotWritable => write!(
+                f,
+                "the input to hold until the stop is not a pipe's writing end"
+            ),
+            HoldRefused::Failed(error) => write!(
+                f,
+                "the stream to hold until the stop could not be kept: {error}"
+            ),
+        }
+    }
+}
+
+/// Why no program was started, before one was tried.
+pub enum Refusal {
+    Hold(HoldRefused),
+    Other(String),
+}
+
+impl Refusal {
+    pub fn message(&self) -> String {
+        match self {
+            Refusal::Hold(refused) => format!("failed {}: {refused}", refused.code()),
+            Refusal::Other(why) => format!("failed: {why}"),
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Refusal::Other(why)
+    }
+}
+
 pub struct Start {
     pub env: Vec<(String, String)>,
     pub stopping: Stopping,
@@ -263,7 +327,7 @@ pub enum StartRequest {
     Start(Start),
     Clean(Clean),
     Ended,
-    Refused(String),
+    Refused(Refusal),
 }
 
 fn environment_entry(entry: &str) -> Result<(String, String), String> {
@@ -323,12 +387,12 @@ fn interrupt_pipe(value: &str) -> Result<InterruptPipe, String> {
         })
 }
 
-fn witness(value: &str, told: Option<Witness>) -> Result<Witness, String> {
+fn witness(value: &str, told: Option<Witness>) -> Result<Witness, Refusal> {
     match value {
-        _ if told.is_some() => Err("\"hold-for-stop\" came twice".to_owned()),
+        _ if told.is_some() => Err("\"hold-for-stop\" came twice".to_owned().into()),
         "input" if cfg!(unix) => Ok(Witness::Input),
         "output" if cfg!(windows) => Ok(Witness::Output),
-        _ => Err("\"hold-for-stop\" came without a stream this system can hold".to_owned()),
+        _ => Err(Refusal::Hold(HoldRefused::Unsupported)),
     }
 }
 
@@ -385,14 +449,16 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
         };
         let complete = match messages.push(&bytes) {
             Ok(complete) => complete,
-            Err(why) => return StartRequest::Refused(why.to_string()),
+            Err(why) => return StartRequest::Refused(why.to_string().into()),
         };
         let mut complete = complete.into_iter();
         while let Some(message) = complete.next() {
             if message == "start" {
                 if held == Some(Witness::Output) && output.is_none() {
                     return StartRequest::Refused(
-                        "start came without the output file it is to hold".to_owned(),
+                        "start came without the output file it is to hold"
+                            .to_owned()
+                            .into(),
                     );
                 }
                 return StartRequest::Start(Start {
@@ -411,15 +477,26 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
             if message == "clean" {
                 if held.is_some() {
                     return StartRequest::Refused(
-                        "clean came with a stream to hold, though it starts no program".to_owned(),
+                        "clean came with a stream to hold, though it starts no program"
+                            .to_owned()
+                            .into(),
                     );
                 }
                 let Some((marker, recorded)) = marker.zip(recorded) else {
                     return StartRequest::Refused(
-                        "clean came without the run's marker or its recorded supervisor".to_owned(),
+                        "clean came without the run's marker or its recorded supervisor"
+                            .to_owned()
+                            .into(),
                     );
                 };
                 return StartRequest::Clean(Clean { marker, recorded });
+            }
+            if let Some(("hold-for-stop", value)) = message.split_once(' ') {
+                match witness(value, held) {
+                    Ok(stream) => held = Some(stream),
+                    Err(refusal) => return StartRequest::Refused(refusal),
+                }
+                continue;
             }
             let read = match message.split_once(' ') {
                 Some(("env", entry)) => environment_entry(entry).map(|pair| env.push(pair)),
@@ -432,9 +509,6 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 }
                 Some(("stop-by", value)) => stopping(value).map(|told| stopped_by = told),
                 Some(("output", value)) => output_file(value).map(|file| output = Some(file)),
-                Some(("hold-for-stop", value)) => {
-                    witness(value, held).map(|stream| held = Some(stream))
-                }
                 Some(("interrupt-pipe", value)) if cfg!(windows) => {
                     interrupt_pipe(value).map(|told| pipe = Some(told))
                 }
@@ -445,7 +519,7 @@ pub fn read_start(channel: &mut impl Channel, termination: &impl Termination) ->
                 _ => Err(refused(&message)),
             };
             if let Err(why) = read {
-                return StartRequest::Refused(why);
+                return StartRequest::Refused(why.into());
             }
         }
     }
@@ -657,6 +731,7 @@ mod tests {
     const VECTORS: &Shape = &[
         ("ok", |fields| fields == 2),
         ("bad", |fields| fields == 2),
+        ("failed", |fields| fields == 2),
         ("hello", |fields| fields == 3),
         ("old-hello", |fields| fields == 1),
         ("ended", |fields| fields == 2),
@@ -706,7 +781,7 @@ mod tests {
         assert_eq!(
             off_shape(
                 &rows(
-                    "ok - 303a2c\nhello - - 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00"
+                    "ok - 303a2c\nfailed - 00\nhello - - 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00"
                 ),
                 VECTORS
             ),
@@ -715,7 +790,7 @@ mod tests {
         assert_eq!(
             off_shape(
                 &rows(
-                    "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
+                    "ok - 303a2c\nbad NO_COLON 00\nbda 00\nfailed - 00\nhello 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
                 ),
                 VECTORS
             ),
@@ -833,6 +908,41 @@ mod tests {
         }
     }
 
+    fn hold_refused(code: &str) -> HoldRefused {
+        match code {
+            "HOLD_UNSUPPORTED" => HoldRefused::Unsupported,
+            "HOLD_NOT_A_PIPE" => HoldRefused::NotAPipe,
+            "HOLD_NOT_WRITABLE" => HoldRefused::NotWritable,
+            "HOLD_FAILED" => HoldRefused::Failed(std::io::Error::other("no descriptor is left")),
+            other => panic!("no refusal for {other}"),
+        }
+    }
+
+    #[test]
+    fn every_refusal_to_hold_a_stream_has_a_shared_vector() {
+        let rows = shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS);
+        for refused in [
+            HoldRefused::Unsupported,
+            HoldRefused::NotAPipe,
+            HoldRefused::NotWritable,
+            HoldRefused::Failed(std::io::Error::other("x")),
+        ] {
+            // A new refusal does not compile here until it is listed above.
+            match refused {
+                HoldRefused::Unsupported
+                | HoldRefused::NotAPipe
+                | HoldRefused::NotWritable
+                | HoldRefused::Failed(_) => {}
+            }
+            assert!(
+                rows.iter()
+                    .any(|row| row[0] == "failed" && row[1] == refused.code()),
+                "{}",
+                refused.code()
+            );
+        }
+    }
+
     #[test]
     fn framing_follows_the_shared_vectors() {
         for row in shaped_rows(include_str!("../protocol-vectors.txt"), VECTORS) {
@@ -855,6 +965,14 @@ mod tests {
                 "bad" => {
                     let error = Messages::default().push(&bytes(row[2])).unwrap_err();
                     assert_eq!(error.code(), row[1], "{error}");
+                }
+                "failed" => {
+                    let line = String::from_utf8(bytes(row[2])).unwrap();
+                    let refusal = match row[1] {
+                        "-" => Refusal::Other(line["failed: ".len()..].to_owned()),
+                        code => Refusal::Hold(hold_refused(code)),
+                    };
+                    assert_eq!(refusal.message(), line);
                 }
                 "hello" => {
                     let line = String::from_utf8(bytes(row[3])).unwrap();
@@ -1659,6 +1777,15 @@ mod tests {
         ] {
             assert!(
                 matches!(request(wrong), StartRequest::Refused(_)),
+                "{wrong:?}"
+            );
+        }
+        for wrong in [other, "hold-for-stop error"] {
+            assert!(
+                matches!(
+                    request(&[wrong, "start"]),
+                    StartRequest::Refused(Refusal::Hold(HoldRefused::Unsupported))
+                ),
                 "{wrong:?}"
             );
         }
