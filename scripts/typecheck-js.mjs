@@ -142,14 +142,50 @@ export function ownershipProblems(place = here) {
 }
 
 /**
+ * 설정마다의 컴파일러 host를 만드는 함수. 여러 설정이 읽는 파일은 한 번만 해석한다. 같은 해석인지는 파일 이름이 아니라
+ * TypeScript의 등록부가 설정 값·모듈 형식·파일 종류로 정한다.
+ * @returns {(options: import("typescript").CompilerOptions) => import("typescript").CompilerHost}
+ */
+function sharingHosts() {
+  const registry = ts.createDocumentRegistry(ts.sys.useCaseSensitiveFileNames);
+  return (options) => {
+    const host = ts.createCompilerHost(options);
+    const settings = {
+      ...host,
+      getCompilationSettings: () => options,
+      getCompilerHost: () => host,
+    };
+    const readAlone = host.getSourceFile;
+    host.getSourceFile = (file, language, onError, fresh) => {
+      const text = host.readFile(file);
+      if (fresh || text === undefined)
+        return readAlone(file, language, onError, fresh);
+      return registry.acquireDocument(
+        file,
+        settings,
+        ts.ScriptSnapshot.fromString(text),
+        // 판 이름이 글 자체라, 도는 사이 바뀐 파일은 다시 해석한다.
+        text,
+        undefined,
+        language
+      );
+    };
+    return host;
+  };
+}
+
+/**
  * 같은 프로그램의 TypeScript 파일은 패키지 typecheck가 엄격 설정으로 보므로 여기서는 보지 않는다(암시적 any를 끄면
  * TypeScript의 빈 배열 추론이 달라져, 엄격 설정에서 맞는 코드도 다르게 읽힌다).
  */
 export function diagnosticsOf(place = here) {
+  const hostFor = sharingHosts();
   return javaScriptConfigs(place).map(({ file, parsed }) => {
+    const options = { ...parsed.options, incremental: false };
     const program = ts.createProgram({
       rootNames: parsed.fileNames,
-      options: { ...parsed.options, incremental: false },
+      options,
+      host: hostFor(options),
       configFileParsingDiagnostics: parsed.errors,
     });
     const programWide = [

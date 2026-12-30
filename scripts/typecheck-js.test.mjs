@@ -208,6 +208,58 @@ ownedTest(
 );
 
 ownedTest(
+  "configs share the parsed file only when their options read it alike",
+  "quick",
+  async (owner) => {
+    const folder = await owner.within(
+      owner.make("typecheck-js-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    gitRepository(folder);
+    writeFileSync(
+      path.join(folder, "both.mjs"),
+      "export function pick(value) {\n  return value;\n  value.gone;\n}\n/** @type {number} */\nexport const wrong = 'text';\n"
+    );
+    for (const [name, options] of Object.entries({
+      "tsconfig.a.json": {},
+      "tsconfig.b.json": { noImplicitReturns: true },
+      "tsconfig.c.json": { allowUnreachableCode: false },
+    }))
+      writeFileSync(
+        path.join(folder, name),
+        JSON.stringify({
+          compilerOptions: {
+            checkJs: true,
+            noEmit: true,
+            module: "NodeNext",
+            types: [],
+            noImplicitAny: false,
+            ...options,
+          },
+          files: ["both.mjs"],
+        })
+      );
+    const found = diagnosticsOf(at(folder)).map(({ file, diagnostics }) => ({
+      file,
+      codes: diagnostics.map(({ code }) => code).sort(),
+      source: diagnostics[0]?.file,
+    }));
+    assert.deepEqual(
+      found.map(({ file, codes }) => ({ file, codes })),
+      [
+        { file: "tsconfig.a.json", codes: [2322] },
+        { file: "tsconfig.b.json", codes: [2322] },
+        { file: "tsconfig.c.json", codes: [2322, 7027] },
+      ]
+    );
+    const [a, b, c] = found.map(({ source }) => source);
+    assert.ok(a);
+    assert.equal(a, b);
+    assert.notEqual(a, c);
+  }
+);
+
+ownedTest(
   "a listed JS file that is not there fails with the compiler's own diagnostic",
   "quick",
   async (owner) => {
