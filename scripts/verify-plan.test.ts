@@ -13,6 +13,7 @@ import { codeFormatNames } from "./test-files.mjs";
 import {
   ciOnlySuites,
   plan,
+  referencesIn,
   repositoryAt,
   type Repository,
 } from "./verify-plan.ts";
@@ -57,10 +58,12 @@ function memoryRepository({
 } = {}): Repository {
   const byFile = new Map(Object.entries(texts));
   const present = new Set(exists);
+  const read = (file: string) => byFile.get(file) ?? "";
   const entries = new Map(Object.entries(packages));
   return {
     files,
-    read: (file) => byFile.get(file) ?? "",
+    read,
+    references: referencesIn(read),
     exists: (file) => present.has(file),
     added: new Set(added),
     packageFile: (specifier) => entries.get(specifier),
@@ -630,6 +633,27 @@ test("defers a changed code file that no local test selects", () => {
       files: [file],
     },
   });
+});
+
+test("plans over one repository parse each file once", () => {
+  const testFile = "scripts/ci-changes.test.mjs";
+  const helper = "scripts/helper.ts";
+  const files = [testFile, helper];
+  const read: string[] = [];
+  const texts = memoryRepository({
+    texts: { [testFile]: 'import "./helper.ts";\n' },
+  });
+  const repository = {
+    ...memoryRepository({ files }),
+    references: referencesIn((file) => {
+      read.push(file);
+      return texts.read(file);
+    }),
+  };
+  const [first, second] = files.map((file) => plan([file], repository));
+  for (const planned of [first, second])
+    assert.ok(planned?.commands.includes(node("check-scripts", testFile)));
+  assert.deepEqual(read.filter((file) => files.includes(file)).sort(), files);
 });
 
 test("a URL to a folder is not an edge for node tests", () => {

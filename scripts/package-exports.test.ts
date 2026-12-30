@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { ownedTest } from "@babojubot/process/owned-test";
 import {
   EntriesUnresolved,
   readAnswers,
   resolvePackageEntries,
+  workspaceResolver,
 } from "./package-exports.ts";
 
 function refusalOf(read: () => unknown): EntriesUnresolved {
@@ -34,6 +36,63 @@ ownedTest(
     const { cause } = refused;
     assert.ok(cause instanceof Error && "code" in cause);
     assert.equal(cause.code, "ENOENT");
+  }
+);
+
+ownedTest(
+  "asks for the plain entries of a package together with the first entry that is needed",
+  "quick",
+  async (owner) => {
+    const root = await owner.within(
+      owner.make("babojubot-package-exports-"),
+      "SCRIPT_TEST_FOLDER"
+    );
+    for (const name of ["used", "unused"]) fs.mkdirSync(path.join(root, name));
+    fs.writeFileSync(
+      path.join(root, "used/package.json"),
+      JSON.stringify({
+        name: "@sample/used",
+        exports: {
+          ".": "./index.ts",
+          "./shut": null,
+          "./other": "./other.ts",
+          "./each/*": "./each/*.ts",
+        },
+      })
+    );
+    fs.writeFileSync(
+      path.join(root, "unused/package.json"),
+      JSON.stringify({ name: "@sample/unused", exports: "./index.ts" })
+    );
+    const resolveEntries = mock.fn(resolvePackageEntries);
+    const resolve = workspaceResolver(
+      root,
+      ["used/package.json", "unused/package.json"],
+      resolveEntries
+    );
+    const file = (name: string) => ({
+      file: path.join(fs.realpathSync(root), "used", name),
+    });
+    assert.deepEqual(
+      ["@sample/used/other", "@sample/used", "@sample/used/each/a"].map(
+        resolve
+      ),
+      [file("other.ts"), file("index.ts"), file("each/a.ts")]
+    );
+    assert.deepEqual(resolve("@sample/used/shut"), {
+      refused: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+    });
+    assert.equal(resolve("elsewhere"), undefined);
+    assert.deepEqual(resolveEntries.mock.calls[0]?.arguments, [
+      path.join(root, "used"),
+      "@sample/used",
+      [".", "./shut", "./other", "./other"],
+    ]);
+    assert.ok(
+      resolveEntries.mock.calls.every(
+        (call) => call.arguments[1] === "@sample/used"
+      )
+    );
   }
 );
 

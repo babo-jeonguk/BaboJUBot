@@ -10,14 +10,18 @@ import {
   suiteNamed,
   testSuites,
   type NodeSuite,
-  type TestSuite,
   type VitestSuite,
 } from "./test-suites.ts";
 import { configInputs, isTypeScriptConfig } from "./typecheck-js.mjs";
 
+type References = { specifiers: string[]; urls: string[] };
+
+/** 한때의 저장소 모습. 이것을 보는 계획은 모두 같은 글과 해석을 본다. */
 export type Repository = {
   files: readonly string[];
   read: (file: string) => string;
+  /** 파일의 글에서 읽어 낸 가져오기와 `new URL(…, import.meta.url)`의 대상. */
+  references: (file: string) => References;
   exists: (file: string) => boolean;
   /** 기준 커밋에 없던 파일. 이름을 바꾼 파일은 새 이름이 든다. */
   added: ReadonlySet<string>;
@@ -80,36 +84,37 @@ const exitCodeFile = (file: string) =>
 const beside = (file: string, target: string) =>
   path.posix.join(path.posix.dirname(file), target);
 
-type References = { specifiers: string[]; urls: string[] };
-
-/** 한 plan 동안 저장소를 읽고 해석한 결과를 파일마다 한 번만 만든다. */
-function repositoryView(repository: Repository) {
-  const texts = new Map<string, string>();
-  const references = new Map<string, References>();
-  const owners = new Map<string, TestSuite[]>();
-  const remember = <T>(cache: Map<string, T>, file: string, make: () => T) => {
-    const known = cache.get(file);
+/** 파일마다 한 번만 만드는 값. */
+function once<T>(make: (file: string) => T): (file: string) => T {
+  const made = new Map<string, T>();
+  return (file) => {
+    const known = made.get(file);
     if (known !== undefined) return known;
-    const made = make();
-    cache.set(file, made);
-    return made;
+    const value = make(file);
+    made.set(file, value);
+    return value;
   };
-  const text = (file: string) =>
-    remember(texts, file, () => repository.read(file));
-  const referencesOf = (file: string) =>
-    remember(references, file, () => {
-      const { specifiers, urls } = moduleLoads(file, text(file));
-      return { specifiers, urls };
-    });
+}
+
+export const referencesIn = (
+  read: Repository["read"]
+): Repository["references"] =>
+  once((file) => {
+    const { specifiers, urls } = moduleLoads(file, read(file));
+    return { specifiers, urls };
+  });
+
+function repositoryView(repository: Repository) {
   return {
     repository,
     /** `new URL(…, import.meta.url)`가 가리키는 대상. 그 글자가 없는 파일은 해석하지 않는다. */
     urls: (file: string) =>
-      text(file).includes("import.meta.url") ? referencesOf(file).urls : [],
-    owners: (file: string) =>
-      remember(owners, file, () =>
-        testSuites.filter((suite) => suiteFiles(suite, [file]).includes(file))
-      ),
+      repository.read(file).includes("import.meta.url")
+        ? repository.references(file).urls
+        : [],
+    owners: once((file) =>
+      testSuites.filter((suite) => suiteFiles(suite, [file]).includes(file))
+    ),
     /** 상대 경로 import와 URL 대상을 코드 파일 안까지 끝까지 따라간다. `packages`면 저장소 안 패키지의 이름도 따라간다. */
     loadedModules(start: string, packages: boolean): Set<string> {
       const found = new Set<string>();
@@ -118,7 +123,7 @@ function repositoryView(repository: Repository) {
       for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
         if (visited.has(file)) continue;
         visited.add(file);
-        const { specifiers, urls } = referencesOf(file);
+        const { specifiers, urls } = repository.references(file);
         const modules = [
           ...specifiers.flatMap((specifier) => {
             if (specifier.startsWith(".")) return [beside(file, specifier)];
@@ -375,14 +380,17 @@ export function repositoryAt(
 ): Repository {
   const exists = (file: string) => existsSync(path.join(place.root, file));
   let resolver: ReturnType<typeof workspaceResolver> | undefined;
+  const read = once((file) =>
+    orIfMissing(
+      () => readFileSync(path.join(place.root, file), "utf8"),
+      hasErrorCode("ENOENT"),
+      ""
+    )
+  );
   return {
     files,
-    read: (file) =>
-      orIfMissing(
-        () => readFileSync(path.join(place.root, file), "utf8"),
-        hasErrorCode("ENOENT"),
-        ""
-      ),
+    read,
+    references: referencesIn(read),
     exists,
     added,
     packageFile: (specifier) => {

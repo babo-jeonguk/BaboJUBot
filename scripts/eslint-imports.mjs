@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   exportKeys,
+  plainEntries,
   repositoryRelative,
   resolvePackageEntries,
   resolvePackageEntry,
@@ -703,11 +704,7 @@ export function workspacePackage(
   const entries = exportKeys(exports);
   const files = Object.fromEntries(
     [
-      ...resolveEntries(
-        path.join(root, folder),
-        name,
-        entries.filter((entry) => !entry.includes("*"))
-      ),
+      ...resolveEntries(path.join(root, folder), name, plainEntries(exports)),
     ].flatMap(([entry, resolved]) => {
       const { file } = entryAnswer(root, resolved);
       return file === undefined ? [] : [[entry, file]];

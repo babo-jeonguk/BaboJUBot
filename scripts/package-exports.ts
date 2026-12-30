@@ -168,7 +168,8 @@ export function resolvePackageEntry(
  */
 export function workspaceResolver(
   root: string,
-  manifests: readonly string[]
+  manifests: readonly string[],
+  resolveEntries = resolvePackageEntries
 ): (specifier: string) => EntryResolution | undefined {
   const workspaces = manifests.flatMap((file) => {
     const manifest: unknown = JSON.parse(
@@ -178,7 +179,13 @@ export function workspaceResolver(
       manifest !== null &&
       "name" in manifest &&
       typeof manifest.name === "string"
-      ? [{ name: manifest.name, folder: path.join(root, path.dirname(file)) }]
+      ? [
+          {
+            name: manifest.name,
+            folder: path.join(root, path.dirname(file)),
+            plain: plainEntries("exports" in manifest ? manifest.exports : {}),
+          },
+        ]
       : [];
   });
   return (specifier) => {
@@ -186,12 +193,12 @@ export function workspaceResolver(
       (each) => specifier === each.name || specifier.startsWith(`${each.name}/`)
     );
     if (found === undefined) return undefined;
-    const { name, folder } = found;
-    return resolvePackageEntry(
-      folder,
-      name,
-      specifier === name ? "." : `.${specifier.slice(name.length)}`
-    );
+    const { name, folder, plain } = found;
+    const entry = specifier === name ? "." : `.${specifier.slice(name.length)}`;
+    // 답은 기억되므로, 무늬 없는 입구를 함께 물으면 그 패키지의 다음 입구에는 Node를 띄우지 않는다.
+    const answer = resolveEntries(folder, name, [...plain, entry]).get(entry);
+    if (!answer) invariantBroken(`entry ${entry} of ${name} was not resolved`);
+    return answer;
   };
 }
 
@@ -209,3 +216,7 @@ export function exportKeys(exports: unknown): string[] {
 
 export const repositoryRelative = (root: string, file: string) =>
   path.relative(root, file).split(path.sep).join("/");
+
+/** `*` 무늬가 없어 이름만으로 물을 수 있는 입구. */
+export const plainEntries = (exports: unknown): string[] =>
+  exportKeys(exports).filter((entry) => !entry.includes("*"));
