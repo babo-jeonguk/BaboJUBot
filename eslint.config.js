@@ -174,7 +174,7 @@ const unionRules = {
   ],
 };
 
-// 확인하지 않은 것을 확인한 것처럼 읽게 하는 길(형 단언·`!`·확정 할당)과, 한 이름이 자리마다 다른 것을 뜻하는 일을 막는다.
+// 확인하지 않은 것을 확인한 것처럼 읽게 하는 길(형 단언·`!`·확정 할당·찾은 요소의 형 인자)과, 한 이름이 자리마다 다른 것을 뜻하는 일을 막는다.
 /** @satisfies {import("eslint").Linter.RulesRecord} */
 const assertedTypeRules = {
   "@typescript-eslint/no-unsafe-type-assertion": "error",
@@ -185,6 +185,7 @@ const assertedTypeRules = {
     { assertionStyle: "as", objectLiteralTypeAssertions: "never" },
   ],
   "product/no-definite-assignment": "error",
+  "product/no-claimed-element": "error",
   // 기본 설정은 바깥 이름을 뒤에서 선언하거나 하나가 형이면 놓친다.
   "@typescript-eslint/no-shadow": [
     "error",

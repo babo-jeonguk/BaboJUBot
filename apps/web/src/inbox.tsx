@@ -32,6 +32,7 @@ import {
   useUpdateInboxItem,
   type InboxItemRef,
 } from "./api.ts";
+import { elementsOf } from "./elements.ts";
 import {
   abbr,
   approvalKindLabel,
@@ -206,7 +207,7 @@ export function InboxPanel() {
 }
 
 function focusOpener(opener: HTMLElement | null) {
-  [opener, ...document.querySelectorAll<HTMLElement>("[data-inbox-trigger]")]
+  [opener, ...elementsOf(HTMLElement, document, "[data-inbox-trigger]")]
     .find((el) => el?.isConnected && el.checkVisibility())
     ?.focus();
 }

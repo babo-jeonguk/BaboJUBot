@@ -875,6 +875,108 @@ test("product code and tools claim no type, value or name they have not shown", 
     );
 });
 
+const elementRule = ["product/no-claimed-element"];
+
+test("code does not name the class of an element it looked up without checking it", async () => {
+  const written = diagnostic(elementRule[0], "written");
+  const inferred = diagnostic(elementRule[0], "inferred");
+  const claims = {
+    "one element": [
+      `export const read = (root: Element) => root.querySelector<HTMLElement>(".a");\n`,
+      written,
+    ],
+    "every element": [
+      `export const read = () => document.querySelectorAll<SVGGElement>(".a");\n`,
+      written,
+    ],
+    "an ancestor": [
+      `export const read = (from: Element) => from.closest<HTMLElement>(".a");\n`,
+      written,
+    ],
+    "a tag name given a class": [
+      `export const read = () => document.querySelector<HTMLInputElement>("h1");\n`,
+      written,
+    ],
+    "an optional root": [
+      `export const read = (root?: Element) => root?.querySelector<HTMLElement>(".a");\n`,
+      written,
+    ],
+    "an optional method": [
+      `export const read = (root: Element) => root.querySelector?.<HTMLElement>(".a");\n`,
+      written,
+    ],
+    "a written key": [
+      `export const read = (root: Element) => root["querySelector"]<HTMLElement>(".a");\n`,
+      written,
+    ],
+    "a narrowed root": [
+      `export const read = (root: Pick<ParentNode, "querySelector">) => root.querySelector<HTMLElement>(".a");\n`,
+      written,
+    ],
+    "a method taken by destructuring": [
+      `export const read = ({ closest }: Element) => closest<HTMLElement>(".a");\n`,
+      written,
+    ],
+    "the class of the variable": [
+      `export const found: HTMLElement | null = document.querySelector(".a");\n`,
+      inferred,
+    ],
+    "the class of the result": [
+      `export const read = (from: Element): HTMLElement | null => from.closest(".a");\n`,
+      inferred,
+    ],
+    "the class of a parameter": [
+      `const focus = (element: HTMLElement | null) => element?.focus();\nexport const read = () => focus(document.querySelector(".a"));\n`,
+      inferred,
+    ],
+    "the class of a list": [
+      `export const found: NodeListOf<HTMLElement> = document.querySelectorAll(".a");\n`,
+      inferred,
+    ],
+    "a class the caller names": [
+      `export const read = <E extends Element>(selector: string): E | null => document.querySelector(selector);\n`,
+      inferred,
+    ],
+  };
+  const places = [
+    "apps/web/src/api.ts",
+    "apps/web/e2e/research-map.spec.ts",
+    "scripts/live/chaos-interrupt.ts",
+  ];
+  const dom = `/// <reference lib="dom" />\n`;
+  for (const place of places)
+    for (const [shape, [code, expected]] of Object.entries(claims))
+      await reportedAs(
+        dom + code,
+        place,
+        elementRule,
+        [expected],
+        `${place}: ${shape}`
+      );
+  const checked = {
+    "an element as it comes": `export const read = (root: Element) => root.querySelector(".a");\n`,
+    "an element where any is taken": `export const found: Element | null = document.querySelector(".a");\n`,
+    "a node where any is taken": `export const found: Node | null = document.querySelector(".a");\n`,
+    "a value of unknown type": `export const found: unknown = document.querySelector(".a");\n`,
+    "a class a tag name tells": `export const found: HTMLHeadingElement | null = document.querySelector("h1");\n`,
+    "a tag name written twice": `export const read = () => document.querySelector<"h1">("h1");\n`,
+    "a checked class": `export const read = (root: Element) => {\n  const found = root.querySelector(".a");\n  return found instanceof HTMLElement ? found : null;\n};\n`,
+    "a listener": `export const listen = () => document.addEventListener<"click">("click", (event) => event.clientX);\n`,
+    "a method of the same name": `export const read = (own: { querySelector<T>(selector: string): T }) => own.querySelector<number>(".a");\n`,
+  };
+  for (const [shape, code] of Object.entries(checked))
+    assert.deepEqual(await lint(dom + code, places[0], elementRule), [], shape);
+  assert.deepEqual(
+    await lint(
+      `import { empty } from "../fixtures/dom-names/lib.dom.helpers.ts";\nexport const none = empty<number>();\n`,
+      "scripts/live/chaos-interrupt.ts",
+      elementRule
+    ),
+    [],
+    "a file of the repository named like the DOM declarations"
+  );
+});
+
 const commitRule = ["product/after-commit-only"];
 const commitHead = `import type { AfterCommitDeps } from "./after-commit.ts";\nimport type { RunDispatcher } from "./dispatcher.ts";\nimport type { EventHub } from "./event-hub.ts";\n`;
 

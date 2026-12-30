@@ -9,7 +9,7 @@ Integration tests: [research map API](../../../apps/server/test/research-map.tes
 | Map persistence and concurrent edits | [db/research-map.ts](../../../packages/db/src/research-map.ts) `writeResearchMap` · `editResearchMap` · `loadMap` | research map API |
 | Tool HTTP, Owner edit API, refusal codes | server/tools.ts, app.ts `/research-*`, [server/problems.ts](../../../apps/server/src/problems.ts) | research map API |
 | Map screen, detail panel, edit forms, discard control | [web/research-map.tsx](../../../apps/web/src/research-map.tsx) `DiscardControl`, api.ts `useResearchMap` · `useEditResearchMap`; task-linked node in tasks.tsx | research map E2E |
-| Focus on node select and panel close | research-map.tsx `MapWorkspace` `select` · `onCanvasKeyDown` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
+| Focus on node select and panel close | research-map.tsx `MapWorkspace` `select` · `firstInMap` · `onCanvasKeyDown` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) `research map nodes move focus…`, `closing the detail panel gives focus…` |
 | Map accessible name and keyboard help | research-map.tsx `mapAriaLabels` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
 | Kind, link kind, and node search pickers | research-map.tsx `ChipRadios` · `NodePicker` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |
 | Text alternative for Research Map | research-map.tsx `MapTextView` | [a11y E2E](../../../apps/web/e2e/keyboard-a11y.spec.ts) |

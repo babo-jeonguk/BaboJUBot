@@ -43,6 +43,7 @@ import {
   useUpdateAgentProvider,
   useUpdateHeartbeat,
 } from "./api.ts";
+import { elementsOf } from "./elements.ts";
 import { ProviderChoiceFields, useChoiceLabel } from "./provider-choice.tsx";
 import { Markdown } from "./markdown.tsx";
 import {
@@ -554,9 +555,7 @@ const saveErrorText = (code: string | undefined) => {
 
 /** WAI-ARIA APG Tabs의 수동 선택이다. 저장하지 않은 편집을 버릴지 묻는 확인이 포커스 이동만으로 뜨지 않게 한다. */
 function moveTabFocus(e: KeyboardEvent<HTMLElement>) {
-  const tabs = [
-    ...e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'),
-  ];
+  const tabs = elementsOf(HTMLElement, e.currentTarget, '[role="tab"]');
   const at = tabs.findIndex((tab) => tab === e.target);
   if (at < 0) return;
   // 끝에서는 반대쪽 끝으로 돈다.
