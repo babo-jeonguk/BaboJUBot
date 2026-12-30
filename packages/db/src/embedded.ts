@@ -52,8 +52,8 @@ export type EmbeddedOptions = {
   /** 없으면 켤 때 빈 port 후보를 골라 Postgres가 실제로 잡은 번호를 쓴다. */
   port?: number;
   persistent: boolean;
-  /** `ephemeralCluster`가 폴더와 함께 얻은 주인 자격. 처음 켜는 쪽 하나만 받는다. */
-  takeLease?: () => Lease | undefined;
+  /** `ephemeralCluster`가 폴더와 함께 얻은 주인 자격의 예약. 처음 켜는 쪽 하나만 그 자격을 받는다. */
+  reservation?: Reservation;
 };
 
 export const clusterUrl = (port: number, database: string) =>
@@ -109,6 +109,20 @@ type Lease = Readonly<{
   connection: OwnerConnection;
 }>;
 
+/** 아직 켜지 않은 폴더의 자격을 쥔 불투명한 값. 자격은 이 모듈의 시작만 꺼내므로 밖에서 읽거나 바꿀 수 없다. */
+class Reservation {
+  #lease: Lease | undefined;
+  constructor(lease: Lease) {
+    this.#lease = lease;
+  }
+  /** 처음 한 번만 자격을 준다. */
+  static take(reservation: Reservation): Lease | undefined {
+    const lease = reservation.#lease;
+    reservation.#lease = undefined;
+    return lease;
+  }
+}
+
 /** `stop`이 돌아오면 postgres는 끝났다. `stopping`은 정리 시한이 지났을 때 어디서 멈췄는지 알린다. */
 export type EmbeddedCluster = {
   port: number;
@@ -129,9 +143,9 @@ export async function startEmbeddedCluster(
   settings: string[] = []
 ): Promise<EmbeddedCluster> {
   const { postgres } = await startPrograms(clock);
-  const { port } = options;
+  const { port, reservation } = options;
   const lease =
-    options.takeLease?.() ??
+    (reservation && Reservation.take(reservation)) ??
     (await acquireOwner(options.dataDir, options.persistent, clock));
   // 여는 폴더는 놓고 지울 폴더와 같아야 하므로 옵션이 아니라 얻은 자격에서 읽는다.
   const { dataDir, persistent } = lease;
@@ -909,13 +923,10 @@ export async function ephemeralCluster(clock: Clock): Promise<EmbeddedOptions> {
   await removeTemporaryLeftovers(clock);
   const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), temporaryPrefix));
   try {
-    let untaken: Lease | undefined = await acquireOwner(dataDir, false, clock);
-    const takeLease = () => {
-      const lease = untaken;
-      untaken = undefined;
-      return lease;
-    };
-    return { dataDir, persistent: false, takeLease };
+    const reservation = new Reservation(
+      await acquireOwner(dataDir, false, clock)
+    );
+    return { dataDir, persistent: false, reservation };
   } catch (error) {
     await removeTemporaryFolder(dataDir, 0, clock).catch(
       (removeError: unknown) =>
