@@ -24,7 +24,7 @@ const scriptPlaces = [
   "scripts/provider-live.mjs",
   "scripts/live/chaos-run.mjs",
   ".agents/scripts/run-worker.ts",
-  ".agents/skills/reference-first/scripts/mock-llm.ts",
+  ".agents/skills/example-skill/scripts/lint-sample.ts",
 ];
 const scriptTestPlaces = Object.freeze([
   "scripts/gh-post.test.mjs",

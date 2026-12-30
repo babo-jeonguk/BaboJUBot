@@ -14,7 +14,6 @@ General-purpose research operations platform running an independent AI research 
 Read the matching workflow doc before starting and follow it through its completion criteria. Read only the relevant sections of reference docs, and check [ADRs](docs/adr/) that govern the area you are touching.
 
 - Issue work & triage → [issue-tracker](docs/agents/issue-tracker.md), [triage-labels](docs/agents/triage-labels.md)
-- Pre-implementation reference research → [reference-first](.agents/skills/reference-first/SKILL.md) (`/reference-first #<n>`)
 - Implementation & `implement` → [implementation](docs/agents/implementation.md) (through push & PR)
 - Review fixes & external review handoff → [review-fixes](docs/agents/review-fixes.md)
 - PR merge → [pr-merge](docs/agents/pr-merge.md)

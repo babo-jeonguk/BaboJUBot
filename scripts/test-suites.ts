@@ -209,7 +209,6 @@ export const testSuites: TestSuite[] = [
       ".agents/scripts/worker-permissions.test.ts",
       ".agents/scripts/worker-run.test.ts",
       ".agents/scripts/worker-summary.test.ts",
-      ".agents/skills/reference-first/scripts/mock-llm.test.ts",
     ],
   },
   {

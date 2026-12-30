@@ -8,14 +8,14 @@ Run all top-level phases of an issue inside the same workspace directory so loca
 
 | Top-level phase | Scope | Profile | Subagents |
 | --- | --- | --- | --- |
-| `research` | `/reference-first` research & issue receipt (no product code edits) | `research-codex-main` / `-sub` | None |
+| `research` | `design` research & issue receipt (no product code edits) | `research-codex-main` / `-sub` | None |
 | `implement` | `/implement`, tests, commits, PR | `parent-claude-main` / `-sub` | `dev-worker` per slice |
 | `review-fix` | Finding verification & root-cause fixes | `parent-claude-main` / `-sub` | Fresh `dev-worker` per fix brief |
 | `merge` | Pre-merge docs/issue audit & merge | `parent-claude-main` / `-sub` | 2 auditors, `dev-doc-worker` |
 
 - Spawn workers, auditors, and doc workers as subagents in the parent's current workspace (`create_agent`).
 - When another active task uses the same directory, isolate in a new worktree workspace via `create_workspace` (`isolation: "worktree"`).
-- `research` sessions need write access to the Git-ignored local scratch folder used by `reference-first` (for both research notes and the reference cache).
+- `research` sessions need write access to the Git-ignored local scratch folder used during design (for both research notes and the reference cache).
 - Ensure `.opencode/agents/` and `paseo.json` are committed on the base branch so new worktrees inherit worker modes and setup (`pnpm install --frozen-lockfile`).
 
 ## 2. Profiles

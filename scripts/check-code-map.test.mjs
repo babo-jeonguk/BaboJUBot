@@ -1240,13 +1240,13 @@ ownedTest(
       [area]: table(["실행 시작", "`planRunGone`", ""]),
     };
     writeFiles(root, files);
-    // Git은 폴더를 가리키는 링크를 파일 하나로 적는다(.claude/skills/reference-first).
-    mkdirSync(path.join(root, ".claude/skills/reference-first"), {
+    // Git은 폴더를 가리키는 링크를 파일 하나로 적는다(.claude/skills/example-skill).
+    mkdirSync(path.join(root, ".claude/skills/example-skill"), {
       recursive: true,
     });
     const problems = findCodeMapProblems({
       root,
-      files: [...Object.keys(files), ".claude/skills/reference-first"],
+      files: [...Object.keys(files), ".claude/skills/example-skill"],
     });
     assert.deepEqual(problems, [
       {

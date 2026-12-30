@@ -22,7 +22,7 @@ Always-loaded routing lives in [AGENTS.md](../AGENTS.md) ([CLAUDE.md](../CLAUDE.
 
 | Layer | Question | Documents |
 | --- | --- | --- |
-| Workflow | What to do, in what order, and when it is done | [issue-tracker.md](agents/issue-tracker.md) (+ [triage-labels.md](agents/triage-labels.md)) → [reference-first](../.agents/skills/reference-first/SKILL.md) → [implementation.md](agents/implementation.md) → [review-fixes.md](agents/review-fixes.md) → [pr-merge.md](agents/pr-merge.md) |
+| Workflow | What to do, in what order, and when it is done | [issue-tracker.md](agents/issue-tracker.md) (+ [triage-labels.md](agents/triage-labels.md)) → [implementation.md](agents/implementation.md) → [review-fixes.md](agents/review-fixes.md) → [pr-merge.md](agents/pr-merge.md) |
 | Tools & Guides | How to execute a specific mechanism | [verification.md](agents/verification.md), [worker.md](agents/worker.md), [dev-orchestration.md](agents/dev-orchestration.md), [commit-messages.md](agents/commit-messages.md), [domain.md](agents/domain.md), [code-map.md](agents/code-map.md) |
 | Standards | What code, tests, and CI must look like | [CODING_STANDARDS.md](../CODING_STANDARDS.md) (judgment rules for review), `eslint.config.js` and `pnpm check` (automated checks) |
 | Templates | What shape to write | [PR template](../.github/PULL_REQUEST_TEMPLATE.md), [issue templates](../.github/ISSUE_TEMPLATE/), [external review request](agents/review-fixes.md#external-review-request-format), [worker brief](agents/worker.md#3-brief) |

@@ -217,7 +217,7 @@ const scriptsOnDisk = [
   "scripts/provider-smoke.mjs",
   "scripts/live/chaos-interrupt.ts",
   "scripts/live/chaos-run.mjs",
-  ".agents/skills/reference-first/scripts/mock-llm.ts",
+  ".agents/skills/example-skill/scripts/lint-sample.ts",
 ];
 async function missingOnDisk(rules) {
   const gaps = [];
