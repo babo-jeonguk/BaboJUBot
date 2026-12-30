@@ -7,6 +7,7 @@ import {
   CommandOutputOpen,
   readCommand,
   type BoundedRun,
+  realClock,
 } from "@babojubot/process";
 import { commandEndMs, reportAfter } from "@babojubot/process/test-cleanup";
 import { dockerCommandLimitMs, runnerVersion } from "./container.ts";
@@ -187,6 +188,7 @@ async function docker(
     limitMs,
     maxOutputBytes: 64 * 1024,
     signal,
+    clock: realClock,
   }).catch((error: unknown) => {
     if (!(error instanceof CommandOutputOpen)) throw error;
     throw refusedRun(error.run, operation, error);

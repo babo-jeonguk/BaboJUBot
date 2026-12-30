@@ -15,7 +15,7 @@ import path from "node:path";
 import { attemptAll } from "@babojubot/contracts";
 import { only, present } from "@babojubot/contracts/testing";
 import { z } from "zod";
-import { runTree, type TreeRun } from "@babojubot/process";
+import { runTree, type TreeRun, realClock } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   acquireRun,
@@ -60,7 +60,7 @@ export const realScratch = async (folders: Folders, prefix: string) => {
  */
 export const remove = (folders: Pick<Folders, "step">, folder: string) =>
   folders.step("WORKSPACE_REMOVE", () =>
-    removeFolder(folder, { retries: 10, retryDelayMs: 200 })
+    removeFolder(folder, { retries: 10, retryDelayMs: 200, clock: realClock })
   );
 
 /**
@@ -296,7 +296,11 @@ async function probeVolume(): Promise<VolumeFeatures> {
       },
       () =>
         probeCleanup(made, testVolume(), () =>
-          removeFolder(probe, { retries: 10, retryDelayMs: 200 })
+          removeFolder(probe, {
+            retries: 10,
+            retryDelayMs: 200,
+            clock: realClock,
+          })
         ),
     ],
     "the volume probe failed"
@@ -377,6 +381,7 @@ const pinnedTree = (launch: PinnedLaunch, signal: AbortSignal) => {
     signal,
     maxOutputBytes: maxBytes + 64 * 1024,
     overflow: "stop",
+    clock: realClock,
   });
 };
 /** 끝난 실행 하나의 결과. 0이 아닌 끝은 종료 코드(신호로 끝났으면 그 신호)를 돌려주고, 시험이 그 값을 판정한다. */

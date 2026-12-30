@@ -58,7 +58,10 @@ export async function openDatabase(
   );
   // `connect`가 불린 뒤에는 그 handle의 `close`가 정지를 맡는다. 여기서 멈추면 같은 cluster를 두 번 멈추게 된다.
   try {
-    await ensureApplicationDatabase(clusterUrl(port, "postgres"));
+    await ensureApplicationDatabase(
+      clusterUrl(port, "postgres"),
+      options.clock
+    );
   } catch (error) {
     await stop().catch((stopError: unknown) =>
       diagnostic(

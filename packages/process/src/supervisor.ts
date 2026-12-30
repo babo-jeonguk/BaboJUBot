@@ -27,6 +27,7 @@ import {
   type TreeStopProblem,
 } from "./supervised.ts";
 import { windowsCommand } from "./windows-command.ts";
+import type { Timers } from "./within.ts";
 
 export { supervisorProtocol } from "./supervised.ts";
 
@@ -144,9 +145,12 @@ export const cleanupAnswerMs =
 export async function cleanThroughSupervisor({
   lease,
   recorded,
+  clock,
 }: {
   lease: string;
   recorded: RecordedSupervisor;
+  /** 답을 기다리는 상한을 잰다. */
+  clock: Timers;
 }): Promise<EndConfirmed> {
   if (!supervisor?.ok) {
     const { reason, problem } = unavailableOf(supervisor);
@@ -164,6 +168,7 @@ export async function cleanThroughSupervisor({
       cwd: process.cwd(),
       env: { PATH: process.env.PATH },
       stdio: ["ignore", "ignore", "ignore"],
+      clock,
     },
     lease,
     { inherited: {}, clean: recorded }
@@ -198,7 +203,7 @@ export function supervisorLaunch(
 const windowsFolder = () =>
   process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows";
 
-async function trial(file: string): Promise<Supervisor> {
+async function trial(file: string, clock: Timers): Promise<Supervisor> {
   const command = windows()
     ? windowsLaunch(
         file,
@@ -214,6 +219,7 @@ async function trial(file: string): Promise<Supervisor> {
       cwd: process.cwd(),
       env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
       stdio: ["ignore", "ignore", "ignore"],
+      clock,
     },
     randomUUID(),
     // 시험 프로그램에는 이 프로세스가 물려받은 바깥 표식을 넘기지 않는다. 표식의 모양은 실제 실행이 확인한다.
@@ -285,7 +291,9 @@ async function trial(file: string): Promise<Supervisor> {
     const known = await boot;
     return { ok: true, file, ...(known !== undefined && { boot: known }) };
   };
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const { promise: limitPassed, resolve: passLimit } =
+    Promise.withResolvers<void>();
+  const timer = clock.setTimeout(passLimit, trialLimitMs);
   try {
     return await Promise.race([
       run().catch((error: unknown): Supervisor => ({
@@ -294,9 +302,7 @@ async function trial(file: string): Promise<Supervisor> {
         problem: thrownProblem(error),
         cause: error,
       })),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, trialLimitMs);
-      }).then(async (): Promise<Supervisor> => {
+      limitPassed.then(async (): Promise<Supervisor> => {
         // 끄기가 실행기를 끝내면 기다리던 시작·끝이 알려져 `waiting`이 바뀌므로 시한 때의 값을 먼저 잡는다.
         const waited = waiting;
         const unconfirmed = await abandon().then(
@@ -320,13 +326,15 @@ async function trial(file: string): Promise<Supervisor> {
       }),
     ]);
   } finally {
-    clearTimeout(timer);
+    clock.clearTimeout(timer);
   }
 }
 
-export async function prepareSupervisor(
-  options: { file?: string } = {}
-): Promise<Supervisor> {
+/** `clock`은 시험 실행의 상한과 그 끄기를 잰다. */
+export async function prepareSupervisor(options: {
+  clock: Timers;
+  file?: string;
+}): Promise<Supervisor> {
   try {
     const build =
       options.file === undefined ? supervisorBuild() : { file: options.file };
@@ -339,7 +347,7 @@ export async function prepareSupervisor(
               reason: `the supervisor program was not found at ${build.file}; build it with "pnpm --filter @babojubot/process run build"`,
               problem: { code: "NOT_FOUND", file: build.file },
             }
-          : await trial(build.file);
+          : await trial(build.file, options.clock);
   } catch (error) {
     supervisor = {
       ok: false,

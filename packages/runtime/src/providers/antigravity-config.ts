@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { orIfUnreadable } from "@babojubot/contracts";
-import { runForAnswer } from "@babojubot/process";
+import { realClock, runForAnswer } from "@babojubot/process";
 import {
   cleanupReasons,
   type ScriptCleanupReason,
@@ -110,6 +110,7 @@ async function run(cwd: string) {
       limitMs: 30_000,
       maxOutputBytes: outputLimit,
       overflow: "truncate",
+      clock: realClock,
     },
     acceptQueryLeft
   );

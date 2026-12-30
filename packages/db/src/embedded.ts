@@ -4,7 +4,6 @@ import fsp from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { getBinaries } from "embedded-postgres";
 import {
   attemptAll,
@@ -21,6 +20,7 @@ import { diagnostic } from "@babojubot/contracts/diagnostic";
 import {
   ensureSupervisor,
   launchTree,
+  pauseOn,
   supervisorEndMs,
   type Clock,
   type InterruptFirst,
@@ -105,26 +105,26 @@ export type EmbeddedCluster = {
 };
 
 /** 켜는 데 드는 프로그램. 없으면 켜지 못하므로 폴더를 만들거나 남은 것을 치우기 전에 부른다. */
-async function startPrograms() {
-  await ensureSupervisor();
+async function startPrograms(clock: Clock) {
+  await ensureSupervisor(clock);
   return getBinaries();
 }
 
-/** `clock`은 그 폴더의 주인이 답하는지 볼 상한을 잰다. */
+/** `clock`은 켜기와 정지의 모든 상한과 다시 보기를 잰다. */
 export async function startEmbeddedCluster(
   { dataDir, port, persistent }: EmbeddedOptions,
   clock: Clock,
   settings: string[] = []
 ): Promise<EmbeddedCluster> {
-  const { postgres } = await startPrograms();
+  const { postgres } = await startPrograms(clock);
   const lease = await acquireOwner(dataDir, persistent, clock);
   try {
     if (fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
       if (!persistent) throw temporaryOverCluster(dataDir);
-      await awaitEarlierRelease(dataDir);
+      await awaitEarlierRelease(dataDir, clock);
     } else {
-      await prepareClusterUse(dataDir);
-      await initialiseDataDir(dataDir);
+      await prepareClusterUse(dataDir, clock);
+      await initialiseDataDir(dataDir, clock);
     }
   } catch (error) {
     // 켜기 전이다. 영구 DB는 지우지 않고, 다음 시작이 같은 판단을 하도록 치운 죽은 주인을 되돌린다.
@@ -132,7 +132,7 @@ export async function startEmbeddedCluster(
     try {
       if (persistent) await releaseOwner(dataDir, lease, lease.previous);
       else if (hadContent(error)) await releaseOwner(dataDir, lease);
-      else await removeTemporary(dataDir, 0);
+      else await removeTemporary(dataDir, 0, clock);
     } catch (cleanupError) {
       diagnostic(
         "error",
@@ -154,11 +154,11 @@ export async function startEmbeddedCluster(
     stopPhase = "stopping Postgres";
     if (postmaster) await endPostmaster(postmaster, dataDir);
     if (persistent) {
-      if (hadFolder) await restoreClusterUse(dataDir);
+      if (hadFolder) await restoreClusterUse(dataDir, clock);
       await releaseOwner(dataDir, lease);
     } else {
       stopPhase = "removing its temporary folder";
-      await removeTemporary(dataDir, clusterReleaseMs);
+      await removeTemporary(dataDir, clusterReleaseMs, clock);
     }
     stopPhase = "stopped";
   };
@@ -168,9 +168,9 @@ export async function startEmbeddedCluster(
     for (let attempt = 1; ; attempt++) {
       const chosen = port ?? (await candidatePort());
       const earlierLogBytes = await removeEarlierLog(log);
-      const deadline = performance.now() + startLimitMs;
-      const earlierLock = await readEarlierLock(dataDir, deadline);
-      const tree = await launchPostmaster(postgres, dataDir, log, [
+      const deadline = clock.now() + startLimitMs;
+      const earlierLock = await readEarlierLock(dataDir, deadline, clock);
+      const tree = await launchPostmaster(postgres, dataDir, log, clock, [
         "-D",
         dataDir,
         "-p",
@@ -186,7 +186,8 @@ export async function startEmbeddedCluster(
       ]);
       postmaster = tree;
       if (
-        (await untilReady(tree, dataDir, earlierLock, deadline)) === "ready"
+        (await untilReady(tree, dataDir, earlierLock, deadline, clock)) ===
+        "ready"
       ) {
         hadFolder = true;
         void tree.exited.then((exit) => {
@@ -269,6 +270,7 @@ async function launchPostmaster(
   postgres: string,
   dataDir: string,
   log: string,
+  clock: Clock,
   args: readonly string[]
 ): Promise<LaunchedTree> {
   const input = await holdClusterUse(dataDir);
@@ -283,6 +285,7 @@ async function launchPostmaster(
       ...postmasterStreams(input, log),
       interruptFirst: fastStop,
       withoutAdministrator: true,
+      clock,
     });
   } finally {
     if (input !== undefined) fs.closeSync(input);
@@ -337,7 +340,8 @@ const startTimedOut = (dataDir: string, lockUnread: UnreadLock | undefined) =>
  */
 async function readEarlierLock(
   dataDir: string,
-  deadline: number
+  deadline: number,
+  clock: Clock
 ): Promise<string | undefined> {
   for (;;) {
     const lock = readLockFile(dataDir);
@@ -347,9 +351,9 @@ async function readEarlierLock(
       case "absent":
         return undefined;
       case "unreadable": {
-        const left = deadline - performance.now();
+        const left = deadline - clock.now();
         if (left <= 0) throw startTimedOut(dataDir, lock);
-        await delay(Math.min(lookAgainMs, left));
+        await pauseOn(clock, Math.min(lookAgainMs, left));
       }
     }
   }
@@ -363,7 +367,8 @@ async function untilReady(
   tree: LaunchedTree,
   dataDir: string,
   earlierLock: string | undefined,
-  deadline: number
+  deadline: number,
+  clock: Clock
 ): Promise<"ready" | "ended"> {
   let start: TreeStart | undefined;
   let ended = false;
@@ -387,12 +392,14 @@ async function untilReady(
           break;
       }
     }
-    const left = deadline - performance.now();
+    const left = deadline - clock.now();
     if (left <= 0) throw startTimedOut(dataDir, lockUnread);
+    const looked = new AbortController();
     await Promise.race([
       start === undefined ? started : exited,
-      delay(Math.min(lookAgainMs, left)),
+      pauseOn(clock, Math.min(lookAgainMs, left), looked.signal),
     ]);
+    looked.abort();
   }
 }
 
@@ -410,9 +417,9 @@ async function endPostmaster(tree: LaunchedTree, dataDir: string) {
 }
 
 /** 폴더를 쥔 것을 볼 통로가 없어졌으면 다시 둔다. 두지 못해도 정지는 끝난 것이다. */
-const restoreClusterUse = (dataDir: string) =>
+const restoreClusterUse = (dataDir: string, clock: Clock) =>
   continueAfterFailure(
-    () => prepareClusterUse(dataDir),
+    () => prepareClusterUse(dataDir, clock),
     (error) =>
       diagnostic(
         "error",
@@ -426,8 +433,8 @@ const restoreClusterUse = (dataDir: string) =>
  * 앞 프로세스가 켠 Postgres가 아직 그 폴더를 쥐고 있으면 놓기를 기다린다: 서버를 잃은 실행기가 끄는 중일 수 있다.
  * 끝까지 쥐고 있으면 끄지 않고 알린다. 놓였거나 볼 통로가 없으면 켜 보고, 켜도 되는지는 새 Postgres가 잠금 파일과 공유 메모리로 정한다.
  */
-async function awaitEarlierRelease(dataDir: string) {
-  let seen = await awaitClusterUse(dataDir, 0);
+async function awaitEarlierRelease(dataDir: string, clock: Clock) {
+  let seen = await awaitClusterUse(dataDir, 0, clock);
   if (seen.state === "held" || seen.state === "unreadable") {
     diagnostic(
       "warn",
@@ -435,7 +442,7 @@ async function awaitEarlierRelease(dataDir: string) {
       "waiting for the Postgres of an earlier process to let go of its folder",
       { fields: { dataDir, limitMs: earlierReleaseMs } }
     );
-    seen = await awaitClusterUse(dataDir, earlierReleaseMs);
+    seen = await awaitClusterUse(dataDir, earlierReleaseMs, clock);
   }
   switch (seen.state) {
     case "released":
@@ -532,20 +539,26 @@ function isReadyLock(text: string, pid: number) {
 // 내려놓을 때도 다음 번호를 남겨 번호는 줄지 않는다. 지난 번호를 지운 자리를 늦게 만든 프로세스는 더 큰 번호를 보고 물러난다.
 
 /** 임시 cluster를 지우는 모든 길이 이것을 쓴다. 폴더가 놓였는지 `releaseMs`까지 보고(방금 멈춘 것이 아니면 0: 한 번만 본다) 보지 못하면 둘 다 남긴다. 주인 기록은 dataDir를 지운 뒤에만 지운다: 다음 시작의 정리(`removeTemporaryLeftovers`)가 주인 기록으로 남은 dataDir를 찾는다. */
-async function removeTemporary(dataDir: string, releaseMs: number) {
+async function removeTemporary(
+  dataDir: string,
+  releaseMs: number,
+  clock: Clock
+) {
   const dir = ownerDir(dataDir);
   await attemptAll(
     [
       async () => {
-        const seen = notReleased(await awaitClusterUse(dataDir, releaseMs));
+        const seen = notReleased(
+          await awaitClusterUse(dataDir, releaseMs, clock)
+        );
         if (seen)
           throw new EmbeddedPostgresFailure(
             { code: "EMBEDDED_END_UNCONFIRMED", why: seen.state },
             `whether the temporary Postgres in ${dataDir} let go of its folder could not be confirmed, so the folder was left`,
             "cause" in seen ? { cause: seen.cause } : undefined
           );
-        await removeFolder(dataDir);
-        await removeFolder(dir);
+        await removeFolder(dataDir, { clock });
+        await removeFolder(dir, { clock });
       },
       // 폴더 지우기와 무관하게 주인 연결은 닫는다. 남은 폴더는 주인 없는 남은 cluster로 다음 시작의 정리(`removeTemporaryLeftovers`)가
       // 가져가고, 그 정리도 놓였는지 다시 본 뒤에만 지운다.
@@ -895,16 +908,16 @@ function readOwnerFile(file: string): Owner | undefined {
     : undefined;
 }
 
-/** `clock`은 남은 임시 cluster의 주인이 답하는지 볼 상한을 잰다. */
+/** `clock`은 남은 임시 cluster를 살피고 치우는 상한을 잰다. */
 export async function ephemeralCluster(clock: Clock): Promise<EmbeddedOptions> {
-  await startPrograms();
+  await startPrograms(clock);
   await removeTemporaryLeftovers(clock);
   const dataDir = await fsp.mkdtemp(path.join(os.tmpdir(), temporaryPrefix));
   try {
     await acquireOwner(dataDir, false, clock);
     return { dataDir, persistent: false };
   } catch (error) {
-    await removeTemporary(dataDir, 0).catch((removeError: unknown) =>
+    await removeTemporary(dataDir, 0, clock).catch((removeError: unknown) =>
       diagnostic(
         "error",
         "db.temporary-folder-kept",
@@ -1002,7 +1015,7 @@ async function removeTemporaryLeftovers(clock: Clock) {
           )
       );
     try {
-      await removeTemporary(dataDir, 0);
+      await removeTemporary(dataDir, 0, clock);
     } catch (error) {
       diagnostic(
         "warn",

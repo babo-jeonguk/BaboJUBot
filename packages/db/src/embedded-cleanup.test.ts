@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { realClock } from "@babojubot/process";
+import { realClock, type Clock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import {
   failureOf,
@@ -11,6 +11,7 @@ import {
 } from "@babojubot/process/testing";
 import {
   entryState,
+  manualClock,
   stageTierMs,
   watchDiagnostics,
 } from "@babojubot/process/test-support";
@@ -155,7 +156,7 @@ const logged = () => watchDiagnostics(owner, "error", "warn");
 const clusterFolders = (dataDir: string) => [dataDir, `${dataDir}.owner`];
 
 /** 아무도 쥐지 않은 통로를 둔다. 이 폴더에는 Postgres를 띄운 적이 없고, 통로가 없으면 놓였는지 확인하지 못한 폴더로 남는다. */
-const nobodyHolds = (dataDir: string) => prepareClusterUse(dataDir);
+const nobodyHolds = (dataDir: string) => prepareClusterUse(dataDir, realClock);
 /** 주인 기록 폴더의 기록들(통로는 뺀다). */
 const recordsIn = (owners: string) =>
   fs
@@ -586,22 +587,20 @@ describe("a lock file that cannot be read for a moment", () => {
     "ends the start at its limit with the last failed read when it stays so $when",
     async ({ dead }) => {
       const dataDir = dead ? (await deadCluster()).dataDir : await newDataDir();
-      // 시작의 상한만 이 시계로 잰다. 다시 보는 간격과 Postgres는 실제 시간으로 돈다.
-      owner.restore(() => {
-        vi.useRealTimers();
-      }, "the clock of the start limit");
-      vi.useFakeTimers({ toFake: ["performance"] });
+      // 시작의 상한만 손으로 옮긴다. 다시 보는 간격과 Postgres는 실제 시간으로 돈다.
+      const limit = manualClock();
+      const clock: Clock = { ...realClock, now: limit.now };
+      const options = { dataDir, persistent: true };
       const refusedOnce = owner.signal();
       const fault = refuseLockReads(dataDir, Infinity, () => {
         refusedOnce.fire();
       });
       const refusal = owner.acquire(
         () =>
-          acquireEmbeddedCluster(
-            owner,
-            { dataDir, persistent: true },
-            { refused: true }
-          ),
+          acquireEmbeddedCluster(owner, options, {
+            refused: true,
+            start: () => startEmbeddedCluster(options, clock),
+          }),
         "ends by itself",
         "the refused start"
       );
@@ -609,7 +608,7 @@ describe("a lock file that cannot be read for a moment", () => {
         cap: stageTierMs.boot,
         unless: refusal,
       });
-      vi.advanceTimersByTime(startLimitMs);
+      limit.advance(startLimitMs);
       expect(await owner.within(refusal, "LOCK_READ_REFUSED")).toEqual(
         failureOf(EmbeddedPostgresFailure, {
           detail: { code: "EMBEDDED_START_TIMEOUT", limitMs: startLimitMs },

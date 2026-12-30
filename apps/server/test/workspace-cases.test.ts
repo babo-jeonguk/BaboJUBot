@@ -16,7 +16,7 @@ import path from "node:path";
 import { hasErrorCode, type ArtifactFileRead } from "@babojubot/contracts";
 import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { unusedDatabase } from "@babojubot/db/testing";
-import { readCommand } from "@babojubot/process";
+import { readCommand, realClock } from "@babojubot/process";
 import {
   plannedStepsPreload,
   type PlannedAction,
@@ -206,6 +206,7 @@ const run = async (
           maxOutputBytes: 64 * 1024,
           env: { ...process.env, ...env },
           signal,
+          clock: realClock,
         }),
       { cancel: { endMs: stageTierMs.step } }
     );
@@ -1260,6 +1261,7 @@ const allow = async (target: string, folder: boolean) => {
   const result = await readCommand("icacls", args, {
     limitMs: insideStepMs,
     maxOutputBytes: 64 * 1024,
+    clock: realClock,
   });
   if (result.code !== 0)
     throw new RestoreCommandFailure({

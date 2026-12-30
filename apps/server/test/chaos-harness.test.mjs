@@ -1588,7 +1588,7 @@ describe("chaos harness on a fake connection", () => {
     requireHomePostgresReleased(
       madeHome,
       await owner.step("CHAOS_HOME_POSTGRES", () =>
-        awaitClusterUse(homePostgres(madeHome), 0)
+        awaitClusterUse(homePostgres(madeHome), 0, realClock)
       )
     );
     owner.adopt(madeHome);
@@ -1632,7 +1632,7 @@ describe("chaos harness on a fake connection", () => {
           database: "persistent",
           readyMs: limits.serverReadyMs,
           timers: realClock,
-          prepare: prepareSupervisor,
+          prepare: () => prepareSupervisor({ clock: realClock }),
           launch: (options) => {
             const tree = launchTree(options);
             launched.fire();
@@ -1757,7 +1757,7 @@ describe("scene server cleanup", () => {
           database: "ephemeral",
           readyMs: limits.serverReadyMs,
           timers: realClock,
-          prepare: prepareSupervisor,
+          prepare: () => prepareSupervisor({ clock: realClock }),
           launch: launchTree,
         })
       ),

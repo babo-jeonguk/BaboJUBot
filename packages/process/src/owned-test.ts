@@ -8,7 +8,7 @@ import {
 } from "./test-needs-support.ts";
 import type { TierName } from "./test-tiers.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
-import { realMonotonicClock } from "./within-support.ts";
+import { realClock } from "./clock.ts";
 
 /** 시험이 필요로 하는 동작을 선언한다. 없으면 건너뛰고 그 기록을 까닭으로 남긴다. `test`와 `ownedTest`의 옵션 자리에 둔다. */
 export function needs(requirement: Requirement): { skip?: SkipText } {
@@ -22,4 +22,4 @@ export const ownedTest = (
   tier: TierName,
   body: (owner: TieredOwner) => Promise<void> | void,
   options?: { skip?: SkipText }
-): void => ownedTestOn(realMonotonicClock, name, tier, body, options);
+): void => ownedTestOn(realClock, name, tier, body, options);

@@ -1,7 +1,7 @@
 import { copyFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { prepareSupervisor } from "@babojubot/process";
+import { prepareSupervisor, realClock } from "@babojubot/process";
 import { testFolders, needs } from "@babojubot/process/testing";
 import { entryState } from "@babojubot/process/test-support";
 import { startProcess } from "./start-process.ts";
@@ -47,7 +47,8 @@ const {
   marker,
 } = windowsSupervisorHelpers(owner, {
   folderStage: "PROCESS_WINDOWS_START_FOLDER",
-  prepareSupervisor,
+  prepareSupervisor: (prepared) =>
+    prepareSupervisor({ ...prepared, clock: realClock }),
   preparingProcessMs,
 });
 
@@ -106,7 +107,7 @@ describe("startProcess start failures on Windows", needs("windows-job"), () => {
       await owner.step(
         "SUPERVISOR_PREPARE",
         () => {
-          changed.prepare = prepareSupervisor({ file: copy });
+          changed.prepare = prepareSupervisor({ file: copy, clock: realClock });
           return changed.prepare;
         },
         { cap: reportAfter(preparingProcessMs) }

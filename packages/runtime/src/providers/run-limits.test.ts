@@ -1,5 +1,5 @@
 import { only } from "@babojubot/contracts/testing";
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { acquireLifelines } from "@babojubot/process/lifelines";
@@ -98,7 +98,7 @@ async function container({
     image: "babojubot-runner",
     owner: "owner-test",
     relay,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   return {
     root,

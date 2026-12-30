@@ -6,7 +6,7 @@ import {
 } from "@babojubot/db/testing";
 import { describe, expect, it, vi } from "vitest";
 import { Workspaces, WorkspaceIdentityError } from "../src/workspace.ts";
-import { runCommand } from "@babojubot/process";
+import { runCommand, realClock } from "@babojubot/process";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { fileLinks, stageTierMs } from "@babojubot/process/test-support";
@@ -250,7 +250,7 @@ describe("refusing what is not a mark", () => {
     async () => {
       const org = await organization();
       await owner.step("IDENTITY_SWAP_PREPARE", async () => {
-        await removeFolder(org.folder);
+        await removeFolder(org.folder, { clock: realClock });
         await symlink(org.folder, org.folder);
       });
       expect(await org.refusal()).toEqual(
@@ -277,6 +277,7 @@ describe("refusing what is not a mark", () => {
           runCommand("mkfifo", [org.marker], {
             limitMs: stageTierMs.step,
             signal,
+            clock: realClock,
           }),
         { cancel: { endMs: stageTierMs.step } }
       );

@@ -692,7 +692,7 @@ function serverRun(
     port = 0,
     dataDir,
     server = http.createServer(),
-    lateWork = createLateWork(),
+    lateWork = createLateWork({ clock: realClock }),
     ...options
   }: ServerStart
 ) {

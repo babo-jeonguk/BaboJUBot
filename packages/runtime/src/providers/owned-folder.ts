@@ -15,6 +15,7 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
+import { realClock } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { placeRecord, recordFolder } from "./place-record.ts";
 import { RuntimeFailure } from "./runtime-failure.ts";
@@ -119,7 +120,7 @@ function makeNew(folder: string, file: string) {
 }
 
 async function removeRecorded(folder: string, file: string) {
-  await removeFolder(folder);
+  await removeFolder(folder, { clock: realClock });
   rmSync(file, { force: true });
 }
 

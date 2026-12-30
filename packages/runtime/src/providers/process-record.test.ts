@@ -2,7 +2,7 @@ import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
 import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { TreeStopFailure, type Clock } from "@babojubot/process";
+import { realClock, TreeStopFailure, type Clock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { testFolders } from "@babojubot/process/testing";
 import { reportAfter } from "@babojubot/process/test-cleanup";
@@ -45,10 +45,11 @@ vi.mock("@babojubot/process", async (original) => {
   const owning = (await import("./test-folders.ts")).owningLaunchTree(
     await original<typeof import("@babojubot/process")>()
   );
-  const launchTree = (...args: Parameters<typeof owning.launchTree>) => {
-    const tree = owning.launchTree(...args);
+  const launchTree = (...[options]: Parameters<typeof owning.launchTree>) => {
     const fault = faults.current();
-    if (!fault) return tree;
+    if (!fault) return owning.launchTree(options);
+    // 실행기의 끝을 기다리는 상한은 출력의 상한과 길이가 같다. 장면의 시계에는 출력의 것만 걸리게 실제 시계로 잰다.
+    const tree = owning.launchTree({ ...options, clock: realClock });
     const { outputHeldOpen, stopFails } = fault;
     // 실제 프로그램으로는 만들 수 없다: 트리 밖에서 출력을 쥔 프로그램은 끄기의 실패로도 보인다.
     if (outputHeldOpen) tree.stdout?.resume();

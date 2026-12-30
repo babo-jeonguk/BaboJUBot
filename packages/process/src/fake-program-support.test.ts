@@ -382,6 +382,7 @@ test(
           limitMs: stageTierMs.step,
           maxOutputBytes: 64 * 1024,
           signal,
+          clock: realClock,
         }),
       { cancel: { endMs: stageTierMs.step } }
     );

@@ -10,7 +10,7 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { leaseEnvironment } from "./lease.ts";
-import { within } from "./within.ts";
+import { pauseOn, TimeoutFailure, withinOn, type Timers } from "./within.ts";
 import type { SupervisorProblem } from "./supervisor.ts";
 
 /** 실행기 `protocol.rs`의 `PROTOCOL`과 같아야 한다. */
@@ -30,6 +30,8 @@ export type TreeProgram = {
   interruptFirst?: InterruptFirst;
   /** Windows에서 관리자 권한을 뺀 토큰으로 띄운다. 토큰을 만들지 못하면 띄우지 않는다. */
   withoutAdministrator?: boolean;
+  /** 실행기의 답과 끝을 기다리는 상한을 잰다. */
+  clock: Timers;
 };
 
 /**
@@ -874,6 +876,8 @@ export function superviseTree(
       })
     ),
   ]);
+  const within = <T>(promise: Promise<T>, ms: number, what: string) =>
+    withinOn(options.clock, promise, ms, () => new TimeoutFailure(what, ms));
   const forceEnd = async () => {
     child.kill("SIGKILL");
     control?.destroy();
@@ -1119,14 +1123,12 @@ export function superviseTree(
   else send(clean ? "clean" : "start");
 
   const settleSupervisor = async () => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new AbortController();
     const gone = await Promise.race([
       supervisorGone.then(() => true),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), endLimitMs);
-      }),
+      pauseOn(options.clock, endLimitMs, waited.signal).then(() => false),
     ]);
-    clearTimeout(timer);
+    waited.abort();
     if (!gone) await forceEnd();
   };
   /** 끝을 알린 답도 실행기가 정상으로 끝나야 받는다. */

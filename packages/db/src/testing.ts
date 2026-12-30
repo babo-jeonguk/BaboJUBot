@@ -277,7 +277,7 @@ async function acquireEmbedded<T, V>(
     requireReleased(
       dataDir,
       await deadline.within(
-        awaitClusterUse(dataDir, clusterReleaseMs),
+        awaitClusterUse(dataDir, clusterReleaseMs, realClock),
         "POSTGRES_STATUS"
       )
     );
@@ -422,7 +422,7 @@ const neverAPid = 2 ** 31 - 1;
 const leftReleaseMs = insideStepMs;
 
 const awaitRelease = async (dataDir: string, limitMs: number) =>
-  requireReleased(dataDir, await awaitClusterUse(dataDir, limitMs));
+  requireReleased(dataDir, await awaitClusterUse(dataDir, limitMs, realClock));
 
 /** 정리: 쥔 것이 보여도 정지를 보내지 않는다. 폴더를 쥔 것은 도는 Postgres일 수도, 그것을 이미 끝내는 실행기일 수도 있다. */
 const awaitLeftCluster = (dataDir: string, deadline: StageDeadline) =>
@@ -456,7 +456,7 @@ function clusterAt(dataDir: string): TestCluster {
     fs.writeFileSync(lockFile, `${pid}\n${dataDir}\n0\n${port}\n`);
   return {
     dataDir,
-    look: () => awaitClusterUse(dataDir, 0),
+    look: () => awaitClusterUse(dataDir, 0, realClock),
     firstStarted: (signal) => untilFirstStart(dataDir, signal),
     released: () => awaitRelease(dataDir, leftReleaseMs),
     leaveLock: async ({ pid, port }) => {

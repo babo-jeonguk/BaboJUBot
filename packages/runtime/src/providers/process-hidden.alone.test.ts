@@ -1,6 +1,6 @@
 import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -9,7 +9,7 @@ import {
 } from "@babojubot/process/lifelines";
 import { endLifeline, lifelineHolder } from "@babojubot/process/test-cleanup";
 import { neverAborted, testFolders, needs } from "@babojubot/process/testing";
-import { watchDiagnostics } from "@babojubot/process/test-support";
+import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
 import { cleanupList } from "./cleanup-list.ts";
 import { probeTimeoutMs, runProbe } from "./process.ts";
 import { startProcess } from "./start-process.ts";
@@ -26,8 +26,6 @@ declare module "@babojubot/process/test-support" {
     PROCESS_HIDDEN_FRAME: Record<string, never>;
     /** The run's process records were listed. */
     PROCESS_HIDDEN_RECORDS: Record<string, never>;
-    /** The short command was told to answer. */
-    PROCESS_HIDDEN_GO: Record<string, never>;
     /** The short command returned its answer. */
     PROCESS_HIDDEN_PROBE: Record<string, never>;
   }
@@ -179,16 +177,11 @@ setInterval(() => {}, 1000);
   });
 
   // 짧은 조회의 답은 대표가 끝나고 출력이 닫혔을 때 이미 온전하다. 상관없을 수 있는 프로그램 하나로 버리지 않는다.
+  // 조회의 상한은 이 시험이 움직이지 않는 시계로 재어, 숨는 프로그램이 뜨는 시간이 조회를 끊지 않는다.
   it("do not take away the answer of a short command", async () => {
     const warned = watchDiagnostics(folders, "warn");
     const lifelines = await acquireLifelines(folders);
-    const go = path.join(
-      await folders.within(
-        folders.make("babojubot-hidden-"),
-        "PROCESS_HIDDEN_FOLDER"
-      ),
-      "go"
-    );
+    const clock = manualClock();
     const probe = providers.ownCall(
       neverAborted,
       (signal) =>
@@ -196,7 +189,7 @@ setInterval(() => {}, 1000);
           [process.execPath],
           [
             "-e",
-            `${lifelines.hold("probe")} setInterval(() => { if (process.getBuiltinModule("node:fs").existsSync(${JSON.stringify(go)})) process.stdout.write("answer", () => process.exit(0)); }, 20);`,
+            `process.once("exit", () => process.getBuiltinModule("node:fs").writeSync(1, "answer")); ${lifelines.hold("probe")}`,
           ],
           {
             env: { PATH: process.env.PATH },
@@ -204,6 +197,7 @@ setInterval(() => {}, 1000);
             signal,
             timeout: probeTimeoutMs,
             maxBuffer: 1024,
+            clock,
           }
         ),
       probeEndMs
@@ -214,7 +208,7 @@ setInterval(() => {}, 1000);
       spawn("python3", ["-c", hidden], { detached: true, stdio: "ignore" })
     );
     await lifelines.connected("hidden");
-    await folders.step("PROCESS_HIDDEN_GO", () => writeFile(go, ""));
+    lifelines.stop("probe");
     expect(await folders.within(probe, "PROCESS_HIDDEN_PROBE")).toEqual({
       stdout: "answer",
       stderr: "",

@@ -52,6 +52,7 @@ const shutdownDeadlineMs = readShutdownDeadline(
 const publicOrigins = readPublicOrigins(env.BABOJUBOT_PUBLIC_ORIGINS);
 // 종료 시한이 짧으면 남은 일을 기다리는 시간도 줄여, DB를 닫을 시간을 남긴다.
 const lateWork = createLateWork({
+  clock: realClock,
   limitMs: Math.min(lateWorkLimitMs, shutdownDeadlineMs / 3),
 });
 const containerSettings: ContainerSettings = {
@@ -199,7 +200,7 @@ async function shutdown(reason: string): Promise<never> {
         },
       }
     );
-    process.exit(await afterOutput(1, "urgent"));
+    process.exit(await afterOutput(1, { urgent: realClock }));
   };
   // 프로세스를 붙든다: 닫기가 손잡이 없이 멈춰도 진단 없이 0으로 끝나지 않는다.
   setTimeout(() => void endLate(), shutdownDeadlineMs);

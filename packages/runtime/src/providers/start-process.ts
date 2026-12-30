@@ -93,6 +93,7 @@ export function startProcess(options: {
           cwd: options.cwd,
           stdio: "pipe",
           record,
+          clock,
         }),
       };
     const args = dockerRunArgs(container, {
@@ -113,6 +114,7 @@ export function startProcess(options: {
             cwd: options.cwd,
             stdio: "pipe",
             record,
+            clock,
           }),
         () => creationClosed.promise
       ),

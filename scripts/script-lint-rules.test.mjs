@@ -1555,7 +1555,7 @@ test("a process ends only by handing process.exit the awaited code of afterOutpu
   for (const place of places) {
     for (const code of [
       `process.exit(await afterOutput(0));`,
-      `process.exit(await afterOutput(1, "urgent"));`,
+      `process.exit(await afterOutput(1, { urgent: realClock }));`,
       `process.exit(await afterOutput(({ stdout }) => (stdout ? 0 : 4)));`,
       `process.exitCode = await afterOutput(0);`,
     ])

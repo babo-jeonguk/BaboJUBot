@@ -1,5 +1,5 @@
 import { only, present } from "@babojubot/contracts/testing";
-import { runCommand } from "@babojubot/process";
+import { runCommand, realClock } from "@babojubot/process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -388,6 +388,7 @@ async function runFake(engine: Engine, args: string[]) {
         // 가짜 엔진 부르기는 짧은 한 단계라 그 단계 상한으로 묶는다.
         limitMs: stageTierMs.step,
         signal,
+        clock: realClock,
       }),
     { cancel: { endMs: stageTierMs.step } }
   );

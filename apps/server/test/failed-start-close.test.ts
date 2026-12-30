@@ -226,7 +226,7 @@ it("detaches everything it attached before listening when its port is already ta
           docker: ["docker"],
           image: "babojubot-runner-test",
           owner: "owner-test",
-          lateWork: createLateWork(),
+          lateWork: createLateWork({ clock: realClock }),
           relay: {
             attach: () => void relay.attached++,
             open: () => {
@@ -311,7 +311,7 @@ it("refuses a server that was given to an earlier start, even once that start cl
     startServer({
       db: unusedDatabase(),
       work: createServerWork(),
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
       server,
       port: 0,
     })

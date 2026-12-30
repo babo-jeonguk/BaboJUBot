@@ -1,3 +1,4 @@
+import { realClock } from "./clock.ts";
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import {
@@ -84,6 +85,7 @@ const run = (command: string, args: string[]): Promise<Ended> =>
         limitMs: stageTierMs.step,
         maxOutputBytes: 4096,
         signal,
+        clock: realClock,
       }).then(
         ({ code, signal: endedBy, stdout, stderr }) => ({
           end: endedBy ?? `exit ${code}`,
@@ -388,7 +390,8 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       const file = path.join(await folder(), "program");
       await done(() => writeFile(file, "#!/bin/sh\n", { mode: 0o600 }));
       return answer(
-        () => runCommand(file, [], { limitMs: stageTierMs.step }),
+        () =>
+          runCommand(file, [], { limitMs: stageTierMs.step, clock: realClock }),
         "EACCES",
         "ENOENT"
       );
@@ -418,7 +421,12 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
               "-e",
               `process.stdout.write("x".repeat(${size})); process.exit(0);`,
             ],
-            { limitMs: stageTierMs.step, maxOutputBytes: size + 1, signal }
+            {
+              limitMs: stageTierMs.step,
+              maxOutputBytes: size + 1,
+              signal,
+              clock: realClock,
+            }
           ),
         { cancel: { endMs: stageTierMs.step } }
       );

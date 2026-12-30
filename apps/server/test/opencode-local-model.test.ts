@@ -1,7 +1,7 @@
 import path from "node:path";
 import { expect, it } from "vitest";
 import { present } from "@babojubot/contracts/testing";
-import { runCommand } from "@babojubot/process";
+import { runCommand, realClock } from "@babojubot/process";
 import { fakePrograms } from "@babojubot/process/fake-program";
 import { testFolders, needs } from "@babojubot/process/testing";
 import {
@@ -38,7 +38,7 @@ async function endOf(program: readonly string[]) {
           "http://127.0.0.1:9/v1",
           ...args,
         ],
-        { limitMs: stageTierMs.step, signal: stopped }
+        { limitMs: stageTierMs.step, signal: stopped, clock: realClock }
       ),
     { cancel: { endMs: stageTierMs.step } }
   );

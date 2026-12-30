@@ -21,6 +21,7 @@ import {
   createLateWork,
   folderHolds,
   listeningAddress,
+  realClock,
 } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { needs, testFolders } from "@babojubot/process/testing";
@@ -281,7 +282,7 @@ async function setup(connection: Connection) {
       image: "babojubot-runner-test",
       owner: "owner-test",
       relay: relayHub,
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
     };
     // 실행마다 어댑터를 새로 만들어, 다시 시작한 서버처럼 다른 실행이 도는 것을 모른다.
     const provider = providers.owning(

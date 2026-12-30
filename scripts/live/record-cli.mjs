@@ -4,7 +4,7 @@ import { createWriteStream } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
-import { launchTree, prepareSupervisor } from "@babojubot/process";
+import { launchTree, prepareSupervisor, realClock } from "@babojubot/process";
 import { afterOutput } from "@babojubot/process/after-output";
 import {
   failureCode,
@@ -32,7 +32,7 @@ const record = (kind, value) =>
 record("start", { argv: programArgs, cwd: process.cwd() });
 
 // 감독 실행기 없이는 띄우지 않는다. 준비하지 못하면 launchTree가 그 이유로 거절한다.
-await prepareSupervisor();
+await prepareSupervisor({ clock: realClock });
 // 실제 프로그램은 공용 실행으로 띄운다. 자기 그룹(Windows는 묶음)에 들어가므로 이 중계가 받은 신호를 넘기고, 끝나면 그 트리를 끈다.
 // 이 중계를 띄운 제품의 표식도 물려받으므로, 이 중계가 먼저 강제로 끝나도 제품의 끄기가 그 트리에 닿는다.
 const child = launchTree({
@@ -41,6 +41,7 @@ const child = launchTree({
   cwd: process.cwd(),
   env: process.env,
   stdio: "pipe",
+  clock: realClock,
 });
 process.on("SIGINT", () => {
   record("signal", { signal: "SIGINT" });

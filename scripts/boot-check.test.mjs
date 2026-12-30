@@ -8,7 +8,7 @@ import path from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import "@babojubot/process/launcher-setup-node";
-import { launchTree, listenAttempt } from "@babojubot/process";
+import { launchTree, listenAttempt, realClock } from "@babojubot/process";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import { entryState, StageTimeout } from "@babojubot/process/test-support";
 import { stageTierMs } from "@babojubot/process/test-tiers";
@@ -186,6 +186,7 @@ async function runBootCheck(owner, env, { onStdout } = {}) {
         cwd: root,
         env: { ...env, TMPDIR: scope, TMP: scope, TEMP: scope },
         stdio: ["ignore", "pipe", "pipe"],
+        clock: realClock,
       }),
     async (launched, deadline) => {
       await deadline.within(launched.stop(), "BOOT_CHECK_TREE_STOP");

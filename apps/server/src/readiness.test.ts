@@ -1,4 +1,4 @@
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import type {
   ProviderConnection,
   ProviderReadinessCheck,
@@ -97,7 +97,7 @@ describe("ReadinessMonitor", () => {
       save: f.save,
       connections: f.connections,
       hub: { publishSettingsChanged() {} },
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
       now: () => new Date("2026-10-31T00:00:00.000Z"),
     });
 

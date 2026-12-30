@@ -1,4 +1,8 @@
-import { listeningAddress, createLateWork } from "@babojubot/process";
+import {
+  listeningAddress,
+  createLateWork,
+  realClock,
+} from "@babojubot/process";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -91,7 +95,7 @@ beforeEach(() => {
 
 type GateOptions = ConstructorParameters<typeof IsolationGate>[0];
 const ownedGate = ({
-  lateWork = createLateWork(),
+  lateWork = createLateWork({ clock: realClock }),
   ...options
 }: Omit<GateOptions, "lateWork"> & Partial<Pick<GateOptions, "lateWork">>) =>
   owner.acquire(
@@ -114,7 +118,7 @@ const unresponsive: DockerEnvironment = {
     docker: ["docker"],
     image: "babojubot-runner-test",
     owner: "owner-test",
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
     relay: createRelayHub({
       recordHome: path.join(testRunFolder(), "relay-records"),
     }),

@@ -1154,7 +1154,7 @@ const exitAfterOutput = {
     },
     schema: [],
     messages: {
-      exit: '`process.exit()`은 파이프로 이어진 표준 출력·오류에 아직 쓰지 못한 출력을 버립니다. `process.exit(await afterOutput(코드))`(@babojubot/process/after-output) 모양으로만 끝내세요. 막힌 출력을 기다릴 수 없는 비상 종료는 `afterOutput(코드, "urgent")`입니다. 저장소의 모듈을 가져올 수 없는 프로그램은 `process.exitCode`를 정하고 붙드는 것을 놓아 스스로 끝나게 합니다. 다른 이름을 붙이거나 함수로 넘기지 않습니다.',
+      exit: "`process.exit()`은 파이프로 이어진 표준 출력·오류에 아직 쓰지 못한 출력을 버립니다. `process.exit(await afterOutput(코드))`(@babojubot/process/after-output) 모양으로만 끝내세요. 막힌 출력을 기다릴 수 없는 비상 종료는 `afterOutput(코드, { urgent: 시계 })`입니다. 저장소의 모듈을 가져올 수 없는 프로그램은 `process.exitCode`를 정하고 붙드는 것을 놓아 스스로 끝나게 합니다. 다른 이름을 붙이거나 함수로 넘기지 않습니다.",
     },
   },
   create(context) {
@@ -3500,12 +3500,12 @@ const noGlobalTimer = {
     /** @type {"problem"} */
     type: "problem",
     docs: {
-      description: "time a provider's work on the clock it was given",
+      description: "time product work on the clock it was given",
     },
     schema: [],
     messages: {
       timer:
-        "프로바이더가 전역 타이머를 꺼내 씁니다. 받은 시계가 아니라 온 프로세스의 시계로 재므로, 시계를 넣는 시험은 그 시한을 보지 못하고 조용히 통과합니다. 받은 `Clock`(@babojubot/process)의 `setTimeout`·`clearTimeout`을 쓰세요.",
+        "전역 타이머를 꺼내 씁니다. 받은 시계가 아니라 온 프로세스의 시계로 재므로, 시계를 넣는 시험은 그 시한을 보지 못하고 조용히 통과합니다. 받은 `Clock`(@babojubot/process)의 `setTimeout`·`clearTimeout`을 쓰세요.",
     },
   },
   create(context) {
@@ -3542,6 +3542,85 @@ const noGlobalTimer = {
       },
       ...taken,
     });
+  },
+};
+
+/** `new Date()`는 저장할 시각이라 막지 않는다. 그 값을 `getTime()`으로 바꿔 재는 것은 보지 못한다. */
+const ownClockReads = new Set(["Date.now", "performance.now"]);
+const processClockReads = ["hrtime", "uptime"];
+/** Node의 연결·요청·서버가 스스로 재는 시한. 타이머 함수의 선언(timers)은 no-global-timer가 본다. */
+const nodeIdleTimers = /[\\/]@types[\\/]node[\\/](?!timers\b)/;
+
+const noOwnClock = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "decide by time only on the clock that was given, not on one read or armed here",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      read: "실제 시계를 직접 읽습니다. 마감이 받은 시계의 타이머와 다른 시계로 흘러, 시계를 넣는 시험이 실제 시간과 겨룹니다. 받은 `Clock`(@babojubot/process)의 `now()`를 쓰세요. 저장할 시각은 `new Date()`입니다.",
+      chosen:
+        "실제 시계를 스스로 고릅니다. 기본값이 있으면 시계를 빠뜨린 호출이 형 검사를 통과하고 실제 시간으로 흐릅니다. 시계를 필수로 받고, 실제 시계는 프로그램을 조립하는 자리가 넘기세요.",
+      idle: "Node가 스스로 재는 시한(`setTimeout` 메서드)을 겁니다. 받은 시계로 옮길 수 없고, 연결이 오간 때마다 다시 재므로 전체 시한도 아닙니다. 받은 `Clock`(@babojubot/process)의 `setTimeout`으로 재고, 지나면 그 연결을 끊으세요.",
+    },
+  },
+  create(context) {
+    const { sourceCode } = context;
+    const report = (node) => context.report({ node, messageId: "read" });
+    /** @param {import("./eslint-imports.mjs").Origin | undefined} origin */
+    const judge = (node, origin) => {
+      const messageId = !origin
+        ? undefined
+        : ownClockReads.has([origin.global, ...origin.path].join("."))
+          ? "read"
+          : origin.module !== undefined &&
+              origin.path.length === 1 &&
+              origin.path[0] === "realClock"
+            ? "chosen"
+            : undefined;
+      if (messageId) context.report({ node, messageId });
+      return messageId !== undefined;
+    };
+    const taken = takenByPattern(sourceCode, judge);
+    return combineVisitors(
+      membersByDeclaration(
+        context,
+        "product/no-own-clock",
+        (name, declaration) =>
+          name === "setTimeout" &&
+          nodeIdleTimers.test(declaration.getSourceFile().fileName),
+        "idle"
+      ),
+      processReferences(
+        sourceCode,
+        new Map(processClockReads.map((name) => [name, report]))
+      ),
+      taken,
+      {
+        MemberExpression(node) {
+          judge(node, originOf(sourceCode.getScope(node), node));
+        },
+        ImportSpecifier(node) {
+          if (node.importKind !== "type" && node.parent.importKind !== "type")
+            judge(node, originOf(sourceCode.getScope(node), node.local));
+        },
+        ExportSpecifier(node) {
+          const { source } = node.parent;
+          if (
+            source &&
+            moduleName(source.value) === "perf_hooks" &&
+            node.exportKind !== "type" &&
+            node.parent.exportKind !== "type" &&
+            node.local.name === "performance"
+          )
+            report(node);
+        },
+      }
+    );
   },
 };
 
@@ -3896,6 +3975,7 @@ export default {
     "no-folded-union-branch": noFoldedUnionBranch,
     "no-hand-poll": noHandPoll,
     "no-global-timer": noGlobalTimer,
+    "no-own-clock": noOwnClock,
     "no-dot-dot-prefix": noDotDotPrefix,
     "folder-removal": folderRemoval,
     "after-commit-only": afterCommitOnly,

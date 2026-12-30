@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { attemptAll } from "@babojubot/contracts";
+import { realClock } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import {
   defaultFixtureBase,
@@ -62,7 +63,7 @@ async function main() {
         });
         console.log(`prepared ${fixture.imageId} for ${invocation}`);
       },
-      () => removeFolder(workDir),
+      () => removeFolder(workDir, { clock: realClock }),
     ],
     "the Docker test image could not be prepared"
   );

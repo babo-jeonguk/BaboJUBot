@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
+import { realClock } from "./clock.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { leaseVariable } from "./lease.ts";
 import {
@@ -92,6 +93,7 @@ it.each([
         cwd: process.cwd(),
         env: { PATH: process.env.PATH },
         stdio: ["ignore", "ignore", "ignore"],
+        clock: realClock,
       },
       randomUUID(),
       { inherited: {}, clean: { pid: 42, start: "1" } }
@@ -109,7 +111,11 @@ it.each([
 it("tells what a run whose supervisor is already gone was seen to come to", async () => {
   expect(
     await owner.step("CLEAN_SUPERVISOR", () =>
-      cleanThroughSupervisor({ lease: randomUUID(), recorded: goneSupervisor })
+      cleanThroughSupervisor({
+        lease: randomUUID(),
+        recorded: goneSupervisor,
+        clock: realClock,
+      })
     )
   ).toBe(seenOfGoneSupervisor());
 });
@@ -159,7 +165,12 @@ async function marked() {
     lifelines,
     holders,
     spared,
-    clean: () => cleanThroughSupervisor({ lease, recorded: goneSupervisor }),
+    clean: () =>
+      cleanThroughSupervisor({
+        lease,
+        recorded: goneSupervisor,
+        clock: realClock,
+      }),
   };
 }
 

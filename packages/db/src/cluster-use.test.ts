@@ -2,8 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { combinedParts, failureCode } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
+import { realClock, type Clock } from "@babojubot/process";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { entryState } from "@babojubot/process/test-support";
+import { entryState, manualClock } from "@babojubot/process/test-support";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
@@ -19,6 +20,8 @@ declare module "@babojubot/process/test-support" {
     CLUSTER_USE_FIXTURE: Record<string, never>;
     /** 끝을 보는 단계. */
     CLUSTER_USE_LOOK: Record<string, never>;
+    /** 쥔 것을 보고 다시 볼 때를 시계에 걸기까지. */
+    CLUSTER_USE_LOOK_AGAIN: Record<string, never>;
   }
 }
 
@@ -39,8 +42,10 @@ async function clusterFolder() {
   return dataDir;
 }
 
-const look = (dataDir: string, limitMs = 0) =>
-  owner.step("CLUSTER_USE_LOOK", () => awaitClusterUse(dataDir, limitMs));
+const look = (dataDir: string, limitMs = 0, clock: Clock = manualClock()) =>
+  owner.step("CLUSTER_USE_LOOK", () =>
+    awaitClusterUse(dataDir, limitMs, clock)
+  );
 
 /** 새 Postgres가 물려받을 쓰는 쪽을 이 시험이 대신 쥔다. */
 async function holding(dataDir: string) {
@@ -61,16 +66,30 @@ it(
   needs("fifo"),
   async () => {
     const dataDir = await clusterFolder();
-    await owner.step("CLUSTER_USE_FIXTURE", () => prepareClusterUse(dataDir));
+    await owner.step("CLUSTER_USE_FIXTURE", () =>
+      prepareClusterUse(dataDir, realClock)
+    );
     const first = await holding(dataDir);
     const second = await holding(dataDir);
-    expect(await look(dataDir, 50)).toMatchObject({
-      state: "held",
-    });
+    const clock = manualClock();
+    /** 아직 쥔 것을 보고 다시 볼 때를 시계에 걸기까지. */
+    const lookedAndHeld = (lookAgainMs: number) =>
+      owner.step("CLUSTER_USE_LOOK_AGAIN", () =>
+        clock.whenOnlyScheduled(lookAgainMs)
+      );
+    const limited = awaitedLater(look(dataDir, 15, clock));
+    await lookedAndHeld(10);
+    clock.advance(10);
+    // 남은 상한이 간격보다 짧으면 그만큼만 쉬고 마지막으로 본다.
+    await lookedAndHeld(5);
+    clock.advance(5);
+    expect(await limited).toEqual({ state: "held" });
     await owner.end(first);
-    expect(await look(dataDir)).toMatchObject({ state: "held" });
-    const waiting = awaitedLater(look(dataDir, 5_000));
+    expect(await look(dataDir, 0, clock)).toEqual({ state: "held" });
+    const waiting = awaitedLater(look(dataDir, 5_000, clock));
+    await lookedAndHeld(10);
     await owner.end(second);
+    clock.advance(10);
     expect(await waiting).toEqual({ state: "released" });
   }
 );
@@ -113,7 +132,7 @@ it(
     const dataDir = await clusterFolder();
     const pipe = path.join(ownerDir(dataDir), "alive");
     await owner.step("CLUSTER_USE_FIXTURE", async () => {
-      await prepareClusterUse(dataDir);
+      await prepareClusterUse(dataDir, realClock);
       expect(fs.lstatSync(pipe).isFIFO()).toBe(true);
       // 자기를 가리키는 링크는 누구도 열지 못한다.
       fs.rmSync(pipe);

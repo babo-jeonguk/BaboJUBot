@@ -73,7 +73,7 @@ const stop = () => {
   stopping = true;
   const endLate = async () => {
     console.error(`[clock-server] shutdown did not finish in ${deadlineMs}ms`);
-    process.exit(await afterOutput(1, "urgent"));
+    process.exit(await afterOutput(1, { urgent: realClock }));
   };
   setTimeout(() => {
     endLate().catch(breakFake);
@@ -96,7 +96,7 @@ const startup = (async () => {
     const started = await startServer({
       db: handle.db,
       work: createServerWork(),
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
       server: http.createServer(),
       port: Number(env.PORT ?? 0),
       host: env.HOST ?? "127.0.0.1",

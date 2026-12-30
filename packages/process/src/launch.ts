@@ -17,8 +17,7 @@ import {
 } from "./supervised.ts";
 import { collectOutput } from "./collect-output.ts";
 import { ForeignMarker } from "./lease.ts";
-import { realClock, type Clock } from "./clock.ts";
-import { TimeoutFailure, withinOn } from "./within.ts";
+import { TimeoutFailure, withinOn, type Timers } from "./within.ts";
 import {
   prepareSupervisor,
   supervisorLaunch,
@@ -71,8 +70,8 @@ export function requireSupervisor() {
 }
 
 /** 이 프로세스가 아직 준비하지 못했으면 준비한다. 이미 준비했으면 다시 시험하지 않는다. */
-export async function ensureSupervisor() {
-  if (supervisorUnavailable() !== undefined) await prepareSupervisor();
+export async function ensureSupervisor(clock: Timers) {
+  if (supervisorUnavailable() !== undefined) await prepareSupervisor({ clock });
   requireSupervisor();
 }
 
@@ -196,8 +195,6 @@ export type TreeRunOptions = TreeProgram & {
   signal?: AbortSignal;
   maxOutputBytes: number;
   overflow: "stop" | "truncate";
-  /** 상한을 재는 시계(기본 실제 시계). */
-  clock?: Clock;
 };
 
 /**
@@ -278,8 +275,8 @@ export async function unconfirmedEnd(
 }
 
 async function collectRun(options: TreeRunOptions): Promise<TreeOutcome> {
-  const { clock = realClock, ...launch } = options;
-  const tree = launchTree({ ...launch, stdio: ["ignore", "pipe", "pipe"] });
+  const { clock } = options;
+  const tree = launchTree({ ...options, stdio: ["ignore", "pipe", "pipe"] });
   let stopped: "limit" | "aborted" | "output" | undefined;
   const { promise: stopRequested, resolve: requestStop } =
     Promise.withResolvers<void>();
@@ -324,7 +321,7 @@ async function collectRun(options: TreeRunOptions): Promise<TreeOutcome> {
     // 트리가 끝났으니 출력이 닫히지 않으면 트리 밖의 누군가가 쥔 것이다.
     try {
       await withinOn(
-        realClock,
+        clock,
         Promise.all([stdout.closed, stderr.closed]).then(() => undefined),
         endLimitMs,
         () => new OutputOpenAfterEnd(endLimitMs)

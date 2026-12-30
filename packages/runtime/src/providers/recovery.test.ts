@@ -8,7 +8,7 @@ import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { TreeStopFailure, unconfirmedEnd } from "@babojubot/process";
+import { realClock, TreeStopFailure, unconfirmedEnd } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
@@ -422,12 +422,13 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
   const serverFile = path.join(root, "server.mjs");
   await write(
     serverFile,
-    `import { launchTree, prepareSupervisor } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
+    `import { launchTree, prepareSupervisor, realClock } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
      import { runRecord } from ${JSON.stringify(new URL("./recovery.ts", import.meta.url).href)};
-     const supervisor = await prepareSupervisor();
+     const supervisor = await prepareSupervisor({ clock: realClock });
      if (!supervisor.ok) throw supervisor;
      const home = ${JSON.stringify(home)};
      const tree = launchTree({
+       clock: realClock,
        command: [process.execPath, "-e", ${JSON.stringify(script)}],
        args: [],
        cwd: process.cwd(),
@@ -535,6 +536,7 @@ describe(
         cleanThroughSupervisor({
           lease: saved.lease,
           recorded: { pid: saved.pid, start: saved.start },
+          clock: realClock,
         })
       );
       await run.ended();
@@ -819,7 +821,7 @@ const recheck = () =>
     cap: reportAfter(recoveryMs),
   });
 const remove = (file: string) =>
-  folders.step("RECOVERY_IO", () => removeFolder(file));
+  folders.step("RECOVERY_IO", () => removeFolder(file, { clock: realClock }));
 const leaves = (pid: number, name?: string) =>
   new TreeStopFailure("TREE_LEFT", "a program did not end", {
     leftReason: "TREE_NOT_ENDED",

@@ -1,10 +1,13 @@
+import { realClock } from "./clock.ts";
 import { failureOf } from "./failure-of-support.ts";
+import { readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import {
   acquireRun,
+  awaitedLater,
   lifelineHolder,
   treeRunEndMs,
   treeStopMs,
@@ -35,7 +38,7 @@ import {
 } from "./lifeline-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { reportAfter, stageTierMs } from "./test-tiers.ts";
-import { entryState } from "./test-support.ts";
+import { manualClock } from "./test-support.ts";
 import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
@@ -48,6 +51,8 @@ declare module "./within-support.ts" {
     LAUNCH_STOP_TREE_RELEASE: Record<string, never>;
     /** 본문이 트리를 끄고 그 거절을 받는 단계. */
     LAUNCH_STOP_TREE_STOP: Record<string, never>;
+    /** 답한 실행기의 끝을 기다리는 상한이 시계에 걸리기까지. */
+    LAUNCH_STOP_SETTLING: Record<string, never>;
     /** 트리의 대표가 끝나기까지. */
     LAUNCH_STOP_TREE_EXITED: Record<string, never>;
     /** 실행이 제 상한에서 실패하기를 기다리는 단계. */
@@ -137,29 +142,29 @@ function heldProgram(label: string, body = keep) {
 
 /**
  * 끄기 요청에는 `replies`(기본은 그룹이 끝나지 않았다는 답)로 답하고 아무것도 끄지 않으며 프로그램의 끝도 알리지 않는 가짜 실행기.
- * SIGTERM을 받으면 `termLog`에 남긴다(서버가 관리자인 실행기에 TERM을 보냈는지 본다).
+ * 받은 SIGTERM과 스스로 끝난 코드를 `endLog`에 남긴다(서버가 실행기에 TERM을 보냈는지, 강제로 끝냈는지 본다).
  */
 const stubbornSupervisor =
   ({
-    lingerMs = 0,
     replies = [
       "left-program group 41 node",
       "left-program outside 52",
       "left TREE_NOT_ENDED 1 1 2: 2 (the tree did not end)",
     ],
     exitCode = 1,
-    termLog,
+    gate,
+    endLog,
   }: {
-    lingerMs?: number;
     replies?: readonly [string, ...string[]];
     exitCode?: number;
-    termLog?: string;
+    gate?: { port: number; name: string };
+    endLog?: string;
   } = {}) =>
   (command: readonly string[]): FakeSupervisor => ({
     leader: { command, stdout: "ignore", detached: true, reportsExit: false },
     answers: ["ok PID"],
-    ending: { kind: "when-stopped", replies, exitCode, lingerMs },
-    ...(termLog === undefined ? {} : { termLog }),
+    ending: { kind: "when-stopped", replies, exitCode, ...(gate && { gate }) },
+    ...(endLog === undefined ? {} : { endLog }),
   });
 
 /** 끄기 요청에 트리가 끝났다고 답하지만 대표가 남긴 것은 끄지 않는 가짜 실행기: 대표의 출력을 물려받은 채 남은 프로그램이 트리 밖에서 출력을 쥔 누군가를 대신한다. */
@@ -170,9 +175,51 @@ const leakySupervisor = (command: readonly string[]): FakeSupervisor => ({
     kind: "when-stopped",
     replies: ["ended"],
     exitCode: 0,
-    lingerMs: 0,
   },
 });
+
+/** 끄기에 트리가 남았다고 답한 실행기가 `gate`에서 멈춰 있고, 서버는 그 끝을 시험의 시계로 기다린다. */
+async function answeredScene() {
+  const leader = holder("leader");
+  const { port, name } = lifelines.holdEach(unique("supervisor"));
+  const folder = await owner.within(
+    owner.make("babojubot-launch-stop-ends-"),
+    "LAUNCH_STOP_FOLDER"
+  );
+  const endLog = path.join(folder, "ends");
+  await owner.step("LAUNCH_STOP_WRITE", () => writeFile(endLog, ""));
+  const command: [string, ...string[]] = [
+    process.execPath,
+    "-e",
+    leader.script,
+  ];
+  const fault: SupervisorFault = {
+    supervisor: stubbornSupervisor({ gate: { port, name }, endLog }),
+    replaced: [],
+  };
+  const clock = manualClock();
+  const tree = launchFaulted(
+    fault,
+    {
+      command,
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH },
+      stdio: ["ignore", "ignore", "ignore"],
+      clock,
+    },
+    "TREE_LEFT"
+  );
+  await lifelines.connected(leader.name);
+  const stopping = awaitedLater(refusedStop(tree));
+  const gate = `${name}#1`;
+  await lifelines.connected(gate);
+  await owner.step("LAUNCH_STOP_SETTLING", () =>
+    clock.whenOnlyScheduled(endLimitMs)
+  );
+  expect(fault.replaced).toEqual([command]);
+  return { stopping, clock, gate, ends: () => readFileSync(endLog, "utf8") };
+}
 
 /** `stubbornSupervisor`의 기본 답이 서버에 남기는 실패. */
 const treeLeft = {
@@ -256,6 +303,7 @@ describe(
           cwd: process.cwd(),
           env: { PATH: process.env.PATH },
           stdio: ["ignore", "ignore", "ignore"],
+          clock: realClock,
         },
         "TREE_LEFT"
       );
@@ -269,39 +317,22 @@ describe(
       expect(fault.replaced).toEqual([command]);
     });
 
-    // 실행기가 트리의 끝을 확인하지 못했다고 답하고 아직 끝나지 않았어도 서버의 끄기는 실행기에 TERM을 보내지 않는다(끝을 기다리고 상한을 넘기면 강제로 끝낸다).
-    it("never signals the supervisor with SIGTERM while it answers the stop", async () => {
-      const leader = holder("leader");
-      const folder = await owner.within(
-        owner.make("babojubot-launch-stop-term-"),
-        "LAUNCH_STOP_FOLDER"
-      );
-      const termLog = path.join(folder, "term");
-      const command: [string, ...string[]] = [
-        process.execPath,
-        "-e",
-        leader.script,
-      ];
-      const fault: SupervisorFault = {
-        supervisor: stubbornSupervisor({ lingerMs: 1500, termLog }),
-        replaced: [],
-      };
-      const tree = launchFaulted(
-        fault,
-        {
-          command,
-          args: [],
-          cwd: process.cwd(),
-          env: { PATH: process.env.PATH },
-          stdio: ["ignore", "ignore", "ignore"],
-        },
-        "TREE_LEFT"
-      );
-      await lifelines.connected(leader.name);
-      const reason = await refusedStop(tree);
-      expect(reason).toEqual(failureOf(TreeStopFailure, treeLeft));
-      expect(fault.replaced).toEqual([command]);
-      expect(entryState(termLog)).toBe("absent");
+    // 트리의 끝을 확인하지 못했다고 답한 실행기가 스스로 끝나는지는 상한까지 기다린다: 그 사이에는 TERM도 강제 종료도 보내지 않는다.
+    it("lets a supervisor that answered the stop end by itself", async () => {
+      const { stopping, clock, gate, ends } = await answeredScene();
+      lifelines.stop(gate);
+      expect(await stopping).toEqual(failureOf(TreeStopFailure, treeLeft));
+      expect(ends()).toBe("exit 1\n");
+      expect(clock.scheduled()).toEqual([]);
+    });
+
+    it("ends a supervisor by force once it stays past the limit after its answer", async () => {
+      const { stopping, clock, gate, ends } = await answeredScene();
+      clock.advance(endLimitMs);
+      expect(await stopping).toEqual(failureOf(TreeStopFailure, treeLeft));
+      await lifelines.closed(gate);
+      expect(ends()).toBe("");
+      expect(clock.scheduled()).toEqual([]);
     });
 
     // 끝 답이 프로그램의 끝보다 먼저 오거나, 읽지 못하는 답(모르는 이유)이 오면 끝을 확인하지 않는다.
@@ -354,6 +385,7 @@ describe(
             cwd: process.cwd(),
             env: { PATH: process.env.PATH },
             stdio: ["ignore", "ignore", "ignore"],
+            clock: realClock,
           },
           "TREE_END_UNCONFIRMED"
         );
@@ -388,6 +420,7 @@ describe(
           cwd: process.cwd(),
           env: { PATH: process.env.PATH },
           stdio: ["ignore", "ignore", "ignore"],
+          clock: realClock,
         },
         "TREE_LEFT"
       );
@@ -435,6 +468,7 @@ describe(
                   signal,
                   maxOutputBytes: 1024,
                   overflow: "stop",
+                  clock: realClock,
                 }),
               owner
             ),
@@ -480,7 +514,7 @@ describe(
             reportsExit: true,
           },
           answers: ["ok PID"],
-          ending: { kind: "when-stopped", replies, exitCode: 1, lingerMs: 0 },
+          ending: { kind: "when-stopped", replies, exitCode: 1 },
         }),
         replaced: [],
       };
@@ -501,6 +535,7 @@ describe(
                   signal,
                   maxOutputBytes: 1024,
                   overflow: "stop",
+                  clock: realClock,
                 },
                 (found) => left.push(found)
               ),
@@ -605,6 +640,7 @@ describe(
                   signal,
                   maxOutputBytes: 1024,
                   overflow: "stop",
+                  clock: realClock,
                 }),
               owner
             ),
@@ -649,6 +685,7 @@ describe("stopping a tree on Linux", needs("orphan-adoption"), () => {
           cwd: process.cwd(),
           env: { PATH: process.env.PATH },
           stdio: ["ignore", "ignore", "ignore"],
+          clock: realClock,
         }),
       (launched, deadline) =>
         deadline.within(launched.stop(), "LAUNCH_STOP_TREE_RELEASE"),
@@ -688,6 +725,7 @@ describe("stopping a tree on macOS", needs("telling-found-programs"), () => {
           cwd: process.cwd(),
           env: { PATH: process.env.PATH },
           stdio: ["ignore", "ignore", "ignore"],
+          clock: realClock,
         }),
       "TREE_LEFT"
     );
@@ -733,6 +771,7 @@ describe("stopping a tree whose supervisor never reports its start", () => {
         cwd: process.cwd(),
         env: { PATH: process.env.PATH },
         stdio: ["ignore", "ignore", "ignore"],
+        clock: realClock,
       },
       "SUPERVISOR_START_UNREPORTED"
     );
@@ -764,7 +803,6 @@ describe(
           kind: "when-stopped",
           replies: ["ended"],
           exitCode: 0,
-          lingerMs: 0,
         },
       },
     ] as const)(
@@ -791,6 +829,7 @@ describe(
             cwd: process.cwd(),
             env: { PATH: process.env.PATH },
             stdio: ["ignore", "ignore", "ignore"],
+            clock: realClock,
           },
           "TREE_END_UNCONFIRMED"
         );

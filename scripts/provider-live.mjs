@@ -171,7 +171,7 @@ const startLiveServer = ({ database, workspace }) => {
   return startServer({
     db: database.db,
     work: serverWork,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
     server: http.createServer(),
     dataDir: workspace,
     port: 0,

@@ -1,10 +1,14 @@
 import type { CleanupNotice } from "@babojubot/contracts";
-import { prepareSupervisor, type SupervisorProblem } from "@babojubot/process";
+import {
+  prepareSupervisor,
+  realClock,
+  type SupervisorProblem,
+} from "@babojubot/process";
 import { cleanupList, type CleanupSubject } from "./cleanup-list.ts";
 
 /** 감독 실행기를 준비한다. 준비하지 못해도 던지지 않고 안내한다: 서버는 뜨고 실행은 그 이유로 실패한다. */
 export async function prepareRunSupervisor(): Promise<void> {
-  const prepared = await prepareSupervisor();
+  const prepared = await prepareSupervisor({ clock: realClock });
   if (!prepared.ok) cleanupList.accept(unusableSupervisor(prepared.problem));
 }
 
@@ -12,7 +16,7 @@ const unusableSupervisor = (problem: SupervisorProblem): CleanupSubject => ({
   key: "supervisor",
   target: { kind: "supervisor", problem: shownProblem(problem) },
   async recheck() {
-    const prepared = await prepareSupervisor();
+    const prepared = await prepareSupervisor({ clock: realClock });
     return prepared.ok
       ? { kind: "resolved" }
       : { kind: "still-left", subject: unusableSupervisor(prepared.problem) };

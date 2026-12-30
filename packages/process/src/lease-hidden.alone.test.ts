@@ -1,3 +1,4 @@
+import { realClock } from "./clock.ts";
 import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -79,6 +80,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
           cleanThroughSupervisor({
             lease,
             recorded: goneFrom(String(started)),
+            clock: realClock,
           }),
         "ends by itself",
         "the marker cleanup"
@@ -99,6 +101,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
       cleanThroughSupervisor({
         lease,
         recorded: goneFrom(String(started + 1)),
+        clock: realClock,
       })
     );
     await answers();
@@ -118,7 +121,11 @@ describe("programs that hide their environment", needs("procfs"), () => {
         "--quiet",
       ]);
       await owner.step("LEASE_HIDDEN_CLEAN", () =>
-        cleanThroughSupervisor({ lease, recorded: goneFrom(since) })
+        cleanThroughSupervisor({
+          lease,
+          recorded: goneFrom(since),
+          clock: realClock,
+        })
       );
       await answers();
     }
@@ -148,6 +155,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
       cleanThroughSupervisor({
         lease: randomUUID(),
         recorded: goneFrom(since),
+        clock: realClock,
       })
     );
   });

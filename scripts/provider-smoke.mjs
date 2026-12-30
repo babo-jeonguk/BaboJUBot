@@ -80,7 +80,7 @@ const startSmokeServer = ({ database, workspace }) =>
   startServer({
     db: database.db,
     work,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
     server: http.createServer(),
     dataDir: workspace,
     port: 0,

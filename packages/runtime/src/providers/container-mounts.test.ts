@@ -1,5 +1,5 @@
 import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, realClock } from "@babojubot/process";
 import { chmodSync } from "node:fs";
 import {
   chmod,
@@ -61,7 +61,7 @@ beforeEach(async () => {
     image: "babojubot-runner",
     owner: "test",
     relay: attachedRelayHub(owner),
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   const made = await owner.within(
     owner.make("babojubot-mounts-"),
@@ -186,7 +186,7 @@ describe("container mount grants", needs("docker-isolation"), () => {
 
   it("refuses a pre-planted link in place of a mount source or one of its folders", async () => {
     const shared = path.join(data, "organizations", org, "shared");
-    await fs(() => removeFolder(shared));
+    await fs(() => removeFolder(shared, { clock: realClock }));
     await fs(() =>
       symlink(path.join(data, "organizations", otherOrg, "shared"), shared)
     );
@@ -195,14 +195,14 @@ describe("container mount grants", needs("docker-isolation"), () => {
     await fs(() => rm(shared));
     await fs(() => mkdir(shared));
     const personal = path.join(data, "organizations", org, "agents", agent);
-    await fs(() => removeFolder(personal));
+    await fs(() => removeFolder(personal, { clock: realClock }));
     await fs(() => symlink(root, personal));
     expect(refusal(() => launch())).toBe("mount_link");
   });
 
   it("refuses when the organization's own folder is replaced by a link to another organization", async () => {
     const own = path.join(data, "organizations", org);
-    await fs(() => removeFolder(own));
+    await fs(() => removeFolder(own, { clock: realClock }));
     await fs(() => symlink(path.join(data, "organizations", otherOrg), own));
     expect(refusal(() => launch())).toBe("mount_link");
   });
@@ -245,7 +245,7 @@ describe("container mount grants", needs("docker-isolation"), () => {
 
   it("refuses missing folders and files where folders belong", async () => {
     const personal = path.join(data, "organizations", org, "agents", agent);
-    await fs(() => removeFolder(personal));
+    await fs(() => removeFolder(personal, { clock: realClock }));
     expect(refusal(() => launch())).toBe("mount_missing");
     await fs(() => writeFile(personal, "not a folder"));
     expect(refusal(() => launch())).toBe("mount_type");

@@ -14,6 +14,7 @@ import {
   type LeftRun,
   type ProgramsLeft,
   type TreeRecord,
+  realClock,
 } from "@babojubot/process";
 import {
   bootIdPattern,
@@ -407,7 +408,9 @@ async function judgeRun({
   try {
     if (recorded === undefined)
       throw withoutIdentity("the run's supervisor did not tell its start");
-    return { kind: await cleanThroughSupervisor({ lease, recorded }) };
+    return {
+      kind: await cleanThroughSupervisor({ lease, recorded, clock: realClock }),
+    };
   } catch (cause) {
     return { kind: "unconfirmed", lease, cause };
   }

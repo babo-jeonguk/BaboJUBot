@@ -5,12 +5,13 @@
 import type net from "node:net";
 import type { TieredLifelineWatch } from "./lifeline-support.ts";
 import type { Acquiring } from "./acquire-types-support.ts";
-import type { Clock } from "./clock.ts";
+import { realClock } from "./clock.ts";
 import { arrivalsFor } from "./lifeline-arrivals-support.ts";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { removeFolder } from "./remove-folder.ts";
 import { listenAttempt } from "./listen-attempt.ts";
 import { runTree } from "./launch.ts";
+import type { Timers } from "./within.ts";
 import { realWithin, type StageDeadline } from "./within-support.ts";
 import { folderRemoveTimeout } from "./stage-timeout-support.ts";
 import { TestAcquireFailure, TreeRunFailure } from "./test-cleanup-failure.ts";
@@ -72,11 +73,11 @@ export function folderRemoval(
   {
     removeTimeoutMs = folderRemoveMs,
     ...options
-  }: NonNullable<Parameters<typeof removeFolder>[1]> & {
+  }: Partial<Parameters<typeof removeFolder>[1]> & {
     removeTimeoutMs?: number;
   } = {}
 ) {
-  const removing = removeFolder(folder, options);
+  const removing = removeFolder(folder, { clock: realClock, ...options });
   const reported = realWithin(removing, removeTimeoutMs, () =>
     folderRemoveTimeout(folder, removeTimeoutMs)
   );
@@ -333,11 +334,11 @@ export const ownedTreeRunCapMs = (limitMs: number) =>
 /** 취소 뒤 끝 확인의 상한: 트리의 끄기와 그 끝 확인을 감싼다. 바이트 출력을 그대로 받는 실행도 같은 값을 쓴다. */
 export const ownedTreeRunEndMs = reportAfter(treeRunEndMs);
 
-type TreeRunLaunch = TreeProgram & {
+type TreeRunLaunch = Omit<TreeProgram, "clock"> & {
   limitMs: number;
   maxOutputBytes?: number;
   /** 실행의 상한을 재는 시계(기본 실제 시계). */
-  clock?: Clock;
+  clock?: Timers;
 };
 type TreeRunResult = {
   code: number | null;
@@ -355,12 +356,22 @@ export async function ownedTreeRun(
   launch: TreeRunLaunch,
   what: string
 ): Promise<TreeRunResult> {
-  const { maxOutputBytes = ownedTreeRunOutputBytes, ...options } = launch;
+  const {
+    maxOutputBytes = ownedTreeRunOutputBytes,
+    clock = realClock,
+    ...options
+  } = launch;
   const run = await owner.within(
     acquireRun(
       owner,
       (signal) =>
-        runTree({ ...options, signal, maxOutputBytes, overflow: "stop" }),
+        runTree({
+          ...options,
+          clock,
+          signal,
+          maxOutputBytes,
+          overflow: "stop",
+        }),
       what,
       {
         cap: ownedTreeRunCapMs(launch.limitMs),

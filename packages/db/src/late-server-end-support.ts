@@ -61,7 +61,7 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
   );
   const file = path.join(folder, "supervisor");
   await owner.step("LATE_SUPERVISOR_MADE", async () => {
-    const real = await prepareSupervisor();
+    const real = await prepareSupervisor({ clock: realClock });
     if (!real.ok)
       throw new TestEvidenceFailure(
         { code: "SETUP_FAILED", what: "the supervisor" },
@@ -97,7 +97,7 @@ export const programsEnded = (owner: TieredOwner, pids: readonly number[]) =>
           const { stdout } = await readCommand(
             "ps",
             ["-o", "stat=", "-p", pids.join(",")],
-            { limitMs: lookLimitMs, maxOutputBytes: 10_000 }
+            { limitMs: lookLimitMs, maxOutputBytes: 10_000, clock: realClock }
           );
           const states = stdout.split("\n").filter((state) => state !== "");
           return states.every((state) => state.startsWith("Z")) || undefined;

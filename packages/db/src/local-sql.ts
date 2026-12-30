@@ -2,7 +2,7 @@ import net from "node:net";
 import pg from "pg";
 import { combinedFailure } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { realClock, type Clock } from "@babojubot/process";
+import type { Clock } from "@babojubot/process";
 import {
   EmbeddedPostgresFailure,
   type LocalSqlCommandOutcome,
@@ -23,7 +23,7 @@ export const applicationDatabase = "babojubot";
 /** 앱 DB가 없으면 만든다. */
 export function ensureApplicationDatabase(
   url: string,
-  clock: Clock = realClock
+  clock: Clock
 ): Promise<void> {
   const limits = { ...databaseLimits, statement: databaseLimits.create };
   return session(url, limits, clock, async (run) => {

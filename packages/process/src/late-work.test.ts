@@ -104,6 +104,7 @@ describe("work whose end nobody waits for", () => {
   // 손으로 움직이는 시계는 타이머가 프로세스를 붙드는지 보지 못한다.
   it("tells what is left before the program ends, even when nothing else holds the program", async () => {
     const module = new URL("./late-work.ts", import.meta.url).href;
+    const clocks = new URL("./clock.ts", import.meta.url).href;
     const child = owner.ownChild(() =>
       spawn(
         process.execPath,
@@ -111,7 +112,8 @@ describe("work whose end nobody waits for", () => {
           "--input-type=module",
           "-e",
           `import { createLateWork } from ${JSON.stringify(module)};
-const late = createLateWork({ limitMs: 100 });
+import { realClock } from ${JSON.stringify(clocks)};
+const late = createLateWork({ clock: realClock, limitMs: 100 });
 void late.run("check", () => new Promise(() => {}));
 void late.ended().then((left) => console.log(JSON.stringify(left)));`,
         ],

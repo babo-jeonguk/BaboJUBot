@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { realClock } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { removeFolder } from "@babojubot/process/remove-folder";
@@ -114,7 +115,9 @@ it("writes where the folder is before it makes it, and takes the record away wit
   expect(entryState(folder.path)).toBe("absent");
   expect(readdirSync(records)).toEqual([]);
 
-  await folders.step("RUN_FOLDERS_REMOVE", () => removeFolder(records));
+  await folders.step("RUN_FOLDERS_REMOVE", () =>
+    removeFolder(records, { clock: realClock })
+  );
   writeFileSync(records, "");
   expect(() => make()).toThrow(expect.objectContaining({ code: "EEXIST" }));
   expect(readdirSync(path.dirname(path.dirname(home)))).toEqual(["providers"]);
@@ -207,7 +210,9 @@ it.each(["unchecked", "failed"] as const)(
 it("drops the record of a folder that is already gone", async () => {
   const { root, records, make } = await connection();
   const folder = make();
-  await folders.step("RUN_FOLDERS_REMOVE", () => removeFolder(folder.path));
+  await folders.step("RUN_FOLDERS_REMOVE", () =>
+    removeFolder(folder.path, { clock: realClock })
+  );
   folder.abandon();
   await collect(root);
   expect(readdirSync(records)).toEqual([]);
@@ -292,10 +297,10 @@ it(
     const serverFile = path.join(root, "server.mjs");
     writeFileSync(
       serverFile,
-      `import { prepareSupervisor } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
+      `import { prepareSupervisor, realClock } from ${JSON.stringify(import.meta.resolve("@babojubot/process"))};
        import { makeFolder } from ${module("./owned-folder.ts")};
        import { startProcess } from ${module("./start-process.ts")};
-       const supervisor = await prepareSupervisor();
+       const supervisor = await prepareSupervisor({ clock: realClock });
        if (!supervisor.ok) throw supervisor;
        const home = ${JSON.stringify(home)};
        const folder = makeFolder({ home, parent: ${JSON.stringify(root)}, name: "babojubot-attempt", container: false });

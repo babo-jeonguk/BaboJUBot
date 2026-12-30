@@ -1,4 +1,8 @@
-import { createLateWork, type TreeStopFailure } from "@babojubot/process";
+import {
+  createLateWork,
+  type TreeStopFailure,
+  realClock,
+} from "@babojubot/process";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -142,7 +146,7 @@ describe("stopping a tree", () => {
                       image: "babojubot-runner",
                       owner: "owner-test",
                       relay: relayHub,
-                      lateWork: createLateWork(),
+                      lateWork: createLateWork({ clock: realClock }),
                     },
                     mounts: [],
                     labels: {},

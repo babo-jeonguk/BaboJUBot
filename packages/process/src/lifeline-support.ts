@@ -259,6 +259,8 @@ export type TieredLifelineWatch = {
   endedWhenAsked: (name: string) => Promise<void>;
   /** 그 프로그램이 끝나기를 기다린다. 연결이 온 적이 없으면 그것부터 기다리고, 끝을 알 수 없게 되면 거절한다. */
   closed: (name: string) => Promise<void>;
+  /** 그 프로그램에 끝내라고 말한다. 끝난 것은 `closed`로 본다. */
+  stop: (name: string) => void;
 };
 
 /** 본문의 기다림은 그 소유자의 관찰로 `LIFELINE_*` 단계에서 기다린다. */
@@ -334,6 +336,7 @@ export async function acquireLifelines(
         await awaited((fire) => watch.whenOver(name, fire), "LIFELINE_CLOSE");
         watch.requireEnd(name);
       },
+      stop: watch.stop,
     },
     {
       connected: (name) =>

@@ -13,11 +13,10 @@ import {
   type RoundEnd,
   type TieredOwner,
 } from "./tiered-owner-support.ts";
-import { realMonotonicClock } from "./within-support.ts";
+import { realClock } from "./clock.ts";
 
 /** 티어 하나의 소유자를 실제 단조 시계로 만든다. 어댑터가 시험마다 회차를 열고(`open`) 러너가 준 본문의 끝 값으로 닫는다(`finish`). */
-export const tieredRounds = (tier: TierName) =>
-  tieredRoundsOn(realMonotonicClock, tier);
+export const tieredRounds = (tier: TierName) => tieredRoundsOn(realClock, tier);
 
 /** 회차가 낸 실패를 다른 프로세스로 옮기는 기록(vitest 보고서의 `meta`, Playwright annotation, node:test 시험의 진단). */
 export type RoundRecord = {
@@ -128,4 +127,4 @@ export function roundRecord(
 
 /** 스위트 전체가 쓰는 자원의 준비와 정리(`runSuiteSetupOn`)를 실제 단조 시계로 잰다. */
 export const runSuiteSetup = (prepare: (owner: TieredOwner) => Promise<void>) =>
-  runSuiteSetupOn(realMonotonicClock, prepare);
+  runSuiteSetupOn(realClock, prepare);

@@ -1,5 +1,9 @@
 import { only, present } from "@babojubot/contracts/testing";
-import { createLateWork, listeningAddress } from "@babojubot/process";
+import {
+  createLateWork,
+  listeningAddress,
+  realClock,
+} from "@babojubot/process";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -127,7 +131,7 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     image: "babojubot-runner-test",
     owner: "owner-test",
     relay: relayHub,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   const requestFor = async (
     organizationId: string,

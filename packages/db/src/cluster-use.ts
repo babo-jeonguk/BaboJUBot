@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   combinedFailure,
   continueAfterFailure,
@@ -9,7 +8,7 @@ import {
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { pipeWriters, type PipeWriters } from "@babojubot/files";
-import { runCommand } from "@babojubot/process";
+import { pauseOn, runCommand, type Clock } from "@babojubot/process";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 
 /**
@@ -58,12 +57,13 @@ const windows = process.platform === "win32";
 export const pipeOf = (dataDir: string) =>
   path.join(ownerDir(dataDir), "alive");
 
-/** 보기만 한다. 쥐었거나 읽지 못하면 `limitMs`까지 다시 보고 마지막 답을 돌려준다. 0이면 한 번만 본다. */
+/** 보기만 한다. 쥐었거나 읽지 못하면 `limitMs`까지 다시 보고 마지막 답을 돌려준다. 0이면 한 번만 본다. 시간은 `clock`으로 잰다. */
 export async function awaitClusterUse(
   dataDir: string,
-  limitMs: number
+  limitMs: number,
+  clock: Clock
 ): Promise<ClusterUse> {
-  const deadline = performance.now() + limitMs;
+  const deadline = clock.now() + limitMs;
   for (;;) {
     const seen = useSeen(
       windows ? lookAtLog(dataDir) : pipeWriters(pipeOf(dataDir)),
@@ -78,9 +78,9 @@ export async function awaitClusterUse(
       case "unreadable":
         break;
     }
-    const left = deadline - performance.now();
+    const left = deadline - clock.now();
     if (left <= 0) return seen;
-    await delay(Math.min(lookAgainMs, left));
+    await pauseOn(clock, Math.min(lookAgainMs, left));
   }
 }
 
@@ -142,13 +142,17 @@ export function lookAtLog(dataDir: string): LogUse {
 }
 
 /** 통로를 만든다(있으면 그대로). 그 폴더에 도는 Postgres가 없음을 아는 때만 부른다(cluster를 만들기 전, 띄운 것의 끝을 본 뒤): 도는 Postgres는 새 통로를 쥐지 않아 놓은 것으로 보인다. */
-export async function prepareClusterUse(dataDir: string): Promise<void> {
+export async function prepareClusterUse(
+  dataDir: string,
+  clock: Clock
+): Promise<void> {
   if (windows) return;
   const pipe = pipeOf(dataDir);
   await orWithoutPipe(dataDir, async () => {
     if (fs.lstatSync(pipe, { throwIfNoEntry: false })?.isFIFO()) return;
     const made = await runCommand("mkfifo", ["-m", "600", pipe], {
       limitMs: makeLimitMs,
+      clock,
     });
     if (made.code !== 0)
       throw new EmbeddedPostgresFailure(

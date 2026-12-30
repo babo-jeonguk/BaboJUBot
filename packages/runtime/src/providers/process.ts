@@ -6,6 +6,7 @@ import {
   TreeLaunchRefused,
   type Clock,
   type TreeRun,
+  realClock,
 } from "@babojubot/process";
 import { acceptQueryLeft } from "./left-runs.ts";
 import { ProbeFailure, type ProbeEnd } from "./probe-failure.ts";
@@ -135,7 +136,7 @@ export async function runProbe(
         signal: options.signal,
         maxOutputBytes: options.maxBuffer,
         overflow: "truncate",
-        clock: options.clock,
+        clock: options.clock ?? realClock,
       },
       acceptQueryLeft
     );

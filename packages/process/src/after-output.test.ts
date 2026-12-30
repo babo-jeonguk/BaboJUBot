@@ -14,6 +14,7 @@ declare module "./within-support.ts" {
 
 const owner = testFolders({ tier: "process" });
 const helper = new URL("./after-output.ts", import.meta.url).href;
+const clocks = new URL("./clock.ts", import.meta.url).href;
 const size = 4 << 20;
 
 /** `body`를 도는 프로그램. 표준 입력에서 첫 조각을 받은 뒤 시작한다. */
@@ -25,6 +26,7 @@ function program(body: string) {
         "--input-type=module",
         "-e",
         `import { afterOutput } from ${JSON.stringify(helper)};
+import { realClock } from ${JSON.stringify(clocks)};
 process.stdin.once("data", async () => {
   process.stdin.destroy();
   ${body}
@@ -105,7 +107,7 @@ it(
   needs("unblocked-pipe-writes"),
   async () => {
     const { child, exited } = unread(
-      `process.exit(await afterOutput(130, "urgent"));`
+      `process.exit(await afterOutput(130, { urgent: realClock }));`
     );
     child.stdin.write("go\n");
     expect(await owner.wait(exited, "AFTER_OUTPUT_EXIT")).toEqual([130, null]);
@@ -118,7 +120,7 @@ it(
   async () => {
     const { child, closed } = unread(`
   const ordinary = afterOutput(0);
-  const hurried = await afterOutput(1, "urgent");
+  const hurried = await afterOutput(1, { urgent: realClock });
   process.stderr.write("hurried");
   process.exit((await ordinary) === hurried && (await afterOutput(0)) === hurried ? hurried : 9);`);
     // 급한 끝이 정해진 뒤에야 읽기 시작해, 정상 끝이 기다리던 출력이 그때 흘러간다.
@@ -137,12 +139,12 @@ it(
   let asked = 0;
   const again = setInterval(() => {
     asked += 1;
-    void afterOutput(2, "urgent");
+    void afterOutput(2, { urgent: realClock });
   }, 10);
-  const first = afterOutput(1, "urgent");
+  const first = afterOutput(1, { urgent: realClock });
   const code = await first;
   clearInterval(again);
-  process.exit(asked > 0 && (await afterOutput(2, "urgent")) === code ? code : 9);`);
+  process.exit(asked > 0 && (await afterOutput(2, { urgent: realClock })) === code ? code : 9);`);
     child.stdin.write("go\n");
     expect(await owner.wait(exited, "AFTER_OUTPUT_EXIT")).toEqual([1, null]);
   }

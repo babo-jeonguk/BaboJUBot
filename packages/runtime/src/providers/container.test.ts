@@ -477,7 +477,7 @@ async function setup(programs: Record<string, string[]>, base = tmpdir()) {
     image,
     owner: "owner-test",
     relay: relayHub,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   const isolated = (): RunRequest => {
     const input = request();
@@ -3578,7 +3578,7 @@ describe("docker failures during container cleanup", () => {
     image,
     owner: "owner-test",
     relay: relayHub,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   });
 
   it("fails leftover cleanup with the cause when the containers cannot be listed", async () => {
@@ -3934,7 +3934,7 @@ describe("a leftover container that cannot be removed", () => {
       image,
       owner: "owner-test",
       relay: relayHub,
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
     });
     const own = <T>(call: () => Promise<T>) =>
       providers.ownCall(
@@ -4032,7 +4032,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         image,
         owner: "owner-test",
         relay: relayHub,
-        lateWork: createLateWork(),
+        lateWork: createLateWork({ clock: realClock }),
       });
       const probed = providers.ownCall(
         neverAborted,
@@ -4078,7 +4078,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
         image,
         owner: "owner-test",
         relay: relayHub,
-        lateWork: createLateWork(),
+        lateWork: createLateWork({ clock: realClock }),
       });
       const probed = providers.ownCall(
         neverAborted,
@@ -4151,7 +4151,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       image,
       owner: "owner-test",
       relay: relayHub,
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
     });
     expect(
       await folders.within(
@@ -4218,7 +4218,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       image,
       owner: "owner-test",
       relay: attachedRelayHub(folders),
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
     });
     const removals = async () =>
       (await dockerCalls(root)).filter((call) => call.args[0] === "rm");
@@ -4303,7 +4303,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       image,
       owner: "owner-test",
       relay: relayHub,
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
     });
     const failure = await folders.rejection(
       probe(environment, { blocked: [], forbidden: [] }),
@@ -4408,7 +4408,7 @@ describe(
         image,
         owner: "owner-test",
         relay,
-        lateWork: createLateWork(),
+        lateWork: createLateWork({ clock: realClock }),
       });
       return { root, environment };
     }
@@ -4448,7 +4448,7 @@ describe(
           image,
           owner: "owner-test",
           relay: relayHub,
-          lateWork: createLateWork(),
+          lateWork: createLateWork({ clock: realClock }),
         });
         expect(
           await folders.rejection(
@@ -4719,7 +4719,7 @@ describe("the Docker engine check", () => {
       image,
       owner: "owner-test",
       relay: relayHub,
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
     });
     const calls = async () =>
       (await dockerCalls(root)).map((call) => call.args);

@@ -132,9 +132,9 @@ vi.mock("pg", async (original) =>
 );
 vi.mock("@babojubot/process", async (original) => {
   const real = await original<typeof import("@babojubot/process")>();
-  const ensureSupervisor: typeof real.ensureSupervisor = async () => {
+  const ensureSupervisor: typeof real.ensureSupervisor = async (clock) => {
     if (holds.noSupervisor) throw holds.noSupervisor;
-    await real.ensureSupervisor();
+    await real.ensureSupervisor(clock);
   };
   const launchTree = (options: TreeLaunch) => {
     const { stop: hold, graceMs, given: witness, lost, unknownEnd } = holds;
@@ -182,11 +182,19 @@ const seen = vi.hoisted(() => ({
 }));
 vi.mock("./cluster-use.ts", async (original) => {
   const real = await original<typeof import("./cluster-use.ts")>();
-  const lookedAtUse: typeof real.awaitClusterUse = (dataDir, limitMs) => {
+  const lookedAtUse: typeof real.awaitClusterUse = (
+    dataDir,
+    limitMs,
+    clock
+  ) => {
     const { earlierLimitMs = limitMs } = holds;
     seen.looks.push({ dataDir, limitMs });
     seen.onLook?.({ dataDir, limitMs });
-    return real.awaitClusterUse(dataDir, Math.min(limitMs, earlierLimitMs));
+    return real.awaitClusterUse(
+      dataDir,
+      Math.min(limitMs, earlierLimitMs),
+      clock
+    );
   };
   return { ...real, awaitClusterUse: lookedAtUse };
 });
@@ -547,7 +555,7 @@ describe("embedded Postgres lifetime", () => {
       await fixture(async () => {
         fs.mkdirSync(dataDir);
         fs.mkdirSync(ownerDir(witness));
-        await prepareClusterUse(witness);
+        await prepareClusterUse(witness, realClock);
       });
       const written = await owner.within(
         owner.acquire(
@@ -576,7 +584,9 @@ describe("embedded Postgres lifetime", () => {
           (cluster = await startEmbeddedCluster(options, realClock)),
       });
       await owner.end(written);
-      expect(await status(() => awaitClusterUse(witness, 0))).toMatchObject({
+      expect(
+        await status(() => awaitClusterUse(witness, 0, realClock))
+      ).toMatchObject({
         state: "held",
       });
       expect(
@@ -600,10 +610,12 @@ describe("embedded Postgres lifetime", () => {
       ]);
       // 모두 끝난 것을 이 시험이 따로 본 뒤 아무도 쥐지 않은 통로를 두어, 정리의 정지가 폴더를 지우게 한다.
       expect(
-        await status(() => awaitClusterUse(witness, clusterReleaseMs))
+        await status(() =>
+          awaitClusterUse(witness, clusterReleaseMs, realClock)
+        )
       ).toEqual({ state: "released" });
       vi.unstubAllEnvs();
-      await fixture(() => prepareClusterUse(dataDir));
+      await fixture(() => prepareClusterUse(dataDir, realClock));
     }
   );
 
@@ -896,7 +908,7 @@ describe("a Postgres left by a killed process", () => {
       const late = await lateServerEnd(owner);
       const { child: server, line: url } = await holdDatabase(`
         const { prepareSupervisor } = await import("@babojubot/process");
-        await prepareSupervisor({ file: ${JSON.stringify(late.file)} });
+        await prepareSupervisor({ clock: realClock, file: ${JSON.stringify(late.file)} });
         const handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true }, clock: realClock });
         console.log(handle.url);
       `);
@@ -976,7 +988,7 @@ describe("a Postgres left by a killed process", () => {
       });
       expect(await status(cluster.look)).toEqual({ state: "no-evidence" });
       // 이 시험이 띄운 Postgres는 모두 끝났다. 정리가 그것을 볼 수 있게 통로를 되돌린다.
-      await fixture(() => prepareClusterUse(dataDir));
+      await fixture(() => prepareClusterUse(dataDir, realClock));
     }
   );
 

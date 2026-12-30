@@ -20,7 +20,7 @@ import {
   type Database,
 } from "@babojubot/db";
 import { openRegularFile, publishFile } from "@babojubot/files";
-import { runForAnswer, type TreeSignal } from "@babojubot/process";
+import { realClock, runForAnswer, type TreeSignal } from "@babojubot/process";
 import { acceptQueryLeft } from "@babojubot/runtime";
 import { ServerOperationFailure } from "./server-operation-failure.ts";
 import {
@@ -144,6 +144,7 @@ async function readPinned(start: string, args: string[]): Promise<PinnedRead> {
       cwd: start,
       // 서버의 실행 옵션(NODE_OPTIONS 등)을 넘기지 않는다. Windows는 시스템 폴더 위치만 있으면 된다.
       env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {},
+      clock: realClock,
       limitMs: pinnedReadLimitMs,
       maxOutputBytes: artifactFileMaxBytes + 64 * 1024,
       overflow: "stop",

@@ -1,3 +1,4 @@
+import { realClock, type Clock } from "./clock.ts";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -15,6 +16,7 @@ import {
 } from "./lifeline-support.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { testFolders } from "./test-folders.ts";
+import { manualClock } from "./test-support.ts";
 import { awaitedLater, lifelineHolder } from "./test-cleanup.ts";
 import { reportAfter, stageTierMs } from "./test-tiers.ts";
 
@@ -22,6 +24,8 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 프로그램 한 번을 끝까지 기다리는 단계. */
     BOUNDED_COMMAND_RUN: Record<string, never>;
+    /** 명령이 끝난 뒤 그 출력이 닫히기를 기다리는 상한이 시계에 걸리기까지. */
+    BOUNDED_COMMAND_OUTPUT_WAIT: Record<string, never>;
   }
 }
 
@@ -38,10 +42,21 @@ const ignoreTerm = 'process.on("SIGTERM", () => {});';
 /** 끝까지 기다리는 실행의 제품 상한과, 그 실행을 감싸는 단계의 상한(티어 모듈의 여유를 더해 제품의 실패가 먼저 난다). */
 const commandMs = stageTierMs.step;
 const commandCapMs = reportAfter(commandMs);
-/** 출력이 닫히지 않는 시험의 상한. 자식 둘이 뜨기에 넉넉하고, 그 뒤는 모두 닫힘을 기다리는 시간이다. */
-const openOutputMs = 5_000;
-const node = (script: string, limitMs: number, maxOutputBytes = 1024) =>
-  readCommand(process.execPath, ["-e", script], { limitMs, maxOutputBytes });
+/** 시험의 시계로만 지나가는 상한. */
+const manualLimitMs = 5_000;
+const node = (
+  script: string,
+  limitMs: number,
+  {
+    maxOutputBytes = 1024,
+    clock = realClock,
+  }: { maxOutputBytes?: number; clock?: Clock } = {}
+) =>
+  readCommand(process.execPath, ["-e", script], {
+    limitMs,
+    maxOutputBytes,
+    clock,
+  });
 
 describe("readCommand", () => {
   it("returns what the program printed and its exit code", async () => {
@@ -75,7 +90,10 @@ describe("readCommand", () => {
       expect(
         await owner.step(
           "BOUNDED_COMMAND_RUN",
-          () => node(`process.stdout.write("가가");`, commandMs, bytes),
+          () =>
+            node(`process.stdout.write("가가");`, commandMs, {
+              maxOutputBytes: bytes,
+            }),
           { cap: commandCapMs }
         )
       ).toMatchObject({
@@ -88,12 +106,16 @@ describe("readCommand", () => {
 
   it("ends a command that ignores SIGTERM at its limit", async () => {
     const name = unique("stubborn");
+    const clock = manualClock();
     const run = awaitedLater(
       owner.step("BOUNDED_COMMAND_RUN", () =>
-        node(`${ignoreTerm} ${lifelines.hold(name)} ${keep}`, 1_000)
+        node(`${ignoreTerm} ${lifelines.hold(name)} ${keep}`, manualLimitMs, {
+          clock,
+        })
       )
     );
     await lifelines.connected(name);
+    clock.advance(manualLimitMs);
     expect(await run).toMatchObject({ killed: true });
     await lifelines.closed(name);
   });
@@ -104,23 +126,35 @@ describe("readCommand", () => {
     const holder = lifelineHolder(lifelines, name, `process.send("held");`);
     owner.own(holder.end, "the child holding the output");
     const child = `${holder.code} ${keep}`;
+    const clock = manualClock();
     // 자식은 대표의 출력을 물려받아 쥔 채 남는다.
-    const reason = await owner.rejection(
-      owner.acquire(
-        () =>
-          node(
-            `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore", "ipc"], detached: true });
+    const running = awaitedLater(
+      owner.rejection(
+        owner.acquire(
+          () => {
+            const run = node(
+              `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ["ignore", "inherit", "ignore", "ipc"], detached: true });
        process.stdout.write("leader");
        c.once("exit", () => process.exit(4)); c.on("message", () => process.exit(0));`,
-            openOutputMs
-          ),
-        "ends by itself",
-        "the command whose output stays open",
-        { cap: commandCapMs }
-      ),
-      "BOUNDED_COMMAND_RUN"
+              manualLimitMs,
+              { clock }
+            );
+            // 출력을 기다리는 상한은 남은 시한이다: 1ms를 보내 명령의 상한과 길이로 가른다.
+            clock.advance(1);
+            return run;
+          },
+          "ends by itself",
+          "the command whose output stays open",
+          { cap: commandCapMs }
+        ),
+        "BOUNDED_COMMAND_RUN"
+      )
     );
-    expect(reason).toEqual(
+    await owner.step("BOUNDED_COMMAND_OUTPUT_WAIT", () =>
+      clock.whenOnlyScheduled(manualLimitMs - 1)
+    );
+    clock.advance(manualLimitMs - 1);
+    expect(await running).toEqual(
       failureOf(CommandOutputOpen, {
         run: {
           code: 0,
@@ -142,6 +176,7 @@ describe("readCommand", () => {
           readCommand(path.join(process.cwd(), "no-such-program"), [], {
             limitMs: commandMs,
             maxOutputBytes: 1024,
+            clock: realClock,
           }),
         "ends by itself",
         "the missing program",
@@ -162,7 +197,7 @@ describe("runCommand", () => {
           runCommand(
             process.execPath,
             ["-e", `process.stdout.write("hello", () => process.exit(3));`],
-            { limitMs: commandMs }
+            { limitMs: commandMs, clock: realClock }
           ),
         { cap: commandCapMs }
       )
@@ -181,9 +216,14 @@ describe("boundChild", () => {
         return true;
       },
     }) satisfies WatchedChild;
-    await expect(
-      boundChild(stuck, { limitMs: 10, graceMs: 50 })
-    ).rejects.toEqual(
+    const clock = manualClock();
+    const bound = awaitedLater(
+      boundChild(stuck, { limitMs: 10, graceMs: 50, clock })
+    );
+    clock.advance(10);
+    expect(clock.scheduled()).toEqual([50]);
+    clock.advance(50);
+    await expect(bound).rejects.toEqual(
       failureOf(BoundChildFailure, {
         detail: { code: "NOT_ENDED_AFTER_KILL", pid: 4242, graceMs: 50 },
       })

@@ -1,4 +1,4 @@
-import { realClock, type Clock } from "./clock.ts";
+import type { Clock } from "./clock.ts";
 
 export type Timers = Pick<Clock, "setTimeout" | "clearTimeout">;
 
@@ -12,10 +12,6 @@ export class TimeoutFailure extends Error {
     this.what = what;
     this.ms = ms;
   }
-}
-
-export function within<T>(promise: Promise<T>, ms: number, what: string) {
-  return withinOn(realClock, promise, ms, () => new TimeoutFailure(what, ms));
 }
 
 /**

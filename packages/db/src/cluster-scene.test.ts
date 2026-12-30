@@ -51,10 +51,14 @@ vi.mock("node:fs/promises", async (original) => {
 });
 vi.mock("./cluster-use.ts", async (original) => {
   const real = await original<typeof import("./cluster-use.ts")>();
-  const useWithin: typeof real.awaitClusterUse = (dataDir, limitMs) => {
+  const useWithin: typeof real.awaitClusterUse = (dataDir, limitMs, clock) => {
     const { releaseLimitMs = limitMs } = ran;
     ran.onLook?.();
-    return real.awaitClusterUse(dataDir, Math.min(limitMs, releaseLimitMs));
+    return real.awaitClusterUse(
+      dataDir,
+      Math.min(limitMs, releaseLimitMs),
+      clock
+    );
   };
   return { ...real, awaitClusterUse: useWithin };
 });
@@ -114,7 +118,7 @@ const holding = (dataDir: string) =>
 /** 통로는 있고 아직 아무도 쥐지 않은 cluster 폴더. */
 async function quietCluster(dataDir: string) {
   await lookLikeCluster(dataDir);
-  await fixture(() => prepareClusterUse(dataDir));
+  await fixture(() => prepareClusterUse(dataDir, realClock));
 }
 
 const refused = (work: () => Promise<void>) =>

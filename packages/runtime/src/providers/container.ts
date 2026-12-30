@@ -494,6 +494,7 @@ export async function runDocker(
       ...(signal ? { signal } : {}),
       maxOutputBytes: 1024 * 1024,
       overflow: "stop",
+      clock: realClock,
     });
   } catch (error) {
     return { code: null, stdout: "", ...withoutResult(error) };

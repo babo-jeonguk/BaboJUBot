@@ -9,7 +9,7 @@ export const fakeSupervisorProgram = fileURLToPath(
 
 /**
  * 답한 뒤의 끝. 스스로 끝나는 가짜는 서버가 강제로 끝내는 일과 경합하므로, 스스로 끝나는 것이 그 장면일 때만 고른다.
- * `when-stopped`는 끄기 요청에 답한 뒤에야 끝나고, `stop-unanswered`는 그 요청에 답하지도 끝나지도 않는다.
+ * `when-stopped`는 끄기 요청에 답한 뒤에야 끝나고, `gate`가 있으면 그 생명선에 붙어 시험이 끝내라고 할 때까지 남는다. `stop-unanswered`는 그 요청에 답하지도 끝나지도 않는다.
  */
 export type FakeEnding =
   | { kind: "after-answering" }
@@ -18,7 +18,7 @@ export type FakeEnding =
       kind: "when-stopped";
       replies: readonly [string, ...string[]];
       exitCode: number;
-      lingerMs: number;
+      gate?: { port: number; name: string };
     };
 
 export type FakeSupervisor = {
@@ -37,8 +37,8 @@ export type FakeSupervisor = {
   /** 시작 요청을 다 읽은 뒤 쓰는 답. `PID`는 대표(없으면 이 프로그램)의 번호로 바뀐다. */
   answers: readonly string[];
   ending: FakeEnding;
-  /** SIGTERM을 받으면 남길 파일. */
-  termLog?: string;
+  /** 받은 SIGTERM과 스스로 끝난 코드를 한 줄씩 남길 파일. 강제로 끝나면 끝난 코드가 없다. */
+  endLog?: string;
 };
 
 /** 같은 약속 판이지만 첫 메시지에 시작 시각과 부팅의 칸이 없는 실행기. */
@@ -49,7 +49,6 @@ export const unnamedStart = {
     kind: "when-stopped",
     replies: ["ended"],
     exitCode: 0,
-    lingerMs: 0,
   },
 } satisfies FakeSupervisor;
 

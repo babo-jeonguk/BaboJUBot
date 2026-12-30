@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
-import { createLateWork, listeningAddress } from "@babojubot/process";
+import {
+  createLateWork,
+  listeningAddress,
+  realClock,
+} from "@babojubot/process";
 import {
   chmod,
   mkdir,
@@ -143,7 +147,7 @@ async function dockerScene(relay: RelayHub = relayHub) {
     image: imageId,
     owner: `test-${crypto.randomUUID().slice(0, 8)}`,
     relay,
-    lateWork: createLateWork(),
+    lateWork: createLateWork({ clock: realClock }),
   };
   return { settings, environment: createDockerEnvironment(settings) };
 }
@@ -419,7 +423,7 @@ describe("isolated runs on a real Docker engine", needs(engine), () => {
     const org = await organization(root);
     const other = await organization(root);
     await folders.step("REAL_DOCKER_IO", async () => {
-      await removeFolder(org.shared);
+      await removeFolder(org.shared, { clock: realClock });
       await symlink(other.shared, org.shared);
     });
     const before = await dockerOutput(scene.settings, ["ps", "-aq"]);

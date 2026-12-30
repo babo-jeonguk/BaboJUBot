@@ -16,7 +16,7 @@ import { entryState, manualClock } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import { awaitedLater } from "./test-cleanup.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
-import { realMonotonicClock } from "./within-support.ts";
+import { realClock } from "./clock.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -52,14 +52,14 @@ const closed = failureOf(TestResourceFailure, { code: "CLOSED" });
 
 /** 시험 하나의 시험 대상 소유자. 회차를 열고, 시험이 정한 곳에서 닫는다. */
 const opened = (options?: Parameters<typeof tieredRoundsOn>[2]) =>
-  testedRoundsOn(outer, realMonotonicClock, "process", options);
+  testedRoundsOn(outer, realClock, "process", options);
 
 it("waits for what uses the folder to finish before removing it", async () => {
   const removals: string[] = [];
   const rounds = opened({
     removeFolder: async (folder: string) => {
       removals.push(folder);
-      await removeFolder(folder);
+      await removeFolder(folder, { clock: realClock });
     },
   });
   const owner = rounds.owner;
@@ -296,7 +296,7 @@ it("waits for an acquisition that ends by itself before removing the folders", a
     removeFolder: async (folder: string) => {
       removedAfterAnswer.push(answered);
       removing.resolve();
-      await removeFolder(folder);
+      await removeFolder(folder, { clock: realClock });
     },
   });
   const owner = rounds.owner;

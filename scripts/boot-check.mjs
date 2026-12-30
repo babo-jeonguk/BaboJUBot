@@ -116,7 +116,7 @@ function expectCleanStart(label) {
  * @param {import("./boot-check-output.ts").BootCheckFailureResult} result
  */
 async function expectReleased(limitMs, result) {
-  const seen = notReleased(await awaitClusterUse(dataDir, limitMs));
+  const seen = notReleased(await awaitClusterUse(dataDir, limitMs, realClock));
   if (seen === undefined) return;
   throw new BootCheckFailure(result, {
     ...("cause" in seen && { cause: seen.cause }),
@@ -172,7 +172,7 @@ const stop = createStop({
   onGraceExpired: (reason) =>
     killServerAndExit(reason).catch(async (error) => {
       note(inspect(error));
-      process.exit(await afterOutput(1, "urgent"));
+      process.exit(await afterOutput(1, { urgent: realClock }));
     }),
   clock: { setTimeout: (callback, ms) => setTimeout(callback, ms).unref() },
 });
@@ -195,7 +195,7 @@ async function killServerAndExit(reason) {
   }
   report({ code: "FOLDER_LEFT", folder: home });
   // 유예는 이 비상 정리가 시작되는 때다. 끝은 트리 끄기와 Postgres가 폴더를 놓기까지의 제 상한이 정한다.
-  process.exit(await afterOutput(1, "urgent"));
+  process.exit(await afterOutput(1, { urgent: realClock }));
 }
 
 setTimeout(
@@ -207,7 +207,7 @@ for (const signal of ["SIGTERM", "SIGINT"])
 
 const { serveAndKill } = serverCheck({
   // 감독 실행기 없이는 띄우지 않는다(남긴 서버를 끌 수 없다). 준비하지 못하면 launchTree가 그 이유로 거절한다.
-  prepare: prepareSupervisor,
+  prepare: () => prepareSupervisor({ clock: realClock }),
   launch: launchTree,
   launchOptions: {
     command: [process.execPath],
@@ -215,6 +215,7 @@ const { serveAndKill } = serverCheck({
     cwd: process.cwd(),
     env: serverEnv(),
     stdio: ["ignore", "pipe", "pipe"],
+    clock: realClock,
   },
   fetchOverview: (url, signal) => fetch(`${url}/api/overview`, { signal }),
   report,
@@ -248,7 +249,7 @@ const { code } = await runBootCheckFlow({
   },
   // 폴더를 쥔 것을 보는 방법이 운영체제마다 다르다. 도는 Postgres를 놓은 것으로 보면 다른 확인이 모두 거짓으로 통과한다.
   expectHeld: async () => {
-    const seen = await awaitClusterUse(dataDir, 0);
+    const seen = await awaitClusterUse(dataDir, 0, realClock);
     if (seen.state !== "held")
       throw new BootCheckFailure(
         { code: "RUNNING_NOT_SEEN" },

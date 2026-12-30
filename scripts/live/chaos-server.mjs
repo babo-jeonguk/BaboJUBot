@@ -211,6 +211,7 @@ export function chaosServer({
         cwd: repoRoot,
         env: chaosEnvironment(process.env, home),
         stdio: ["ignore", "pipe", "pipe"],
+        clock: realClock,
       },
       signal
     );
@@ -371,7 +372,7 @@ export function chaosServer({
     const { awaitClusterUse, earlierReleaseMs } =
       await import("@babojubot/db/admin");
     for (const dataDir of left)
-      await awaitClusterUse(dataDir, earlierReleaseMs);
+      await awaitClusterUse(dataDir, earlierReleaseMs, realClock);
     const handle = await openEphemeralDatabase(realClock);
     await handle.close();
     const dataDirs = temporaryClustersLeft();
@@ -412,11 +413,11 @@ export function chaosServer({
             `cleaning up the scene's leftover database failed (${failureCode(error)})`,
           async () => {
             if (database === "persistent") {
-              const found = await awaitClusterUse(pgDir, 0);
+              const found = await awaitClusterUse(pgDir, 0, realClock);
               leftovers.postgres = found.state === "held";
               // 서버를 잃은 감독 실행기가 끈다. 놓인 것을 보지 못하면 홈을 남긴다.
               const seen = notReleased(
-                await awaitClusterUse(pgDir, earlierReleaseMs)
+                await awaitClusterUse(pgDir, earlierReleaseMs, realClock)
               );
               if (seen)
                 throw new ChaosServerFailure(
@@ -696,7 +697,7 @@ async function runChild(configFile) {
     server = await startServer({
       db: handle.db,
       work: createServerWork(),
-      lateWork: createLateWork(),
+      lateWork: createLateWork({ clock: realClock }),
       server: http.createServer(),
       dataDir: home,
       port: 0,

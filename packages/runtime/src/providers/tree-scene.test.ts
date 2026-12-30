@@ -1,5 +1,5 @@
 import { expect, it, vi, assert } from "vitest";
-import { TreeStopFailure, launchTree } from "@babojubot/process";
+import { TreeStopFailure, launchTree, realClock } from "@babojubot/process";
 import {
   TestResourceMisuse,
   failureOf,
@@ -64,6 +64,7 @@ it("keeps the judgement of a scene that gives the product a failing stop", async
         cwd: ".",
         env: {},
         stdio: "pipe",
+        clock: realClock,
       })
   );
   await expect(tree.stop()).rejects.toEqual(

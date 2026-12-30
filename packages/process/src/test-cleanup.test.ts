@@ -12,7 +12,7 @@ import { testFolders } from "./test-folders.ts";
 import { StageTimeout } from "./stage-timeout-support.ts";
 import { attemptAll } from "@babojubot/contracts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
-import { realMonotonicClock } from "./within-support.ts";
+import { realClock } from "./clock.ts";
 
 declare module "./within-support.ts" {
   interface StageCodes {
@@ -71,7 +71,7 @@ describe("attemptAll", () => {
 
 // Node는 메시지 채널을 부모가 끊은 자식에 `close`를 내지 않는다: 정리는 끝남과 출력의 닫힘으로 그 끝을 확인한다.
 it("confirms the end of a program whose message channel the test closed", async () => {
-  const rounds = testedRoundsOn(owner, realMonotonicClock, "quick");
+  const rounds = testedRoundsOn(owner, realClock, "quick");
   const child = rounds.owner.ownChild(() =>
     spawn(
       process.execPath,
@@ -99,7 +99,7 @@ it("confirms the end of a program whose message channel the test closed", async 
 // 본문의 `closed`는 소유자의 관찰이라 닫힌 소유자에서 쓸 수 없다. 정리는 정리 기한의 단계로 닫힘을 기다린다.
 describe("lifelineClosed", () => {
   it("waits in a release for the program's lifeline to close under the release deadline", async () => {
-    const rounds = testedRoundsOn(owner, realMonotonicClock, "process");
+    const rounds = testedRoundsOn(owner, realClock, "process");
     const lifelines = await acquireLifelines(rounds.owner);
     rounds.owner.ownChild(() =>
       spawn(

@@ -1,3 +1,4 @@
+import { realClock } from "./clock.ts";
 import { fileURLToPath } from "node:url";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { describe, expect, it } from "vitest";
@@ -136,6 +137,7 @@ describe("watchDiagnostics", () => {
             limitMs: stageTierMs.step,
             maxOutputBytes: 64 * 1024,
             signal,
+            clock: realClock,
           }
         ),
       { cancel: { endMs: stageTierMs.step } }

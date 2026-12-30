@@ -11,13 +11,12 @@ import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 import { testedRoundsOn } from "./tiered-owner-support.ts";
-import { realMonotonicClock } from "./within-support.ts";
+import { realClock } from "./clock.ts";
 
 // 실제 폴더가 필요한 시험이 아니므로 바깥 소유자는 정리만 맡는다: 시험 대상 회차의 실패는 본문이 직접 본다.
 const outer = testFolders({ tier: "process" });
-const opened = (
-  clock: Parameters<typeof testedRoundsOn>[1] = realMonotonicClock
-) => testedRoundsOn(outer, clock, "process");
+const opened = (clock: Parameters<typeof testedRoundsOn>[1] = realClock) =>
+  testedRoundsOn(outer, clock, "process");
 
 it("destroys a socket that never connects at its owner's cleanup", async () => {
   const rounds = opened();

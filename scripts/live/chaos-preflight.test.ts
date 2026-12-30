@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   OutputOpenAfterEnd,
   prepareSupervisor,
+  realClock,
   runTree,
   TreeLaunchRefused,
 } from "@babojubot/process";
@@ -44,7 +45,7 @@ async function checked(
   const result = await owner.step(
     "CHAOS_PREFLIGHT",
     async (signal) => {
-      await prepareSupervisor();
+      await prepareSupervisor({ clock: realClock });
       return preflight({
         home,
         signal,

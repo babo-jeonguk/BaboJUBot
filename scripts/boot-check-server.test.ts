@@ -45,6 +45,7 @@ const launchOptions: TreeLaunch = {
   cwd: "/tmp/boot-check",
   env: {},
   stdio: ["ignore", "pipe", "pipe"],
+  clock: manualClock(),
 };
 const freshOverview = {
   asOf: "2026-11-23T00:00:00.000Z",
