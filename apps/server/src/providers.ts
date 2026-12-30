@@ -19,7 +19,11 @@ import {
   type ProviderModels,
 } from "@babojubot/core";
 import type { Clock } from "@babojubot/process";
-import { cleanupList, listProviderModels } from "@babojubot/runtime";
+import {
+  cleanupList,
+  createModelLists,
+  type ListedProviderModels,
+} from "@babojubot/runtime";
 import { ServerStartRefused } from "./server-start-refused.ts";
 
 export type { ProviderChoiceProblem };
@@ -39,8 +43,7 @@ export type ProviderRegistry = {
 };
 
 /** 화면에는 고를 수 있는 모델만 보낸다. 없는 까닭은 보내지 않는다. */
-async function shownModels(connection: ProviderConnection, clock: Clock) {
-  const list = await listProviderModels(connection, { clock });
+function shownModels(list: ListedProviderModels) {
   switch (list.kind) {
     case "listed":
       return [...list.models];
@@ -67,6 +70,7 @@ export function createProviderRegistry(
 ): ProviderRegistry {
   if (!connections.length)
     refuseConnections("at least one provider connection is required");
+  const listModels = createModelLists(clock);
   const byId = new Map(connections.map((c) => [c.id, c]));
   if (byId.size !== connections.length)
     refuseConnections("provider connection IDs must be unique");
@@ -101,9 +105,10 @@ export function createProviderRegistry(
           ? [
               connection.openModels
                 ? Promise.resolve({ id, list: { kind: "open" as const } })
-                : listProviderModels(connection, { clock, fresh: true }).then(
-                    (list) => ({ id, list })
-                  ),
+                : listModels(connection, { fresh: true }).then((list) => ({
+                    id,
+                    list,
+                  })),
             ]
           : [];
       })
@@ -126,7 +131,7 @@ export function createProviderRegistry(
             return {
               id: c.id,
               label: c.label,
-              models: await shownModels(c, clock),
+              models: shownModels(await listModels(c)),
               readiness: { status, reason },
             };
           })
@@ -143,7 +148,7 @@ export function createProviderRegistry(
           connections.map(async (c) => ({
             id: c.id,
             label: c.label,
-            models: await shownModels(c, clock),
+            models: shownModels(await listModels(c)),
             maxConcurrentRuns: limitOf(c.id),
             capabilities: providerCapabilitiesSchema.parse(
               c.adapter.capabilities
