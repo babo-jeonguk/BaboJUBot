@@ -188,6 +188,8 @@ export class CompactionScheduler {
           })
       );
     });
+    // 멈춘 뒤의 답은 쓸 곳이 없다. 프로바이더가 늦게 끝나도 그동안 다시 묻지 않는다.
+    controller.signal.addEventListener("abort", stopChecking, { once: true });
     let result: { ok: boolean; nextSession: SessionState | null } = {
       ok: false,
       nextSession: null,
