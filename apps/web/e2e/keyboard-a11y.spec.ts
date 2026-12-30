@@ -462,12 +462,13 @@ test("closing the detail panel gives focus to the first HTML element that is the
   const org = await researchingOrganization(owner, page, "A11y map focus");
   await page.setViewportSize({ width: 1280, height: 900 });
   await openMap(owner, page, `/orgs/${org.id}/map`);
-  const node = page
+  const map = page.getByTestId("map-canvas");
+  const node = map
     .locator(".react-flow__node")
     .filter({ hasText: "연구 문제 정리 1" });
   await expect(node).toHaveAttribute("data-id", /.+/);
   const id = present(await node.getAttribute("data-id"), "the ID of the node");
-  await page.getByTestId("map-canvas").evaluate((canvas, nodeId) => {
+  await map.evaluate((canvas, nodeId) => {
     const other = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     other.setAttribute("class", "react-flow__node");
     other.setAttribute("data-id", nodeId);

@@ -1,5 +1,5 @@
 import { present } from "@babojubot/contracts/testing";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import {
   agentDetailSchema,
   organizationDetailSchema,
@@ -17,6 +17,7 @@ import {
   animationsEnded,
   expectNoHorizontalOverflow,
   settledBoxes,
+  type Box,
 } from "./support/layout.ts";
 import { test } from "./support/owner.ts";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
@@ -47,6 +48,35 @@ function otherColor(current: AgentAppearance["color"]): {
     case "slate":
       return { value: "lilac", label: "라벤더색" };
   }
+}
+
+type Point = { x: number; y: number };
+type Eyes = { face: Point; left: Point; right: Point };
+const eyesIn = (face: Box, left: Box, right: Box): Eyes => {
+  const centre = (box: Box) => ({
+    x: box.x + box.width / 2,
+    y: box.y + box.height / 2,
+  });
+  const inFace = (pupil: Box) => ({
+    x: ((centre(pupil).x - face.x) / face.width) * 100,
+    y: ((centre(pupil).y - face.y) / face.height) * 100,
+  });
+  return { face: centre(face), left: inFace(left), right: inFace(right) };
+};
+
+/** 얼굴의 가운데(화면 자리)와, 그 얼굴의 폭과 높이를 100으로 친 두 눈동자의 가운데. */
+async function settledEyes(
+  face: Locator,
+  holds: (eyes: Eyes) => boolean = () => true
+) {
+  const pupils = face.locator(".face-pupil");
+  return eyesIn(
+    ...(await settledBoxes({
+      shown: [{ at: pupils, count: 2 }],
+      of: [face, pupils.nth(0), pupils.nth(1)],
+      holds: (boxes) => holds(eyesIn(...boxes)),
+    }))
+  );
 }
 
 async function teamOrganization(owner: TieredOwner, page: Page, name: string) {
@@ -83,7 +113,7 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
       name: typeof name === "string" ? new RegExp(name) : name,
     });
   // 카드를 그린 다음 frame에 한눈에 맞춘다. 맞춘 뒤에는 Lead가 캔버스 가운데에 있다.
-  const [leadBox] = await settledBoxes({
+  await settledBoxes({
     shown: [{ at: chart.locator("[data-agent-node]"), count: 3 }],
     of: [
       node(lead.name),
@@ -103,18 +133,32 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
     chart.getByRole("button", { name: "한눈에 보기" })
   ).toBeVisible();
   const leadFace = node(lead.name).locator("svg.face");
-  await page.mouse.move(leadBox.x + leadBox.width + 40, leadBox.y);
+  // 깜빡임과 들썩임은 포인터와 상관없이 눈동자의 자리를 바꾼다.
+  await page.addStyleTag({
+    content: ".face * { animation: none !important; }",
+  });
+  await expect(leadFace).not.toHaveAttribute("data-tracking", "");
+  const atRest = await settledEyes(leadFace);
+  await page.mouse.move(atRest.face.x + 120, atRest.face.y - 120);
   await expect(leadFace).toHaveAttribute("data-tracking", "");
-  const pupils = leadFace.locator(".face-pupil");
-  const lookingRightAndUp =
-    /^transform: translate\(\d[\d.]*px, -\d[\d.]*px\);$/;
-  await expect(pupils).toHaveCount(2);
-  for (const at of [0, 1])
-    await expect(pupils.nth(at)).toHaveAttribute("style", lookingRightAndUp);
+  await settledEyes(
+    leadFace,
+    ({ left, right }) =>
+      left.x > atRest.left.x + 1 &&
+      left.y < atRest.left.y - 1 &&
+      right.x > atRest.right.x + 1 &&
+      right.y < atRest.right.y - 1
+  );
   await page.mouse.move(1430, 890);
   await expect(leadFace).not.toHaveAttribute("data-tracking", "");
-  for (const at of [0, 1])
-    await expect(pupils.nth(at)).toHaveAttribute("style", "");
+  await settledEyes(
+    leadFace,
+    ({ left, right }) =>
+      Math.abs(left.x - atRest.left.x) < 0.1 &&
+      Math.abs(left.y - atRest.left.y) < 0.1 &&
+      Math.abs(right.x - atRest.right.x) < 0.1 &&
+      Math.abs(right.y - atRest.right.y) < 0.1
+  );
   await shot(page, "org-chart-1440");
 
   const watcher = await context.newPage();
