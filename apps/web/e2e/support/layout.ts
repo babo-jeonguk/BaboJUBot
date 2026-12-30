@@ -9,7 +9,7 @@ import {
 
 // 레이아웃 값(위치, 크기, 선 경로, scrollWidth)은 요소가 보인 직후 최종이 아니다. 응답은 늦게 그려지고, 한눈에 맞추기(`fitView`)는
 // 다음 frame에 돌며, 들어오는 효과는 자리를 옮긴다. 그래서 이번 동작의 결과가 화면에 나타난 뒤에 읽기를 시작한다
-// (CODING_STANDARDS.md#ui). 신호가 정말 이번 동작의 것인지는 형이 가리지 못한다.
+// (docs/agents/CODING_STANDARDS.md#ui). 신호가 정말 이번 동작의 것인지는 형이 가리지 못한다.
 
 export type Box = { x: number; y: number; width: number; height: number };
 

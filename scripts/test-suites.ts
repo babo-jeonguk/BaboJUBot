@@ -218,6 +218,7 @@ export const testSuites: TestSuite[] = [
     owner: { test: true, suite: false },
     files: [
       "scripts/check-project.test.mjs",
+      "scripts/protect-documents.test.ts",
       "scripts/check-code-map.test.mjs",
       "scripts/document-links.test.ts",
       "scripts/package-exports.test.ts",
