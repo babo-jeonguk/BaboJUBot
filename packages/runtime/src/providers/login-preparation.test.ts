@@ -1,4 +1,4 @@
-import { createLateWork } from "@babojubot/process";
+import { createLateWork, listeningAddress } from "@babojubot/process";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
 import {
   lstat,
@@ -12,17 +12,21 @@ import {
   writeFile,
 } from "node:fs/promises";
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import type { RunRequest } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { environmentSchema, jsonLines, runMountsIn } from "../testing.ts";
+import {
+  environmentSchema,
+  grantedToken,
+  jsonLines,
+  runMountsIn,
+} from "../testing.ts";
 import { z } from "zod";
 import { fixtureFile, runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
-import type { CredentialRelay } from "./credential-relay.ts";
 import {
   attachedRelayHub,
   request,
@@ -43,7 +47,7 @@ import {
   resetGate,
   setRace,
   setRefusal,
-  spawned,
+  launches,
 } from "./login-preparation-doubles-support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -109,7 +113,7 @@ const listen = async (handler: http.RequestListener) => {
     { port: 0, host: "127.0.0.1" },
     "a mock server"
   );
-  return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+  return `http://127.0.0.1:${listeningAddress(server).port}`;
 };
 
 const connections = connectionsFor(
@@ -171,7 +175,10 @@ if (process.env.FAKE_DOCKER_MOUNTS !== undefined)
     relay: { upstream, verified: true },
   });
   const provider = providers.ownProvider(created, connection.limits);
-  const relay = provider.credentialRelay as CredentialRelay;
+  const relay = present(
+    provider.credentialRelay,
+    "the connection's credential relay"
+  );
   const handed: { onHanded?: () => void } = {};
   const relayUrl = await listen((req, res) => {
     relay.handle(req, res);
@@ -269,7 +276,7 @@ describe.each(connections)("$name", (connection) => {
     held.release();
     const result = await folders.within(running, "PROVIDER_EXECUTE");
     expect(result.stopReason).toBe("cancelled");
-    expect(spawned).toEqual([]);
+    expect(launches).toEqual([]);
     expect(
       await folders.step("LOGIN_PREP_IO", () => readlink(env.loginAt(a)))
     ).toBe(env.original);
@@ -289,7 +296,7 @@ describe.each(connections)("$name", (connection) => {
       env.provider.adapter.execute(await env.requestFor(b), control()),
       "PROVIDER_EXECUTE"
     );
-    expect(spawned).toHaveLength(1);
+    expect(launches).toHaveLength(1);
     expect((await env.dumps()).map((one) => one.HOME)).toEqual([
       env.organization(b),
     ]);
@@ -299,11 +306,15 @@ describe.each(connections)("$name", (connection) => {
   // 옮기는 도중에 읽으면 되돌아오는 방향의 rename 두 번 사이에서 두 자리 모두 비어 보인다.
   // 그 실패는 파일 입출력이 끝나는 때에 달려 있어, 시험은 실패 결과 대신 읽기 시작과 옮기기 끝의 차례를 본다.
   const relayRequest = (env: Awaited<ReturnType<typeof setup>>) => {
-    const { token } = env.relay.grant({
-      signal: new AbortController().signal,
-      organizationId: crypto.randomUUID(),
-      runId: crypto.randomUUID(),
-    });
+    const token = grantedToken(
+      env.relay,
+      {
+        signal: new AbortController().signal,
+        organizationId: crypto.randomUUID(),
+        runId: crypto.randomUUID(),
+      },
+      "the connection's credential relay"
+    );
     const handed = folders.signal();
     env.handed.onHanded = handed.fire;
     let settled = false;
@@ -377,20 +388,20 @@ describe.each(connections)("$name", (connection) => {
     await folders.wait(first.arrived, "LOGIN_PREP_GATE", {
       unless: running,
     });
-    const request = relayRequest(env);
-    await folders.wait(request.handed.arrived, "LOGIN_PREP_HANDED", {
-      unless: request.answer,
+    const relayed = relayRequest(env);
+    await folders.wait(relayed.handed.arrived, "LOGIN_PREP_HANDED", {
+      unless: relayed.answer,
     });
-    expect(request.settled()).toBe(false);
+    expect(relayed.settled()).toBe(false);
     first.release();
     await folders.wait(firstMoved.arrived, "LOGIN_PREP_RENAME", {
       unless: running,
     });
     // 두 rename 사이: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
-    expect(request.settled()).toBe(false);
+    expect(relayed.settled()).toBe(false);
     expect(env.upstreamSeen).toEqual([]);
     second.release();
-    const response = await folders.within(request.answer, "LOGIN_PREP_REQUEST");
+    const response = await folders.within(relayed.answer, "LOGIN_PREP_REQUEST");
     expect(response.status).toBe(200);
     expect(events).toEqual(["moved", "read original"]);
     expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
@@ -431,15 +442,15 @@ describe.each(connections)("$name", (connection) => {
     await folders.wait(held.arrived, "LOGIN_PREP_GATE", {
       unless: running,
     });
-    const request = relayRequest(env);
-    await folders.wait(request.handed.arrived, "LOGIN_PREP_HANDED", {
-      unless: request.answer,
+    const relayed = relayRequest(env);
+    await folders.wait(relayed.handed.arrived, "LOGIN_PREP_HANDED", {
+      unless: relayed.answer,
     });
     // 옮기는 rename을 붙잡은 동안: 요청은 아직 끝나지 않았고 상류에도 가지 않았다.
-    expect(request.settled()).toBe(false);
+    expect(relayed.settled()).toBe(false);
     expect(env.upstreamSeen).toEqual([]);
     held.release();
-    const response = await folders.within(request.answer, "LOGIN_PREP_REQUEST");
+    const response = await folders.within(relayed.answer, "LOGIN_PREP_REQUEST");
     expect(response.status).toBe(200);
     expect(events).toEqual(["moved", "read original", "read connection place"]);
     expect(env.upstreamSeen).toEqual(["Bearer moving-access"]);
@@ -489,7 +500,7 @@ describe.each(connections)("$name", (connection) => {
       expect(
         (await folders.within(running, "PROVIDER_EXECUTE")).stopReason
       ).toBe("failed");
-    expect(spawned).toEqual([]);
+    expect(launches).toEqual([]);
     const [olderIsFile, olderText, originalText] = await folders.step(
       "LOGIN_PREP_IO",
       async () => [

@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -82,7 +83,11 @@ export type ServerProcessFailureDetail =
   | { code: "STOP_UNSENT"; label: string; output: string }
   /** 멈추라는 말을 받았다는 답 없이 스스로 끝났다. 까닭은 종료와 출력에 있다: 보내기의 실패는 그 종료의 결과다. */
   | { code: "ENDED_BEFORE_STOP"; label: string; exit: Exit; output: string }
-  | { code: "CLEANUP_FAILED"; label: string; exit: Exit; output: string };
+  | { code: "CLEANUP_FAILED"; label: string; exit: Exit; output: string }
+  /** 멈춤이 실패한 서버의 시작이나 종료를 보지 못했다. */
+  | { code: "END_UNSEEN"; label: string; pid: number | undefined }
+  /** 뜬 서버의 임시 내장 Postgres 폴더가 하나가 아니다. */
+  | { code: "POSTGRES_COUNT"; label: string; dataDirs: string[] };
 
 const exitNamed = ({ code, signal }: Exit) => `code ${code}, signal ${signal}`;
 
@@ -115,6 +120,10 @@ function serverProcessMessage(detail: ServerProcessFailureDetail) {
       return `${detail.label}가 멈추라는 말을 받았다고 답하지 않고 끝났다(${exitNamed(detail.exit)}): ${detail.output}`;
     case "CLEANUP_FAILED":
       return `${detail.label}가 정리에 실패했다(${exitNamed(detail.exit)}): ${detail.output}`;
+    case "END_UNSEEN":
+      return `${detail.label}(pid ${detail.pid})의 끝을 확인하지 못했다`;
+    case "POSTGRES_COUNT":
+      return `${detail.label}의 임시 내장 Postgres 폴더가 하나가 아니다: ${detail.dataDirs.join(", ")}`;
   }
 }
 
@@ -237,8 +246,14 @@ export async function startServerProcess(
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     })
   );
-  child.stdout!.on("data", (chunk) => (stdout += chunk));
-  child.stderr!.on("data", (chunk) => (stderr += chunk));
+  present(child.stdout, `${label}의 stdout`).on(
+    "data",
+    (chunk) => (stdout += chunk)
+  );
+  present(child.stderr, `${label}의 stderr`).on(
+    "data",
+    (chunk) => (stderr += chunk)
+  );
   const ended = new Promise<unknown>((resolve) => {
     child.once("exit", (code, signal) => {
       state.exit = { code, signal };
@@ -266,9 +281,11 @@ export async function startServerProcess(
       ...(stopFailureExpected && {
         failedRelease: async () => {
           if (!state.ready || !state.exit)
-            throw new Error(
-              `${label}(pid ${child.pid})의 끝을 확인하지 못했다`
-            );
+            throw new ServerProcessFailure({
+              code: "END_UNSEEN",
+              label,
+              pid: child.pid,
+            });
         },
       }),
     }
@@ -380,11 +397,17 @@ export async function startServerProcess(
         const limitMs = state.stopped ? 0 : stageTierMs.step;
         const answers = await deadline.within(
           Promise.all(
-            dataDirs.map((dataDir) => postgresEnds.awaitEnd(dataDir, limitMs))
+            dataDirs.map(
+              async (dataDir) =>
+                [
+                  dataDir,
+                  await postgresEnds.awaitEnd(dataDir, limitMs),
+                ] as const
+            )
           ),
           "WEB_SERVER_POSTGRES_END"
         );
-        dataDirs.forEach((dataDir, at) => ends.set(dataDir, answers[at]!));
+        for (const [dataDir, end] of answers) ends.set(dataDir, end);
       },
       () => {
         if (!state.postgres) return;
@@ -452,15 +475,18 @@ export async function startServerProcess(
     );
   }
   state.ready = true;
-  const [dataDir, ...others] = temporaryClusters(temp);
-  if (dataDir === undefined || others.length > 0)
-    throw new Error(
-      `임시 내장 Postgres 폴더가 하나가 아니다: ${[dataDir, ...others].join(", ")}`
-    );
-  state.postgres = { dataDir, ...postgresEnds.open(dataDir) };
+  const clusters = temporaryClusters(temp);
+  const [cluster, ...others] = clusters;
+  if (cluster === undefined || others.length > 0)
+    throw new ServerProcessFailure({
+      code: "POSTGRES_COUNT",
+      label,
+      dataDirs: clusters,
+    });
+  state.postgres = { dataDir: cluster, ...postgresEnds.open(cluster) };
   return {
-    url: readyUrl(line)!,
-    dataDir,
+    url: present(readyUrl(line), `${label}의 시작 줄에 있는 주소`),
+    dataDir: cluster,
     folder,
     stop: async () => {
       const failures = await endAll();

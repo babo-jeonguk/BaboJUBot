@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import {
   organizationDetailSchema,
   runDetailSchema,
@@ -123,10 +124,10 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
         main
           .locator("section[data-org-id]")
           .evaluateAll(
-            (rooms, created) =>
-              rooms
-                .map((room) => room.getAttribute("data-org-id") ?? "")
-                .filter((id) => created.includes(id)),
+            (shown, made) =>
+              shown
+                .map((each) => each.getAttribute("data-org-id") ?? "")
+                .filter((id) => made.includes(id)),
             created
           )
       )
@@ -163,13 +164,17 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
     new RegExp(`^작업 중 0\\s*/ ${workers.length + 1}명$`)
   );
 
-  const [task] = await readState(
+  const tasks = await readState(
     page.request,
     first.api("/tasks"),
     taskListSchema
   );
-  const worker = workers.find((w) => w.id === task!.assigneeAgentId)!;
-  await heldRuns(page.request, first.id).holdTask(task!.id);
+  const task = present(tasks[0], "a task of the first organization");
+  const worker = present(
+    workers.find((w) => w.id === task.assigneeAgentId),
+    "the Worker in charge of the task"
+  );
+  await heldRuns(page.request, first.id).holdTask(task.id);
   const seat = room(first).getByRole("link", {
     name: `${worker.name} · 작업 중`,
   });
@@ -182,11 +187,11 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
   );
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   await seat.hover();
-  await expect(page.getByRole("tooltip")).toHaveText(task!.title);
+  await expect(page.getByRole("tooltip")).toHaveText(task.title);
   await main.getByTestId("organization-count").hover();
-  await expect(page.getByRole("tooltip", { name: task!.title })).toHaveCount(0);
+  await expect(page.getByRole("tooltip", { name: task.title })).toHaveCount(0);
   await seat.focus();
-  await expect(page.getByRole("tooltip")).toHaveText(task!.title);
+  await expect(page.getByRole("tooltip")).toHaveText(task.title);
   await seat.blur();
 
   await second.say("실패 연습");
@@ -209,15 +214,15 @@ test("the home is a lobby of rooms in creation order: attention shows in place, 
       holds: ([own, all]) => holds(own.width / all.width),
     });
   };
-  await share(/ 6명$/, (share) => share < 0.55);
+  await share(/ 6명$/, (part) => part < 0.55);
   const seats = room(first).locator(".room-desks .seat");
   await settledGroups({
     shown: [{ at: seats, count: 5 }],
     of: [seats],
-    holds: ([seats]) => new Set(seats.map(({ y }) => Math.round(y))).size === 1,
+    holds: ([boxes]) => new Set(boxes.map(({ y }) => Math.round(y))).size === 1,
   });
   await first.addWorker();
-  await share(/ 7명$/, (share) => share > 0.95);
+  await share(/ 7명$/, (part) => part > 0.95);
   await inCreationOrder();
 
   const closedToggle = main.locator("summary", { hasText: "끝난 조직" });

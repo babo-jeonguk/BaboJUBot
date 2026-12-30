@@ -94,7 +94,8 @@ async function childRun(file: string) {
   });
   const { testResults } = readJson(
     await owner.step("VITEST_CHILD_REPORT", () => readFile(report, "utf8")),
-    isChildReport
+    isChildReport,
+    report
   );
   return {
     code,

@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Acquiring } from "@babojubot/process/test-cleanup";
@@ -17,7 +18,6 @@ import { ProtocolTimeout } from "./json-rpc-connection.ts";
 import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import {
-  required,
   request,
   codexCallLimits,
   openCodeCallLimits,
@@ -149,10 +149,7 @@ describe("slow programs", () => {
       adapter.execute(input, {
         signal: stop.signal,
         emit: async () => {
-          steering.steer ??= required(
-            adapter,
-            "steer"
-          )({
+          steering.steer ??= adapter.steer({
             runId: input.identity.runId,
             messageId,
             conversationId: crypto.randomUUID(),
@@ -162,10 +159,15 @@ describe("slow programs", () => {
       }),
       "PROVIDER_EXECUTE"
     );
-    if (!steering.steer) throw new Error("the run never reported activity");
     // 응답이 없으면 거절("rejected")이 아니라 전달 여부를 모르는 시한 초과다.
     expect(
-      await folders.rejection(steering.steer, "CLI_SLOW_STEER")
+      await folders.rejection(
+        present(
+          steering.steer,
+          "the steer sent when the run reported activity"
+        ),
+        "CLI_SLOW_STEER"
+      )
     ).toBeInstanceOf(ProtocolTimeout);
     expect(result.stopReason).toBe("completed");
     const received = await folders.step("CLI_SLOW_READ", () =>

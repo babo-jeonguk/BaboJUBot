@@ -11,6 +11,11 @@ declare module "../within-support.ts" {
 
 const owner = testFolders({ tier: "quick" });
 
+/** 본문이 티어 기한의 실패를 받고 대신 낸 실패. */
+class BodyFailedOtherwise extends Error {
+  override readonly name = "BodyFailedOtherwise";
+}
+
 it("ends with another failure after catching its tier's failure", async ({
   task,
 }) => {
@@ -21,6 +26,8 @@ it("ends with another failure after catching its tier's failure", async ({
   } catch (failure) {
     // 티어 기한의 실패만 다른 실패로 바꾼다. 그 밖의 실패는 그대로 드러낸다.
     if (!receivedBudget(task.meta, failure)) throw failure;
-    throw new Error("the body failed in its own way", { cause: failure });
+    throw new BodyFailedOtherwise("the body failed in its own way", {
+      cause: failure,
+    });
   }
 });

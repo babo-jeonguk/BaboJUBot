@@ -2,17 +2,18 @@ import {
   artifactContentMaxLength,
   artifactSchema,
   taskCommentSchema,
-  type WakeReason,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import type { Script } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { jsonBodyLimitBytes } from "../src/app.ts";
 import {
+  assignedTaskId,
   calls,
   idle,
   ok,
+  recordId,
   reasons,
   scriptedAgents,
   serverHelpers,
@@ -41,7 +42,8 @@ describe("tasks and worker runs", () => {
   it("the Lead creates a task, the worker's run records an artifact and a linked research node and completes it, and the Lead wakes for the completed task", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, tasksOf, taskDetail, get, eventsOf } = helpers(t);
+    const { researching, say, onlyTask, taskDetail, get, eventsOf } =
+      helpers(t);
     const org = await researching(agents, "협력 조직");
     const [w1] = org.workers;
     agents.queue(
@@ -51,19 +53,19 @@ describe("tasks and worker runs", () => {
         input: {
           title: "오류 유형 분류",
           description: "평가셋 오류를 유형별로 나눈다",
-          assigneeAgentId: w1!.id,
+          assigneeAgentId: w1.id,
         },
       })
     );
     await say(org.id, "작업을 나눠 주세요");
     await t.drain();
 
-    const [task] = await tasksOf(org.id);
-    const workerRun = agents.of(w1!.id)[0]!;
+    const task = await onlyTask(org.id);
+    const workerRun = only(agents.of(w1.id), "the worker's run");
     expect(workerRun.request.wakeReasons).toEqual([
       expect.objectContaining({
         kind: "task_assigned",
-        taskId: task!.id,
+        taskId: task.id,
         title: "오류 유형 분류",
       }),
     ]);
@@ -76,49 +78,50 @@ describe("tasks and worker runs", () => {
       ["complete_task", true],
     ]);
     const workerRunId = workerRun.request.identity.runId;
-    const node = ok(workerRun.state.calls[3]);
+    const nodeId = recordId(ok(workerRun.state.calls[3]));
     expect(task).toMatchObject({
       status: "completed",
-      researchNodeId: node.id,
-      assigneeAgentId: w1!.id,
+      researchNodeId: nodeId,
+      assigneeAgentId: w1.id,
       parentTaskId: null,
       createdByAgentId: org.lead.id,
       startedAt: expect.any(String),
       report: {
         summary: expect.stringContaining("오류 유형 분류"),
-        agentId: w1!.id,
+        agentId: w1.id,
         runId: workerRunId,
       },
     });
 
-    const detail = await taskDetail(org.id, task!.id);
+    const detail = await taskDetail(org.id, task.id);
     expect(detail.artifacts).toEqual([
       expect.objectContaining({
-        taskId: task!.id,
+        taskId: task.id,
         format: "markdown",
-        createdByAgentId: w1!.id,
+        createdByAgentId: w1.id,
         createdByRunId: workerRunId,
       }),
     ]);
+    const recorded = only(detail.artifacts, "the recorded artifact");
     const artifact = await get(
-      `/api/organizations/${org.id}/artifacts/${detail.artifacts[0]!.id}`,
+      `/api/organizations/${org.id}/artifacts/${recorded.id}`,
       artifactSchema
     );
     expect(artifact.content).toContain("# 오류 유형 분류 메모");
 
     // 부모 작업이 없으므로 작업을 만든 Lead가 하위 작업 완료 사유로 깨어난다.
-    const leadWoken = agents.of(org.lead.id).at(-1)!;
+    const leadWoken = agents.latest(org.lead.id);
     expect(leadWoken.request.wakeReasons).toEqual([
       {
         kind: "task_completed",
         wakeId: expect.any(String),
-        taskId: task!.id,
+        taskId: task.id,
         title: "오류 유형 분류",
-        summary: task!.report!.summary,
-        completedByAgentId: w1!.id,
+        summary: present(task.report, "the completion report").summary,
+        completedByAgentId: w1.id,
       },
     ]);
-    expect(agents.of(org.workers[1]!.id)).toEqual([]);
+    expect(agents.of(org.workers[1].id)).toEqual([]);
 
     const types = (await eventsOf(org.id)).filter(
       (e) => e.type.startsWith("task.") || e.type === "artifact.recorded"
@@ -128,16 +131,16 @@ describe("tasks and worker runs", () => {
         "task.created",
         expect.objectContaining({
           agentId: org.lead.id,
-          assigneeAgentId: w1!.id,
-          wokenAgentId: w1!.id,
+          assigneeAgentId: w1.id,
+          wokenAgentId: w1.id,
         }),
       ],
-      ["task.started", expect.objectContaining({ agentId: w1!.id })],
-      ["artifact.recorded", expect.objectContaining({ taskId: task!.id })],
+      ["task.started", expect.objectContaining({ agentId: w1.id })],
+      ["artifact.recorded", expect.objectContaining({ taskId: task.id })],
       [
         "task.completed",
         expect.objectContaining({
-          agentId: w1!.id,
+          agentId: w1.id,
           runId: workerRunId,
           wokenAgentId: org.lead.id,
         }),
@@ -152,31 +155,36 @@ describe("tasks and worker runs", () => {
     const org = await researching(agents, "부모 작업 조직");
     const [w1, w2] = org.workers;
     // 부모 작업은 연구원 1이, 하위 작업 둘은 연구원 2가 맡는다. 연구원 1은 받은 할당을 읽기만 한다.
-    agents.queue(w1!.id, idle);
+    agents.queue(w1.id, idle);
     agents.queue(org.lead.id, {
       steps: [
         {
           do: "call",
           tool: "create_task",
-          input: () => ({ title: "부모", assigneeAgentId: w1!.id }),
+          input: () => ({ title: "부모", assigneeAgentId: w1.id }),
         },
         ...["하위 A", "하위 B"].map((title): Script["steps"][number] => ({
           do: "call",
           tool: "create_task",
           input: (state) => ({
             title,
-            assigneeAgentId: w2!.id,
-            parentTaskId: ok(state.calls[0]).id,
+            assigneeAgentId: w2.id,
+            parentTaskId: recordId(ok(state.calls[0])),
           }),
         })),
       ],
     });
     const childA = () =>
-      tasksOf(org.id).then((x) => x.find((k) => k.title === "하위 A")!);
+      tasksOf(org.id).then((x) =>
+        present(
+          x.find((k) => k.title === "하위 A"),
+          "the first subtask"
+        )
+      );
     // 연구원 2: 첫 실행 시도(하위 A 할당이 먼저 생기므로 늘 포함)에서 하위 A만 두 번 완료를 시도하고,
     // 하위 B 할당이 다음 실행 시도로 따로 오면 읽기만 한다.
     agents.queue(
-      w2!.id,
+      w2.id,
       {
         steps: [
           { do: "read_context" },
@@ -184,10 +192,7 @@ describe("tasks and worker runs", () => {
             do: "call",
             tool: "complete_task",
             input: (state) => ({
-              taskId: state.request.wakeReasons.find(
-                (r): r is Extract<WakeReason, { kind: "task_assigned" }> =>
-                  r.kind === "task_assigned" && r.title === "하위 A"
-              )!.taskId,
+              taskId: assignedTaskId(state, "하위 A"),
               summary: "하위 A를 끝냈습니다",
             }),
             allowRefusal: true,
@@ -201,7 +206,7 @@ describe("tasks and worker runs", () => {
 
     const a = await childA();
     expect(a.status).toBe("completed");
-    expect(agents.of(w2!.id)[0]!.state.calls).toEqual([
+    expect(agents.of(w2.id)[0]?.state.calls).toEqual([
       { tool: "complete_task", ok: true, output: a },
       {
         tool: "complete_task",
@@ -211,12 +216,12 @@ describe("tasks and worker runs", () => {
       },
     ]);
     expect(
-      reasons(agents.of(w1!.id)).filter((r) => r.kind === "task_completed")
+      reasons(agents.of(w1.id)).filter((r) => r.kind === "task_completed")
     ).toEqual([
-      expect.objectContaining({ taskId: a.id, completedByAgentId: w2!.id }),
+      expect.objectContaining({ taskId: a.id, completedByAgentId: w2.id }),
     ]);
     expect(
-      (await tasksOf(org.id)).find((k) => k.title === "하위 B")!.status
+      (await tasksOf(org.id)).find((k) => k.title === "하위 B")?.status
     ).toBe("open");
     // 부모가 있는 작업의 완료는 만든 Lead를 깨우지 않는다.
     expect(
@@ -226,42 +231,42 @@ describe("tasks and worker runs", () => {
       (e) => e.type === "task.completed"
     );
     expect(completed.map((e) => e.payload)).toEqual([
-      expect.objectContaining({ taskId: a.id, wokenAgentId: w1!.id }),
+      expect.objectContaining({ taskId: a.id, wokenAgentId: w1.id }),
     ]);
   });
 
   it("applies the task rules: only the assignee starts, the assignee or the Lead completes, and other workers are refused", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, tasksOf, taskDetail } = helpers(t);
+    const { researching, say, onlyTask, taskDetail } = helpers(t);
     const org = await researching(agents, "작업 규칙 조직");
     const [w1, w2] = org.workers;
-    agents.queue(w1!.id, idle);
+    agents.queue(w1.id, idle);
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "규칙", assigneeAgentId: w1!.id },
+        input: { title: "규칙", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
     await t.drain();
-    const [task] = await tasksOf(org.id);
-    const params = { taskId: task!.id };
+    const task = await onlyTask(org.id);
+    const params = { taskId: task.id };
 
     // 연구원 1에게 메시지로 깨어난 연구원 2가 시도한다.
     agents.queue(
-      w2!.id,
+      w2.id,
       calls(
         { tool: "start_task", input: params },
         { tool: "complete_task", input: { ...params, summary: "남의 작업" } }
       )
     );
     agents.queue(
-      w1!.id,
+      w1.id,
       calls({
         tool: "message_agent",
-        input: { recipientAgentId: w2!.id, body: "제 작업을 봐 줄래요?" },
+        input: { recipientAgentId: w2.id, body: "제 작업을 봐 줄래요?" },
       }),
       idle
     );
@@ -270,7 +275,7 @@ describe("tasks and worker runs", () => {
       calls(
         {
           tool: "message_agent",
-          input: { recipientAgentId: w1!.id, body: "진행해 주세요" },
+          input: { recipientAgentId: w1.id, body: "진행해 주세요" },
         },
         { tool: "start_task", input: params },
         {
@@ -286,13 +291,13 @@ describe("tasks and worker runs", () => {
     await say(org.id, "확인");
     await t.drain();
 
-    const leadCalls = agents.of(org.lead.id).at(-1)!.state.calls;
+    const leadCalls = agents.latest(org.lead.id).state.calls;
     expect(leadCalls).toEqual([
       {
         tool: "message_agent",
         ok: true,
         output: expect.objectContaining({
-          recipientAgentId: w1!.id,
+          recipientAgentId: w1.id,
           body: "진행해 주세요",
         }),
       },
@@ -306,7 +311,7 @@ describe("tasks and worker runs", () => {
         tool: "complete_task",
         ok: true,
         output: expect.objectContaining({
-          id: task!.id,
+          id: task.id,
           status: "completed",
           report: expect.objectContaining({
             summary: "Lead가 정리했습니다",
@@ -321,19 +326,19 @@ describe("tasks and worker runs", () => {
         code: "invalid_input",
       },
     ]);
-    const workerCalls = agents.of(w2!.id).flatMap((r) => r.state.calls);
+    const workerCalls = agents.of(w2.id).flatMap((r) => r.state.calls);
     expect(workerCalls).toEqual([
       { tool: "start_task", ok: false, status: 403, code: "not_assignee" },
       { tool: "complete_task", ok: false, status: 403, code: "not_assignee" },
     ]);
-    expect(reasons(agents.of(w2!.id))).toEqual([
+    expect(reasons(agents.of(w2.id))).toEqual([
       expect.objectContaining({
         kind: "agent_to_agent_message",
-        senderAgentId: w1!.id,
+        senderAgentId: w1.id,
         body: "제 작업을 봐 줄래요?",
       }),
     ]);
-    expect(await taskDetail(org.id, task!.id)).toMatchObject({
+    expect(await taskDetail(org.id, task.id)).toMatchObject({
       status: "completed",
       startedAt: null,
       report: { summary: "Lead가 정리했습니다", agentId: org.lead.id },
@@ -347,7 +352,7 @@ describe("tasks and worker runs", () => {
   it("skips the artifact and completion when the worker's start is refused because the Lead completed the task first, still handling its other wake reasons", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, tasksOf, taskDetail, eventsOf } = helpers(t);
+    const { researching, say, onlyTask, taskDetail, eventsOf } = helpers(t);
     const org = await researching(agents, "조정 완료 조직");
     const [w1] = org.workers;
     // 연구원 1이 메시지로 깨어나 실행 중인 동안 Lead가 작업을 맡기고 곧바로 조정으로 완료한다.
@@ -355,7 +360,7 @@ describe("tasks and worker runs", () => {
     const workerBusy = owner.gate();
     const leadMayGo = owner.gate();
     const leadDone = owner.gate();
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: [{ do: "read_context" }, { do: "hold", until: workerBusy.wait }],
     });
     agents.queue(org.lead.id, {
@@ -364,7 +369,7 @@ describe("tasks and worker runs", () => {
           do: "call",
           tool: "message_agent",
           input: () => ({
-            recipientAgentId: w1!.id,
+            recipientAgentId: w1.id,
             body: "잠시 기다려 주세요",
           }),
         },
@@ -372,13 +377,13 @@ describe("tasks and worker runs", () => {
         {
           do: "call",
           tool: "create_task",
-          input: () => ({ title: "조정 작업", assigneeAgentId: w1!.id }),
+          input: () => ({ title: "조정 작업", assigneeAgentId: w1.id }),
         },
         {
           do: "call",
           tool: "complete_task",
           input: (state) => ({
-            taskId: ok(state.calls[1]).id,
+            taskId: recordId(ok(state.calls[1])),
             summary: "Lead가 먼저 정리했습니다",
           }),
         },
@@ -389,11 +394,11 @@ describe("tasks and worker runs", () => {
     await owner.wait(workerBusy.arrived, "TASKS_WORKER_HELD");
     leadMayGo.open();
     await owner.wait(leadDone.arrived, "TASKS_LEAD_DONE");
-    const [task] = await tasksOf(org.id);
-    expect(task!.status).toBe("completed");
+    const task = await onlyTask(org.id);
+    expect(task.status).toBe("completed");
     const comment = await t.request(
       "POST",
-      `/api/organizations/${org.id}/tasks/${task!.id}/comments`,
+      `/api/organizations/${org.id}/tasks/${task.id}/comments`,
       { body: "왜 끝났나요?" }
     );
     answered(comment, 201, taskCommentSchema);
@@ -401,7 +406,7 @@ describe("tasks and worker runs", () => {
     workerBusy.open();
     await t.drain();
 
-    const next = agents.of(w1!.id).at(-1)!;
+    const next = agents.latest(w1.id);
     expect(next.request.wakeReasons.map((r) => r.kind)).toEqual([
       "task_assigned",
       "task_comment",
@@ -411,7 +416,7 @@ describe("tasks and worker runs", () => {
         tool: "get_task",
         ok: true,
         output: expect.objectContaining({
-          id: task!.id,
+          id: task.id,
           status: "completed",
         }),
       },
@@ -425,20 +430,20 @@ describe("tasks and worker runs", () => {
         tool: "comment_task",
         ok: true,
         output: expect.objectContaining({
-          taskId: task!.id,
+          taskId: task.id,
           author: "agent",
-          agentId: w1!.id,
+          agentId: w1.id,
         }),
       },
     ]);
-    expect(await taskDetail(org.id, task!.id)).toMatchObject({
+    expect(await taskDetail(org.id, task.id)).toMatchObject({
       status: "completed",
       startedAt: null,
       report: { summary: "Lead가 먼저 정리했습니다", agentId: org.lead.id },
       artifacts: [],
       comments: [
         expect.objectContaining({ author: "owner" }),
-        expect.objectContaining({ author: "agent", agentId: w1!.id }),
+        expect.objectContaining({ author: "agent", agentId: w1.id }),
       ],
     });
     const types = (await eventsOf(org.id)).map((e) => e.type);
@@ -449,7 +454,7 @@ describe("tasks and worker runs", () => {
   it("records an artifact up to the contract's character limit regardless of its encoded size, and refuses longer or oversized bodies", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, tasksOf, taskDetail, get } = helpers(t);
+    const { researching, say, onlyTask, taskDetail, get } = helpers(t);
     const org = await researching(agents, "큰 산출물 조직");
     const [w1] = org.workers;
     const contents = [
@@ -459,17 +464,12 @@ describe("tasks and worker runs", () => {
       "\u0001".repeat(artifactContentMaxLength),
       "a".repeat(artifactContentMaxLength + 1),
     ];
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: contents.map((content, i) => ({
         do: "call",
         tool: "record_artifact",
         input: (state) => ({
-          taskId: (
-            state.request.wakeReasons[0] as Extract<
-              WakeReason,
-              { kind: "task_assigned" }
-            >
-          ).taskId,
+          taskId: assignedTaskId(state),
           title: `큰 산출물 ${i + 1}`,
           format: "text",
           content,
@@ -481,13 +481,16 @@ describe("tasks and worker runs", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "큰 산출물", assigneeAgentId: w1!.id },
+        input: { title: "큰 산출물", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
     await t.drain();
 
-    const run = agents.of(w1!.id)[0]!;
+    const run = only(agents.of(w1.id), "the worker's run");
+    expect(run.request.wakeReasons.map((wake) => wake.kind)).toEqual([
+      "task_assigned",
+    ]);
     expect(run.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "record_artifact", ok: true },
       { tool: "record_artifact", ok: true },
@@ -499,8 +502,8 @@ describe("tasks and worker runs", () => {
         code: "invalid_input",
       },
     ]);
-    const [task] = await tasksOf(org.id);
-    const { artifacts } = await taskDetail(org.id, task!.id);
+    const task = await onlyTask(org.id);
+    const { artifacts } = await taskDetail(org.id, task.id);
     expect(artifacts).toHaveLength(3);
     for (const [i, summary] of artifacts.entries()) {
       const artifact = await get(
@@ -516,7 +519,7 @@ describe("tasks and worker runs", () => {
       "POST",
       "/artifacts",
       {
-        taskId: task!.id,
+        taskId: task.id,
         title: "너무 큼",
         format: "text",
         content: "a".repeat(jsonBodyLimitBytes),
@@ -531,22 +534,22 @@ describe("tasks and worker runs", () => {
   it("wakes the assignee with the owner's task comment, delivering it to the next run and keeping a completed task completed", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, tasksOf, taskDetail, eventsOf } = helpers(t);
+    const { researching, say, onlyTask, taskDetail, eventsOf } = helpers(t);
     const org = await researching(agents, "댓글 조직");
     const [w1] = org.workers;
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "댓글 작업", assigneeAgentId: w1!.id },
+        input: { title: "댓글 작업", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
     await t.drain();
-    const [task] = await tasksOf(org.id);
-    expect(task!.status).toBe("completed");
+    const task = await onlyTask(org.id);
+    expect(task.status).toBe("completed");
 
-    const comment = (body: unknown, orgId = org.id, taskId = task!.id) =>
+    const comment = (body: unknown, orgId = org.id, taskId = task.id) =>
       t.request(
         "POST",
         `/api/organizations/${orgId}/tasks/${taskId}/comments`,
@@ -561,17 +564,17 @@ describe("tasks and worker runs", () => {
     });
     await t.drain();
 
-    const woken = agents.of(w1!.id).at(-1)!;
+    const woken = agents.latest(w1.id);
     expect(woken.request.wakeReasons).toEqual([
       {
         kind: "task_comment",
         wakeId: expect.any(String),
-        taskId: task!.id,
+        taskId: task.id,
         commentId: posted.id,
         body: "근거를 보강해 주세요",
       },
     ]);
-    const detail = await taskDetail(org.id, task!.id);
+    const detail = await taskDetail(org.id, task.id);
     expect(detail.status).toBe("completed");
     expect(detail.comments).toEqual([
       expect.objectContaining({
@@ -581,19 +584,19 @@ describe("tasks and worker runs", () => {
       }),
       expect.objectContaining({
         author: "agent",
-        agentId: w1!.id,
+        agentId: w1.id,
         runId: woken.request.identity.runId,
         body: expect.stringContaining("근거를 보강해 주세요"),
       }),
     ]);
     // 에이전트 댓글은 아무도 깨우지 않는다.
-    expect(agents.of(w1!.id)).toHaveLength(2);
+    expect(agents.of(w1.id)).toHaveLength(2);
     expect(
       (await eventsOf(org.id))
         .filter((e) => e.type === "task.commented")
         .map((e) => e.payload)
     ).toEqual([
-      expect.objectContaining({ author: "owner", wokenAgentId: w1!.id }),
+      expect.objectContaining({ author: "owner", wokenAgentId: w1.id }),
       expect.objectContaining({ author: "agent", wokenAgentId: null }),
     ]);
 
@@ -620,27 +623,27 @@ describe("tasks and worker runs", () => {
   it("delivers task comments posted while the assignee is running to its next run, not the running one", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, tasksOf, taskDetail } = helpers(t);
+    const { researching, say, onlyTask, taskDetail } = helpers(t);
     const org = await researching(agents, "실행 중 댓글 조직");
     const [w1] = org.workers;
     const gate = owner.gate();
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: [{ do: "read_context" }, { do: "hold", until: gate.wait }],
     });
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "긴 작업", assigneeAgentId: w1!.id },
+        input: { title: "긴 작업", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
     await owner.wait(gate.arrived, "TASKS_ASSIGNEE_HELD");
-    const [task] = await tasksOf(org.id);
+    const task = await onlyTask(org.id);
     const post = async (body: string) => {
       const res = await t.request(
         "POST",
-        `/api/organizations/${org.id}/tasks/${task!.id}/comments`,
+        `/api/organizations/${org.id}/tasks/${task.id}/comments`,
         { body }
       );
       return answered(res, 201, taskCommentSchema).id;
@@ -648,28 +651,27 @@ describe("tasks and worker runs", () => {
     const first = await post("첫 댓글");
     const second = await post("둘째 댓글");
     expect(
-      (await taskDetail(org.id, task!.id)).comments.map(
+      (await taskDetail(org.id, task.id)).comments.map(
         (c) => c.deliveredToRunId
       )
     ).toEqual([null, null]);
     gate.open();
     await t.drain();
 
-    const [held, next] = agents.of(w1!.id);
-    expect(held!.request.wakeReasons.map((r) => r.kind)).toEqual([
+    const [held, next] = agents.of(w1.id);
+    expect(held?.request.wakeReasons.map((r) => r.kind)).toEqual([
       "task_assigned",
     ]);
+    const woken = present(next, "the run after the comments").request;
     expect(
-      next!.request.wakeReasons.map(
-        (r) => r.kind === "task_comment" && r.commentId
-      )
+      woken.wakeReasons.map((r) => r.kind === "task_comment" && r.commentId)
     ).toEqual([first, second]);
-    const delivered = (await taskDetail(org.id, task!.id)).comments.filter(
+    const delivered = (await taskDetail(org.id, task.id)).comments.filter(
       (c) => c.author === "owner"
     );
     expect(delivered.map((c) => c.deliveredToRunId)).toEqual([
-      next!.request.identity.runId,
-      next!.request.identity.runId,
+      woken.identity.runId,
+      woken.identity.runId,
     ]);
   });
 });

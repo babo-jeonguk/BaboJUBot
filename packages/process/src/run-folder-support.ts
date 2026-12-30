@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import { folderHolds } from "./folder-holds.ts";
@@ -38,12 +39,10 @@ export function setup(
  * 두지 않는다(`refuseRealUserInRunFolder`).
  */
 export function testRunFolder(): string {
-  const folder = inject("testRunFolder");
-  if (!folder)
-    throw new Error(
-      "테스트 실행 폴더가 없습니다. vitest 설정의 globalSetup에 @babojubot/process/run-folder(db는 @babojubot/db/test-cluster)를 넣으세요."
-    );
-  return folder;
+  return present(
+    inject("testRunFolder"),
+    "the test run folder (globalSetup of the vitest config needs @babojubot/process/run-folder, or @babojubot/db/test-cluster for db)"
+  );
 }
 
 /**

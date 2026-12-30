@@ -180,12 +180,25 @@ const assertedTypeRules = {
   "@typescript-eslint/no-unsafe-type-assertion": "error",
   "@typescript-eslint/no-unnecessary-type-assertion": "error",
   "@typescript-eslint/no-non-null-assertion": "error",
+  "@typescript-eslint/consistent-type-assertions": [
+    "error",
+    { assertionStyle: "as", objectLiteralTypeAssertions: "never" },
+  ],
   "product/no-definite-assignment": "error",
   // 기본 설정은 바깥 이름을 뒤에서 선언하거나 하나가 형이면 놓친다.
   "@typescript-eslint/no-shadow": [
     "error",
     { hoist: "all", ignoreTypeValueShadow: false },
   ],
+};
+
+// 제품·스크립트·시험이 똑같이 받는, 형 정보로 보는 규칙.
+/** @satisfies {import("eslint").Linter.RulesRecord} */
+const everywhereTypedRules = {
+  ...unionRules,
+  ...assertedTypeRules,
+  "@typescript-eslint/no-deprecated": "error",
+  "product/named-failure": "error",
 };
 
 const processOwners = [
@@ -488,6 +501,12 @@ export default defineConfig([
     rules: { "tests/owned-test-shape": "error" },
   },
   {
+    // 시험과 그 지원 모듈이 띄우는 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
+    files: testFiles,
+    plugins: { tests: testRules },
+    rules: { "tests/launch-through-own-child": "error" },
+  },
+  {
     files: [
       `packages/db/src/**/*.{test,check}.${codeFormats}`,
       `packages/runtime/src/**/*.{test,check}.${codeFormats}`,
@@ -496,29 +515,26 @@ export default defineConfig([
     ],
     plugins: { tests: testRules },
     rules: {
-      "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
   },
   {
-    // server 시험의 지원 모듈과 fixtures도 같은 기다림·띄우기 규칙을 받는다.
+    // server 시험의 지원 모듈과 fixtures도 같은 기다림 규칙을 받는다.
     files: [`apps/server/test/**/*.${codeFormats}`],
     ignores: [`apps/server/test/**/*.test.${codeFormats}`],
     plugins: { tests: testRules },
     rules: {
-      "tests/launch-through-own-child": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
   },
   {
-    // web의 단위 시험과 Playwright 시험(안쪽 실행의 check 포함)도 같은 기다림·띄우기·등록 규칙을 받는다.
+    // web의 단위 시험과 Playwright 시험(안쪽 실행의 check 포함)도 같은 기다림·등록 규칙을 받는다.
     files: webTests,
     plugins: { tests: testRules },
     rules: {
-      "tests/launch-through-own-child": "error",
       "tests/owned-test-shape": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
@@ -529,7 +545,6 @@ export default defineConfig([
     files: webSupport,
     plugins: { tests: testRules },
     rules: {
-      "tests/launch-through-own-child": "error",
       "tests/no-unsignalled-fetch": "error",
       "tests/no-bare-schedule-wait": "error",
     },
@@ -564,19 +579,29 @@ export default defineConfig([
     rules: { "tests/launch-through-own-child": "off" },
   },
   {
+    // 시험은 디스크에 있는 파일만 형 정보를 받아(typedTestFiles) 제품 블록과 따로 둔다. 가짜 프로그램은 스크립트의 규칙을 받는다.
+    files: typedTestFiles,
+    ignores: fakePrograms,
+    plugins: { product: productRules, tests: testRules },
+    languageOptions: {
+      parserOptions: {
+        projectService,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      ...everywhereTypedRules,
+      "tests/no-bare-thrown-error": "error",
+      "product/no-absent-call-as-empty": "error",
+      "product/no-chained-settled": "error",
+      "product/no-hand-poll": "error",
+    },
+  },
+  {
     // 시험과 그 도움은 공유 객체를 바꾸지 않고 대역을 호출 경계로 준다. 가짜 프로그램은 아래 블록이 형 정보와 함께 건다.
     files: [...testFiles, ...webSupport],
     plugins: { tests: testRules },
     rules: { "tests/no-monkey-patch": "error" },
-  },
-  {
-    // 비동기 자식은 소유자의 ownChild로만 띄워, 놓기가 끝(close)까지 확인한다.
-    files: [
-      `scripts/**/*.test.${codeFormats}`,
-      `.agents/**/*.test.${codeFormats}`,
-    ],
-    plugins: { tests: testRules },
-    rules: { "tests/launch-through-own-child": "error" },
   },
   {
     // web의 시험은 Playwright에 시한을 넘기지 않고, 지원 모듈과 설정은 티어 모듈이 준 값만 넘긴다.
@@ -711,20 +736,7 @@ export default defineConfig([
         tsconfigRootDir: import.meta.dirname,
       },
     },
-    rules: { ...unionRules, ...assertedTypeRules },
-  },
-  {
-    // 시험 코드는 디스크에 있는 파일만 타입 정보를 받아(typedTestFiles) 무시 목록이 제품 블록과 달라 블록을 따로 둔다.
-    files: typedTestFiles,
-    ignores: fakePrograms,
-    plugins: { product: productRules },
-    languageOptions: {
-      parserOptions: {
-        projectService,
-        tsconfigRootDir: import.meta.dirname,
-      },
-    },
-    rules: unionRules,
+    rules: everywhereTypedRules,
   },
   {
     // 실행 시도 자체의 흐름은 dispatcher가, 저장과 상관없이 시작·끝나는 준비 확인 중 신호는 readiness가 맡아 범위에서 뺀다.
@@ -763,13 +775,10 @@ export default defineConfig([
         tsconfigRootDir: import.meta.dirname,
       },
     },
-    rules: {
-      "product/no-bare-error": "error",
-      "product/named-failure": "error",
-    },
+    rules: { "product/no-bare-error": "error" },
   },
   {
-    // 진단 줄은 모두 이 입구로 나간다.
+    // 진단 줄은 모두 이 입구로 나간다. 시험에서는 콘솔을 지켜보는 도움과 자식 프로그램·측정의 출력처럼 콘솔이 목적인 자리뿐이라 걸지 않는다.
     files: productFiles,
     ignores: [...testFiles, "packages/contracts/src/diagnostic.ts"],
     rules: { "no-console": "error" },
@@ -780,7 +789,7 @@ export default defineConfig([
     rules: importLimits(),
   },
   {
-    // 확인한 대상 그대로 여는 방식은 @babojubot/files가 정하는 곳이라 범위에서 뺀다.
+    // 확인한 대상 그대로 여는 방식은 @babojubot/files가 정하는 곳이라 범위에서 뺀다. 시험은 자기가 만든 파일만 연다.
     files: productFiles,
     ignores: [...testFiles, "packages/files/src/**"],
     plugins: { product: productRules },
@@ -795,14 +804,13 @@ export default defineConfig([
       "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/no-misused-promises": "error",
       "@typescript-eslint/await-thenable": "error",
-      "@typescript-eslint/no-deprecated": "error",
       "product/no-assertion-on-parsed-data": "error",
       "product/sync-command-timeout": "error",
       "product/no-ignored-error": "error",
-      "product/no-io-in-unreadable": "error",
       "product/no-chained-settled": "error",
-      "product/no-silent-exit-status": "error",
+      // 시험은 자기만 쓰는 폴더의 마지막 모양을 보므로 그 사이 바뀔 것이 없다.
       "product/no-check-then-reopen": "error",
+      // 시험은 이미 닫힌 서버의 답(ERR_SERVER_NOT_RUNNING)을 기대값으로 적는다.
       "product/no-server-not-running": "error",
       "product/no-absent-call-as-empty": "error",
       "@typescript-eslint/no-unsafe-assignment": "error",
@@ -810,10 +818,16 @@ export default defineConfig([
       "@typescript-eslint/no-unsafe-call": "error",
       "@typescript-eslint/no-unsafe-return": "error",
       "@typescript-eslint/no-unsafe-argument": "error",
-      "@typescript-eslint/consistent-type-assertions": [
-        "error",
-        { assertionStyle: "as", objectLiteralTypeAssertions: "never" },
-      ],
+    },
+  },
+  {
+    // 제품·스크립트·시험이 똑같이 받는, 형 정보 없이 보는 규칙.
+    files: [...productFiles, ...programFiles, ...testFiles],
+    plugins: { product: productRules },
+    rules: {
+      "product/no-io-in-unreadable": "error",
+      "product/no-silent-exit-status": "error",
+      "product/no-cleanup-chain": "error",
       eqeqeq: ["error", "always", { null: "ignore" }],
     },
   },
@@ -830,10 +844,7 @@ export default defineConfig([
     rules: {
       "product/sync-command-timeout": "error",
       "product/no-ignored-error": "error",
-      "product/no-io-in-unreadable": "error",
-      "product/no-silent-exit-status": "error",
       "product/no-bare-error": "error",
-      eqeqeq: ["error", "always", { null: "ignore" }],
     },
   },
   {
@@ -853,8 +864,6 @@ export default defineConfig([
       ],
       "@typescript-eslint/no-misused-promises": "error",
       "@typescript-eslint/await-thenable": "error",
-      "@typescript-eslint/no-deprecated": "error",
-      "product/named-failure": "error",
     },
   },
   {
@@ -893,10 +902,6 @@ export default defineConfig([
       "@typescript-eslint/no-unsafe-call": "error",
       "@typescript-eslint/no-unsafe-return": "error",
       "@typescript-eslint/no-unsafe-argument": "error",
-      "@typescript-eslint/consistent-type-assertions": [
-        "error",
-        { assertionStyle: "as", objectLiteralTypeAssertions: "never" },
-      ],
     },
   },
   {
@@ -911,14 +916,7 @@ export default defineConfig([
     rules: { "product/no-undeclared-import": ["error", { allowDev: true }] },
   },
   {
-    // 시험 코드는 시험 전용 정리 규칙이 본다.
-    files: [...productFiles, ...programFiles],
-    ignores: programIgnores,
-    plugins: { product: productRules },
-    rules: { "product/no-cleanup-chain": "error" },
-  },
-  {
-    // 시험 코드는 이 범위에 아직 넣지 않았다. 가짜는 자식을 띄우는 것이 제 일일 때만 띄우고, 그 안에는 자식을 맡길 공용 실행이 없다.
+    // 시험은 띄운 자식을 소유자에 맡긴다(tests/launch-through-own-child). 가짜는 자식을 띄우는 것이 제 일일 때만 띄우고, 그 안에는 자식을 맡길 공용 실행이 없다.
     files: [...productFiles, ...scriptFiles],
     ignores: [...scriptIgnores, ...launchOwners],
     plugins: { product: productRules },
@@ -1137,6 +1135,7 @@ export default defineConfig([
     rules: { "product/no-number-signal": "error" },
   },
   {
+    // 시험은 DB를 갑자기 멈춰 보며, 그 길은 db/testing의 `sendImmediateStop` 하나다.
     files: productFiles,
     ignores: testFiles,
     plugins: { product: productRules },

@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { expect, type Page } from "@playwright/test";
 import {
   agentDetailSchema,
@@ -9,6 +10,7 @@ import {
   createdOrganization,
   firstApprovalId,
   readState,
+  leadOf,
 } from "./support/organization.ts";
 import { openWithLiveEvents } from "./support/live-events.ts";
 import {
@@ -53,8 +55,15 @@ async function teamOrganization(owner: TieredOwner, page: Page, name: string) {
   const approvalId = await firstApprovalId(owner, page.request, id);
   await approved(page.request, id, approvalId);
   const org = await readState(page.request, api(""), organizationDetailSchema);
-  expect(org.agents.filter((a) => a.role === "worker")).toHaveLength(2);
-  return { ...org, api };
+  const workers = org.agents.filter((a) => a.role === "worker");
+  expect(workers).toHaveLength(2);
+  return {
+    id,
+    api,
+    lead: leadOf(org),
+    worker: present(workers[0], "the first Worker"),
+    other: present(workers[1], "the second Worker"),
+  };
 }
 
 test("the owner sees the team as an org chart, renames a worker and customizes its face while another tab follows", async ({
@@ -64,8 +73,7 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const org = await teamOrganization(owner, page, "조직도 E2E 조직");
-  const lead = org.agents.find((a) => a.role === "lead")!;
-  const [worker, other] = org.agents.filter((a) => a.role === "worker");
+  const { lead, worker, other } = org;
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents`);
   const chart = page.getByRole("region", { name: "조직도" });
@@ -79,18 +87,18 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
     shown: [{ at: chart.locator("[data-agent-node]"), count: 3 }],
     of: [
       node(lead.name),
-      node(worker!.name),
-      node(other!.name),
+      node(worker.name),
+      node(other.name),
       chart.locator(".react-flow"),
     ],
-    holds: ([lead, worker, other, canvas]) =>
-      worker.y > lead.y + lead.height &&
-      Math.abs(worker.y - other.y) < 2 &&
-      Math.abs(lead.x + lead.width / 2 - (canvas.x + canvas.width / 2)) < 2,
+    holds: ([above, left, right, canvas]) =>
+      left.y > above.y + above.height &&
+      Math.abs(left.y - right.y) < 2 &&
+      Math.abs(above.x + above.width / 2 - (canvas.x + canvas.width / 2)) < 2,
   });
   await expect(chart.locator(".react-flow__edge")).toHaveCount(2);
   await expect(node(lead.name)).toContainText("Research Lead");
-  await expect(node(worker!.name)).toContainText("작업자");
+  await expect(node(worker.name)).toContainText("작업자");
   await expect(
     chart.getByRole("button", { name: "한눈에 보기" })
   ).toBeVisible();
@@ -104,19 +112,19 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   const watcher = await context.newPage();
   await openWithLiveEvents(owner, watcher, `/orgs/${org.id}/agents`);
   const watched = watcher.getByRole("region", { name: "조직도" });
-  await expect(watched).toContainText(worker!.name);
+  await expect(watched).toContainText(worker.name);
 
-  await node(worker!.name).click();
-  await expect(page).toHaveURL(new RegExp(`/agents/${worker!.id}$`));
-  await page.getByRole("button", { name: worker!.name, exact: true }).click();
+  await node(worker.name).click();
+  await expect(page).toHaveURL(new RegExp(`/agents/${worker.id}$`));
+  await page.getByRole("button", { name: worker.name, exact: true }).click();
   const input = page.getByRole("textbox", { name: "에이전트 이름" });
   await input.fill("취소할 이름");
   await input.press("Escape");
   await expect(
-    page.getByRole("heading", { name: worker!.name, exact: true })
+    page.getByRole("heading", { name: worker.name, exact: true })
   ).toBeVisible();
 
-  await page.getByRole("button", { name: worker!.name, exact: true }).click();
+  await page.getByRole("button", { name: worker.name, exact: true }).click();
   await input.fill("research lead");
   await input.press("Enter");
   // 오류는 이름 칸 바로 아래에 있다. 칸을 감싼 요소 안에서 찾는다.
@@ -135,7 +143,7 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   const current = (
     await readState(
       page.request,
-      org.api(`/agents/${worker!.id}`),
+      org.api(`/agents/${worker.id}`),
       agentDetailSchema
     )
   ).appearance;
@@ -154,7 +162,7 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   await expect(dialog).toBeHidden();
   const saved = await readState(
     page.request,
-    org.api(`/agents/${worker!.id}`),
+    org.api(`/agents/${worker.id}`),
     agentDetailSchema
   );
   expect(saved.appearance).toEqual({
@@ -179,7 +187,7 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
 
   await page.goto(`/orgs/${org.id}/activity`);
   await expect(page.getByRole("list", { name: "활동 stream" })).toContainText(
-    `${worker!.name} → 통계 담당`
+    `${worker.name} → 통계 담당`
   );
 });
 
@@ -190,8 +198,6 @@ test("the org chart stacks the team under the Lead at 390px without overflowing,
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   const org = await teamOrganization(owner, page, "좁은 조직도 E2E 조직");
-  const lead = org.agents.find((a) => a.role === "lead")!;
-  const workers = org.agents.filter((a) => a.role === "worker");
 
   await page.goto(`/orgs/${org.id}/agents`);
   const chart = page.getByRole("region", { name: "조직도" });
@@ -202,7 +208,7 @@ test("the org chart stacks the team under the Lead at 390px without overflowing,
   // 폭을 잰 뒤에 세로로 쌓는다. 작업자끼리도 위아래로 놓이는 것은 이 배치뿐이다.
   const boxes = await settledBoxes({
     shown,
-    of: [node(lead.name), node(workers[0]!.name), node(workers[1]!.name)],
+    of: [node(org.lead.name), node(org.worker.name), node(org.other.name)],
     holds: ([lead, first, second]) =>
       first.y > lead.y + lead.height && second.y > first.y + first.height,
   });
@@ -218,7 +224,7 @@ test("the org chart stacks the team under the Lead at 390px without overflowing,
   );
   await shot(page, "org-chart-390");
 
-  await chart.getByRole("link", { name: new RegExp(workers[0]!.name) }).click();
+  await chart.getByRole("link", { name: new RegExp(org.worker.name) }).click();
   await page.getByRole("button", { name: "얼굴 꾸미기" }).click();
   const dialog = page.getByRole("dialog", { name: "얼굴 꾸미기" });
   await expect(dialog.getByRole("button", { name: "저장" })).toBeInViewport();

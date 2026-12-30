@@ -3,6 +3,7 @@ import {
   type Agent,
   type RunStopReason,
 } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
 import {
   bundleWakes,
@@ -19,7 +20,7 @@ import {
 
 const at = "2026-10-18T00:00:00.000Z";
 const sequence = (...ids: string[]) => ({
-  newId: () => ids.shift()!,
+  newId: () => present(ids.shift(), "the next id"),
   now: () => new Date(at),
 });
 

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { present } from "@babojubot/contracts/testing";
 import { sql } from "drizzle-orm";
 import type { Database } from "./client.ts";
 import { events } from "./schema.ts";
@@ -84,7 +85,7 @@ export async function storedRows(db: Database): Promise<StoredRows> {
     tables.map(({ table }) => [table, new Map<string, number>()])
   );
   for (const { table, text } of rows) {
-    const counts = stored.get(table)!;
+    const counts = present(stored.get(table), `the table ${table}`);
     counts.set(text, (counts.get(text) ?? 0) + 1);
   }
   return stored;

@@ -65,10 +65,10 @@ function report(tests, { errors = [], shard } = {}) {
   }
   return {
     config: shard ? { shard } : { shard: null },
-    suites: [...byFile].map(([file, specs]) => ({
+    suites: [...byFile].map(([file, fileSpecs]) => ({
       title: file,
       file,
-      specs,
+      specs: fileSpecs,
       suites: [],
     })),
     errors,
@@ -753,10 +753,8 @@ test("renders each E2E report problem code as its own stderr line", () => {
   );
 });
 
-const unreadableCause = new SyntaxError("Unexpected token");
-
-/** @type {{ [C in E2eRefusal["code"]]: { detail: E2eRefusal & { code: C }, text: string } }} */
-const refusalLines = {
+/** @returns {{ [C in E2eRefusal["code"]]: { detail: E2eRefusal & { code: C }, text: string } }} */
+const refusalLines = () => ({
   UNKNOWN_SYSTEM: {
     detail: { code: "UNKNOWN_SYSTEM", os: "macos" },
     text: 'unknown system "macos" (one of linux, windows)',
@@ -769,14 +767,15 @@ const refusalLines = {
     detail: {
       code: "REPORT_UNREADABLE",
       file: "/reports/core.json",
-      cause: unreadableCause,
+      cause: new SyntaxError("Unexpected token"),
     },
     text: "cannot read E2E report /reports/core.json: Unexpected token",
   },
-};
+});
 
 test("renders each refusal of the E2E report checker as its stderr text", () => {
-  const entries = Object.values(refusalLines);
+  const lines = refusalLines();
+  const entries = Object.values(lines);
   for (const { detail, text } of entries) {
     assert.equal(renderRefused(detail), `${text}\n`, detail.code);
     const refused = new E2eReportRefused(detail);

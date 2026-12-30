@@ -1,3 +1,5 @@
+import { listeningAddress } from "@babojubot/process";
+import { present } from "@babojubot/contracts/testing";
 import { access, readFile, realpath, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -27,7 +29,7 @@ import {
   writeRecordingAcpPeer,
 } from "./acp-test-support.ts";
 import { actedEndImport, runtimeFakes } from "./fake-programs-support.ts";
-import { required, request, cursorCallLimits } from "./test-support.ts";
+import { request, cursorCallLimits } from "./test-support.ts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { providerOwnership, type LaunchedLeader } from "./test-folders.ts";
 
@@ -60,7 +62,7 @@ const createCursorProvider = providers.owning(
 const refusal = (models: Acquiring<unknown>) =>
   folders.rejection(models, "CURSOR_LIST");
 const listing = (provider: ReturnType<typeof createCursorProvider>) =>
-  required(provider, "listModels")(new AbortController().signal);
+  provider.listModels(new AbortController().signal);
 
 const prompt = {
   input: { method: "session/prompt", params: { sessionId: "saved" } },
@@ -213,10 +215,7 @@ async function openHttpGate(onHit: () => void): Promise<string> {
     { port: 0, host: "127.0.0.1" },
     "the probe abort gate"
   );
-  const address = server.address();
-  if (!address || typeof address === "string")
-    throw new Error("missing gate port");
-  return `http://127.0.0.1:${address.port}/`;
+  return `http://127.0.0.1:${listeningAddress(server).port}/`;
 }
 
 describe("Cursor Agent ACP", () => {
@@ -229,8 +228,7 @@ describe("Cursor Agent ACP", () => {
     expect(provider.isolatable).toBe(true);
     expect(provider.credentialRelay).toBeUndefined();
     expect(provider.models).toEqual([]);
-    if (provider.login === undefined) throw new Error("login command missing");
-    expect(provider.login.args).toEqual(["login"]);
+    expect(provider.login?.args).toEqual(["login"]);
   });
 
   it("refuses container execution before starting the program", async () => {
@@ -276,10 +274,7 @@ describe("Cursor Agent ACP", () => {
       ),
       "CURSOR_IO"
     );
-    expect({
-      code: (missing as NodeJS.ErrnoException).code,
-      path: (missing as NodeJS.ErrnoException).path,
-    }).toEqual({ code: "ENOENT", path: marker });
+    expect(missing).toMatchObject({ code: "ENOENT", path: marker });
   });
 
   it("gives the organization tools to the session and allows the tool it asks for", async () => {
@@ -1088,7 +1083,6 @@ describe("Cursor ACP model discovery", () => {
         id: `cursor-${label}`,
         command: fake.written(script),
       }).listModels;
-      if (!listModels) throw new Error("listModels missing");
       expect(await refusal(listModels(new AbortController().signal))).toEqual(
         failureOf(ModelListFailure, { code: "SESSION_LIST_SHAPE" })
       );
@@ -1113,7 +1107,6 @@ describe("Cursor ACP model discovery", () => {
       id: "cursor-rpc-err",
       command: fake.written(script),
     }).listModels;
-    if (!listModels) throw new Error("listModels missing");
     expect(await refusal(listModels(new AbortController().signal))).toEqual(
       failureOf(ModelListFailure, { code: "REJECTED", rpcCode: -32000 })
     );
@@ -1236,9 +1229,9 @@ describe("Cursor ACP model discovery", () => {
       id: "cursor-cancelled",
       command: [path.join(root, "never-started")],
     });
-    expect(
-      await refusal(required(provider, "listModels")(AbortSignal.abort()))
-    ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
+    expect(await refusal(provider.listModels(AbortSignal.abort()))).toEqual(
+      failureOf(ModelListFailure, { code: "ABORTED" })
+    );
   });
 
   it("reports an abort error when cancelled in flight", async () => {
@@ -1261,7 +1254,6 @@ describe("Cursor ACP model discovery", () => {
       id: "cursor-abort-inflight",
       command: fake.written(inFlight.script),
     }).listModels;
-    if (!inFlightList) throw new Error("listModels missing");
     const pendingInFlight = inFlightList(inFlightController.signal);
     expect(await refusal(pendingInFlight)).toEqual(
       failureOf(ModelListFailure, { code: "ABORTED" })
@@ -1290,7 +1282,6 @@ describe("Cursor ACP model discovery", () => {
       id: "cursor-abort-cleanup",
       command: fake.written(cleanup.script),
     }).listModels;
-    if (!cleanupList) throw new Error("listModels missing");
     expect(await refusal(cleanupList(cleanupController.signal))).toEqual(
       failureOf(ModelListFailure, { code: "ABORTED" })
     );
@@ -1320,7 +1311,6 @@ describe("Cursor ACP model discovery", () => {
       id: "cursor-cleanup-fail",
       command: fake.written(script),
     }).listModels;
-    if (!listModels) throw new Error("listModels missing");
     // 같은 peer의 응답은 정리가 성공하면 목록이 된다. 그래서 아래 실패는 응답 해석이 아니라 정리 실패에서 온다.
     expect(
       await folders.within(
@@ -1360,7 +1350,6 @@ describe("Cursor ACP model discovery", () => {
       id: "cursor-both-fail",
       command: fake.written(script),
     }).listModels;
-    if (!listModels) throw new Error("listModels missing");
     const warnSpy = watchDiagnostics(folders, "warn");
     expect(
       await refusal(
@@ -1429,7 +1418,7 @@ describe("Cursor ACP model discovery", () => {
           afterClose: `${markLine("ending")} ${end(markLine("still running"), hold)}`,
         });
         const warned = watchDiagnostics(folders, "warn");
-        let tree: LaunchedLeader;
+        let tree: LaunchedLeader | undefined;
         const listed = providers.treeScene(
           { launched: (launched) => (tree = launched) },
           () =>
@@ -1443,7 +1432,7 @@ describe("Cursor ACP model discovery", () => {
         );
         if (killed) {
           await lifelines.connected("ending");
-          tree!.killLeader();
+          present(tree, "the launched tree").killLeader();
         }
         const models = await folders.within(listed, "CURSOR_LIST");
         // 프로그램이 그 끝을 실제로 겪었다.
@@ -1627,7 +1616,7 @@ describe("Cursor ACP model discovery", () => {
           `  else if (msg.method === 'cursor/list_available_models') out(${catalogAnswer ?? "{ id: msg.id, result: { models: [{ value: 'default', name: 'Auto', configOptions: [] }] } }"});`,
         ].join("\n"),
       });
-      const method = sent[sent.length - 1]!;
+      const method = present(sent.at(-1), "the last request");
       expect(
         await refusal(
           listing(
@@ -1787,14 +1776,11 @@ describe("Cursor ACP model discovery", () => {
       });
       expect(
         await refusal(
-          required(
-            createCursorProvider({
-              dataDir: root,
-              id: "cursor-late-answer",
-              command: fake.written(script),
-            }),
-            "listModels"
-          )(controller.signal)
+          createCursorProvider({
+            dataDir: root,
+            id: "cursor-late-answer",
+            command: fake.written(script),
+          }).listModels(controller.signal)
         )
       ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
       // 늦은 답이 실제로 나간 뒤의 판정이다.
@@ -1852,14 +1838,11 @@ describe("Cursor ACP model discovery", () => {
     });
     expect(
       await refusal(
-        required(
-          createCursorProvider({
-            dataDir: root,
-            id: "cursor-fail-abort",
-            command: fake.written(script),
-          }),
-          "listModels"
-        )(controller.signal)
+        createCursorProvider({
+          dataDir: root,
+          id: "cursor-fail-abort",
+          command: fake.written(script),
+        }).listModels(controller.signal)
       )
     ).toEqual(failureOf(ModelListFailure, { code: "CATALOG_SHAPE" }));
     // 정리 중의 취소가 실제로 왔다.

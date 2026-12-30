@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -204,7 +205,10 @@ it("fails the end with CREATION_UNCONFIRMED when it is asked while the container
     },
     () => Promise.reject(unconfirmed)
   );
-  const failure = await folders.rejection(asked!, "CONTAINER_LEASE_END");
+  const failure = await folders.rejection(
+    present(asked, "the end asked while the container was being made"),
+    "CONTAINER_LEASE_END"
+  );
   expect(failure).toEqual(
     failureOf(ContainerLeaseFailure, {
       detail: { code: "CREATION_UNCONFIRMED", container: lease.name },

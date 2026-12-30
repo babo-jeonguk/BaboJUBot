@@ -1,9 +1,13 @@
 import type http from "node:http";
 import path from "node:path";
 import {
+  attemptEach,
+  combinedFailure,
   defaultApprovalPolicy,
+  runtimeActivitySchema,
   type Destination,
   type RunRequest,
+  type RuntimeActivity,
 } from "@babojubot/contracts";
 import { testRunFolder } from "@babojubot/process/run-folder";
 import { type TieredOwner, reportAfter } from "@babojubot/process/test-cleanup";
@@ -27,17 +31,6 @@ declare module "@babojubot/process/test-support" {
     RELAY_HUB_CLOSE: Record<string, never>;
   }
 }
-
-/** 없는 칸은 그 이름과 함께 던진다. `!`로 감추면 이름 없는 TypeError가 되어 까닭이 흐려진다. */
-export const required = <T extends object, K extends keyof T>(
-  holder: T,
-  key: K
-): NonNullable<T[K]> => {
-  const value = holder[key];
-  if (value === undefined || value === null)
-    throw new Error(`the ${String(key)} this test uses is missing`);
-  return value;
-};
 
 /** Claude의 끼워 넣기: 돌고 있는 프로그램의 입력에 한 줄을 쓰고 곧 답한다. 제품 상한이 없는 단계라 `step`을 쓴다. */
 export const claudeSteerMs = stageTierMs.step;
@@ -89,6 +82,41 @@ export const containerCallLimits = <L extends CallLimits>(limits: L) =>
       precompact: withContainerRemoval(limits.precompact),
     }),
   }) satisfies CallLimits;
+
+/**
+ * 실행이 알린 활동을 듣는다. 제품은 활동 기록의 실패를 삼키고 실행을 이어 가므로 `emit`은 던지지 않는다. 읽히지 않는 활동과
+ * `onHeard`가 한 일의 실패는 실행이 끝난 뒤 본문이 부르는 `progress`가 던져 알린다.
+ */
+export function heardActivities(
+  onHeard: (activity: RuntimeActivity) => unknown = () => {}
+) {
+  const heard: unknown[] = [];
+  const works: Promise<unknown[]>[] = [];
+  return {
+    emit: async (value: unknown) => {
+      heard.push(value);
+      const { data } = runtimeActivitySchema.safeParse(value);
+      if (!data) return;
+      const work = attemptEach([() => onHeard(data)]);
+      works.push(work);
+      await work;
+    },
+    /** `onHeard`가 한 일의 실패를 먼저 던진 뒤, 들은 활동을 모두 읽어 진행 안내의 글만 차례대로 준다. */
+    progress: async () => {
+      const failures = (await Promise.all(works)).flat();
+      if (failures.length > 0)
+        throw combinedFailure(
+          failures,
+          "the work done on hearing the activities failed"
+        );
+      return heard
+        .map((value) => runtimeActivitySchema.parse(value))
+        .flatMap((activity) =>
+          activity.type === "progress" ? [activity.text] : []
+        );
+    },
+  };
+}
 
 const answerNotFound = (res: http.ServerResponse) => {
   res.statusCode = 404;

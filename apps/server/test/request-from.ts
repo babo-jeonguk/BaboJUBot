@@ -1,5 +1,6 @@
 import http from "node:http";
 import { text } from "node:stream/consumers";
+import { present } from "@babojubot/contracts/testing";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 
@@ -63,27 +64,32 @@ export const requestFrom = (
       if (body !== undefined)
         request.setHeader("content-type", "application/json");
       // 열린 업그레이드에는 `response`가 없다.
-      const answered = new Promise<{ status: number; text: string }>(
-        (resolve, reject) => {
-          request.once("error", reject);
-          request.once("upgrade", (response, socket) => {
-            socket.destroy();
-            resolve({ status: response.statusCode!, text: "" });
-          });
-          request.once("response", (response) => {
-            text(response).then(
-              (body) => resolve({ status: response.statusCode!, text: body }),
-              reject
-            );
-          });
-        }
-      );
+      const answered = new Promise<{
+        response: http.IncomingMessage;
+        body: string;
+      }>((resolve, reject) => {
+        request.once("error", reject);
+        request.once("upgrade", (response, socket) => {
+          socket.destroy();
+          resolve({ response, body: "" });
+        });
+        request.once("response", (response) => {
+          text(response).then(
+            (read) => resolve({ response, body: read }),
+            reject
+          );
+        });
+      });
       request.end(
         body === undefined || typeof body === "string"
           ? body
           : JSON.stringify(body)
       );
-      return answered;
+      const answer = await answered;
+      return {
+        status: present(answer.response.statusCode, "the status of the answer"),
+        text: answer.body,
+      };
     },
     { cancel: { endMs: stageTierMs.step } }
   );

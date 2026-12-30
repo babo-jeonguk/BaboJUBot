@@ -820,14 +820,14 @@ ownedTest(
   }
 );
 
-const stopFailure = new Error("Process tree did not stop");
+const shownFailure = () => new Error("Process tree did not stop");
 
-const outcomeLines: {
+const outcomeLines = (): {
   [C in Outcome["code"]]: {
     detail: Extract<Outcome, { code: C }>;
     text: string;
   };
-} = {
+} => ({
   FINISHED: { detail: { code: "FINISHED" }, text: "finished" },
   SPAWN_FAILED: {
     detail: {
@@ -841,7 +841,11 @@ const outcomeLines: {
     text: "spawn failed: ENOENT",
   },
   STOP_UNCONFIRMED: {
-    detail: { code: "STOP_UNCONFIRMED", when: "limit", stopFailure },
+    detail: {
+      code: "STOP_UNCONFIRMED",
+      when: "limit",
+      stopFailure: shownFailure(),
+    },
     text: "could not confirm the worker process tree stopped (limit): Process tree did not stop",
   },
   SIGNAL: {
@@ -865,7 +869,7 @@ const outcomeLines: {
     detail: { code: "OPENCODE_EXIT", exitCode: 1, signal: null },
     text: "opencode exited 1",
   },
-};
+});
 
 const sendLines: {
   [C in SendFailure["code"]]: {
@@ -885,7 +889,7 @@ const sendLines: {
 };
 
 test("renders each worker run outcome and brief send failure as its status text", () => {
-  const entries = Object.values(outcomeLines);
+  const entries = Object.values(outcomeLines());
   for (const { detail, text } of entries)
     assert.equal(statusText(detail), text, detail.code);
   const texts = entries.map(({ text }) => text);
@@ -909,7 +913,11 @@ test("renders each worker run outcome and brief send failure as its status text"
     "spawn failed: refused"
   );
   assert.equal(
-    statusText({ code: "STOP_UNCONFIRMED", when: "exit", stopFailure }),
+    statusText({
+      code: "STOP_UNCONFIRMED",
+      when: "exit",
+      stopFailure: shownFailure(),
+    }),
     "could not confirm the worker process tree stopped (after it ended): Process tree did not stop"
   );
 });

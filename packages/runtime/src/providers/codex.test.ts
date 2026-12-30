@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assert, describe, expect, it } from "vitest";
@@ -12,13 +13,15 @@ import { ProtocolClosed, ProtocolTimeout } from "./json-rpc-connection.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
 import type { Clock } from "@babojubot/process";
 import { manualClock, watchDiagnostics } from "@babojubot/process/test-support";
-import { required, request, codexCallLimits } from "./test-support.ts";
+import { heardActivities, request, codexCallLimits } from "./test-support.ts";
 import { failureOf, testFolders } from "@babojubot/process/testing";
 import {
   attemptEach,
   combinedFailure,
   hasErrorCode,
   orIfMissing,
+  type RuntimeActivity,
+  type SessionState,
 } from "@babojubot/contracts";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import {
@@ -110,27 +113,25 @@ it("accepts steering only after the expected turn acknowledgment", async () => {
   };
   expect(provider.adapter.capabilities.steer).toBe(true);
   const steered: string[] = [];
+  const activities = heardActivities(async () => {
+    steered.push(
+      await folders.within(provider.adapter.steer(message), "CODEX_STEER")
+    );
+  });
   const result = await folders.within(
     provider.adapter.execute(input, {
       signal: new AbortController().signal,
-      emit: async () => {
-        steered.push(
-          await folders.within(
-            required(provider.adapter, "steer")(message),
-            "CODEX_STEER"
-          )
-        );
-      },
+      emit: activities.emit,
     }),
     "PROVIDER_EXECUTE"
   );
+  expect(await activities.progress()).toEqual([
+    "프로바이더가 작업을 시작했습니다.",
+  ]);
   expect(result.stopReason).toBe("completed");
   expect(steered).toEqual(["accepted"]);
   expect(
-    await folders.within(
-      required(provider.adapter, "steer")(message),
-      "CODEX_STEER"
-    )
+    await folders.within(provider.adapter.steer(message), "CODEX_STEER")
   ).toBe("rejected");
 });
 it("resumes the requested thread and reports only this attempt usage", async () => {
@@ -241,13 +242,13 @@ it("reads the app-server model catalog without starting a model turn", async () 
   });
   expect(
     await folders.within(
-      required(provider, "listModels")(new AbortController().signal),
+      provider.listModels(new AbortController().signal),
       "CODEX_LIST_MODELS"
     )
   ).toEqual([{ id: "model-one", label: "Model One" }]);
 });
 
-type Saved = Record<string, number | string | null>;
+type Saved = SessionState[string];
 /** A synthetic exchange: what the program sends, and how it exits. */
 const exchangeSchema = z.looseObject({
   steps: z.array(
@@ -383,7 +384,7 @@ describe("usage numbers outside the contract", () => {
     ]);
     const second = await run(
       { inputTokens: 20, outputTokens: 9, cachedInputTokens: 6 },
-      first.nextSession!.tokens as Saved
+      present(first.nextSession?.tokens, "the totals the first run saved")
     );
     expect(second.usage).toEqual({
       inputTokens: null,
@@ -450,15 +451,19 @@ describe("usage numbers outside the contract", () => {
       )
     );
     const { steps } = fixture;
-    const usage = steps.find(
-      (step) => step.frame?.method === "thread/tokenUsage/updated"
-    )!;
+    const usage = present(
+      steps.find((step) => step.frame?.method === "thread/tokenUsage/updated"),
+      "the step that reports the total"
+    );
     reportedUsage(usage.frame).total = totals;
-    const started = steps.findIndex((step) => step.frame?.id === 3);
+    const started = present(
+      steps.find((step) => step.frame?.id === 3),
+      "the step that answers the turn's start"
+    );
     const rest = steps.filter(
       (step) => step !== usage && step.frame?.method !== "turn/completed"
     );
-    rest.splice(rest.indexOf(steps[started]!), 0, usage);
+    rest.splice(rest.indexOf(started), 0, usage);
     // Cancel: the run is cancelled once it reports that work began (after the total). Exit: the program ends without a result.
     fixture.steps = rest.filter(
       (step) => ending === "exit" || step.exit === undefined
@@ -635,7 +640,7 @@ describe("one app-server connection per call", () => {
       });
       expect(
         await folders.within(
-          required(t.provider, "listModels")(new AbortController().signal),
+          t.provider.listModels(new AbortController().signal),
           "CODEX_LIST_MODELS"
         )
       ).toEqual([
@@ -649,7 +654,7 @@ describe("one app-server connection per call", () => {
         "model/list",
         "model/list",
       ]);
-      expect(sent[3]!.params).toMatchObject({ cursor: "next" });
+      expect(sent[3]?.params).toMatchObject({ cursor: "next" });
       await t.allEnded();
     });
 
@@ -657,7 +662,7 @@ describe("one app-server connection per call", () => {
       const t = await scripted({ "model/list": [{ result: { data: [] } }] });
       expect(
         await folders.within(
-          required(t.provider, "listModels")(new AbortController().signal),
+          t.provider.listModels(new AbortController().signal),
           "CODEX_LIST_MODELS"
         )
       ).toEqual([]);
@@ -670,7 +675,7 @@ describe("one app-server connection per call", () => {
       });
       expect(
         await folders.within(
-          required(t.provider, "listModels")(new AbortController().signal),
+          t.provider.listModels(new AbortController().signal),
           "CODEX_LIST_MODELS"
         )
       ).toEqual([
@@ -691,7 +696,7 @@ describe("one app-server connection per call", () => {
       });
       expect(
         await folders.rejection(
-          required(provider, "listModels")(new AbortController().signal),
+          provider.listModels(new AbortController().signal),
           "CODEX_LIST_MODELS"
         )
       ).toEqual(failureOf(ModelListFailure, { code: "NOT_READY" }));
@@ -709,7 +714,7 @@ describe("one app-server connection per call", () => {
       });
       expect(
         await folders.rejection(
-          required(provider, "listModels")(AbortSignal.abort()),
+          provider.listModels(AbortSignal.abort()),
           "CODEX_LIST_MODELS"
         )
       ).toEqual(failureOf(ModelListFailure, { code: "ABORTED" }));
@@ -766,7 +771,7 @@ describe("one app-server connection per call", () => {
         });
         expect(
           await folders.rejection(
-            required(t.provider, "listModels")(new AbortController().signal),
+            t.provider.listModels(new AbortController().signal),
             "CODEX_LIST_MODELS"
           )
         ).toEqual(failure);
@@ -795,10 +800,7 @@ describe("one app-server connection per call", () => {
         { modelList: 4_000 },
         clock
       );
-      const listed = required(
-        t.provider,
-        "listModels"
-      )(new AbortController().signal);
+      const listed = t.provider.listModels(new AbortController().signal);
       await t.arrived("initialize", 1, { run: listed });
       t.release("handshake");
       await t.arrived("model/list", 1, { run: listed });
@@ -825,7 +827,7 @@ describe("one app-server connection per call", () => {
         "model/list": [page(["one"], "next"), { silent: true }],
       });
       const cancel = new AbortController();
-      const listed = required(t.provider, "listModels")(cancel.signal);
+      const listed = t.provider.listModels(cancel.signal);
       await t.arrived("model/list", 2, { run: listed });
       cancel.abort();
       // The default limit (60 s) is past the test limit, so returning at all is returning at once.
@@ -862,19 +864,17 @@ describe("one app-server connection per call", () => {
       };
       return input;
     };
-    const watch = (extra?: (activity: unknown) => void) => {
-      const progress: string[] = [];
+    const watch = (extra?: (activity: RuntimeActivity) => void) => {
+      const activities = heardActivities(extra);
       let returned = false,
         late = 0;
       return {
-        progress,
+        progress: activities.progress,
         control: (signal = new AbortController().signal) => ({
           signal,
           emit: async (activity: unknown) => {
             if (returned) late++;
-            const { type, text } = activity as { type: string; text?: string };
-            if (type === "progress") progress.push(text!);
-            extra?.(activity);
+            await activities.emit(activity);
           },
         }),
         returned: () => {
@@ -950,10 +950,7 @@ describe("one app-server connection per call", () => {
         t.provider.adapter.execute(input, {
           signal: new AbortController().signal,
           emit: async () => {
-            steered ??= required(
-              t.provider.adapter,
-              "steer"
-            )({
+            steered ??= t.provider.adapter.steer({
               runId: input.identity.runId,
               messageId: crypto.randomUUID(),
               conversationId: crypto.randomUUID(),
@@ -965,7 +962,10 @@ describe("one app-server connection per call", () => {
       );
       // Not answered is neither accepted nor refused: the delivery is unknown.
       expect({
-        error: await folders.rejection(steered!, "CODEX_STEER"),
+        error: await folders.rejection(
+          present(steered, "the steer"),
+          "CODEX_STEER"
+        ),
       }).toEqual({ error: failureOf(ProtocolTimeout) });
       expect(result.stopReason).toBe("completed");
       expect(
@@ -1033,10 +1033,7 @@ describe("one app-server connection per call", () => {
         const run = t.provider.adapter.execute(input, {
           signal: cancel.signal,
           emit: async () => {
-            steered ??= required(
-              t.provider.adapter,
-              "steer"
-            )({
+            steered ??= t.provider.adapter.steer({
               runId: input.identity.runId,
               messageId,
               conversationId: crypto.randomUUID(),
@@ -1046,7 +1043,12 @@ describe("one app-server connection per call", () => {
         });
         await t.arrived("turn/steer", 1, { run });
         if (steer.silent) clock.advance(limits.steer);
-        return { ...t, clock, run, steered: () => steered! };
+        return {
+          ...t,
+          clock,
+          run,
+          steered: () => present(steered, "the steer"),
+        };
       }
 
       /**
@@ -1080,7 +1082,7 @@ describe("one app-server connection per call", () => {
         // Checking the record starts no model turn.
         expect(methods.filter((m) => m === "turn/start")).toHaveLength(1);
         const read = (await t.sent()).find((f) => f.method === "thread/read");
-        expect(read!.params).toEqual({
+        expect(read?.params).toEqual({
           threadId: "thread-new",
           includeTurns: true,
         });
@@ -1223,7 +1225,7 @@ describe("one app-server connection per call", () => {
         cacheWriteTokens: null,
         costUsd: null,
       });
-      expect(w.progress).toEqual([
+      expect(await w.progress()).toEqual([
         "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
         "프로바이더가 작업을 시작했습니다.",
       ]);
@@ -1260,6 +1262,7 @@ describe("one app-server connection per call", () => {
             stopReason: "failed",
             nextSession: null,
           });
+          expect(await w.progress()).toEqual([]);
           expect(await t.methods()).toEqual([
             "initialize",
             "initialized",
@@ -1293,7 +1296,7 @@ describe("one app-server connection per call", () => {
           "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
-        expect(w.progress).toEqual([]);
+        expect(await w.progress()).toEqual([]);
         expect(await t.methods()).toEqual([
           "initialize",
           "initialized",
@@ -1321,7 +1324,7 @@ describe("one app-server connection per call", () => {
         "thread/resume",
         "thread/start",
       ]);
-      expect(w.progress).toEqual([
+      expect(await w.progress()).toEqual([
         "이전 세션을 이어 갈 수 없어 새 세션으로 시작합니다.",
       ]);
     });
@@ -1358,7 +1361,7 @@ describe("one app-server connection per call", () => {
           "initialized",
           "thread/resume",
         ]);
-        expect(w.progress).toEqual([]);
+        expect(await w.progress()).toEqual([]);
         await t.allEnded();
       }
     );
@@ -1385,7 +1388,7 @@ describe("one app-server connection per call", () => {
         expect(methods.at(-1)).toBe(method);
         expect(methods).not.toContain("thread/start");
         expect(methods).not.toContain("turn/start");
-        expect(w.progress).toEqual([]);
+        expect(await w.progress()).toEqual([]);
         await t.allEnded();
         expect(w.late()).toBe(0);
       }
@@ -1399,10 +1402,9 @@ describe("one app-server connection per call", () => {
         "turn/interrupt": [{ silent: true }],
       });
       const turnStarted = folders.signal();
-      const w = watch((activity) => {
+      const w = watch(({ type }) => {
         // 이 장면은 이전 스레드를 이어 가므로 제품의 첫 progress는 턴의 답을 받은 뒤에 온다.
         // 새 세션으로 시작합니다 안내는 이어 가기가 실패할 때만 나온다.
-        const { type } = activity as { type: string };
         if (type === "progress") turnStarted.fire();
       });
       const cancel = new AbortController();
@@ -1419,6 +1421,7 @@ describe("one app-server connection per call", () => {
       const result = await folders.within(running, "PROVIDER_EXECUTE");
       w.returned();
       expect(result.stopReason).toBe("cancelled");
+      expect(await w.progress()).toEqual(["프로바이더가 작업을 시작했습니다."]);
       await t.allEnded();
       expect((await t.sent()).at(-1)).toEqual({
         id: 4,

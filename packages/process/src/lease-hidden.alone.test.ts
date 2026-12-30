@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
@@ -29,20 +30,29 @@ const owner = testFolders({ tier: "process" });
 /** 어느 OS도 내주지 않는 큰 번호라, 기록된 실행기는 이미 없다. */
 const goneFrom = (start: string) => ({ pid: 2 ** 31 - 2, start });
 
+const startOf = (pid: number) =>
+  present(processStartTicks(pid), `the start of process ${pid}`);
+
 /** 환경을 숨긴 뒤에 연결을 쥔다. 그래서 연결이 왔으면 이미 숨겼다. */
-async function hidden(lease: string, prefix: string[] = []) {
+async function hidden(lease: string, launcher: readonly string[] = []) {
   const lifelines = await acquireLifelines(owner);
   const program = `import ctypes; ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\n${lifelines.holdInPython("hidden")}`;
-  const [command, ...args] = [...prefix, "python3", "-c", program];
+  const [command = "python3", ...args] = [
+    ...launcher,
+    "python3",
+    "-c",
+    program,
+  ];
   const child = owner.ownChild(() =>
-    spawn(command!, args, {
+    spawn(command, args, {
       detached: true,
       stdio: "ignore",
       env: { ...process.env, [leaseVariable]: lease },
     })
   );
   await lifelines.connected("hidden");
-  return { pid: child.pid!, answers: () => lifelines.answers("hidden") };
+  const pid = present(child.pid, "the hidden program's process number");
+  return { pid, answers: () => lifelines.answers("hidden") };
 }
 // 다른 cgroup에 띄울 수 있는가(systemd 사용자 관리자가 있는 Linux). 로컬에서 없으면 그 시험만 건너뛴다. Linux CI는
 // BABOJUBOT_REQUIRE_SYSTEMD_SCOPE=1로 필수로 정하며, 그때 띄울 수 없으면 원인과 함께 실패한다.
@@ -62,7 +72,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
   it("are unverified only when they started during the run", async () => {
     const lease = randomUUID();
     const { pid, answers } = await hidden(lease);
-    const started = processStartTicks(pid)!;
+    const started = startOf(pid);
     const refused = await owner.rejection(
       owner.acquire(
         () =>
@@ -100,7 +110,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
     needs(scopes),
     async () => {
       const lease = randomUUID();
-      const since = String(processStartTicks(process.pid)!);
+      const since = String(startOf(process.pid));
       const { answers } = await hidden(lease, [
         "systemd-run",
         "--user",
@@ -116,7 +126,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
 
   // 끝났지만 거두어지지 않은 프로그램(좀비)은 산 것이 아니다. 확인하지 못한 것으로 세지 않는다.
   it("do not count a zombie as unverified", async () => {
-    const since = String(processStartTicks(process.pid)!);
+    const since = String(startOf(process.pid));
     const parent = owner.ownChild(() =>
       spawn(
         "python3",

@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
 import {
   planApprovalPolicyChange,
@@ -13,7 +14,7 @@ const ids = () => {
     "conversation-1",
     "wake-1",
   ];
-  return () => queue.shift()!;
+  return () => present(queue.shift(), "the next id");
 };
 const leadFiles = ["AGENTS.md", "SOUL.md"].map((path) => ({
   path,

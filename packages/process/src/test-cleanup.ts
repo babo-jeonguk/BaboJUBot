@@ -3,7 +3,6 @@
 
 // node:net·node:http는 형으로만 불러온다(runtime `connect-failure-support.ts` 머리의 대역 경로 제약).
 import type net from "node:net";
-import { hasErrorCode } from "@babojubot/contracts";
 import type { TieredLifelineWatch } from "./lifeline-support.ts";
 import type { Acquiring } from "./acquire-types-support.ts";
 import type { Clock } from "./clock.ts";
@@ -171,18 +170,14 @@ function takenConnections(server: net.Server): Set<net.Socket> {
   return connections;
 }
 
-/** 듣지 못했거나 이미 닫은 서버는 `ERR_SERVER_NOT_RUNNING`으로 닫을 것이 없다. 듣기 시도가 끝나기 전에 부르지 않는다(`listenAttempt`). */
+/** 듣고 있는 서버만 받는다. 듣기 시도가 끝나기 전에 부르지 않고(`listenAttempt`), 먼저 닫으려는 본문은 소유자의 `end`로 닫는다. */
 function closeListening(
   server: net.Server,
   connections: Set<net.Socket>
 ): Promise<void> {
   for (const socket of connections) socket.destroy();
   return new Promise<void>((resolve, reject) =>
-    server.close((error) =>
-      error && !hasErrorCode("ERR_SERVER_NOT_RUNNING")(error)
-        ? reject(error)
-        : resolve()
-    )
+    server.close((error) => (error ? reject(error) : resolve()))
   );
 }
 

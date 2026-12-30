@@ -696,6 +696,12 @@ permissions:
     resource: "*/apps/web/e2e/support/suite-context.ts"
     effect: deny
   - action: edit
+    resource: "packages/contracts/src/testing.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/contracts/src/testing.ts"
+    effect: deny
+  - action: edit
     resource: "packages/db/src/cluster-end-support.ts"
     effect: deny
   - action: edit
@@ -772,6 +778,12 @@ permissions:
     effect: deny
   - action: edit
     resource: "*/packages/process/src/organization-events-support.ts"
+    effect: deny
+  - action: edit
+    resource: "packages/process/src/owner-ticket-support.ts"
+    effect: deny
+  - action: edit
+    resource: "*/packages/process/src/owner-ticket-support.ts"
     effect: deny
   - action: edit
     resource: "packages/process/src/proc-stat-support.ts"

@@ -1,3 +1,5 @@
+import { listeningAddress } from "./listening-address.ts";
+import { present } from "@babojubot/contracts/testing";
 import type { TieredOwner } from "./tiered-owner-support.ts";
 import { failureOf, sameAs } from "./failure-of-support.ts";
 import { spawn } from "node:child_process";
@@ -21,7 +23,10 @@ import {
   awaitedLater,
   lifelineClosed,
 } from "./test-cleanup.ts";
-import { TestResourceMisuse } from "./resource-owner-failure-support.ts";
+import {
+  TestResourceFailure,
+  TestResourceMisuse,
+} from "./resource-owner-failure-support.ts";
 import { realMonotonicClock } from "./within-support.ts";
 import { GatedListen } from "./gated-listen-support.ts";
 import { testFolders } from "./test-folders.ts";
@@ -52,14 +57,20 @@ const gating = vi.hoisted(() => ({
 }));
 vi.mock("node:net", async (original) => {
   const actual = await original<typeof import("node:net")>();
-  const createServer = ((...args: Parameters<typeof actual.createServer>) => {
-    const next = gating.next;
-    gating.next = undefined;
-    if (!next) return actual.createServer(...args);
-    if (args.length)
-      throw new Error("the armed server is made without arguments");
-    return next;
-  }) as typeof actual.createServer;
+  const { TestEvidenceFailure } = await import("@babojubot/contracts/testing");
+  const createServer = new Proxy(actual.createServer, {
+    apply(real, receiver, given: unknown[]) {
+      const next = gating.next;
+      gating.next = undefined;
+      if (next && given.length > 0)
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_CALL",
+          what: "an argument for the armed server",
+        });
+      const made: unknown = next ?? Reflect.apply(real, receiver, given);
+      return made;
+    },
+  });
   return { ...actual, createServer, default: { ...actual, createServer } };
 });
 beforeEach(() => {
@@ -239,8 +250,10 @@ test("follows each program that shares a name reserved for many", async () => {
   await second.hears("ok");
   const [one, two] = lifelines.arrivedAs("server");
   first.socket.end();
-  await lifelines.closed(one!);
-  const answered = awaitedLater(lifelines.answers(two!));
+  await lifelines.closed(present(one, "the name of the first program"));
+  const answered = awaitedLater(
+    lifelines.answers(present(two, "the name of the second program"))
+  );
   await second.hears("ping 1");
   second.say("pong 1");
   await answered;
@@ -358,7 +371,11 @@ test("does not take a connection the test cut as the program's end", async () =>
   const watched: { lifelines?: TieredLifelineWatch } = {};
   let seen: unknown;
   rounds.owner.own(async (deadline) => {
-    seen = await lifelineClosed(watched.lifelines!, "program", deadline).then(
+    seen = await lifelineClosed(
+      present(watched.lifelines, "the lifelines of the round"),
+      "program",
+      deadline
+    ).then(
       () => "ended",
       (failure: unknown) => failure
     );
@@ -380,7 +397,7 @@ test("does not take a connection the test cut as the program's end", async () =>
 
 test("carries any other connection error to the one waiting for the end", async () => {
   const taken = Promise.withResolvers<net.Socket>();
-  const server = net.createServer((socket) => taken.resolve(socket));
+  const server = net.createServer(taken.resolve);
   gating.next = server;
   const round = await watchedRound();
   round.lifelines.hold("program");
@@ -463,6 +480,18 @@ test("closes a lifeline server that began listening only after the wait for it e
   expect(server.listening).toBe(false);
 });
 
+// 소유자가 거절하면 서버를 만들지 않는다. 만든 서버는 맡은 이가 없어 정리가 닫지 못한다.
+test("makes no lifeline server for a round that already ended", async () => {
+  const rounds = testedRoundsOn(owner, manualClock(), "process");
+  await rounds.finish("passed");
+  const server = new GatedListen();
+  gating.next = server;
+  await expect(acquireLifelines(rounds.owner)).rejects.toEqual(
+    failureOf(TestResourceFailure, { detail: { code: "CLOSED" } })
+  );
+  expect(gating.next).toBe(server);
+});
+
 /** 아무것도 듣지 않는 127.0.0.1의 포트. 운영체제가 고른 빈 포트를 잠깐 들은 뒤 닫는다. */
 async function refusingPort(resources: TieredOwner) {
   const server = await acquireListener(
@@ -471,11 +500,9 @@ async function refusingPort(resources: TieredOwner) {
     { port: 0, host: "127.0.0.1" },
     "the probe server"
   );
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the probe server has no port");
+  const { port } = listeningAddress(server);
   await resources.end(server);
-  return address.port;
+  return port;
 }
 
 // 시험의 연결 도움 자체: 연결이 거절되면 그 거절로 실패하고, 처리되지 않은 거절을 남기지 않는다(남기면 러너가 시험 밖의 오류로 알린다).

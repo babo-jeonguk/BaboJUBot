@@ -4,6 +4,7 @@ import {
   defaultHeartbeatMinutes,
   faceColors,
 } from "@babojubot/contracts";
+import { ofKind, only, present } from "@babojubot/contracts/testing";
 import {
   instructionsBundleVersion,
   planOrganizationCreation,
@@ -83,6 +84,9 @@ const leadFiles = ["AGENTS.md", "SOUL.md"].map((path) => ({
   sourceDigest: "d",
 }));
 
+const leadOf = (creation: ReturnType<typeof plan>) =>
+  only(creation.agents, "the Lead of the creation plan");
+
 const agentOf = (
   creation: ReturnType<typeof plan>,
   overrides: {
@@ -90,7 +94,7 @@ const agentOf = (
     appearance?: ReturnType<typeof defaultAgentAppearance>;
   } = {}
 ) => {
-  const lead = creation.agents[0]!;
+  const lead = leadOf(creation);
   return {
     id: lead.id,
     organizationId: lead.organizationId,
@@ -121,7 +125,7 @@ const agentDetailOf = (
     appearance?: ReturnType<typeof defaultAgentAppearance>;
   } = {}
 ) => {
-  const lead = creation.agents[0]!;
+  const lead = leadOf(creation);
   return {
     id: lead.id,
     organizationId: lead.organizationId,
@@ -149,7 +153,7 @@ const agentDetailOf = (
 };
 
 const instructionsOf = (creation: ReturnType<typeof plan>) => ({
-  agentId: creation.agents[0]!.id,
+  agentId: leadOf(creation).id,
   bundleVersion: instructionsBundleVersion(creation.instructionCopies),
   copies: [...creation.instructionCopies].sort((a, b) =>
     a.path < b.path ? -1 : a.path > b.path ? 1 : 0
@@ -168,21 +172,21 @@ describe("organization records", () => {
     const created = await owner.step("DATABASE_QUERY", () =>
       insertOrganizationCreation(t.db, creation)
     );
-    if (created.kind !== "ok") throw new Error(created.reason);
-    expect(created.value).toEqual(organizationDetailOf(creation));
-    expect(created.after.woken).toEqual([creation.wake.agentId]);
-    const [event] = created.after.events;
+    const { value, after } = ofKind(created, "ok", "the creation");
+    expect(value).toEqual(organizationDetailOf(creation));
+    expect(after.woken).toEqual([creation.wake.agentId]);
+    const event = only(after.events, "the Event of the creation");
 
     expect({
-      organizationId: event!.organizationId,
-      type: event!.type,
-      payload: event!.payload,
+      organizationId: event.organizationId,
+      type: event.type,
+      payload: event.payload,
     }).toEqual({
       organizationId: creation.organization.id,
       type: "organization.created",
       payload: creation.event.payload,
     });
-    expect(event!.id).toBeGreaterThan(0);
+    expect(event.id).toBeGreaterThan(0);
     const detail = await owner.step("DATABASE_QUERY", () =>
       findOrganization(t.db, creation.organization.id)
     );
@@ -210,7 +214,7 @@ describe("organization records", () => {
         findOrganization(t.db, creation.organization.id)
       )
     ).toEqual(organizationDetailOf(creation));
-    const lead = creation.agents[0]!;
+    const lead = leadOf(creation);
     expect(
       await owner.step("DATABASE_QUERY", () => listAgentsWithPendingWakes(t.db))
     ).toEqual([lead.id]);
@@ -236,7 +240,7 @@ describe("organization records", () => {
   it("rolls everything back when one write fails", async () => {
     const creation = plan("조직 B");
     // A second Lead in the same organization violates the one-Lead constraint.
-    const lead = creation.agents[0]!;
+    const lead = leadOf(creation);
     const broken = {
       ...creation,
       agents: [lead, { ...lead, id: randomUUID() }],
@@ -266,11 +270,11 @@ describe("organization records", () => {
 
   it("stores the Lead's own instruction copies with the organization or not at all", async () => {
     const creation = plan("조직 사본");
-    const [role] = creation.instructionCopies;
+    const role = present(creation.instructionCopies[0], "an instruction copy");
     // 같은 에이전트의 같은 경로 사본은 둘일 수 없다.
     const broken = {
       ...creation,
-      instructionCopies: [role!, { ...role!, id: randomUUID() }],
+      instructionCopies: [role, { ...role, id: randomUUID() }],
     };
     expect(
       await owner.step("DATABASE_QUERY", () =>
@@ -291,7 +295,7 @@ describe("organization records", () => {
     await owner.step("DATABASE_QUERY", () =>
       insertOrganizationCreation(t.db, creation)
     );
-    const lead = creation.agents[0]!;
+    const lead = leadOf(creation);
     expect(
       await owner.step("DATABASE_QUERY", () =>
         findAgentInstructions(t.db, creation.organization.id, lead.id)
@@ -304,7 +308,7 @@ describe("organization records", () => {
     await owner.step("DATABASE_QUERY", () =>
       insertOrganizationCreation(t.db, creation)
     );
-    const lead = creation.agents[0]!;
+    const lead = leadOf(creation);
     expect(
       await owner.step("DATABASE_QUERY", () =>
         databaseRefusal(
@@ -331,7 +335,7 @@ describe("organization records", () => {
         databaseRefusal(
           t.db.insert(organizations).values({
             ...organization,
-            stage: "unknown" as "planning",
+            stage: sql`'unknown'`,
             createdAt: new Date(),
           })
         )
@@ -361,15 +365,18 @@ describe("organization records", () => {
     await owner.step("DATABASE_QUERY", () =>
       insertOrganizationCreation(t.db, b)
     );
-    const leadA = a.agents[0]!;
-    const leadB = b.agents[0]!;
+    const leadA = leadOf(a);
+    const leadB = leadOf(b);
     const orgA = a.organization.id;
     // 바꿀 얼굴은 지금(ID에서 정한 기본) 얼굴과 반드시 다르다: 색을 지금과 다른 값으로 둔다. 고정 얼굴은 매번 새 ID의 기본
     // 얼굴과 우연히 같아 바뀐 것이 없게 될 수 있다.
     const current = defaultAgentAppearance(leadA.id);
     const face = {
       ...current,
-      color: faceColors.find((color) => color !== current.color)!,
+      color: present(
+        faceColors.find((color) => color !== current.color),
+        "another color"
+      ),
     };
 
     // 다른 조직의 에이전트는 없는 에이전트와 같다.
@@ -384,11 +391,11 @@ describe("organization records", () => {
         appearance: face,
       })
     );
-    if (changed.kind !== "ok") throw new Error(changed.reason);
+    const { kind, value, after } = ofKind(changed, "ok", "the profile change");
     expect({
-      kind: changed.kind,
-      value: changed.value,
-      events: changed.after.events.map((event) => {
+      kind,
+      value,
+      events: after.events.map((event) => {
         switch (event.type) {
           case "agent.profile_changed":
             return {
@@ -397,7 +404,7 @@ describe("organization records", () => {
               payload: event.payload,
             };
           default:
-            throw new Error(`unexpected event ${event.type}`);
+            return event;
         }
       }),
     }).toEqual({
@@ -442,7 +449,7 @@ describe("organization records", () => {
     await owner.step("DATABASE_QUERY", () =>
       insertOrganizationCreation(t.db, creation)
     );
-    const lead = creation.agents[0]!;
+    const lead = leadOf(creation);
     // 옛 얼굴은 지금 타입으로는 만들 수 없으므로, 저장된 그대로 SQL로 넣는다.
     await owner.step("DATABASE_QUERY", () =>
       t.db.execute(
@@ -478,7 +485,7 @@ describe("agent names", () => {
     );
     return {
       orgId: creation.organization.id,
-      lead: creation.agents[0]!,
+      lead: leadOf(creation),
       worker,
     };
   };
@@ -552,11 +559,10 @@ describe("agent names", () => {
       ),
       "ORGANIZATIONS_CLIENT_OPEN"
     );
-    const otherPid = (
-      await owner.step("DATABASE_QUERY", () =>
-        other.query<{ pid: number }>("select pg_backend_pid() as pid")
-      )
-    ).rows[0]!.pid;
+    const { rows: backends } = await owner.step("DATABASE_QUERY", () =>
+      other.query<{ pid: number }>("select pg_backend_pid() as pid")
+    );
+    const { pid: otherPid } = only(backends, "the backend of the connection");
     let commit = false;
     const release = owner.gate();
     const updated = owner.signal();
@@ -685,11 +691,11 @@ describe("an allow list that cannot be read back", () => {
     const { id } = creation.organization;
     const stored = () =>
       owner.step("DATABASE_QUERY", async () => {
-        const [row] = await t.db
+        const rows = await t.db
           .select({ destinations: organizations.networkDestinations })
           .from(organizations)
           .where(eq(organizations.id, id));
-        return row!.destinations;
+        return only(rows, "the organization's row").destinations;
       });
     await owner.step("DATABASE_QUERY", async () => {
       await insertOrganizationCreation(t.db, creation);

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { present } from "@babojubot/contracts/testing";
 import {
   TestResourceFailure,
   TestResourceMisuse,
@@ -60,7 +61,9 @@ async function heldClusterFolder(test: TieredOwner) {
       async () => {
         await fsp.mkdir(ownerDir(dataDir));
         await prepareClusterEnd(dataDir);
-        return { held: (await holdClusterEnd(dataDir))! };
+        return {
+          held: present(await holdClusterEnd(dataDir), "the writing end"),
+        };
       },
       async ({ held }) => fs.closeSync(held),
       "the held pipe"

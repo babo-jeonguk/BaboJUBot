@@ -1,3 +1,11 @@
+import {
+  isBoolean,
+  isListOf,
+  isMaybe,
+  isNumber,
+  isObjectOf,
+  isText,
+} from "./json-read-support.ts";
 import { run } from "node:test";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -5,7 +13,7 @@ import { expect, it } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import { ownedTestOn } from "./owned-test-support.ts";
 import { TestResourceMisuse } from "./resource-owner-failure-support.ts";
-import { stagesOf, type StageTimeout } from "./stage-timeout-support.ts";
+import { stagesOf } from "./stage-timeout-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { missingOn, skipText, testSystem } from "./test-needs-support.ts";
 import { manualClock } from "./test-support.ts";
@@ -30,25 +38,32 @@ const suiteFile = fileURLToPath(
   new URL("./owned-test-run/suite-refusal.check.ts", import.meta.url)
 );
 
-/** 다른 프로세스에서 건너온 실패의 원인: class는 `Error`로 바뀌고 자기 필드는 남는다. */
-type Crossed = Pick<
-  StageTimeout,
-  "name" | "budget" | "tier" | "ms" | "waiting" | "inProgress"
-> & { code: string };
+// 다른 프로세스에서 건너온 실패의 원인: class는 `Error`로 바뀌고 자기 필드는 남는다. 묶인 실패는 안쪽 필드를 잃고 이름만 남는다.
+const isCombined = isObjectOf({
+  name: isText,
+  errors: isListOf(isObjectOf({ name: isText })),
+});
+const isStaged = isObjectOf({
+  name: isText,
+  budget: isText,
+  tier: isMaybe(isText),
+  ms: isNumber,
+  waiting: isListOf(isObjectOf({ code: isText })),
+  inProgress: isListOf(
+    isObjectOf({ kind: isText, stage: isMaybe(isText), cancelled: isBoolean })
+  ),
+});
+const isCoded = isObjectOf({ name: isText, code: isMaybe(isText) });
 
-/**
- * 원인이 단계 진단을 담지 않으면 그 이름만 남긴다(자식이 시험 전에 실패한 경우 등). 묶인 실패는 건너오며 안쪽 필드를 잃어 그 이름들만 남긴다.
- */
-const crossed = (error: unknown) => {
-  const { cause } = error as {
-    cause?: Partial<Crossed> & { errors?: Error[] };
-  };
-  if (cause?.errors !== undefined)
+/** 원인이 단계 진단을 담지 않으면 그 이름과 code만 남긴다(자식이 시험 전에 실패한 경우 등). */
+const crossed = ({ cause }: { cause?: unknown }) => {
+  if (isCombined(cause))
     return { name: cause.name, errors: cause.errors.map((each) => each.name) };
-  if (cause?.waiting === undefined || cause.inProgress === undefined)
-    return { name: cause?.name, code: cause?.code };
-  const { name, budget, tier, ms, waiting, inProgress } = cause;
-  return { name, budget, tier, ms, stages: stagesOf({ waiting, inProgress }) };
+  if (isStaged(cause)) {
+    const { name, budget, tier, ms } = cause;
+    return { name, budget, tier, ms, stages: stagesOf(cause) };
+  }
+  return isCoded(cause) ? { name: cause.name, code: cause.code } : { cause };
 };
 
 /** 자식이 받는 환경: 바깥 환경에서 스위트 문맥 변수만 정한다(없으면 지운다). 물려받은 문맥으로 판정하지 않는다. */

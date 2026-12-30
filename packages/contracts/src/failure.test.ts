@@ -18,6 +18,7 @@ import {
   settled,
   unreachable,
 } from "./failure.ts";
+import { TestEvidenceFailure } from "./testing.ts";
 
 const coded = (code: string) =>
   Object.assign(new Error(`${code}: failed`), { code });
@@ -252,23 +253,21 @@ describe("orIfUnreadable", () => {
 describe("settled", () => {
   it("resolves once the promise is fulfilled or rejected, without its value", async () => {
     await expect(settled(Promise.resolve(5))).resolves.toBeUndefined();
-    await expect(
-      settled(Promise.reject(new Error("failed")))
-    ).resolves.toBeUndefined();
+    const failure = new Error("failed");
+    await expect(settled(Promise.reject(failure))).resolves.toBeUndefined();
   });
 
   it("waits for the promise before resolving", async () => {
-    let finish!: () => void;
-    const work = new Promise<void>((resolve) => (finish = resolve));
+    const work = Promise.withResolvers<void>();
     let done = false;
-    const waiting = settled(work).then(() => (done = true));
+    const waiting = settled(work.promise).then(() => (done = true));
     await Promise.all([
       waiting,
       (async () => {
         // 이미 끝난 작업을 기다린 settled가 풀린 것을 신호로 쓴다. 작업을 보지 않고 풀리는 구현이라면 먼저 만든 쪽이 이때 이미 풀렸다.
         await settled(Promise.resolve());
         expect(done).toBe(false);
-        finish();
+        work.resolve();
       })(),
     ]);
     expect(done).toBe(true);
@@ -290,7 +289,12 @@ async function group(errors: readonly unknown[]): Promise<AggregateError> {
     errors.map((error) => Promise.reject(error))
   ).catch((error: unknown) => error);
   if (none instanceof AggregateError) return none;
-  throw new TypeError("Promise.any gave no group");
+  throw new TestEvidenceFailure({
+    code: "UNEXPECTED_KIND",
+    what: "the failure of Promise.any",
+    expected: "AggregateError",
+    actual: failureCode(none),
+  });
 }
 
 describe("failureCode", () => {
@@ -468,16 +472,13 @@ describe("attemptAll", () => {
 
   it("does the steps in order, one after another", async () => {
     const done: string[] = [];
-    let releaseFirst!: () => void;
+    const first = Promise.withResolvers<void>();
     const attempt = attemptAll(
       [
-        () =>
-          new Promise<void>((resolve) => {
-            releaseFirst = () => {
-              done.push("first");
-              resolve();
-            };
-          }),
+        async () => {
+          await first.promise;
+          done.push("first");
+        },
         () => {
           done.push("second");
         },
@@ -489,7 +490,7 @@ describe("attemptAll", () => {
       (async () => {
         await settled(Promise.resolve());
         expect(done).toEqual([]);
-        releaseFirst();
+        first.resolve();
       })(),
     ]);
     expect(done).toEqual(["first", "second"]);

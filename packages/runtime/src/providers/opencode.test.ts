@@ -1,3 +1,4 @@
+import { only, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import http from "node:http";
@@ -5,7 +6,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import type { Clock } from "@babojubot/process";
+import { listeningAddress, type Clock } from "@babojubot/process";
 import {
   acquireListener,
   awaitedLater,
@@ -40,12 +41,7 @@ import {
   pluginActivationMs,
   requestTimeoutMs,
 } from "./opencode.ts";
-import {
-  required,
-  request,
-  saying,
-  openCodeCallLimits,
-} from "./test-support.ts";
+import { request, saying, openCodeCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { answeredAfter } from "./slow-program-support.ts";
@@ -352,8 +348,8 @@ describe("failed executions", () => {
     expect(exposes(result, token)).toBe(false);
   });
 
-  const unknownKind = (http: string) =>
-    `OpenCode가 실행을 실패로 끝냈습니다${http}. 다시 실행해 보고, 같은 일이 계속되면 프로바이더 상태를 확인해 주세요.`;
+  const unknownKind = (status: string) =>
+    `OpenCode가 실행을 실패로 끝냈습니다${status}. 다시 실행해 보고, 같은 일이 계속되면 프로바이더 상태를 확인해 주세요.`;
   const unreadableEnding =
     "OpenCode가 보낸 실행 종료 정보를 읽을 수 없습니다. 다시 실행해 보고, 같은 일이 계속되면 OpenCode 판을 확인해 주세요.";
   it.each([
@@ -510,14 +506,14 @@ describe("one organization folder", () => {
     // 취소할 실행이 뒤 차례가 되게, 앞 실행의 서버가 뜨는 중(gate)에 닿은 뒤에 시작한다.
     await atGate({ run: running });
     const cancel = new AbortController();
-    const signal = waitingSignal();
+    const turn = waitingSignal();
     const waiting = run(
       sameOrganization(organizationId),
       cancel.signal,
-      signal.emit
+      turn.emit
     );
     // 차례를 기다리는 분기에 들어간 것을 확인한 뒤 취소한다. 앞 서버는 아직 뜨는 중이다(gate가 닫혀 있다).
-    await signal.before([running, waiting]);
+    await turn.before([running, waiting]);
     cancel.abort();
     expect(await folders.within(waiting, "PROVIDER_EXECUTE")).toMatchObject({
       stopReason: "cancelled",
@@ -552,7 +548,7 @@ const notReady = `OpenCode가 ${pluginActivationMs / 1000}초 안에 준비를 �
 function pausingClock(pauseMs: number) {
   const clock = manualClock();
   let count = 0;
-  const waiters: {
+  let waiters: {
     n: number;
     signal: ReturnType<typeof folders.signal>;
   }[] = [];
@@ -562,9 +558,9 @@ function pausingClock(pauseMs: number) {
       const handle = clock.setTimeout(callback, ms);
       if (ms === pauseMs) {
         count++;
-        for (let index = waiters.length - 1; index >= 0; index--)
-          if (waiters[index]!.n <= count)
-            waiters.splice(index, 1)[0]!.signal.fire();
+        const due = waiters.filter(({ n }) => n <= count);
+        waiters = waiters.filter(({ n }) => n > count);
+        for (const { signal } of due) signal.fire();
       }
       return handle;
     },
@@ -589,11 +585,8 @@ async function notifying() {
     { port: 0, host: "127.0.0.1" },
     "the activation notice listener"
   );
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the notice listener has no TCP address");
   return {
-    url: `http://127.0.0.1:${address.port}/`,
+    url: `http://127.0.0.1:${listeningAddress(server).port}/`,
     arrived: () => folders.wait(arrived.arrived, "OPENCODE_NOTICE"),
   };
 }
@@ -899,7 +892,7 @@ describe("the model list while OpenCode activates", () => {
     const listed = await connect(scene);
     expect(
       await folders.within(
-        required(listed.provider, "listModels")(new AbortController().signal),
+        listed.provider.listModels(new AbortController().signal),
         "OPENCODE_LIST_MODELS"
       )
     ).toEqual([{ id: "opencode/synthetic-free", label: "Synthetic Free" }]);
@@ -979,7 +972,7 @@ describe("the model list while OpenCode activates", () => {
       const listed = await connect(scene);
       expect(
         await modelRefusal(
-          required(listed.provider, "listModels")(new AbortController().signal)
+          listed.provider.listModels(new AbortController().signal)
         )
       ).toMatchObject({ code: "unreadable_answer" });
       // 준비 확인의 결과는 실패 원인과 관계없이 `check_failed`라, 원인은 그 확인이 남기는 경고의 code로 본다.
@@ -1436,15 +1429,17 @@ it("ends without the event that is never handled, and keeps the run's folder and
   const records = await folders.step("OPENCODE_FIXTURE_READ", () =>
     readdir(path.join(root, "providers", "opencode", "processes"))
   );
-  const runs = records.filter((name) => name.endsWith(".json"));
-  expect(runs).toHaveLength(1);
+  const run = only(
+    records.filter((name) => name.endsWith(".json")),
+    "the record of the run"
+  );
   const { folders: used } = z
     .object({ folders: z.array(z.string()) })
     .parse(
       JSON.parse(
         await folders.step("OPENCODE_FIXTURE_READ", () =>
           readFile(
-            path.join(root, "providers", "opencode", "processes", runs[0]!),
+            path.join(root, "providers", "opencode", "processes", run),
             "utf8"
           )
         )
@@ -1453,7 +1448,7 @@ it("ends without the event that is never handled, and keeps the run's folder and
   expect(records.filter((name) => name.endsWith(".folder"))).toEqual(
     used.map((record) => `${record}.folder`)
   );
-  expect(used).toHaveLength(1);
+  const attempt = only(used, "the folder the run used");
   const { path: kept } = z
     .object({ path: z.string() })
     .parse(
@@ -1465,7 +1460,7 @@ it("ends without the event that is never handled, and keeps the run's folder and
               "providers",
               "opencode",
               "processes",
-              `${used[0]!}.folder`
+              `${attempt}.folder`
             ),
             "utf8"
           )
@@ -1508,7 +1503,7 @@ describe("the OpenCode simulator's request contract", () => {
         { unless: folders.observe(lines, "end") }
       )
       .then(
-        ([line]) => line,
+        ([found]) => found,
         (failure: unknown) => {
           if (
             failure instanceof TestResourceFailure &&
@@ -1536,9 +1531,10 @@ describe("the OpenCode simulator's request contract", () => {
       typeof url !== "string" ||
       orIfUnreadable(() => new URL(url).protocol, undefined) !== "http:"
     )
-      throw new Error(
-        `the simulator printed an address line without an http address: ${line}`
-      );
+      throw new TestEvidenceFailure({
+        code: "SETUP_FAILED",
+        what: `the simulator's http address (it printed ${line})`,
+      });
     return (method: string, route: string) =>
       folders.step(
         "OPENCODE_SIMULATOR_REQUEST",
@@ -1559,7 +1555,7 @@ describe("the OpenCode simulator's request contract", () => {
       );
   }
 
-  const wrong = [
+  const wrong: [method: string, route: string][] = [
     ["POST", "/api/plugin"],
     ["POST", "/api/model"],
     ["POST", "/api/event"],
@@ -1571,14 +1567,14 @@ describe("the OpenCode simulator's request contract", () => {
     ["GET", "/api/session/ses_x/interrupt"],
     ["POST", "/api/experimental/session/ses_x/instructions/entries/babojubot"],
   ];
-  const asked = [...wrong, ["GET", "/api/plugin"]];
+  const asked: typeof wrong = [...wrong, ["GET", "/api/plugin"]];
 
   it("refuses each route asked with a method the connection does not use", async () => {
     const ask = await simulator();
     // 마지막의 맞는 메서드는 받으므로 모든 요청을 거절하는 가짜가 아님을 함께 본다.
     const statuses: [string, number][] = [];
     for (const [method, route] of asked)
-      statuses.push([`${method} ${route}`, await ask(method!, route!)]);
+      statuses.push([`${method} ${route}`, await ask(method, route)]);
     expect(statuses).toEqual([
       ...wrong.map(([method, route]): [string, number] => [
         `${method} ${route}`,

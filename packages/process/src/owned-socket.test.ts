@@ -1,3 +1,4 @@
+import { listeningAddress } from "./listening-address.ts";
 import net from "node:net";
 import { expect, it } from "vitest";
 import { failureOf, sameAs } from "./failure-of-support.ts";
@@ -38,7 +39,7 @@ it("fails the cleanup with an error the socket emitted after it connected", asyn
     { port: 0, host: "127.0.0.1" },
     "the socket listener"
   );
-  const { port } = server.address() as net.AddressInfo;
+  const { port } = listeningAddress(server);
   const connection = ownedSocket(
     rounds.owner,
     () => net.connect(port, "127.0.0.1"),

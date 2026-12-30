@@ -1,4 +1,6 @@
 import type { RuntimeAdapter } from "@babojubot/contracts";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
+import { unusedDatabase } from "@babojubot/db/testing";
 import { createScriptedRuntime } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
@@ -6,7 +8,6 @@ import { CompactionScheduler } from "../src/compaction.ts";
 import type { AfterCommitDeps } from "../src/after-commit.ts";
 import { HeartbeatScheduler } from "../src/heartbeat.ts";
 import type { ServerWork } from "../src/server-work.ts";
-import { unused } from "./stand-ins.ts";
 import { watchedWork } from "./watched-work.ts";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { allOwned, neverAborted } from "./support.ts";
@@ -78,7 +79,7 @@ const hub: AfterCommitDeps["hub"] = {
 
 function watch(): Watched {
   const watched: Watched = {
-    db: unused<Db>("db"),
+    db: unusedDatabase(),
     counted: { heartbeats: 0, compactions: 0 },
     hold: undefined,
   };
@@ -141,7 +142,12 @@ const schedulers = {
       hub,
       now: () => new Date(),
       work,
-      place: async () => unused("placement"),
+      place: async () => {
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_CALL",
+          what: "the placement of a compaction",
+        });
+      },
     }),
 } as const;
 

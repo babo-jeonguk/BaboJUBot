@@ -12,12 +12,12 @@ import {
   organizationSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
-import { answered, refused } from "@babojubot/contracts/testing";
+import { only, present, answered, refused } from "@babojubot/contracts/testing";
 import { createScriptedRuntime, leadReplyScript } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
-import { chatMessages, goal, quietCreation } from "./scenarios.ts";
+import { leadOf, chatMessages, goal, quietCreation } from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -40,7 +40,7 @@ function helpers(t: ServedTest) {
     });
     const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
+    return { ...org, lead: leadOf(org) };
   }
   const conversationsOf = async (orgId: string) => {
     const res = await t.request(
@@ -104,9 +104,10 @@ describe("Lead conversations", () => {
     const { createOrganization, conversationsOf, messagesOf, startOk } =
       helpers(t);
     const org = await createOrganization("여러 대화 조직");
-
-    const [initial, ...none] = await conversationsOf(org.id);
-    expect(none).toEqual([]);
+    const initial = only(
+      await conversationsOf(org.id),
+      "the default conversation"
+    );
     expect(initial).toMatchObject({
       title: "기본 대화",
       isDefault: true,
@@ -123,6 +124,7 @@ describe("Lead conversations", () => {
     await t.drain();
     const defaultBefore = await messagesOf(org.id);
     expect(defaultBefore.map((m) => m.author)).toEqual(["owner", "agent"]);
+    const defaultReply = present(defaultBefore[1], "the first reply");
 
     const stream = await t.subscribe({
       kind: "organization",
@@ -145,11 +147,12 @@ describe("Lead conversations", () => {
 
     const thread = await messagesOf(org.id, started.conversation.id);
     expect(thread.map((m) => m.author)).toEqual(["owner", "agent"]);
-    expect(thread[1]!.body).toContain("학습 데이터 후보");
-    expect(thread[1]!.conversationId).toBe(started.conversation.id);
+    const reply = present(thread[1], "the reply in the new conversation");
+    expect(reply.body).toContain("학습 데이터 후보");
+    expect(reply.conversationId).toBe(started.conversation.id);
     expect(await messagesOf(org.id)).toEqual(defaultBefore);
     expect(
-      await messagesOf(org.id, initial!.id),
+      await messagesOf(org.id, initial.id),
       "기본 대화는 ID 경로로도 같은 메시지"
     ).toEqual(defaultBefore);
     const { events } = await stream.received();
@@ -171,13 +174,13 @@ describe("Lead conversations", () => {
 
     const listed = await conversationsOf(org.id);
     expect(listed.map((c) => [c.id, c.unread])).toEqual([
-      [initial!.id, true],
+      [initial.id, true],
       [started.conversation.id, true],
     ]);
     const read = await t.request(
       "PUT",
       `/api/organizations/${org.id}/conversations/${started.conversation.id}/read`,
-      { upToMessageId: thread[1]!.id }
+      { upToMessageId: reply.id }
     );
     expect(answered(read, 200, conversationSummaryListSchema)).toEqual(
       await conversationsOf(org.id)
@@ -197,18 +200,18 @@ describe("Lead conversations", () => {
         .filter((n) => n.kind === "lead_message")
         .map((n) => n.sourceId)
         .sort()
-    ).toEqual([defaultBefore[1]!.id, thread[1]!.id].sort());
+    ).toEqual([defaultReply.id, reply.id].sort());
     await t.deliverNotifications();
     const channel = answered(
       await t.request("GET", "/api/channels/fake/messages"),
       200,
       fakeChannelMessageSchema.array()
     ).filter((m) => m.organizationId === org.id);
-    expect(channel.find((m) => m.sourceId === thread[1]!.id)?.link).toBe(
+    expect(channel.find((m) => m.sourceId === reply.id)?.link).toBe(
       `/orgs/${org.id}/chat/${started.conversation.id}`
     );
-    expect(channel.find((m) => m.sourceId === defaultBefore[1]!.id)?.link).toBe(
-      `/orgs/${org.id}/chat/${initial!.id}`
+    expect(channel.find((m) => m.sourceId === defaultReply.id)?.link).toBe(
+      `/orgs/${org.id}/chat/${initial.id}`
     );
   });
 
@@ -245,6 +248,7 @@ describe("Lead conversations", () => {
       runSummaryListSchema
     ).slice(0, -1);
     expect(runs.map((r) => r.wakeCount)).toEqual([3, 1]);
+    const run = present(runs[0], "the run of three wakes");
     const bodies = async (conversationId: string) =>
       (await messagesOf(org.id, conversationId)).map((m) => m.body);
     const inA = await bodies(a.conversation.id);
@@ -264,7 +268,7 @@ describe("Lead conversations", () => {
       (await messagesOf(org.id, a.conversation.id))
         .filter((m) => m.author === "owner")
         .map((m) => m.deliveredToRunId)
-    ).toEqual([runs[0]!.id, runs[0]!.id]);
+    ).toEqual([run.id, run.id]);
   });
 
   it("shows when the Lead received each owner message: a message queued while it runs gets the later run's start time", async () => {
@@ -324,8 +328,12 @@ describe("Lead conversations", () => {
     const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
     const inDefault = await messagesOf(org.id);
-    expect(inDefault.map((m) => m.author)).toEqual(["agent"]);
-    expect(inDefault[0]!.body).toContain("초기 연구 승인을 요청했습니다");
+    expect(inDefault).toMatchObject([
+      {
+        author: "agent",
+        body: expect.stringContaining("초기 연구 승인을 요청했습니다"),
+      },
+    ]);
     expect(await conversationsOf(org.id)).toHaveLength(1);
   });
 
@@ -341,19 +349,27 @@ describe("Lead conversations", () => {
     );
     await t.drain();
     const inThread = await messagesOf(org.id, thread.conversation.id);
-    expect(inThread.map((m) => m.author)).toEqual(["owner", "agent"]);
-    expect(inThread[1]!.body).toContain("초기 연구 승인을 요청했습니다");
+    expect(inThread).toMatchObject([
+      { author: "owner" },
+      {
+        author: "agent",
+        body: expect.stringContaining("초기 연구 승인을 요청했습니다"),
+      },
+    ]);
     expect(await messagesOf(org.id)).toEqual([]);
 
-    const [approval] = answered(
-      await t.request("GET", `/api/organizations/${org.id}/approvals`),
-      200,
-      approvalSummaryListSchema
+    const approval = only(
+      answered(
+        await t.request("GET", `/api/organizations/${org.id}/approvals`),
+        200,
+        approvalSummaryListSchema
+      ),
+      "the initial approval"
     );
     answered(
       await t.request(
         "POST",
-        `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
+        `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
         { decision: "approve" }
       ),
       200,
@@ -365,8 +381,8 @@ describe("Lead conversations", () => {
     const inDefault = await messagesOf(org.id);
     expect(inDefault.length).toBeGreaterThan(1);
     expect(inDefault.every((m) => m.author === "agent")).toBe(true);
-    expect(inDefault[0]!.body).toContain("초기 연구 승인을 받아");
-    expect(inDefault.at(-1)!.body).toContain("완료, 자기 보고:");
+    expect(inDefault[0]?.body).toContain("초기 연구 승인을 받아");
+    expect(inDefault.at(-1)?.body).toContain("완료, 자기 보고:");
     expect(await messagesOf(org.id, thread.conversation.id)).toEqual(inThread);
   });
 
@@ -420,7 +436,9 @@ describe("Lead conversations", () => {
       conversationMessageSchema
     );
     await t.drain();
-    const newer = await page(`?after=${encodeURIComponent(first.after!)}`);
+    const newer = await page(
+      `?after=${encodeURIComponent(present(first.after, "the end of the first page"))}`
+    );
     expect(newer.messages.map((m) => m.body)[0]).toBe("둘째 말");
     expect(newer.messages).toHaveLength(2);
     expect(newer.hasMore).toBe(false);
@@ -479,8 +497,8 @@ describe("Lead conversations", () => {
 
     expect(await messagesOf(org.id, thread.conversation.id)).toHaveLength(2);
     for (const delivery of ["next_run", "interrupt"] as const) {
-      const refused = await start(org.id, "멈춰", delivery);
-      expect({ status: refused.status, body: refused.body }).toEqual({
+      const answer = await start(org.id, "멈춰", delivery);
+      expect({ status: answer.status, body: answer.body }).toEqual({
         status: 409,
         body: { error: { code: "organization_closed" } },
       });

@@ -181,9 +181,10 @@ export function testBudgetOf(
  * 진단 필드에서 시간 값과 글을 뺀 투영. 시험은 이 결과 전체를 차례까지 비교한다. 구조 필드만 읽어 다른 프로세스에서 건너온
  * 실패(class가 `Error`로 바뀐 것)에도 쓴다.
  */
-export function stagesOf(
-  failure: Pick<StageTimeout, "waiting" | "inProgress">
-) {
+export function stagesOf(failure: {
+  waiting: readonly { code: string }[];
+  inProgress: readonly { kind: string; stage?: string; cancelled: boolean }[];
+}) {
   return {
     waiting: failure.waiting.map((waiting) => ({
       code: waiting.code,

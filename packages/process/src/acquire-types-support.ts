@@ -1,14 +1,12 @@
 // 값이 없는 형만 둔다: 소유자를 형으로만 받는 획득 도움이 소유자 구현을 끌어오지 않는다.
 import type { StageDeadline } from "./within-support.ts";
-
-/** `Acquiring`의 표시. 형에만 있는 기호라 값으로 만들 수 없다: 소유자(어느 소유자든)의 `acquire`가 돌려준 표만 이 형을 가진다. */
-declare const acquiring: unique symbol;
+import type { ObservationTicket, Ticket } from "./owner-ticket-support.ts";
 
 /**
  * 비동기 획득의 표. Promise가 아니라서 소유자의 기다림(`within`·`rejection`·`observe`)만 그 끝을 본다. 형은 어느 소유자의 획득인지
  * 가르지 않는다: 다른 소유자의 획득은 실행 중에 그 소유자가 거절한다.
  */
-export type Acquiring<T> = { readonly [acquiring]: T };
+export type Acquiring<T> = Ticket<T>;
 
 /** 시작이 돌려준 값의 형대로 획득이 주는 것: 소유자가 Promise로 등록하는 값(부를 수 있는 `then`을 가진 값)은 표로, 나머지는 그대로다. */
 export type Acquired<R> = R extends { then: (...args: never[]) => unknown }
@@ -92,7 +90,5 @@ export type TieredAcquire = {
   ): Acquired<ReturnType<F>>;
 };
 
-declare const observation: unique symbol;
-
 /** 티어 소유자가 만든 관찰(`gate().arrived`, `signal().arrived`, `observe`)만 이 형을 가진다. `wait`만 이것을 받는다. */
-export type Observation<T> = { readonly [observation]: T };
+export type Observation<T> = ObservationTicket<T>;

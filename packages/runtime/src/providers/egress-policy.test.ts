@@ -1,3 +1,4 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import {
@@ -16,11 +17,8 @@ import {
 const owner = testFolders({ tier: "quick" });
 const destination = (value: unknown): Destination =>
   destinationSchema.parse(value);
-const ip = (text: string): IpAddress => {
-  const parsed = parseIp(text);
-  if (!parsed) throw new Error(`not an IP: ${text}`);
-  return parsed;
-};
+const ip = (text: string): IpAddress =>
+  present(parseIp(text), `the IP ${text}`);
 const rules = (
   destinations: unknown[],
   extra: Partial<EgressRules> = {}
@@ -30,12 +28,13 @@ const rules = (
   hostAddresses: [ip("93.184.216.40")],
   ...extra,
 });
+const notFound = () => new Error("not found");
 const resolver =
   (answers: Record<string, string[]>, asked: string[] = []) =>
   async (host: string): Promise<string[]> => {
     asked.push(host);
     const found = answers[host];
-    if (!found) throw new Error("not found");
+    if (!found) throw notFound();
     return found;
   };
 
@@ -161,7 +160,10 @@ describe("egress destination decision", () => {
     const asked: string[] = [];
     const noResolve = async (host: string) => {
       asked.push(host);
-      throw new Error("must not resolve a literal address");
+      throw new TestEvidenceFailure({
+        code: "UNEXPECTED_CALL",
+        what: `the lookup of ${host}`,
+      });
     };
     expect(
       await decideDestination(

@@ -9,7 +9,7 @@ import {
   type Overview,
   type RunSummary,
 } from "@babojubot/contracts";
-import { ReplyFailure } from "@babojubot/contracts/testing";
+import { ReplyFailure, present } from "@babojubot/contracts/testing";
 import { realClock } from "@babojubot/process";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { manualClock, testedRoundsOn } from "@babojubot/process/test-support";
@@ -45,20 +45,22 @@ test("a test that fails holding every run slot with its page cut off leaves the 
   const { output, report } = await runPlaywright(owner, {
     config,
     prefix: "IDLE_SERVER_RUN_",
-    env: () => ({ IDLE_SERVER_RUN_URL: baseURL! }),
+    env: () => ({
+      IDLE_SERVER_RUN_URL: present(baseURL, "the address of the server"),
+    }),
   });
-  const [failing, next] = resultsOf(report.suites).map(({ results }) => {
-    expect(results, output).toHaveLength(1);
-    return results[0]!;
-  });
-  expect(failing!.status, output).toBe("failed");
-  expect(failing!.errors, output).toHaveLength(1);
+  const tests = resultsOf(report.suites).map(({ results }) => results);
   expect(
-    failing!.annotations.map(({ type }) => type),
+    tests.map((results) => results.map(({ status }) => status)),
+    output
+  ).toEqual([["failed"], ["passed"]]);
+  const failing = present(tests.flat()[0], "the result of the failing test");
+  expect(failing.errors, output).toHaveLength(1);
+  expect(
+    failing.annotations.map(({ type }) => type),
     output
   ).toContain(failedOnPurpose);
-  expect(cleanupFailures(failing!), output).toEqual([]);
-  expect(next!.status, output).toBe("passed");
+  expect(cleanupFailures(failing), output).toEqual([]);
 });
 
 test("an organization whose creation reply never reached the page is stopped with the round", async ({
@@ -163,12 +165,12 @@ test("a round refuses to start on a server that is not idle, names what was left
     "앞 시험이 남긴 조직"
   );
   const rounds = testedRoundsOn(owner, realClock, "process");
-  const refusal = await keepServerIdle(rounds.owner, page.request).then(
+  const refused = await keepServerIdle(rounds.owner, page.request).then(
     () => undefined,
-    (failure: unknown) => failure
+    (error: unknown) => error
   );
   expect(
-    detailOf(refusal, SharedServerFailure, "LEFT_BY_EARLIER_TEST").organizations
+    detailOf(refused, SharedServerFailure, "LEFT_BY_EARLIER_TEST").organizations
   ).toEqual([
     {
       organizationId: id,
@@ -179,7 +181,7 @@ test("a round refuses to start on a server that is not idle, names what was left
     },
   ]);
   const { organizations } = await overviewOf(page.request);
-  expect(organizations.find((o) => o.organizationId === id)!.stage).toBe(
+  expect(organizations.find((o) => o.organizationId === id)?.stage).toBe(
     "stopped"
   );
   await rounds.finish("failed");
@@ -216,9 +218,13 @@ function standIn(
   const asked: string[] = [];
   let reads = 0;
   const shown = made.map(({ id }) =>
-    overview.organizations.find((o) => o.organizationId === id)!
+    present(
+      overview.organizations.find((o) => o.organizationId === id),
+      `organization ${id} in the overview`
+    )
   );
-  const idOf = (path: string) => path.split("/")[3]!;
+  const idOf = (path: string) =>
+    present(path.split("/")[3], `the organization in ${path}`);
   const request: OrganizationRequest = {
     post(path) {
       asked.push(`POST ${path}`);
@@ -262,7 +268,11 @@ test("a run that outlives the stop, an unreadable organization and one that ende
     `/api/organizations/${left}/runs`,
     runSummaryListSchema
   );
-  const stuck: RunSummary = { ...run!, status: "running", finishedAt: null };
+  const stuck: RunSummary = {
+    ...present(run, "the first run"),
+    status: "running",
+    finishedAt: null,
+  };
   const readLeft = owner.signal();
   const { request, asked } = standIn(
     page.request,
@@ -271,7 +281,10 @@ test("a run that outlives the stop, an unreadable organization and one that ende
     {
       stopped: (id) =>
         reply(200, organizationSchema, {
-          ...made.find((o) => o.id === id)!,
+          ...present(
+            made.find((o) => o.id === id),
+            `the made organization ${id}`
+          ),
           stage: "stopped",
         }),
       running: (id) => {
@@ -289,7 +302,7 @@ test("a run that outlives the stop, an unreadable organization and one that ende
   const finishing = owner.observe(
     rounds.finish("passed").then(
       () => undefined,
-      (failure: unknown) => failure
+      (error: unknown) => error
     ),
     "the round's cleanup"
   );

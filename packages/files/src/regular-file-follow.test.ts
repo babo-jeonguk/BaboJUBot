@@ -28,12 +28,14 @@ declare module "@babojubot/process/test-support" {
 // Windows에는 `O_NOFOLLOW`·`O_NONBLOCK`이 없다. 두 값을 지운 node:fs로 그 길을 POSIX에서도 돌린다.
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
-  const constants = {
-    ...real.constants,
-    O_NOFOLLOW: undefined,
-    O_NONBLOCK: undefined,
+  const windows = {
+    constants: {
+      ...real.constants,
+      O_NOFOLLOW: undefined,
+      O_NONBLOCK: undefined,
+    },
   };
-  return { ...real, constants, default: { ...real, constants } };
+  return { ...real, ...windows, default: { ...real, ...windows } };
 });
 const opens = vi.hoisted(() => ({ flags: new Map<string, unknown[]>() }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -56,22 +58,22 @@ async function opened(file: string) {
     opens.flags.delete(file);
   }, "restoring the open flags table");
   opens.flags.set(file, flags);
-  const opened = await owner.within(
+  const result = await owner.within(
     owner.acquire(
       () => openRegularFile(file),
-      (opened, deadline) =>
-        typeof opened === "string"
+      (acquired, deadline) =>
+        typeof acquired === "string"
           ? Promise.resolve()
-          : deadline.within(opened.handle.close(), "FILES_FOLLOW_CLOSE"),
+          : deadline.within(acquired.handle.close(), "FILES_FOLLOW_CLOSE"),
       "an opened regular file"
     ),
     "FILES_FOLLOW_OPEN"
   );
-  if (typeof opened === "string") return { result: opened, flags };
+  if (typeof result === "string") return { result, flags };
   const content = await owner.step("FILES_FOLLOW_READ", () =>
-    opened.handle.readFile("utf8")
+    result.handle.readFile("utf8")
   );
-  await owner.end(opened);
+  await owner.end(result);
   return { result: content, flags };
 }
 

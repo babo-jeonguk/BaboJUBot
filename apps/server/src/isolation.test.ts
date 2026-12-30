@@ -1,17 +1,17 @@
-import { createLateWork } from "@babojubot/process";
+import { listeningAddress, createLateWork } from "@babojubot/process";
 import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import {
   createAntigravityProvider,
   createCodexProvider,
   createRelayHub,
-  type CredentialRelay,
   type DockerEnvironment,
 } from "@babojubot/runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CredentialRelayEndpoint } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
+import { grantedToken } from "@babojubot/runtime/testing";
 import { createServerWork } from "./server-work.ts";
 import {
   containerOwner,
@@ -61,10 +61,10 @@ declare module "@babojubot/process/test-support" {
 }
 
 /**
- * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir) 안에 링크를 만들면 그 오류 코드로 거절하고
+ * 링크 만들기 거절(링크를 모르는 파일 시스템). 그 시험의 폴더(`in`, 시험이 만든 dataDir) 안에 링크를 만들면 그 오류(`error`)로 거절하고
  * 거절한 링크 경로를 `failedAt`에 남긴다. 제품은 그 폴더 이름으로 경로를 만든다. 비어 있거나 다른 폴더의 링크는 실제로 만든다.
  */
-let refusal: { in: string; code: string; failedAt: string[] } | null = null;
+let refusal: { in: string; error: Error; failedAt: string[] } | null = null;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -75,11 +75,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       if (fault?.in === undefined || !insideFolder(fault.in, String(link)))
         return actual.symlink(...args);
       fault.failedAt.push(String(link));
-      return Promise.reject(
-        Object.assign(new Error(`${fault.code}: cannot link`), {
-          code: fault.code,
-        })
-      );
+      return Promise.reject(fault.error);
     },
   };
 });
@@ -232,6 +228,7 @@ describe("IsolationGate", () => {
     await owner.end(off);
   });
 
+  const noAnswer = () => new Error("docker does not answer");
   // 남은 폴더를 지울지는 이 답이 정한다. Windows에서는 격리 실행이 컨테이너를 띄우지 않으므로 묻지 않는다(docs/providers.md#isolated-execution).
   it.each([
     {
@@ -251,7 +248,7 @@ describe("IsolationGate", () => {
     {
       platform: "linux",
       answer: async () => {
-        throw new Error("docker does not answer");
+        throw noAnswer();
       },
       cleared: "failed",
       logged: ["isolation.leftover-containers-kept"],
@@ -724,12 +721,15 @@ describe.each([
         // 연결 확인은 프로그램을 띄우지 못하고(없는 프로그램) 끝난다. 로그인 자리 준비는 그 앞에서 한다.
         command: [path.join(dataDir, "no-such-program")],
         relay: {
-          upstream: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+          upstream: `http://127.0.0.1:${listeningAddress(server).port}`,
           verified: true,
         },
       });
-      const relay = provider.credentialRelay as CredentialRelay;
-      const target = { isolatable: true, credentialRelay: relay };
+      const credentialRelay = present(
+        provider.credentialRelay,
+        "the relay of the connection"
+      );
+      const target = { isolatable: true, credentialRelay };
       const gate = ownedGate({
         docker: safe,
         protectedPorts: () => [5432],
@@ -738,7 +738,9 @@ describe.each([
       });
       const fault = {
         in: dataDir,
-        code: "EOPNOTSUPP",
+        error: Object.assign(new Error("EOPNOTSUPP: cannot link"), {
+          code: "EOPNOTSUPP",
+        }),
         failedAt: [] as string[],
       };
       refusal = fault;
@@ -754,16 +756,20 @@ describe.each([
       // 배치 거절)은 이 로그인 없음을 본다. 링크 거절 때문에 나는 것이 아니다(거절은 옮길 로그인이 없어 바꾼 것이 없다).
       const relayServer = await acquireListener(
         owner,
-        () => http.createServer((req, res) => relay.handle(req, res)),
+        () => http.createServer((req, res) => credentialRelay.handle(req, res)),
         { port: 0, host: "127.0.0.1" },
         "the relay server"
       );
-      const { token } = relay.grant({
-        signal: neverAborted,
-        organizationId: crypto.randomUUID(),
-        runId: crypto.randomUUID(),
-      });
-      const port = (relayServer.address() as net.AddressInfo).port;
+      const token = grantedToken(
+        credentialRelay,
+        {
+          signal: neverAborted,
+          organizationId: crypto.randomUUID(),
+          runId: crypto.randomUUID(),
+        },
+        "the relay of the connection"
+      );
+      const port = listeningAddress(relayServer).port;
       const refused = await owner.step(
         "ISOLATION_RELAY_REQUEST",
         async (signal) => {
@@ -776,7 +782,7 @@ describe.each([
               signal,
             }
           );
-          return { status: res.status, body: (await res.json()) as unknown };
+          return { status: res.status, body: await res.json() };
         },
         { cancel: { endMs: stageTierMs.step } }
       );
@@ -810,7 +816,11 @@ describe.each([
           await mkdir(path.dirname(place), { recursive: true });
           await writeFile(place, connection.login, { mode: 0o600 });
         });
-      const original = path.join(folder, "login", connection.place.at(-1)!);
+      const original = path.join(
+        folder,
+        "login",
+        present(connection.place.at(-1), "the login file's name")
+      );
       return { target, logIn, provider, original, place, gate };
     }
 
@@ -833,22 +843,22 @@ describe.each([
       const { placeIsFile, missing } = await owner.step(
         "ISOLATION_READ_CHECK",
         async () => {
-          const placeIsFile = (await lstat(place)).isFile();
-          const missing = await lstat(original).then(
-            () => undefined,
-            (failure: unknown) => failure
-          );
-          return { placeIsFile, missing };
+          return {
+            placeIsFile: (await lstat(place)).isFile(),
+            missing: await lstat(original).then(
+              () => undefined,
+              (failure: unknown) => failure
+            ),
+          };
         }
       );
       expect(placeIsFile).toBe(true);
       expect(missing).toBeInstanceOf(Error);
-      const native = missing as NodeJS.ErrnoException;
-      expect({
-        code: native.code,
-        syscall: native.syscall,
-        path: native.path,
-      }).toEqual({ code: "ENOENT", syscall: "lstat", path: original });
+      expect(missing).toMatchObject({
+        code: "ENOENT",
+        syscall: "lstat",
+        path: original,
+      });
     });
 
     it("clears the relay failure on the first check after links become possible, and keeps it clear once the check moves the login from the connection folder's place to the login folder", async () => {
@@ -892,10 +902,11 @@ it("names a product folder's containers by the first 16 characters of the SHA-25
 });
 
 it("answers a failed policy lookup, and tells of it, before the server counts it as done", async () => {
+  const injected = Object.assign(new Error("db down"), { code: "DB_DOWN" });
   const warned = watchDiagnostics(owner, "warn");
   const work = createServerWork();
   const research = relayResearch(work, async () => {
-    throw Object.assign(new Error("db down"), { code: "DB_DOWN" });
+    throw injected;
   });
   const [answer, toldWhenIdle] = await owner.step("ISOLATION_IDLE", () =>
     Promise.all([

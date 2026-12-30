@@ -43,7 +43,6 @@ export function windowsSupervisorHelpers(
 
   const temp = (name: string) =>
     owner.within(owner.make(name), options.folderStage);
-  const record = (frame: unknown) => frame as Record<string, unknown>;
 
   const prepareSupervisorForTest = async () => {
     if (supervisorRestoreUnconfirmed) throw new SupervisorLockMisuse();
@@ -115,7 +114,6 @@ export function windowsSupervisorHelpers(
 
   return {
     temp,
-    record,
     prepareSupervisorForTest,
     expectExactSupervisor,
     restoreSupervisor,

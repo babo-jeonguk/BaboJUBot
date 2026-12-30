@@ -1,3 +1,4 @@
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import {
   chmod,
   link,
@@ -160,7 +161,10 @@ describe("the place an isolated run's login is mounted over", () => {
     const env = await setup();
     const prepared = await env.prepareContainer();
     if (prepared.refusal !== undefined || !prepared.attemptLogin)
-      throw new Error(`no isolated login: ${prepared.refusal}`);
+      throw new TestEvidenceFailure({
+        code: "SETUP_FAILED",
+        what: `the isolated login (${prepared.refusal})`,
+      });
     expect(prepared.home.path).toBe(env.container);
     const attempt = await folders.within(
       folders.make("babojubot-attempt-"),

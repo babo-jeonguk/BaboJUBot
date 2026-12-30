@@ -20,7 +20,6 @@ import {
   grokCallLimits,
   kiroCallLimits,
   openCodeCallLimits,
-  required,
 } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
@@ -120,7 +119,7 @@ describe("output over the limit of a short command", () => {
     );
     expect(
       await folders.rejection(
-        required(provider, "listModels")(new AbortController().signal),
+        provider.listModels(new AbortController().signal),
         "PROBE_LIMIT_CALL"
       )
     ).toEqual(failureOf(ProbeFailure, { code: "OUTPUT_OVER_LIMIT" }));

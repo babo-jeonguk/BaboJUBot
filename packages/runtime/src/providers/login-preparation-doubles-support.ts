@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { beforeCall, present } from "@babojubot/contracts/testing";
 import { insideFolder, realPlace } from "@babojubot/process/fs-swap";
 import type * as fsModule from "node:fs/promises";
 import type * as processModule from "@babojubot/process";
@@ -21,8 +23,18 @@ export type Race = {
 };
 export type Refusal = { in: string; code: string; refused: string[] };
 
-/** 실행 시도는 공용 실행(`launchTree`) 하나로만 띄우므로(감독 실행기로 띄워 cross-spawn을 거치지 않는다) 그 입구에서 명령을 본다. */
-export let spawned: string[][] = [];
+/**
+ * 실행 시도는 공용 실행(`launchTree`) 하나로만 띄우므로(감독 실행기로 띄워 cross-spawn을 거치지 않는다) 그 입구에서 받은 것을 모은다.
+ * 여기서 던지면 제품에는 띄우기 실패로 보이므로, 명령은 시험이 `commandsOf`로 읽는다.
+ */
+export let launches: unknown[] = [];
+const launchedCommands = z.array(
+  z.object({ command: z.array(z.string()), args: z.array(z.string()) })
+);
+export const commandsOf = (launched: unknown[]) =>
+  launchedCommands
+    .parse(launched)
+    .map(({ command, args }) => [...command, ...args]);
 let gate: Gate | undefined;
 let race: Race | undefined;
 let refusal: Refusal | undefined;
@@ -42,18 +54,21 @@ export function resetGate() {
 
 export function resetDoubles(): undefined {
   refusal = undefined;
-  spawned = [];
+  launches = [];
   race = undefined;
   return undefined;
 }
 
 export function processDouble(real: typeof processModule) {
-  const launchTree = ((options: Parameters<typeof real.launchTree>[0]) => {
-    spawned.push([...options.command, ...options.args]);
-    return real.launchTree(options);
-  }) as typeof real.launchTree;
+  const launchTree = beforeCall(real.launchTree, ([options]) => {
+    launches.push(options);
+    return undefined;
+  });
   return { ...real, launchTree };
 }
+
+const cannotLink = (code: string) =>
+  Object.assign(new Error(`${code}: cannot link`), { code });
 
 export function fsDouble(real: typeof fsModule) {
   return {
@@ -64,11 +79,7 @@ export function fsDouble(real: typeof fsModule) {
       if (refusal && insideFolder(refusal.in, String(args[1]))) {
         const link = String(args[1]);
         refusal.refused.push(realPlace(link));
-        return Promise.reject(
-          Object.assign(new Error(`${refusal.code}: cannot link`), {
-            code: refusal.code,
-          })
-        );
+        return Promise.reject(cannotLink(refusal.code));
       }
       const held = current?.claim("symlink", String(args[1]));
       return held
@@ -83,10 +94,10 @@ export function fsDouble(real: typeof fsModule) {
       await real.rename(...args);
       await afterRename?.(String(args[0]), String(args[1]));
     },
-    readFile: ((...args: Parameters<typeof real.readFile>) => {
-      race?.onRead?.(String(args[0]));
-      return real.readFile(...args);
-    }) as typeof real.readFile,
+    readFile: beforeCall(real.readFile, ([file]) => {
+      race?.onRead?.(String(file));
+      return undefined;
+    }),
     writeFile: (...args: Parameters<typeof real.writeFile>) => {
       const held = gate?.claim("writeFile", String(args[0]));
       return held
@@ -113,7 +124,7 @@ export function holdAt(
   };
   return {
     arrived: held.arrived,
-    entered: () => entered.file!,
+    entered: () => present(entered.file, `the ${operation} the gate holds`),
     release: () => held.open(),
   };
 }

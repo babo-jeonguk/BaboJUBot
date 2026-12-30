@@ -27,7 +27,7 @@ const isPlan: Is<SwapRacePlan> = isObjectOf({
   watched: isListOf(isOneOf(...fileOperations)),
   record: isText,
 });
-const plan = readJson(process.env.PLAN ?? "", isPlan);
+const plan = readJson(process.env.PLAN ?? "", isPlan, "PLAN");
 const kept = `${plan.from}-kept`;
 const record: SwapRaceRecord = {
   steps: 0,
@@ -45,8 +45,12 @@ function attempted(operations: readonly (() => void)[]): SwapRaceStep {
     }
     return { state: "done" };
   } catch (error) {
-    const { code, message } = error as NodeJS.ErrnoException;
-    return { state: "failed", completed, code, message };
+    if (!(error instanceof Error)) throw error;
+    const code =
+      "code" in error && typeof error.code === "string"
+        ? error.code
+        : undefined;
+    return { state: "failed", completed, code, message: error.message };
   }
 }
 

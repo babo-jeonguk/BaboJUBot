@@ -1,3 +1,4 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { describe, expect, it, vi } from "vitest";
 import { neverAborted, testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
@@ -21,7 +22,11 @@ function subject(
 ) {
   const recheck = vi.fn(async (): Promise<Finding> => {
     const next = findings.shift();
-    if (next === undefined) throw new Error(`${key} was checked too often`);
+    if (next === undefined)
+      throw new TestEvidenceFailure({
+        code: "UNEXPECTED_CALL",
+        what: `one more check of ${key}`,
+      });
     return typeof next === "function" ? next() : next;
   });
   return { key, target, recheck } satisfies CleanupSubject;
@@ -50,7 +55,7 @@ describe("the cleanup list", () => {
     const [first] = list.notices();
     list.accept(subject("a", [], container("a again")));
     expect(list.notices()).toEqual([
-      { id: first!.id, ...container("a again") },
+      { id: present(first, "the notice of a").id, ...container("a again") },
     ]);
     expect(changed).toHaveBeenCalledTimes(1);
     list.accept(subject("a", [], container("a again")));
@@ -70,7 +75,10 @@ describe("the cleanup list", () => {
     );
     const [, , unknown, thrown] = list.notices();
     expect(await list.recheck()).toEqual({
-      unconfirmed: [unknown!.id, thrown!.id],
+      unconfirmed: [
+        present(unknown, "the notice of unknown").id,
+        present(thrown, "the notice of thrown").id,
+      ],
     });
     expect(targets(list)).toEqual([
       container("now"),

@@ -1,3 +1,4 @@
+import { only, present } from "@babojubot/contracts/testing";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,30 +17,34 @@ const config = fileURLToPath(
   new URL("./shared-settings-run/playwright.config.ts", import.meta.url)
 );
 
-async function runCheck(owner: TieredOwner, file: string, baseURL: string) {
+async function runCheck(
+  owner: TieredOwner,
+  file: string,
+  baseURL: string | undefined
+) {
   const logIn = (dir: string) => path.join(dir, "log.jsonl");
   const { code, output, folder, report } = await runPlaywright(owner, {
     config,
     prefix: "SHARED_SETTINGS_RUN_",
     args: [file],
     env: (dir) => ({
-      SHARED_SETTINGS_RUN_URL: baseURL,
+      SHARED_SETTINGS_RUN_URL: present(baseURL, "the address of the server"),
       SHARED_SETTINGS_RUN_LOG: logIn(dir),
     }),
   });
   const logFile = logIn(folder);
   expect(report.errors, output).toEqual([]);
-  const tests = resultsOf(report.suites);
+  const tests = resultsOf(report.suites).map(({ results }) => results);
   // 안쪽 실행은 다시 시도하지 않으므로 테스트 하나에 결과 하나다.
   expect(
-    tests.map((t) => t.results.length),
+    tests.map((results) => results.length),
     output
   ).toEqual([1]);
   const log =
     entryState(logFile) === "present"
       ? entriesOf(readFileSync(logFile, "utf8"))
       : [];
-  return { code, output, result: tests[0]!.results[0]!, log };
+  return { code, output, result: only(tests.flat(), "the result"), log };
 }
 
 /** 기록 가운데 안쪽 시험이 일부러 낸 실패(fixture.ts). */
@@ -63,7 +68,7 @@ test("a test that ends while a settings save is held cleans up and hands back th
   const { code, output, result } = await runCheck(
     owner,
     "ends-mid-save.check.ts",
-    baseURL!
+    baseURL
   );
   // fixture 정리가 실패하면 그 실패가 이 테스트의 오류로 남는다.
   expect(result.errors, output).toEqual([]);
@@ -81,7 +86,7 @@ test("a test that fails while a settings save is held keeps only its own failure
   const { code, output, result, log } = await runCheck(
     owner,
     "fails-mid-save.check.ts",
-    baseURL!
+    baseURL
   );
   // 러너가 알린 오류는 하나이고, 기록된 실패는 본문이 일부러 낸 것 하나다(설정 변경이 앞서 실패하거나 fixture 정리가 실패하지 않았다).
   expect(result.errors, output).toHaveLength(1);
@@ -101,12 +106,13 @@ test("a test that ends while a released settings save is still on its way restor
 }) => {
   const before = await readSettings(request);
   // 늦은 저장은 압축 기준을 600000으로 바꾼다. 시작 값이 이미 그 값이면 늦은 저장이 되돌린 값을 덮어도 알 수 없다.
-  expect(before.compaction).toBeDefined();
-  expect(before.compaction!.thresholdTokens).not.toBe(600000);
+  expect(
+    present(before.compaction, "the compaction setting").thresholdTokens
+  ).not.toBe(600000);
   const { code, output, result, log } = await runCheck(
     owner,
     "late-save.check.ts",
-    baseURL!
+    baseURL
   );
   expect(result.errors, output).toEqual([]);
   expect(result.status, output).toBe("passed");
@@ -128,7 +134,7 @@ test("a test whose sent settings save never gets a reply fails its cleanup in ti
   const { code, output, result, log } = await runCheck(
     owner,
     "stuck-save.check.ts",
-    baseURL!
+    baseURL
   );
   // 정리는 응답을 놓기 하나의 상한 안에서만 기다리고 그 사실 하나로 실패한다. 뒤의 되돌리기는 모두 한다.
   expect(result.errors, output).toHaveLength(1);
@@ -153,7 +159,7 @@ test("a test whose defaults cannot be restored still restores the other settings
   const { code, output, result, log } = await runCheck(
     owner,
     "restore-fails.check.ts",
-    baseURL!
+    baseURL
   );
   // 되돌리기 PUT이 일부러 실패했고, 정리는 그 실패 하나로 끝났다.
   const refused = { code: "PUT_REFUSED", path: "/api/providers/defaults" };
@@ -186,7 +192,7 @@ for (const [when, file] of [
     owner,
   }) => {
     const before = await readSettings(request);
-    const { code, output, result, log } = await runCheck(owner, file, baseURL!);
+    const { code, output, result, log } = await runCheck(owner, file, baseURL);
     expect(result.errors, output).toEqual([]);
     expect(result.status, output).toBe("passed");
     expect(code, output).toBe(0);

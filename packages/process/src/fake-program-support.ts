@@ -1,3 +1,4 @@
+import { readJson } from "./json-read-support.ts";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -51,10 +52,11 @@ function revived({ message, detail, cause, ...fields }: ThrownError): Error {
 }
 
 function readBreakage(file: string): FakeProgramBroken {
-  const value: unknown = JSON.parse(readFileSync(file, "utf8"));
-  if (!isFakeBreakage(value))
-    throw new TypeError(`${file} is not a record of a broken fake program`);
-  const { program, args, exitCode, thrown } = value;
+  const { program, args, exitCode, thrown } = readJson(
+    readFileSync(file, "utf8"),
+    isFakeBreakage,
+    file
+  );
   return new FakeProgramBroken(
     {
       code: "FAKE_PROGRAM_BROKEN",

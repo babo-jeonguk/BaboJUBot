@@ -12,13 +12,18 @@ import {
   type RuntimeAdapter,
   type StreamScope,
 } from "@babojubot/contracts";
-import { answered, replyOf, type Reply } from "@babojubot/contracts/testing";
+import {
+  answered,
+  present,
+  replyOf,
+  type Reply,
+} from "@babojubot/contracts/testing";
 import { acquireTestDatabase, type TestDatabase } from "@babojubot/db/testing";
 import {
   refuseRealUserInRunFolder,
   testRunFolder,
 } from "@babojubot/process/run-folder";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import {
   stageTierMs,
   testedRoundsOn,
@@ -26,6 +31,7 @@ import {
 } from "@babojubot/process/test-support";
 import {
   createLateWork,
+  listeningAddress,
   realClock,
   TreeStopFailure,
   type Clock,
@@ -453,6 +459,36 @@ type ServerAcquireOptions = {
  */
 const refusalWaitMs = insideStepMs;
 
+type PortNotRefusedDetail = {
+  /** 아직 답함, 정한 시간 안에 답도 거부도 없음, 거부가 아닌 다른 연결 오류. */
+  code: "ANSWERED" | "SILENT" | "OTHER_ERROR";
+  url: string;
+  what: string;
+};
+
+function portNotRefusedMessage({ code, url, what }: PortNotRefusedDetail) {
+  switch (code) {
+    case "ANSWERED":
+      return `${url} still answers after ${what}`;
+    case "SILENT":
+      return `${url} neither answered nor refused within ${refusalWaitMs} ms after ${what}`;
+    case "OTHER_ERROR":
+      return `${url} did not refuse the connection after ${what}`;
+  }
+}
+
+/** 끝난 서버가 듣던 주소가 연결을 거부하지 않았다(`refusedConnection`). */
+class PortNotRefused extends Error {
+  override readonly name = "PortNotRefused";
+  readonly code: PortNotRefusedDetail["code"];
+  readonly detail: PortNotRefusedDetail;
+  constructor(detail: PortNotRefusedDetail, options?: ErrorOptions) {
+    super(portNotRefusedMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
 /**
  * `url`의 포트가 연결을 거부하는지(`ECONNREFUSED`) 본다: 끈 서버의 끝을 자기 보고 없이 바깥에서 보는 길이다. 연결되면 바로 끊고 거절하며,
  * 다른 오류와 `refusalWaitMs` 안에 답이 없는 것도 거절한다. 소켓은 어느 결과든 스스로 끝나고 돌려준 Promise는 그 닫힘에서 끝난다.
@@ -464,24 +500,20 @@ function refusedConnection(url: string, what: string): Promise<void> {
   socket.setTimeout(refusalWaitMs);
   return new Promise<void>((resolve, reject) => {
     /** 닫힘에서 알릴 실패. 연결 거부면 없다. */
-    let failure: Error | undefined;
+    let failure: PortNotRefused | undefined;
     socket.once("connect", () => {
-      failure ??= new Error(`${url} still answers after ${what}`);
+      failure ??= new PortNotRefused({ code: "ANSWERED", url, what });
       socket.destroy();
     });
     socket.once("timeout", () => {
-      failure ??= new Error(
-        `${url} neither answered nor refused within ${refusalWaitMs} ms after ${what}`
-      );
+      failure ??= new PortNotRefused({ code: "SILENT", url, what });
       socket.destroy();
     });
     socket.once("error", (error: NodeJS.ErrnoException) => {
       if (error.code !== "ECONNREFUSED")
-        failure ??= new Error(
-          `${url} did not refuse the connection after ${what}`,
-          {
-            cause: error,
-          }
+        failure ??= new PortNotRefused(
+          { code: "OTHER_ERROR", url, what },
+          { cause: error }
         );
     });
     socket.once("close", () => (failure ? reject(failure) : resolve()));
@@ -651,7 +683,7 @@ async function confirmFailedStartEnded(
 
 /** 시험이 넣은 서버가 듣는 주소. */
 export const listeningUrl = (server: http.Server) =>
-  `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+  `http://127.0.0.1:${listeningAddress(server).port}`;
 
 /** 서버 하나의 시작과 끄기. 들은 주소(`heard`)는 거절된 시작의 판정이 쓴다. */
 function serverRun(
@@ -689,11 +721,9 @@ function serverRun(
       run.close = close;
       return running;
     },
-    stop: () => {
+    stop: async () => {
       stopping = true;
-      return run.close
-        ? run.close()
-        : Promise.reject(new TypeError(`${what} to stop was never started`));
+      await present(run.close, `the start of ${what} to stop`)();
     },
   };
 }
@@ -852,8 +882,7 @@ function ownedEventStream(
   };
   const what = "an Event stream connection";
   const stream = acquireClosable(owner, opening(ownedBounds(owner)), what);
-  const { ready } = made;
-  if (!ready) throw new TypeError(`${what} was not made`);
+  const ready = present(made.ready, what);
   return { stream, subscribed: ready().then(() => stream) };
 }
 
@@ -1011,7 +1040,7 @@ function eventStreamOn(
         done();
         reject(error);
       };
-      const stop = () => failed(signal!.reason);
+      const stop = () => failed(signal?.reason);
       waiting.add(failed);
       signal?.addEventListener("abort", stop, { once: true });
       try {
@@ -1101,8 +1130,10 @@ function eventStreamOn(
         (stopped) =>
           waitOn<Event>((resolve) => {
             const take = () => {
-              if (taken >= events.length) return;
-              resolve(events[taken++]!);
+              const event = events[taken];
+              if (event === undefined) return;
+              taken++;
+              resolve(event);
             };
             arrived = take;
             take();
@@ -1123,11 +1154,8 @@ function eventStreamOn(
         return () => settingsHeard.delete(heard);
       }, signal),
     async expectNoEvents(since = 0) {
-      const { events } = await received();
-      if (events.length > since)
-        throw new Error(
-          `unexpected Event: ${JSON.stringify(events.slice(since))}`
-        );
+      const got = await received();
+      expect(got.events.slice(since)).toEqual([]);
     },
     destroy,
     once: (event, listener) => void socket.once(event, listener),

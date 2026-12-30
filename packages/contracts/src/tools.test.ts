@@ -9,10 +9,13 @@ import {
 
 const hangul = /[ㄱ-ㆎ가-힣]/;
 
+const describedFields = z.object({
+  properties: z
+    .record(z.string(), z.object({ description: z.string().optional() }))
+    .optional(),
+});
 const inputSchemaOf = (tool: (typeof orgToolNames)[number]) =>
-  z.toJSONSchema(orgTools[tool].input, { io: "input" }) as {
-    properties?: Record<string, { description?: string }>;
-  };
+  describedFields.parse(z.toJSONSchema(orgTools[tool].input, { io: "input" }));
 
 describe("organization tool list", () => {
   it("describes every tool and every input field in English for the model", () => {
@@ -103,11 +106,11 @@ describe("record_artifact path rule", () => {
   };
 
   it("exports the NUL exclusion in the \\x00 form the target upstream accepts", () => {
-    const path = (
-      z.toJSONSchema(input) as {
-        properties: Record<string, Record<string, unknown>>;
-      }
-    ).properties.path!;
+    const { path } = z
+      .object({
+        properties: z.object({ path: z.looseObject({ pattern: z.string() }) }),
+      })
+      .parse(z.toJSONSchema(input)).properties;
     expect(path).toMatchObject({
       type: "string",
       minLength: 1,
@@ -115,7 +118,7 @@ describe("record_artifact path rule", () => {
       pattern: "^[^\\x00]*$",
     });
     expect(JSON.stringify(path.pattern)).toBe(String.raw`"^[^\\x00]*$"`);
-    expect(String(path.pattern)).not.toContain("\\0");
+    expect(path.pattern).not.toContain("\\0");
   });
 
   it("still refuses a real NUL and accepts ordinary, absolute, Korean and digit-zero paths", () => {

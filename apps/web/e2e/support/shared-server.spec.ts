@@ -18,7 +18,7 @@ async function runShared(
   owner: TieredOwner,
   failure: "none" | "body" | "setup"
 ) {
-  const stateFile = (folder: string) => path.join(folder, "state.json");
+  const stateFile = (dir: string) => path.join(dir, "state.json");
   const { code, output, folder, report } = await runPlaywright(owner, {
     config,
     prefix: "SHARED_SERVER_RUN_",

@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
+import { only } from "@babojubot/contracts/testing";
+import { listeningAddress } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -84,7 +86,7 @@ async function occupyPort() {
     { port: 0, host: "127.0.0.1" },
     "the port-taking server"
   );
-  return { port: (server.address() as net.AddressInfo).port };
+  return { port: listeningAddress(server).port };
 }
 
 const temporaryDataDir = () => acquireClusterFolder(owner);
@@ -107,8 +109,9 @@ describe("embedded Postgres port", () => {
         client.query<{ data_directory: string }>("show data_directory")
       )
     );
+    const { data_directory: served } = only(rows, "the served data folder");
     const directories = await owner.step("EMBEDDED_PORT_FS", async () => ({
-      served: fs.realpathSync(rows[0]!.data_directory),
+      served: fs.realpathSync(served),
       expected: fs.realpathSync(dataDir),
     }));
     expect(directories.served).toBe(directories.expected);

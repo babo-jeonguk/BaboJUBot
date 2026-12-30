@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { failureCode } from "@babojubot/contracts";
+import { only } from "@babojubot/contracts/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { needs, ownedTest } from "@babojubot/process/owned-test";
 import {
@@ -32,10 +32,9 @@ const windows = process.platform === "win32";
 function durationSecondsOf(stdout: string) {
   const lines = stdout
     .split("\n")
-    .filter((line) => line.startsWith("duration: "));
+    .filter((each) => each.startsWith("duration: "));
   assert.equal(lines.length, 1, stdout);
-  const [line] = lines;
-  assert.ok(line !== undefined, stdout);
+  const line = only(lines, "the duration line");
   const parsed = /^duration: (\d+)m(\d+)s$/.exec(line);
   assert.ok(parsed !== null, line);
   const seconds = Number(parsed[1]) * 60 + Number(parsed[2]);
@@ -467,29 +466,6 @@ ownedTest(
 // 파이프 버퍼보다 훨씬 큰 지침(8MB)을 읽지 않고 곧바로 끝나는 worker에 보내면 쓰기는 상대가 닫혀 반드시 실패한다(EPIPE 등).
 const bigBrief = "지침 한 줄입니다.\n".repeat(400_000);
 
-// 도구가 만나는 쓰기 실패와 같은 실패를 직접 일으켜 플랫폼이 정한 errno를 얻는다. 쓰기가 성공하면 그 자리에서 실패한다.
-async function briefWriteErrno(owner: TieredOwner) {
-  const child = owner.ownChild(() =>
-    spawn(process.execPath, ["-e", ""], {
-      stdio: ["pipe", "ignore", "ignore"],
-    })
-  );
-  const { stdin } = child;
-  assert.ok(stdin, "the child's standard input is not piped");
-  const error = await owner.step(
-    "SCRIPT_CHILD_INPUT_REFUSED",
-    () =>
-      new Promise<Error | undefined>((resolve) => {
-        stdin.on("error", resolve);
-        stdin.end(bigBrief, (failed?: Error | null) =>
-          resolve(failed ?? undefined)
-        );
-      })
-  );
-  assert.ok(error, "writing to a child that read nothing did not fail");
-  return failureCode(error);
-}
-
 /** 단계를 남기지 않은 실행의 요약 전체(가짜 worker는 단계·토큰·파일을 남기지 않는다). */
 const stepFreeSummary = (
   f: { dir: string },
@@ -515,6 +491,27 @@ const stepFreeSummary = (
     report: "",
   });
 
+// 읽을 쪽이 사라진 쓰기의 이름은 하나가 아니다. Windows는 파이프가 끊긴 때(EOF, 쓰기 전이면 EPIPE)와 Node가 끝난 자식의 입력을 먼저
+// 닫은 때(ECANCELED)가 다르고, socket은 보내는 도중에 끊기면 EPIPE 대신 ECONNRESET(Linux)이나 ENOTCONN(macOS)이다.
+const readerGoneErrnos = windows
+  ? ["EOF", "EPIPE", "ECANCELED"]
+  : ["EPIPE", process.platform === "darwin" ? "ENOTCONN" : "ECONNRESET"];
+
+/** 읽을 쪽이 사라져 지침을 못 보낸 실행이 낼 수 있는 요약 전체들. */
+const unsentSummaries = (
+  f: { dir: string },
+  attempts: number,
+  durationSeconds: number
+) =>
+  readerGoneErrnos.map((errno) =>
+    stepFreeSummary(
+      f,
+      { code: "BRIEF_UNSENT", send: { code: "WRITE_FAILED", errno } },
+      attempts,
+      durationSeconds
+    )
+  );
+
 ownedTest(
   "a runner whose brief cannot be sent ends with exit code 4 and the reason, not as an error event",
   "process",
@@ -522,7 +519,6 @@ ownedTest(
     const f = await fixture(owner, { skipInput: "1,2" });
     const brief = path.join(f.dir, "brief.md");
     writeFileSync(brief, bigBrief);
-    const errno = await briefWriteErrno(owner);
     const run = runner(owner, f, 10, ["--brief", brief]);
     assert.deepEqual(
       await run.ended(),
@@ -530,11 +526,7 @@ ownedTest(
       run.output()
     );
     assert.equal(run.stderr(), "", run.output());
-    const status: Outcome = {
-      code: "BRIEF_UNSENT",
-      send: { code: "WRITE_FAILED", errno },
-    };
-    assert.equal(run.stdout(), stepFreeSummary(f, status, 2, 0), run.output());
+    assert.ok(unsentSummaries(f, 2, 0).includes(run.stdout()), run.output());
   }
 );
 
@@ -607,7 +599,6 @@ ownedTest(
     const f = await fixture(owner, { ignoreInput: true, ready: true });
     const brief = path.join(f.dir, "brief.md");
     writeFileSync(brief, bigBrief);
-    const errno = await briefWriteErrno(owner);
     const run = runner(owner, f, 10, ["--brief", brief]);
     await f.lifelines.connected("ready");
     run.advance(10 * 60_000);
@@ -617,15 +608,7 @@ ownedTest(
       run.output()
     );
     assert.equal(run.stderr(), "", run.output());
-    const status: Outcome = {
-      code: "BRIEF_UNSENT",
-      send: { code: "WRITE_FAILED", errno },
-    };
-    assert.equal(
-      run.stdout(),
-      stepFreeSummary(f, status, 1, 600),
-      run.output()
-    );
+    assert.ok(unsentSummaries(f, 1, 600).includes(run.stdout()), run.output());
     assert.equal(readFileSync(f.launches, "utf8"), "launch\n");
   }
 );

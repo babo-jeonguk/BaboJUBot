@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
@@ -26,19 +27,11 @@ declare module "@babojubot/process/test-support" {
   }
 }
 
-const owner = testFolders({ tier: "quick" });
+const folders = testFolders({ tier: "quick" });
 
 // 계약 시험(runtime-contract.ts)의 반환 뒤 판정을 그 밖의 작은 단위로 떼어, 결함 사례가 정확한 이유로 걸리는지 본다.
 
-function deferred<T = void>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((ok, fail) => {
-    resolve = ok;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
+const deferred = <T = void>() => Promise.withResolvers<T>();
 
 function fakeTree(
   start: Promise<
@@ -194,7 +187,9 @@ describe("judging a run when it returns", () => {
     const open = fakeTree(Promise.resolve({ kind: "running" }));
     const never = fakeTree(Promise.resolve({ kind: "running" }));
     const trees = [open.tree, never.tree];
-    const watched = processPackage(() => trees.shift()!);
+    const watched = processPackage(() =>
+      present(trees.shift(), "a tree to launch")
+    );
     const first = runAs(owner, () => watched.launchTree());
     runAs(owner, () => watched.launchTree());
     const stopping = first.stop();
@@ -493,12 +488,12 @@ describe("judging a run at its owner's cleanup", () => {
     });
 
   async function judging() {
-    const rounds = testedRoundsOn(owner, manualClock(), "quick");
+    const rounds = testedRoundsOn(folders, manualClock(), "quick");
     const folder = await rounds.owner.within(
       rounds.owner.make("program-watch-"),
       "PROGRAM_WATCH_FOLDER"
     );
-    owner.adopt(folder);
+    folders.adopt(folder);
     return { rounds, folder };
   }
 

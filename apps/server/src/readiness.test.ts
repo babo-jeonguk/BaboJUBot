@@ -3,6 +3,7 @@ import type {
   ProviderConnection,
   ProviderReadinessCheck,
 } from "@babojubot/contracts";
+import { TestEvidenceFailure, present } from "@babojubot/contracts/testing";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it, vi } from "vitest";
@@ -36,6 +37,9 @@ const notReady: ProviderReadinessCheck = {
   reason: "credentials_invalid",
 };
 
+const notExecuted = () =>
+  new TestEvidenceFailure({ code: "UNEXPECTED_CALL", what: "execute" });
+
 /**
  * 연결 `p`의 첫 저장은 `gate`를 열 때까지 붙잡아 두고, 부른 차례를 남기는 가짜 저장. 다른 연결 `q`는 저장 차례를 기다리지
  * 않으므로, 그 저장이 시작되면(`otherSaving`) 그보다 먼저 시작한 `p`의 확인도 저장 차례를 정하는 자리까지 왔다.
@@ -57,7 +61,7 @@ const fakes = () => {
     adapter: {
       ...fakeDeclarations(),
       async execute() {
-        throw new Error("unused");
+        throw notExecuted();
       },
       checkReadiness,
     },
@@ -77,7 +81,9 @@ const fakes = () => {
     calls,
     otherSaving,
     connections: [
-      connection("p", async () => results.shift()!),
+      connection("p", async () =>
+        present(results.shift(), "the next scripted check")
+      ),
       connection("q", async () => ready),
     ],
     save,
@@ -148,7 +154,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       adapter: {
         ...fakeDeclarations(),
         async execute() {
-          throw new Error("unused");
+          throw notExecuted();
         },
         checkReadiness,
       },
@@ -239,7 +245,9 @@ describe("ReadinessMonitor with the isolation safety check", () => {
     expect(stopped?.aborted).toBe(true);
     const order: string[] = [];
     const ended = owner.observe(
-      lateWork.ended().then((left) => order.push(`ended ${left.length}`)),
+      lateWork
+        .ended()
+        .then((unfinished) => order.push(`ended ${unfinished.length}`)),
       "the end of the late check"
     );
     await owner.wait(result.arrived, "READINESS_SAFETY_STARTED");
@@ -258,9 +266,7 @@ describe("ReadinessMonitor with the isolation safety check", () => {
       async () => null,
       (signal) =>
         new Promise((_resolve, reject) => {
-          signal.addEventListener("abort", () =>
-            reject(signal.reason as Error)
-          );
+          signal.addEventListener("abort", () => reject(signal.reason));
           running.fire();
         })
     );
@@ -281,12 +287,13 @@ describe("ReadinessMonitor with the isolation safety check", () => {
     async (late) => {
       const running = owner.signal();
       const failing = owner.gate();
+      const injected = Object.assign(new Error("text of the other side"), {
+        code: "ECONNRESET",
+      });
       const fail = async () => {
         running.fire();
         await failing.wait(neverAborted);
-        throw Object.assign(new Error("text of the other side"), {
-          code: "ECONNRESET",
-        });
+        throw injected;
       };
       const warned = watchDiagnostics(owner, "warn");
       const safety = late.startsWith("safety");

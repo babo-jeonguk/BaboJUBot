@@ -12,8 +12,6 @@ declare module "@babojubot/process/test-support" {
     SCRIPT_CHILD_EXIT: Record<string, never>;
     /** 시험이 띄운 자식 프로그램이 떴는지 관찰. */
     SCRIPT_CHILD_SPAWN: Record<string, never>;
-    /** 읽지 않고 끝난 자식에 쓴 입력이 실패하기까지. */
-    SCRIPT_CHILD_INPUT_REFUSED: Record<string, never>;
     /** 장면이 명령의 연결을 듣기 시작할 때까지. */
     SCENE_COMMANDS_READY: Record<string, never>;
     /** 장면이 시킨 명령이 그 장면에 연결할 때까지. */

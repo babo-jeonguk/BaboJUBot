@@ -67,7 +67,13 @@ import {
   type LifecycleStage,
   type PathParams,
 } from "@babojubot/contracts";
-import { answered, replyOf, type Reply } from "@babojubot/contracts/testing";
+import {
+  answered,
+  only,
+  present,
+  replyOf,
+  type Reply,
+} from "@babojubot/contracts/testing";
 import { expectStored } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
@@ -78,7 +84,6 @@ import {
   callOk,
   refusalScene,
   researchRecords,
-  type ResearchRecord,
 } from "./refusal-scene.ts";
 import {
   announcedEvents,
@@ -103,23 +108,40 @@ import { serveTest, type ServedTest } from "./support.ts";
 
 const owner = testFolders({ tier: "process" });
 
-type RecordName =
-  | "organization"
-  | "agent"
-  | "lead"
-  | "copy"
-  | "conversation"
-  | "message"
-  | "editable"
-  | "withdrawable"
-  | "sendable"
-  | "run"
-  | "approval"
-  | "submission"
-  | ResearchRecord;
+const recordNames = [
+  "organization",
+  "agent",
+  "lead",
+  "copy",
+  "conversation",
+  "message",
+  "editable",
+  "withdrawable",
+  "sendable",
+  "run",
+  "approval",
+  "submission",
+  "memory",
+  "problem",
+  "discarded",
+  "task",
+  "finishedTask",
+  "linkedTask",
+  "unlinkedTask",
+  "artifact",
+  "figure",
+  "orphan",
+  "branch",
+  "child",
+  "spare",
+] as const;
+type RecordName = (typeof recordNames)[number];
 type Records = Record<RecordName, string>;
+/** 이름마다 기록이 있는지 확인한 것. */
+const allRecords = (records: Partial<Records>): Records =>
+  z.record(z.enum(recordNames), z.string()).parse(records);
 const its = <N extends RecordName>(name: N) => new RecordRef(name);
-const organization = its("organization");
+const itsOrganization = its("organization");
 
 type StageAnswer =
   | "succeeds"
@@ -128,7 +150,7 @@ type StageAnswer =
   | "already_decided"
   /** 단계가 닫지 않았지만 그 단계에는 가리킬 기록이 아직 없다. */
   | "not_found";
-const open = {
+const always = {
   goal_setting: "succeeds",
   planning: "succeeds",
   awaiting_approval: "succeeds",
@@ -139,24 +161,24 @@ const open = {
   stopped: "succeeds",
 } as const;
 const stageAnswers = {
-  "every stage": open,
+  "every stage": always,
   "every stage, once an approval is requested": {
-    ...open,
+    ...always,
     goal_setting: "not_found",
     planning: "not_found",
   },
   "every stage, on records that research makes": {
-    ...open,
+    ...always,
     goal_setting: "not_found",
     planning: "not_found",
     awaiting_approval: "not_found",
   },
   "until the organization closes": {
-    ...open,
+    ...always,
     completed: "organization_closed",
     stopped: "organization_closed",
   },
-  "until final completion": { ...open, completed: "organization_closed" },
+  "until final completion": { ...always, completed: "organization_closed" },
   "from the initial approval until the organization closes": {
     goal_setting: "stage_closed",
     planning: "stage_closed",
@@ -180,7 +202,7 @@ const stageAnswers = {
 } satisfies Record<string, Record<LifecycleStage, StageAnswer>>;
 
 type Body = { schema: z.ZodType; sample: unknown };
-const body = <S extends z.ZodType>(
+const bodyOf = <S extends z.ZodType>(
   schema: S,
   sample: Sample<z.input<S>, RecordName>
 ): Body => ({ schema, sample });
@@ -215,13 +237,13 @@ type RouteRow<K extends OwnerRouteKey> = {
     ? OrganizationWrite
     : PlatformWrite);
 
-const command = {
-  body: body(emptyCommandInputSchema, {}),
+const commandRow = {
+  body: bodyOf(emptyCommandInputSchema, {}),
   judges: "input first",
   success: 200,
 } as const;
 const agentWrite = {
-  path: { id: organization, agentId: its("agent") },
+  path: { id: itsOrganization, agentId: its("agent") },
   reply: agentDetailSchema,
   judges: "input first",
   success: 200,
@@ -238,9 +260,9 @@ const sending = {
   success: 201,
 } as const;
 const platform = { path: {} } as const;
-const inOrganization = { path: { id: organization } } as const;
+const inOrganization = { path: { id: itsOrganization } } as const;
 const copyPath = {
-  id: organization,
+  id: itsOrganization,
   agentId: its("lead"),
   copyId: its("copy"),
 } as const;
@@ -256,7 +278,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "POST /api/organizations": {
     ...platform,
     reply: organizationDetailSchema,
-    body: body(createOrganizationInputSchema, {
+    body: bodyOf(createOrganizationInputSchema, {
       name: "새 조직",
       goal: "목표",
     }),
@@ -289,7 +311,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "PUT /api/providers/defaults": {
     ...platform,
     reply: providerSettingsSchema,
-    body: body(updateProviderDefaultsInputSchema, {
+    body: bodyOf(updateProviderDefaultsInputSchema, {
       leadDefault: fakeModel,
       workerDefault: fakeModel,
     }),
@@ -299,14 +321,14 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "PUT /api/providers/isolation": {
     ...platform,
     reply: providerSettingsSchema,
-    body: body(updateIsolationInputSchema, { isolated: false }),
+    body: bodyOf(updateIsolationInputSchema, { isolated: false }),
     judges: "input first",
     success: 200,
   },
   "PUT /api/providers/:providerId/limit": {
     path: { providerId: "fake" },
     reply: providerSettingsSchema,
-    body: body(updateProviderLimitInputSchema, { maxConcurrentRuns: 2 }),
+    body: bodyOf(updateProviderLimitInputSchema, { maxConcurrentRuns: 2 }),
     judges: "input first",
     success: 200,
   },
@@ -327,9 +349,9 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
 
   "PUT /api/organizations/:id/inbox/:kind/:sourceId": {
-    path: { id: organization, kind: "approval", sourceId: its("approval") },
+    path: { id: itsOrganization, kind: "approval", sourceId: its("approval") },
     reply: inboxItemStateSchema,
-    body: body(updateInboxItemInputSchema, { read: true }),
+    body: bodyOf(updateInboxItemInputSchema, { read: true }),
     judges: "input first",
     open: "every stage, once an approval is requested",
     success: 200,
@@ -347,7 +369,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "PUT /api/organizations/:id/network-policy": {
     ...inOrganization,
     reply: networkPolicySchema,
-    body: body(updateNetworkPolicyInputSchema, {
+    body: bodyOf(updateNetworkPolicyInputSchema, {
       destinations: [{ host: "example.com", port: 443 }],
     }),
     judges: "input first",
@@ -357,52 +379,52 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "PUT /api/organizations/:id/approval-policy": {
     ...inOrganization,
     reply: organizationSchema,
-    body: body(updateApprovalPolicyInputSchema, { publishToGitHub: true }),
+    body: bodyOf(updateApprovalPolicyInputSchema, { publishToGitHub: true }),
     judges: "input first",
     open: "every stage",
     success: 200,
   },
   "POST /api/organizations/:id/pause": {
     ...inOrganization,
-    ...command,
+    ...commandRow,
     reply: organizationSchema,
     open: "until the organization closes",
   },
   "POST /api/organizations/:id/resume": {
     ...inOrganization,
-    ...command,
+    ...commandRow,
     reply: organizationSchema,
     open: "until the organization closes",
   },
   "POST /api/organizations/:id/stop": {
     ...inOrganization,
-    ...command,
+    ...commandRow,
     reply: organizationSchema,
     open: "until final completion",
   },
   "POST /api/organizations/:id/agents/:agentId/pause": {
     ...agentWrite,
-    ...command,
+    ...commandRow,
     open: "until the organization closes",
   },
   "POST /api/organizations/:id/agents/:agentId/resume": {
     ...agentWrite,
-    ...command,
+    ...commandRow,
     open: "until the organization closes",
   },
   "POST /api/organizations/:id/agents/:agentId/interrupt": {
     ...agentWrite,
-    ...command,
+    ...commandRow,
     open: "until the organization closes",
   },
   "POST /api/organizations/:id/agents/:agentId/recover": {
     ...agentWrite,
-    ...command,
+    ...commandRow,
     open: "until the organization closes",
   },
   "PUT /api/organizations/:id/agents/:agentId/heartbeat": {
     ...agentWrite,
-    body: body(updateHeartbeatInputSchema, {
+    body: bodyOf(updateHeartbeatInputSchema, {
       enabled: true,
       intervalMinutes: 60,
     }),
@@ -410,12 +432,12 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
   "PUT /api/organizations/:id/agents/:agentId/provider": {
     ...agentWrite,
-    body: body(providerChoiceSchema, fakeModel),
+    body: bodyOf(providerChoiceSchema, fakeModel),
     open: "until the organization closes",
   },
   "PATCH /api/organizations/:id/agents/:agentId": {
     ...agentWrite,
-    body: body(updateAgentProfileInputSchema, { name: "새 이름" }),
+    body: bodyOf(updateAgentProfileInputSchema, { name: "새 이름" }),
     open: "every stage",
   },
   "GET /api/organizations/:id/dashboard": {
@@ -437,27 +459,27 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     ...inOrganization,
     ...sending,
     reply: startConversationResultSchema,
-    body: body(sendOwnerMessageInputSchema, { body: "새 대화" }),
+    body: bodyOf(sendOwnerMessageInputSchema, { body: "새 대화" }),
   },
   "GET /api/organizations/:id/conversations/:conversationId/messages": {
-    path: { id: organization, conversationId: its("conversation") },
+    path: { id: itsOrganization, conversationId: its("conversation") },
     reply: conversationPageSchema,
     shows: ["conversation", "message"],
   },
   "GET /api/organizations/:id/conversations/:conversationId/queued-messages": {
-    path: { id: organization, conversationId: its("conversation") },
+    path: { id: itsOrganization, conversationId: its("conversation") },
     reply: conversationMessageListSchema,
     shows: ["conversation", "editable", "withdrawable", "sendable"],
   },
   "POST /api/organizations/:id/conversations/:conversationId/messages": {
     ...sending,
-    path: { id: organization, conversationId: its("conversation") },
-    body: body(sendOwnerMessageInputSchema, { body: "말" }),
+    path: { id: itsOrganization, conversationId: its("conversation") },
+    body: bodyOf(sendOwnerMessageInputSchema, { body: "말" }),
   },
   "PUT /api/organizations/:id/conversations/:conversationId/read": {
-    path: { id: organization, conversationId: its("conversation") },
+    path: { id: itsOrganization, conversationId: its("conversation") },
     reply: conversationSummaryListSchema,
-    body: body(markConversationReadInputSchema, {
+    body: bodyOf(markConversationReadInputSchema, {
       upToMessageId: its("message"),
     }),
     judges: "input first",
@@ -477,25 +499,25 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "POST /api/organizations/:id/messages": {
     ...inOrganization,
     ...sending,
-    body: body(sendOwnerMessageInputSchema, { body: "말" }),
+    body: bodyOf(sendOwnerMessageInputSchema, { body: "말" }),
   },
   "POST /api/organizations/:id/messages/:messageId/edit": {
-    path: { id: organization, messageId: its("editable") },
+    path: { id: itsOrganization, messageId: its("editable") },
     reply: conversationMessageSchema,
-    body: body(editQueuedMessageInputSchema, { body: "고친 말" }),
+    body: bodyOf(editQueuedMessageInputSchema, { body: "고친 말" }),
     judges: "input first",
     open: "until the organization closes",
     success: 200,
   },
   "POST /api/organizations/:id/messages/:messageId/withdraw": {
-    ...command,
-    path: { id: organization, messageId: its("withdrawable") },
+    ...commandRow,
+    path: { id: itsOrganization, messageId: its("withdrawable") },
     reply: conversationMessageSchema,
     open: "every stage",
   },
   "POST /api/organizations/:id/messages/:messageId/send-now": {
-    ...command,
-    path: { id: organization, messageId: its("sendable") },
+    ...commandRow,
+    path: { id: itsOrganization, messageId: its("sendable") },
     reply: conversationMessageSchema,
     open: "until the organization closes",
   },
@@ -505,24 +527,24 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     shows: ["run"],
   },
   "GET /api/organizations/:id/runs/:runId": {
-    path: { id: organization, runId: its("run") },
+    path: { id: itsOrganization, runId: its("run") },
     reply: runDetailSchema,
     shows: ["run"],
   },
   "GET /api/organizations/:id/agents/:agentId": {
-    path: { id: organization, agentId: its("agent") },
+    path: { id: itsOrganization, agentId: its("agent") },
     reply: agentDetailSchema,
     shows: ["agent"],
   },
   "GET /api/organizations/:id/agents/:agentId/instructions": {
-    path: { id: organization, agentId: its("agent") },
+    path: { id: itsOrganization, agentId: its("agent") },
     reply: agentInstructionsSchema,
     shows: ["agent"],
   },
   "PUT /api/organizations/:id/agents/:agentId/instructions/:copyId": {
     path: copyPath,
     reply: instructionCopySchema,
-    body: body(editInstructionCopyInputSchema, {
+    body: bodyOf(editInstructionCopyInputSchema, {
       content: "고친 지침",
       expectedRevision: 1,
     }),
@@ -552,14 +574,14 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     shows: ["task", "finishedTask", "linkedTask", "unlinkedTask"],
   },
   "GET /api/organizations/:id/tasks/:taskId": {
-    path: { id: organization, taskId: its("task") },
+    path: { id: itsOrganization, taskId: its("task") },
     reply: taskDetailSchema,
     shows: ["task", "artifact", "figure"],
   },
   "POST /api/organizations/:id/tasks/:taskId/comments": {
-    path: { id: organization, taskId: its("task") },
+    path: { id: itsOrganization, taskId: its("task") },
     reply: taskCommentSchema,
-    body: body(addTaskCommentInputSchema, { body: "댓글" }),
+    body: bodyOf(addTaskCommentInputSchema, { body: "댓글" }),
     judges: "input first",
     open: "every stage, on records that research makes",
     success: 201,
@@ -570,7 +592,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     shows: ["artifact", "figure"],
   },
   "GET /api/organizations/:id/artifacts/:artifactId": {
-    path: { id: organization, artifactId: its("artifact") },
+    path: { id: itsOrganization, artifactId: its("artifact") },
     reply: artifactSchema,
     shows: ["artifact"],
   },
@@ -580,14 +602,14 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     shows: ["problem", "discarded", "orphan", "branch", "child", "spare"],
   },
   "GET /api/organizations/:id/research-nodes/:nodeId": {
-    path: { id: organization, nodeId: its("child") },
+    path: { id: itsOrganization, nodeId: its("child") },
     reply: researchNodeDetailSchema,
     shows: ["child", "problem"],
   },
   "POST /api/organizations/:id/research-nodes": {
     ...inOrganization,
     ...mapEdit,
-    body: body(createResearchNodeInputSchema, {
+    body: bodyOf(createResearchNodeInputSchema, {
       kind: "experiment",
       title: "새 노드",
       parentNodeId: its("problem"),
@@ -596,14 +618,14 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   },
   "PATCH /api/organizations/:id/research-nodes/:nodeId": {
     ...mapEdit,
-    path: { id: organization, nodeId: its("child") },
-    body: body(updateResearchNodeInputSchema, { title: "고친 제목" }),
+    path: { id: itsOrganization, nodeId: its("child") },
+    body: bodyOf(updateResearchNodeInputSchema, { title: "고친 제목" }),
     success: 200,
   },
   "POST /api/organizations/:id/research-nodes/:nodeId/parent": {
     ...mapEdit,
-    path: { id: organization, nodeId: its("child") },
-    body: body(changeResearchNodeParentInputSchema, {
+    path: { id: itsOrganization, nodeId: its("child") },
+    body: bodyOf(changeResearchNodeParentInputSchema, {
       parentNodeId: its("branch"),
     }),
     success: 200,
@@ -611,7 +633,7 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
   "POST /api/organizations/:id/research-links": {
     ...inOrganization,
     ...mapEdit,
-    body: body(addResearchLinkInputSchema, {
+    body: bodyOf(addResearchLinkInputSchema, {
       sourceNodeId: its("child"),
       targetNodeId: its("problem"),
       kind: "supports",
@@ -620,14 +642,14 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     success: 201,
   },
   "POST /api/organizations/:id/research-nodes/:nodeId/discard": {
-    ...command,
+    ...commandRow,
     ...mapEdit,
-    path: { id: organization, nodeId: its("spare") },
+    path: { id: itsOrganization, nodeId: its("spare") },
   },
   "POST /api/organizations/:id/research-nodes/:nodeId/restore": {
-    ...command,
+    ...commandRow,
     ...mapEdit,
-    path: { id: organization, nodeId: its("discarded") },
+    path: { id: itsOrganization, nodeId: its("discarded") },
   },
   "GET /api/organizations/:id/approvals": {
     ...inOrganization,
@@ -635,14 +657,14 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     shows: ["approval"],
   },
   "GET /api/organizations/:id/approvals/:approvalId": {
-    path: { id: organization, approvalId: its("approval") },
+    path: { id: itsOrganization, approvalId: its("approval") },
     reply: approvalSchema,
     shows: ["approval"],
   },
   "POST /api/organizations/:id/approvals/:approvalId/decision": {
-    path: { id: organization, approvalId: its("approval") },
+    path: { id: itsOrganization, approvalId: its("approval") },
     reply: approvalSchema,
-    body: body(decideApprovalInputSchema, { decision: "approve" }),
+    body: bodyOf(decideApprovalInputSchema, { decision: "approve" }),
     judges: "input first",
     open: "every stage, once an approval is requested",
     success: 200,
@@ -653,14 +675,14 @@ const routes: { [K in OwnerRouteKey]: RouteRow<K> } = {
     shows: ["submission"],
   },
   "GET /api/organizations/:id/results/:submissionId": {
-    path: { id: organization, submissionId: its("submission") },
+    path: { id: itsOrganization, submissionId: its("submission") },
     reply: resultSubmissionSchema,
     shows: ["submission"],
   },
   "POST /api/organizations/:id/results/:submissionId/decision": {
-    path: { id: organization, submissionId: its("submission") },
+    path: { id: itsOrganization, submissionId: its("submission") },
     reply: resultSubmissionSchema,
-    body: body(decideResultInputSchema, {
+    body: bodyOf(decideResultInputSchema, {
       decision: "request_changes",
       note: "근거를 더해 주세요",
     }),
@@ -715,10 +737,12 @@ type AnyRow = {
   open?: keyof typeof stageAnswers;
   body?: Body;
 };
-const rows = ownerRoutes.map((route) => ({
-  route,
-  row: routes[route] as AnyRow,
-}));
+const rows = ownerRoutes.map(
+  (route): { route: OwnerRouteKey; row: AnyRow } => ({
+    route,
+    row: routes[route],
+  })
+);
 const sampleOf = ({ path, body }: AnyRow) => ({
   path,
   ...(body && { body: body.sample }),
@@ -734,13 +758,18 @@ const reads = rows.flatMap(({ route, row }) =>
   row.shows ? [{ route, row, shows: row.shows }] : []
 );
 
-type Input = { path: Record<string, string>; body?: unknown };
+const inputSchema = z.object({
+  path: z.record(z.string(), z.string()),
+  body: z.unknown().optional(),
+});
 function addressed(route: OwnerRouteKey, input: unknown) {
-  const { path, body } = input as Input;
+  const { path, body } = inputSchema.parse(input);
   const [method = "", template = ""] = route.split(" ");
   return {
     method,
-    path: template.replace(/:(\w+)/g, (_, name: string) => path[name]!),
+    path: template.replace(/:(\w+)/g, (_, name: string) =>
+      present(path[name], `the ${name} of ${route}`)
+    ),
     body,
   };
 }
@@ -750,10 +779,9 @@ function send(t: ServedTest, route: OwnerRouteKey, input: unknown) {
 }
 
 /** 표의 옳은 입력. 아직 없는 기록은 없는 ID로 부른다. */
-const validInput = (row: AnyRow, records: Partial<Records>) =>
-  filled<RecordName>(
-    sampleOf(row),
-    ({ name }) => records[name] ?? randomUUID()
+const validInput = (row: AnyRow, records: Partial<Record<string, string>>) =>
+  inputSchema.parse(
+    filled(sampleOf(row), ({ name }) => records[name] ?? randomUUID())
   );
 
 /** 옳은 입력은 성공하고 그 경로의 계약대로 답한다. 답을 돌려준다. */
@@ -804,7 +832,11 @@ async function newOrganization(
     case "completed":
     case "stopped": {
       const { id, agents } = await helpers.create(name);
-      return { id, leadId: agents[0]!.id, name };
+      return {
+        id,
+        leadId: only(agents, "the Lead of the new organization").id,
+        name,
+      };
     }
   }
 }
@@ -827,9 +859,12 @@ async function reach(
   // 붙잡은 실행 시도가 끝난 뒤의 깨우기는 맥락만 읽고 끝난다.
   agents.queue(leadId, ...Array.from({ length: 6 }, () => idle));
   const pendingApproval = async () =>
-    (await get(`${url}/approvals`, approvalSummaryListSchema)).find(
-      ({ status }) => status === "pending"
-    )!.id;
+    only(
+      (await get(`${url}/approvals`, approvalSummaryListSchema)).filter(
+        ({ status }) => status === "pending"
+      ),
+      "the pending approval"
+    ).id;
 
   const planned = async () => {
     const { copies } = await get(
@@ -840,7 +875,7 @@ async function reach(
       organization: id,
       agent: leadId,
       lead: leadId,
-      copy: copies[0]!.id,
+      copy: present(copies[0], "an instruction copy of the Lead").id,
       conversation: await conversationOf(id),
       message,
       editable: await queued(),
@@ -876,7 +911,10 @@ async function reach(
     await callOk(t, caller, "add_worker", { role: "researcher" }, 202);
     return {
       ...records,
-      agent: team.find(({ role }) => role === "worker")!.id,
+      agent: present(
+        team.find(({ role }) => role === "worker"),
+        "a Worker of the approved team"
+      ).id,
       approval: await pendingApproval(),
       ...(await researchRecords(t, caller, name)),
     };
@@ -887,11 +925,11 @@ async function reach(
       summary: `${name}의 결과`,
       artifactIds: [records.artifact],
     });
-    const [submission] = await get(
-      `${url}/results`,
-      resultSubmissionSummaryListSchema
+    const submission = only(
+      await get(`${url}/results`, resultSubmissionSummaryListSchema),
+      "the submitted result"
     );
-    return { ...records, submission: submission!.id } satisfies Records;
+    return { ...records, submission: submission.id } satisfies Records;
   };
   const commanded = async (command: "pause" | "stop") => {
     const records = await reviewed();
@@ -1002,7 +1040,7 @@ it("judges the input or the target first when both are wrong, and stores nothing
     [
       ...rows.flatMap(({ route, row }) => {
         const first = row.judges && firstAnswers[row.judges];
-        const { path } = validInput(row, {}) as Input;
+        const { path } = validInput(row, {});
         return first
           ? [
               () =>
@@ -1047,7 +1085,7 @@ it.each(lifecycleStages)(
     const succeed = (line: (typeof rows)[number], records: Partial<Records>) =>
       calledIn(
         t,
-        records.organization!,
+        present(records.organization, "the organization of the stage"),
         stage,
         { what: line.route, moves: moves(line.route) },
         () => expectSuccess(t, line, records)
@@ -1075,7 +1113,7 @@ it.each(lifecycleStages)(
             line.route,
             await succeed(line, records),
             line.shows,
-            records as Records,
+            allRecords(records),
             []
           );
       for (const line of succeeding
@@ -1104,7 +1142,7 @@ it("refuses another organization's records as unknown ones, and reads only its o
       organization,
       "result_review"
     );
-    return { records: records as Records, release };
+    return { records: allRecords(records), release };
   };
   const a = await prepare(own);
   const b = await prepare(foreign);
@@ -1115,7 +1153,7 @@ it("refuses another organization's records as unknown ones, and reads only its o
     const sample = sampleOf(row);
     // 조직만 가리키는 경로에서 다른 조직의 주소는 그 조직을 부르는 옳은 요청이다.
     const onlyAddress = refsIn(sample).length === 1;
-    const { path } = validInput(row, a.records) as Input;
+    const { path } = validInput(row, a.records);
     return [
       ...strangers<RecordName>(
         sample,
@@ -1124,12 +1162,15 @@ it("refuses another organization's records as unknown ones, and reads only its o
         "organization"
       ).filter(
         ({ input }) =>
-          !(onlyAddress && (input as Input).path.id === b.records.organization)
+          !(
+            onlyAddress &&
+            inputSchema.parse(input).path.id === b.records.organization
+          )
       ),
-      ...refsIn<RecordName>(row.path).map(({ at }) => ({
+      ...refsIn(row.path).map(({ at }) => ({
         what: `a malformed ${at}`,
         input: {
-          ...(validInput(row, a.records) as Input),
+          ...validInput(row, a.records),
           path: { ...path, [at]: "not-a-uuid" },
         },
       })),
@@ -1138,7 +1179,7 @@ it("refuses another organization's records as unknown ones, and reads only its o
             {
               what: "another agent of the organization than the copy's",
               input: {
-                ...(validInput(row, a.records) as Input),
+                ...validInput(row, a.records),
                 path: { ...path, agentId: a.records.agent },
               },
             },

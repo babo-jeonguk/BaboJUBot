@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -46,7 +47,7 @@ async function program(
     )
   );
   await lifelines.connected(name);
-  return { pid: child.pid!, name };
+  return { pid: present(child.pid, "the program's process number"), name };
 }
 
 /** 표식을 지닌 프로그램 둘과, 비슷하지만 지니지 않은 프로그램들. */

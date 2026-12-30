@@ -24,17 +24,17 @@ describe(
         const other = await leftovers.start("");
         await other.left;
         const unrelated = await leftovers.unrelated();
-        const { run, left, names, lifelines, killLeader } =
+        const { finished, left, names, lifelines, killLeader } =
           await leftovers.start("");
         await left;
         killLeader();
-        await leftovers.finished(run);
+        await finished();
         await leftovers.stopped(lifelines, names.child, names.grandchild);
         await other.lifelines.answers(other.names.child);
         await other.lifelines.answers(other.names.grandchild);
         await unrelated.answers();
-        other.run.end();
-        await leftovers.finished(other.run);
+        other.cancel();
+        await other.finished();
         await leftovers.stopped(
           other.lifelines,
           other.names.child,

@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import {
   chmod,
   lstat,
@@ -28,7 +29,6 @@ import type { ContainerSettings } from "./container.ts";
 import { createOpenCodeProvider as unownedOpenCodeProvider } from "./opencode.ts";
 import { unwritableByMode } from "@babojubot/process/test-support";
 import {
-  required,
   request,
   antigravityCallLimits,
   claudeCallLimits,
@@ -299,11 +299,16 @@ describe.each(connections)(
         const [mountsA, mountsB] = await env.runMounts();
         const product = (mounts: string[] | undefined) =>
           (mounts ?? [])
-            .map((mount) => /source=([^,]+)/.exec(mount)![1]!)
+            .map((mount) =>
+              present(
+                /source=([^,]+)/.exec(mount)?.[1],
+                `the source of ${mount}`
+              )
+            )
             .filter(
-              (source) =>
-                inside(path.join(env.root, "providers"), source) ||
-                inside(path.join(env.root, "product-homes"), source)
+              (from) =>
+                inside(path.join(env.root, "providers"), from) ||
+                inside(path.join(env.root, "product-homes"), from)
             );
         const homeOf = (organization: string) =>
           path.join(
@@ -397,7 +402,7 @@ describe("Claude", () => {
     });
     const organizationId = crypto.randomUUID();
     await folders.within(
-      required(provider.adapter, "precompact")(
+      provider.adapter.precompact(
         {
           session: {
             id: "session-one",
@@ -577,16 +582,12 @@ describe("OpenCode", () => {
     );
     expect(result.stopReason).toBe("completed");
     expect(
-      await folders.step(
-        "ORGANIZATION_FOLDERS_IO",
-        async (): Promise<unknown> =>
-          JSON.parse(
-            await readFile(
-              path.join(data, "synthetic-credentials.json"),
-              "utf8"
-            )
-          )
-      )
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        const saved: unknown = JSON.parse(
+          await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
+        );
+        return saved;
+      })
     ).toEqual([login]);
     expect(
       await folders.step("ORGANIZATION_FOLDERS_IO", () =>
@@ -634,16 +635,12 @@ describe("OpenCode", () => {
     );
     expect(result.stopReason).toBe("completed");
     expect(
-      await folders.step(
-        "ORGANIZATION_FOLDERS_IO",
-        async (): Promise<unknown> =>
-          JSON.parse(
-            await readFile(
-              path.join(data, "synthetic-credentials.json"),
-              "utf8"
-            )
-          )
-      )
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        const saved: unknown = JSON.parse(
+          await readFile(path.join(data, "synthetic-credentials.json"), "utf8")
+        );
+        return saved;
+      })
     ).toEqual([own]);
   });
 
@@ -755,11 +752,10 @@ describe("Antigravity", () => {
     const original = path.join(connection, "login", "antigravity-oauth-token");
     // 갱신은 링크를 따라 원본 자리에 쓰인다. 원본이 낡지 않는다.
     expect(
-      await folders.step(
-        "ORGANIZATION_FOLDERS_IO",
-        async (): Promise<unknown> =>
-          JSON.parse(await readFile(original, "utf8"))
-      )
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        const saved: unknown = JSON.parse(await readFile(original, "utf8"));
+        return saved;
+      })
     ).toEqual({
       expired: false,
       refreshed: 1,
@@ -771,11 +767,10 @@ describe("Antigravity", () => {
     expect(result.errorCode).toBeUndefined();
     // 다음 조직은 갱신된 로그인을 읽으므로 다시 갱신하지 않는다.
     expect(
-      await folders.step(
-        "ORGANIZATION_FOLDERS_IO",
-        async (): Promise<unknown> =>
-          JSON.parse(await readFile(original, "utf8"))
-      )
+      await folders.step("ORGANIZATION_FOLDERS_IO", async () => {
+        const saved: unknown = JSON.parse(await readFile(original, "utf8"));
+        return saved;
+      })
     ).toEqual({
       expired: false,
       refreshed: 1,

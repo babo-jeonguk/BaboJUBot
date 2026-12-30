@@ -1,3 +1,4 @@
+import { basename } from "node:path/posix";
 import { expect } from "@playwright/test";
 import {
   approved,
@@ -63,7 +64,7 @@ test("the owner watches tasks appear and complete live, reads the self-report an
     "완료"
   );
 
-  const taskId = new URL(taskUrl).pathname.split("/").pop()!;
+  const taskId = basename(new URL(taskUrl).pathname);
   await page.route(
     (url) =>
       url.pathname === `/api/organizations/${org.id}/tasks/${taskId}/comments`,

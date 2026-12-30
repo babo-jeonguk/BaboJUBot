@@ -1,3 +1,4 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -419,7 +420,8 @@ it("names the awaited arrival when the test's budget ends a wait for a named arr
 
 it("reports the failure of a step's work, and of the work an arrival waited on, that fails after the cap ended the wait", async () => {
   const { clock, owner, finish } = opened();
-  let failWork!: (failure: Error) => void;
+  const work = Promise.withResolvers<never>();
+  const workEnd = awaitedLater(work.promise);
   const slow = Promise.withResolvers<never>();
   const slowEnd = awaitedLater(slow.promise);
   const slowWork = owner.acquire(
@@ -434,14 +436,7 @@ it("reports the failure of a step's work, and of the work an arrival waited on, 
     })
   );
   const stepping = awaitedLater(
-    owner.step(
-      "TIERED_STEP",
-      () =>
-        new Promise<void>((_, reject) => {
-          failWork = reject;
-        }),
-      { cap: 1_000 }
-    )
+    owner.step("TIERED_STEP", () => workEnd, { cap: 1_000 })
   );
   clock.advance(1_000);
   await expect(stepping).rejects.toEqual(
@@ -451,7 +446,7 @@ it("reports the failure of a step's work, and of the work an arrival waited on, 
     failureOf(StageTimeout, { stage: "TIERED_ARRIVAL" })
   );
   const late = new Error("the work failed late");
-  failWork(late);
+  work.reject(late);
   const slowLate = new Error("the slow work failed late");
   slow.reject(slowLate);
   const unreceived = (what: string, cause: Error) =>
@@ -785,6 +780,40 @@ it("takes as the end before the arrival only an observation or an acquisition of
   await finish("passed");
 });
 
+it("takes neither kind of ticket for the other, and gives each value back with its own type", async () => {
+  const { owner, finish } = opened();
+  const started = owner.acquire(
+    async () => "started",
+    "ends by itself",
+    "a start"
+  );
+  await expect(
+    // @ts-expect-error 획득은 관찰이 아니다.
+    owner.wait(started, "TIERED_ARRIVAL")
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_OBSERVATION", stage: "TIERED_ARRIVAL" },
+    })
+  );
+  await expect(
+    // @ts-expect-error 관찰은 획득이 아니다.
+    owner.within(owner.observe(new EventEmitter(), "never"), "TIERED_ACQUIRED")
+  ).rejects.toEqual(
+    failureOf(TestResourceMisuse, {
+      detail: { code: "NOT_ACQUISITION", what: "TIERED_ACQUIRED" },
+    })
+  );
+  const acquired = await owner.within(started, "TIERED_ACQUIRED");
+  const stepped = await owner.step("TIERED_STEP", async () => "done");
+  expectTypeOf(acquired).toEqualTypeOf<string>();
+  expectTypeOf(stepped).toEqualTypeOf<string>();
+  expect({ acquired, stepped }).toEqual({
+    acquired: "started",
+    stepped: "done",
+  });
+  await finish("passed");
+});
+
 it("refuses a wait on a value the owner did not make", async () => {
   const { owner, finish } = opened();
   await expect(
@@ -1049,13 +1078,15 @@ it("refuses a restore that gives back a value or a promise, and reports the prom
   const { owner, finish, late } = opened();
   // @ts-expect-error 기다림이 있는 되돌리기는 형이 막는다.
   owner.restore(async () => undefined, "an awaited restore");
-  // 형을 좁혀 단언하면 형이 막지 못한다: 실행 때 거절한다.
+  // 형을 우회한 되돌리기는 실행 때 거절한다.
   const valued = (): unknown => 1;
-  owner.restore(valued as () => undefined, "a restore giving a value");
+  // @ts-expect-error 값을 돌려주는 되돌리기를 형이 막는다.
+  owner.restore(valued, "a restore giving a value");
   const rejected = Promise.withResolvers<void>();
   const given = awaitedLater(rejected.promise);
   const awaited = (): unknown => given;
-  owner.restore(awaited as () => undefined, "a restore giving a promise");
+  // @ts-expect-error 약속을 돌려주는 되돌리기를 형이 막는다.
+  owner.restore(awaited, "a restore giving a promise");
   const cleaning = awaitedLater(finish("passed"));
   await expect(cleaning).rejects.toEqual(
     failureOf(AggregateError, {
@@ -1387,6 +1418,7 @@ it("counts the judgement of a start still starting after an independent release 
 it("runs only the judgement of a refused start and only the release of an acquired one", async () => {
   const { owner, finish } = opened();
   const calls: string[] = [];
+  const failure = new Error("did not start");
   const declared = (name: string) => ({
     failedStart: async () => {
       calls.push(`judge the ${name}`);
@@ -1394,7 +1426,7 @@ it("runs only the judgement of a refused start and only the release of an acquir
   });
   const refused = owner.acquire(
     async () => {
-      throw new Error("did not start");
+      throw failure;
     },
     async () => {
       calls.push("release the refused start");
@@ -1424,6 +1456,7 @@ it("runs only the judgement of a refused start and only the release of an acquir
 it("counts the judgement of a start that is still starting or was refused", async () => {
   const { owner, finish } = opened();
   const judged = { failedStart: async () => undefined };
+  const failure = new Error("did not start");
   // 정리가 멈출 때까지 시작 중이다: 기대가 어긋나도 정리가 그 끝을 기다리다 멈추지 않는다.
   const stillStarting = owner.acquire(
     (signal) =>
@@ -1438,7 +1471,7 @@ it("counts the judgement of a start that is still starting or was refused", asyn
   );
   const refused = owner.acquire(
     async () => {
-      throw new Error("did not start");
+      throw failure;
     },
     "ends by itself",
     "a refused start",
@@ -1923,16 +1956,17 @@ it("ends two acquisitions of one promise each by its own release", async () => {
   const { owner, finish } = opened();
   const starting = awaitedLater(Promise.resolve({ name: "a server" }));
   const releases: string[] = [];
-  const [first] = ["first", "second"].map((which) =>
+  const acquired = (which: string) =>
     owner.acquire(
       () => starting,
       async ({ name }) => {
         releases.push(`${which}: ${name}`);
       },
       which
-    )
-  );
-  await owner.end(first!);
+    );
+  const first = acquired("first");
+  acquired("second");
+  await owner.end(first);
   expect(releases).toEqual(["first: a server"]);
   await finish("passed");
   expect(releases).toEqual(["first: a server", "second: a server"]);
@@ -1942,10 +1976,11 @@ it("takes the refusal of one of two acquisitions of one promise, and its cleanup
   const { owner, finish } = opened();
   const failure = new Error("the start failed");
   const starting = awaitedLater(Promise.reject(failure));
-  const [first] = ["first", "second"].map((which) =>
-    owner.acquire(() => starting, "ends by itself", which)
-  );
-  expect(await owner.rejection(first!, "TIERED_ACQUIRED")).toBe(failure);
+  const acquired = (which: string) =>
+    owner.acquire(() => starting, "ends by itself", which);
+  const first = acquired("first");
+  acquired("second");
+  expect(await owner.rejection(first, "TIERED_ACQUIRED")).toBe(failure);
   await expect(finish("passed")).rejects.toEqual(
     failureOf(TestResourceFailure, {
       detail: { code: "UNRECEIVED_FAILURE", what: "second" },
@@ -2094,9 +2129,10 @@ it("fails a release after the end that does not end within its release cap", asy
 it("counts a refused start's judgement by its own cap and a start still starting by the longer of its release and judgement", async () => {
   const { owner, finish } = opened("process");
   const release = async () => undefined;
+  const failure = new Error("did not start");
   const refused = owner.acquire(
     async () => {
-      throw new Error("did not start");
+      throw failure;
     },
     release,
     "a refused start",
@@ -2850,11 +2886,8 @@ const watched = (folders: readonly string[] = []) => {
       { signal: outer.signal(), end: Promise.withResolvers<void>() },
     ])
   );
-  const removal = (folder: string) => {
-    const found = removals.get(folder);
-    if (!found) throw new Error(`${folder} is not a folder of this test`);
-    return found;
-  };
+  const removal = (folder: string) =>
+    present(removals.get(folder), `the removal of ${folder}`);
   const rounds = testedRoundsOn(outer, clock, "quick", {
     lateFailure: (failure) => {
       late(failure);
@@ -2915,11 +2948,11 @@ it("fails a folder removal past its limit with what is in progress, and sends it
   );
   expect(caught).toEqual(passed);
   assert(caught instanceof StageTimeout);
-  const afterwards = new Error("removed after its limit");
-  removalEnd("adopted").reject(afterwards);
+  const refusal = new Error("removed after its limit");
+  removalEnd("adopted").reject(refusal);
   await lateArrived();
   expect(late.mock.calls).toEqual([
-    [failureOf(LateStageFailure, { expired: caught, cause: afterwards })],
+    [failureOf(LateStageFailure, { expired: caught, cause: refusal })],
   ]);
 });
 
@@ -3015,7 +3048,7 @@ it("fails a folder removal that keeps failing for a passing reason at its limit,
 
 it("sends a passing failure of a try that was still running at the limit to the late failures", async () => {
   const first = failedWith("EBUSY", 1);
-  const afterwards = failedWith("EBUSY", 2);
+  const last = failedWith("EBUSY", 2);
   const second = Promise.withResolvers<void>();
   const held = awaitedLater(second.promise);
   const tried = outer.signal();
@@ -3044,13 +3077,13 @@ it("sends a passing failure of a try that was still running at the limit to the 
     })
   );
   assert(caught instanceof StageTimeout);
-  second.reject(afterwards);
+  second.reject(last);
   await lateArrived();
   expect(late.mock.calls).toEqual([
     [
       failureOf(LateStageFailure, {
         expired: caught,
-        cause: sameAs(afterwards),
+        cause: sameAs(last),
       }),
     ],
   ]);
@@ -3186,72 +3219,92 @@ it("keeps removing the folders of earlier acquisitions when listing the folders 
   expect(ended()).toEqual({ failures: [sameAs(listing)] });
 });
 
-const cancelled = new Error("stopped otherwise");
-const afterwards = new Error("ended after the cleanup gave up");
-it.each([
+/** `start`는 획득이 거절한 값(이루어지면 비운다), `cleanup`은 정리가 거절한 값, `late`는 정리 뒤에 알린 것이다. */
+type CancelledEnd = {
+  abort?: (signal: AbortSignal) => unknown;
+  rejectAfter?: Error;
+  start?: unknown;
+  cleanup?: unknown;
+  late: unknown[][];
+};
+it.each<{ on: string; ending: () => CancelledEnd }>([
   {
     on: "accepts the cancellation",
-    abort: (signal: AbortSignal): unknown => signal.reason,
-    start: failureOf(TestResourceFailure, { code: "CLOSED" }),
-    cleanup: undefined,
-    late: [],
+    ending: () => ({
+      abort: (signal): unknown => signal.reason,
+      start: failureOf(TestResourceFailure, { code: "CLOSED" }),
+      late: [],
+    }),
   },
   {
     on: "ignores the cancellation",
-    abort: undefined,
-    start: undefined,
-    cleanup: failureOf(TestResourceFailure, {
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "a held start",
-        after: "cancel",
-      },
-      cause: failureOf(StageTimeout, {
-        budget: "stage",
-        stage: "ACQUISITION_END",
-        ms: 1_000,
+    ending: () => ({
+      cleanup: failureOf(TestResourceFailure, {
+        detail: {
+          code: "END_UNCONFIRMED",
+          what: "a held start",
+          after: "cancel",
+        },
+        cause: failureOf(StageTimeout, {
+          budget: "stage",
+          stage: "ACQUISITION_END",
+          ms: 1_000,
+        }),
       }),
+      late: [],
     }),
-    late: [],
   },
   {
     on: "stops for another reason",
-    abort: () => cancelled,
-    start: sameAs(cancelled),
-    cleanup: failureOf(TestResourceFailure, {
-      detail: { code: "UNRECEIVED_FAILURE", what: "a held start" },
-      cause: sameAs(cancelled),
-    }),
-    late: [],
+    ending: () => {
+      const cancelled = new Error("stopped otherwise");
+      return {
+        abort: () => cancelled,
+        start: sameAs(cancelled),
+        cleanup: failureOf(TestResourceFailure, {
+          detail: { code: "UNRECEIVED_FAILURE", what: "a held start" },
+          cause: sameAs(cancelled),
+        }),
+        late: [],
+      };
+    },
   },
   {
     on: "fails after the cleanup gave up",
-    abort: undefined,
-    rejectAfter: afterwards,
-    start: sameAs(afterwards),
-    cleanup: failureOf(TestResourceFailure, {
-      detail: {
-        code: "END_UNCONFIRMED",
-        what: "a held start",
-        after: "cancel",
-      },
-    }),
-    late: [
-      [
-        failureOf(TestResourceFailure, {
-          detail: { code: "FAILED_AFTER_CLEANUP", what: "a held start" },
-          cause: sameAs(afterwards),
+    ending: () => {
+      const afterwards = new Error("ended after the cleanup gave up");
+      return {
+        rejectAfter: afterwards,
+        start: sameAs(afterwards),
+        cleanup: failureOf(TestResourceFailure, {
+          detail: {
+            code: "END_UNCONFIRMED",
+            what: "a held start",
+            after: "cancel",
+          },
         }),
-      ],
-    ],
+        late: [
+          [
+            failureOf(TestResourceFailure, {
+              detail: { code: "FAILED_AFTER_CLEANUP", what: "a held start" },
+              cause: sameAs(afterwards),
+            }),
+          ],
+        ],
+      };
+    },
   },
 ])(
   "ends a cancelled acquisition that $on with the end its cancellation contract gives",
-  async ({ abort, rejectAfter, cleanup, late: expectedLate, start }) => {
+  async ({ ending }) => {
+    const { abort, rejectAfter, cleanup, late: expectedLate, start } = ending();
     const { clock, late, owner, finish, lateArrived } = watched();
     const control = {
       end: (_failure?: Error): void => {
-        throw new Error("the start did not run");
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_CALL",
+          what: "the end of a start that did not run",
+        });
       },
     };
     const kept = owner.acquire(

@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import assert from "node:assert/strict";
 import {
   approvalSchema,
@@ -27,6 +28,7 @@ import {
   railOrganizationLink,
   readState,
   organizationState,
+  leadOf,
 } from "./support/organization.ts";
 import { test as settingsTest } from "./support/shared-settings.ts";
 import {
@@ -54,7 +56,7 @@ async function createOrganization(
   const org = await createSettledOrganization(owner, page, name);
   return {
     id: org.id,
-    leadId: org.agents.find((a) => a.role === "lead")!.id,
+    leadId: org.lead.id,
     approvalId: await firstApprovalId(owner, page.request, org.id),
     api: (path) => `/api/organizations/${org.id}${path}`,
   };
@@ -311,7 +313,7 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(parentOption).toHaveAttribute("aria-selected", "true");
   await expect(options).toHaveAttribute(
     "aria-activedescendant",
-    (await parentOption.getAttribute("id"))!
+    present(await parentOption.getAttribute("id"), "the ID of the option")
   );
   await page.keyboard.press("Home");
   await expect(
@@ -344,15 +346,19 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   const firstKind = linkKinds.getByRole("radio", { checked: true });
   // 처음 고른 종류의 값은 화살표를 누르기 전에 한 번 읽어 둔다(그 뒤의 선택과 비교할 기대값).
   await expect(firstKind).toHaveAttribute("value", /.+/);
-  const firstKindName = (await firstKind.getAttribute("value"))!;
+  const firstKindName = present(
+    await firstKind.getAttribute("value"),
+    "the kind chosen at first"
+  );
   await firstKind.focus();
   await page.keyboard.press("ArrowRight");
   const chosenKind = linkKinds.getByRole("radio", { checked: true });
   await expect(chosenKind).toBeFocused();
   await expect(chosenKind).not.toHaveAttribute("value", firstKindName);
-  const kindLabel = (await chosenKind.evaluate(
-    (el) => el.parentElement!.textContent
-  ))!.trim();
+  const kindLabel = present(
+    await chosenKind.evaluate((el) => el.parentElement?.textContent),
+    "the label of the chosen kind"
+  ).trim();
   await panel.getByRole("button", { name: "보조 연결 추가" }).click();
   await expect(panel.getByRole("group", { name: "연결 종류" })).toBeHidden();
 
@@ -396,7 +402,10 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(panel.getByTestId("node-status")).not.toHaveText("폐기");
 
   await heading.focus();
-  const gone = new URL(page.url()).searchParams.get("node")!;
+  const gone = present(
+    new URL(page.url()).searchParams.get("node"),
+    "the open node in the address"
+  );
   const mapRoutes = routeWork(owner, page, "the map without the open node");
   await page.route(
     `**${org.api("/research-map")}`,
@@ -438,7 +447,10 @@ test("research map nodes move focus to the detail heading and back, the pickers 
     { at: chart.locator("[data-agent-node]"), count: 3 }
   );
   const firstWorker = workers.getByRole("link").first();
-  const workerName = (await firstWorker.textContent())!;
+  const workerName = present(
+    await firstWorker.textContent(),
+    "the name of the first Worker"
+  );
   await firstWorker.click();
   await expect(page.getByRole("button", { name: workerName })).toBeVisible();
 });
@@ -457,7 +469,7 @@ test("field errors are linked to their field and focused on submit, while server
       const response = await route.fetch();
       const body = await answered(response, 200, approvalSchema);
       assert(body.kind === "initial_research");
-      body.proposal.team[0]!.choice = {
+      present(body.proposal.team[0], "the first proposed Worker").choice = {
         provider: "gone-provider",
         model: null,
       };
@@ -481,7 +493,10 @@ test("field errors are linked to their field and focused on submit, while server
     routes.handler(async (route) => {
       const response = await route.fetch();
       const body = await answered(response, 200, providerSettingsSchema);
-      const second = body.providers.find((p) => p.id === "fake-2")!;
+      const second = present(
+        body.providers.find((p) => p.id === "fake-2"),
+        "the second provider"
+      );
       second.models = second.models.filter((m) => m.id !== "fake-2-mini");
       await fulfillJson(route, providerSettingsSchema, body, { response });
     })
@@ -495,7 +510,10 @@ test("field errors are linked to their field and focused on submit, while server
   await page.route(
     `**${org.api(`/approvals/${org.approvalId}/decision`)}`,
     (route) => {
-      const [status, code] = refusals[decisions++]!;
+      const [status, code] = present(
+        refusals[decisions++],
+        "a refusal for this decision"
+      );
       return fulfillFailure(route, status, code);
     }
   );
@@ -536,8 +554,11 @@ test("field errors are linked to their field and focused on submit, while server
     organizationDetailSchema
   );
   expect(agents).toHaveLength(3);
-  const worker = agents.find((a) => a.role === "worker")!;
-  const lead = agents.find((a) => a.role === "lead")!;
+  const worker = present(
+    agents.find((a) => a.role === "worker"),
+    "a Worker of the approved team"
+  );
+  const lead = leadOf({ agents });
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${worker.id}`);
   await page.getByRole("button", { name: worker.name }).click();
   const name = page.getByLabel("에이전트 이름");
@@ -614,9 +635,14 @@ settingsTest(
     const org = await createOrganization(owner, page, "A11y switches");
     await openWithLiveEvents(owner, page, `/orgs/${org.id}/settings`);
     const policy = page.getByRole("checkbox", { name: /작업자 추가/ });
-    const label = (await policy.evaluate(
-      (el) => (el as HTMLInputElement).labels![0]!.textContent
-    ))!.trim();
+    const label = present(
+      await policy.evaluate((el) =>
+        el instanceof HTMLInputElement
+          ? el.labels?.[0]?.textContent.trim()
+          : undefined
+      ),
+      "the first label of the switch input"
+    );
     await expect(policy).toHaveAccessibleDescription("");
     const before = await policy.isChecked();
     await policy.focus();
@@ -807,10 +833,10 @@ test("reduced motion stops spin and pulse loops while normal motion keeps them, 
     await openWithLiveEvents(owner, page, `/orgs/${org.id}/dashboard`);
     await expect(page.getByRole("figure", { name: "실행 시도" })).toBeVisible();
     for (const loop of ["spin", "pulse"]) {
-      await page.evaluate((loop) => {
+      await page.evaluate((name) => {
         const el = document.createElement("span");
-        el.className = `animate-${loop}`;
-        el.id = `probe-${loop}`;
+        el.className = `animate-${name}`;
+        el.id = `probe-${name}`;
         document.body.append(el);
       }, loop);
       const probe = page.locator(`#probe-${loop}`);
@@ -959,7 +985,7 @@ test("at 200% browser zoom of a 1280 px window the main screens do not scroll si
 }, testInfo) => {
   const org = await researchingOrganization(owner, page, "A11y zoom");
   const zoomed = await launchZoomed(owner, {
-    baseURL: baseURL!,
+    baseURL: present(baseURL, "the address of the web server"),
     profileDir: testInfo.outputPath("zoomed-profile"),
     zoom: 2,
     window: { width: 1280, height: 800 },

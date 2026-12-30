@@ -127,7 +127,7 @@ export function manualClock() {
         else onlyWaiters.push({ ms, arrived });
       }),
     clearTimeout: (handle: unknown) => {
-      timers.delete(handle as number);
+      if (typeof handle === "number") timers.delete(handle);
       settleOnly();
     },
     scheduled,
@@ -140,7 +140,7 @@ export function manualClock() {
       const until = now + ms;
       for (;;) {
         const next = [...timers]
-          .filter(([, timer]) => timer.at <= until)
+          .filter(([, { at }]) => at <= until)
           .sort(([ha, a], [hb, b]) => a.at - b.at || ha - hb)[0];
         if (!next) break;
         const [handle, timer] = next;

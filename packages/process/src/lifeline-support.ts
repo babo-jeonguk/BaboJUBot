@@ -1,3 +1,5 @@
+import { listeningAddress } from "./listening-address.ts";
+import { only, present } from "@babojubot/contracts/testing";
 import { EventEmitter } from "node:events";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
@@ -140,7 +142,7 @@ export function watchLifelines(server: net.Server) {
     socket.setEncoding("utf8");
     socket.on("data", (chunk) => {
       const messages = (buffer + chunk).split("\n");
-      buffer = messages.pop()!;
+      buffer = messages.pop() ?? "";
       for (const message of messages) if (!connection.failure) take(message);
     });
     socket.on("end", () => (peerClosed = true));
@@ -180,13 +182,16 @@ export function watchLifelines(server: net.Server) {
     if (lines.has(name)) fire();
     else heard.once(`line:${name}`, fire);
   };
+  /** 이미 온 연결. 없으면 그 이름과 함께 실패한다. */
+  const lineOf = (name: string) =>
+    present(lines.get(name), `the lifeline of ${name}`);
   const whenOver = (name: string, fire: () => void) =>
     whenConnected(name, () => {
-      if (lines.get(name)!.over) fire();
+      if (lineOf(name).over) fire();
       else heard.once(`over:${name}`, fire);
     });
   const whenAnswered = (name: string, ask: number, fire: () => void) => {
-    const line = lines.get(name)!;
+    const line = lineOf(name);
     const look = () => {
       if (!line.over && !line.answered.has(ask)) return;
       heard.off(`pong:${name}`, look);
@@ -220,14 +225,14 @@ export function watchLifelines(server: net.Server) {
     whenAnswered,
     requireEnd,
     ask: (name: string) => {
-      const line = lines.get(name)!;
+      const line = lineOf(name);
       line.asked += 1;
       if (!line.over) line.say(`ping ${line.asked}`);
       return line.asked;
     },
-    answered: (name: string, ask: number) => lines.get(name)!.answered.has(ask),
+    answered: (name: string, ask: number) => lineOf(name).answered.has(ask),
     requireAnswer: (name: string, ask: number) => {
-      if (lines.get(name)!.answered.has(ask)) return;
+      if (lineOf(name).answered.has(ask)) return;
       requireEnd(name);
       throw new LifelineFailure({ code: "PEER_ENDED", name });
     },
@@ -260,30 +265,27 @@ export type TieredLifelineWatch = {
 export async function acquireLifelines(
   owner: Pick<TieredOwner, "acquire" | "within" | "signal" | "wait">
 ): Promise<TieredLifelineWatch> {
-  let watch!: ReturnType<typeof watchLifelines>;
-  const create = () => {
-    const created = net.createServer();
-    watch = watchLifelines(created);
-    return created;
-  };
+  const watches: ReturnType<typeof watchLifelines>[] = [];
   const server = await acquireListener(
     owner,
-    create,
+    () => {
+      const created = net.createServer();
+      watches.push(watchLifelines(created));
+      return created;
+    },
     { port: 0, host: "127.0.0.1" },
     "the lifeline server",
     {
       // 모르는 이름·겹친 이름·깨진 말은 기다리는 쪽이 없어도 그 회차의 실패다.
       whenClosed: () => {
-        const faults = watch.faults();
+        const faults = watches.flatMap((each) => each.faults());
         if (faults.length > 0)
           throw combinedFailure(faults, "the lifelines were misused");
       },
     }
   );
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the lifeline server has no port");
-  const { port } = address;
+  const watch = only(watches, "the watch of the lifeline server");
+  const { port } = listeningAddress(server);
   const awaited = (
     when: (fire: () => void) => void,
     stage: "LIFELINE_CONNECT" | "LIFELINE_ANSWER" | "LIFELINE_CLOSE"

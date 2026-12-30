@@ -1,3 +1,4 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import {
   defaultApprovalPolicy,
   orgTools,
@@ -114,7 +115,10 @@ function toolServer(status = 200) {
       body,
     });
     if (url.origin !== "http://tools.test")
-      throw new Error(`unexpected tools origin: ${url.href}`);
+      throw new TestEvidenceFailure({
+        code: "UNEXPECTED_CALL",
+        what: `the tools origin ${url.origin}`,
+      });
     if (method === "GET" && url.pathname === "/api/tools/run-context") {
       if (status !== 200)
         return Response.json({ error: { code: "invalid_token" } }, { status });
@@ -126,18 +130,19 @@ function toolServer(status = 200) {
     }
     if (method === "POST" && url.pathname === "/api/tools/messages") {
       if (status !== 200)
-        throw new Error(`unexpected message call with status ${status}`);
-      const parsed = orgTools.send_message.input.safeParse(body);
-      if (!parsed.success)
-        throw new Error(`invalid message input: ${bodyText ?? "(none)"}`);
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_CALL",
+          what: `the message tool of a server that answers ${status}`,
+        });
+      const message = orgTools.send_message.input.parse(body);
       return Response.json(
         {
           id: crypto.randomUUID(),
           organizationId: ids.organizationId,
           agentId: ids.agentId,
-          conversationId: parsed.data.conversationId ?? defaultConversationId,
+          conversationId: message.conversationId ?? defaultConversationId,
           author: "agent",
-          body: parsed.data.body,
+          body: message.body,
           delivery: null,
           sentByRunId: ids.runId,
           deliveredToRunId: null,
@@ -147,7 +152,10 @@ function toolServer(status = 200) {
         { status: 201 }
       );
     }
-    throw new Error(`unexpected tool request: ${method} ${url.href}`);
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_CALL",
+      what: `the tool request ${method} ${url.href}`,
+    });
   };
   return { calls, fetch };
 }
@@ -188,14 +196,17 @@ describe("scripted runtime", () => {
       ["GET", "http://tools.test/api/tools/run-context", "Bearer secret-token"],
       ["POST", "http://tools.test/api/tools/messages", "Bearer secret-token"],
     ]);
-    expect(tools.calls[1]!.body).toEqual({
-      body: [
-        "(가짜 프로바이더) 메시지 1개를 받았습니다.",
-        "- “목표를 정하자”",
-        "목표가 정해지면 `목표: …`와 `완료 기준: …` 줄로 보내 주세요. 기록하고 초기 연구 승인을 요청합니다.",
-      ].join("\n"),
-      conversationId: defaultConversationId,
-    });
+    expect(tools.calls.map(({ body }) => body)).toEqual([
+      undefined,
+      {
+        body: [
+          "(가짜 프로바이더) 메시지 1개를 받았습니다.",
+          "- “목표를 정하자”",
+          "목표가 정해지면 `목표: …`와 `완료 기준: …` 줄로 보내 주세요. 기록하고 초기 연구 승인을 요청합니다.",
+        ].join("\n"),
+        conversationId: defaultConversationId,
+      },
+    ]);
     expect(c.emitted).toEqual([
       { type: "progress", text: "받은 메시지를 읽었습니다." },
     ]);
@@ -318,8 +329,10 @@ describe("demo Lead scenario", () => {
     },
   });
   const inputOf = (script: Script) => {
-    const step = script.steps.find((s) => s.do === "call");
-    if (step?.do !== "call") throw new Error("no tool call");
+    const step = present(
+      script.steps.find((s) => s.do === "call"),
+      "the script's tool call"
+    );
     return step.input?.({
       request,
       context: undefined,
@@ -327,7 +340,7 @@ describe("demo Lead scenario", () => {
       calls: [],
       steered: [],
       notes: [],
-    }) as Record<string, unknown>;
+    });
   };
   const proposalPlan = (goal: string, feedback?: string) =>
     [
@@ -399,7 +412,9 @@ describe("demo Lead scenario", () => {
     );
     expect(calls(without)).toEqual(["request_initial_approval"]);
     expect(inputOf(without)).toEqual(expectedProposal("오류 절반", null));
-    expect(inputOf(without).completionCriteria).toContain("오류 절반");
+    expect(inputOf(without)).toMatchObject({
+      completionCriteria: expect.stringContaining("오류 절반"),
+    });
     expect(
       without.steps.some(
         (s) =>
@@ -454,7 +469,9 @@ describe("demo Lead scenario", () => {
     expect(inputOf(resubmit)).toEqual(
       expectedProposal("오류 절반", null, "기준을 구체적으로")
     );
-    expect(inputOf(resubmit).completionCriteria).toContain("오류 절반");
+    expect(inputOf(resubmit)).toMatchObject({
+      completionCriteria: expect.stringContaining("오류 절반"),
+    });
   });
 
   it("reads a goal only from both `목표:` and `완료 기준:` lines", () => {
@@ -589,17 +606,14 @@ describe("demo Lead scenario", () => {
     };
     expect(
       script.steps.flatMap((s) =>
-        s.do === "call"
-          ? [
-              [
-                s.tool,
-                (s.input?.(state) as { assigneeAgentId: string })
-                  .assigneeAgentId,
-              ],
-            ]
-          : []
+        s.do === "call" ? [{ tool: s.tool, input: s.input?.(state) }] : []
       )
-    ).toEqual(workers.map((id) => ["create_task", id]));
+    ).toEqual(
+      workers.map((id) => ({
+        tool: "create_task",
+        input: expect.objectContaining({ assigneeAgentId: id }),
+      }))
+    );
   });
 
   it("adds a worker when the owner asks, and only replies to a worker addition's decision", () => {
@@ -685,7 +699,10 @@ describe("demo Lead scenario", () => {
         { do: "read_context" },
         { do: "hold", until: expect.any(Function) },
       ]);
-      const hold = steps[1] as Extract<(typeof steps)[number], { do: "hold" }>;
+      const hold = present(
+        steps.find((step) => step.do === "hold"),
+        "the step that holds"
+      );
       const controller = new AbortController();
       const reason = new Error("cancel");
       const held = folders.acquire(
@@ -806,9 +823,12 @@ describe("demo Lead scenario", () => {
           tasks.map(({ comments: _c, artifacts: _a, ...task }) => task)
         );
       if (method === "GET" && path.startsWith("/tasks/")) {
-        const found = tasks.find((t) => t.id === path.slice("/tasks/".length));
-        if (!found) throw new Error(`the fixture has no task for ${path}`);
-        return Response.json(found);
+        return Response.json(
+          present(
+            tasks.find((t) => t.id === path.slice("/tasks/".length)),
+            `the fixture's task for ${path}`
+          )
+        );
       }
       if (method === "POST" && path === "/results") {
         submitted.push(body);
@@ -839,18 +859,16 @@ describe("demo Lead scenario", () => {
         );
       }
       if (method === "POST" && path === "/messages") {
-        const parsed = orgTools.send_message.input.safeParse(body);
-        if (!parsed.success)
-          throw new Error(`invalid message input: ${bodyText ?? "(none)"}`);
-        sent.push(parsed.data.body);
+        const posted = orgTools.send_message.input.parse(body);
+        sent.push(posted.body);
         return Response.json(
           {
             id: crypto.randomUUID(),
             organizationId: ids.organizationId,
             agentId: lead,
-            conversationId: parsed.data.conversationId ?? defaultConversationId,
+            conversationId: posted.conversationId ?? defaultConversationId,
             author: "agent",
-            body: parsed.data.body,
+            body: posted.body,
             delivery: null,
             sentByRunId: ids.runId,
             deliveredToRunId: null,
@@ -901,13 +919,16 @@ describe("demo Lead scenario", () => {
       kept--;
     expect(kept).toBeLessThan(tasks.length);
     const expectedSummary = summaryLines(kept);
-    const [input] = submitted as { summary: string; artifactIds: string[] }[];
-    expect(submitResultInputSchema.parse(input)).toEqual({
-      summary: expectedSummary,
-      artifactIds: tasks
-        .slice(0, resultArtifactsMax)
-        .map((t) => t.artifacts[0]!.id),
-    });
+    expect(
+      submitted.map((given) => submitResultInputSchema.parse(given))
+    ).toEqual([
+      {
+        summary: expectedSummary,
+        artifactIds: tasks
+          .slice(0, resultArtifactsMax)
+          .flatMap((t) => t.artifacts.map(({ id }) => id)),
+      },
+    ]);
     expect(sent).toEqual([
       `(가짜 프로바이더) 결과를 근거 산출물 ${tasks.length}개 중 ${resultArtifactsMax}개(제출 상한)와 함께 제출했습니다. Inbox에서 검토하고 수정 요청 또는 최종 완료를 결정해 주세요.`,
     ]);
@@ -958,7 +979,10 @@ describe("demo worker scenario", () => {
       { do: "read_context" },
       { do: "hold", until: expect.any(Function) },
     ]);
-    const hold = steps[1] as Extract<(typeof steps)[number], { do: "hold" }>;
+    const hold = present(
+      steps.find((step) => step.do === "hold"),
+      "the step that holds"
+    );
     const controller = new AbortController();
     const reason = new Error("cancel");
     const held = folders.acquire(
@@ -994,7 +1018,7 @@ describe("demo worker scenario", () => {
           body: "근거를 보강해 주세요",
         },
       ])
-    )!;
+    );
     const state: ScriptState = {
       request,
       context: undefined,

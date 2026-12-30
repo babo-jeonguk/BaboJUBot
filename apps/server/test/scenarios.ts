@@ -16,7 +16,12 @@ import {
   type RunRequest,
   type RuntimeAdapter,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import {
+  TestEvidenceFailure,
+  answered,
+  only,
+  present,
+} from "@babojubot/contracts/testing";
 import { planOrganizationCreation } from "@babojubot/core";
 import {
   createScriptedRuntime,
@@ -30,7 +35,7 @@ import {
   type ToolCallRecord,
 } from "@babojubot/runtime";
 import { expect } from "vitest";
-import type { z } from "zod";
+import { z } from "zod";
 import type { TestServerClient } from "./support.ts";
 
 /** `chatMessages`가 차례로 기다리는 서버 작업 수: 메시지 쪽 조회와 대기 메시지 조회. */
@@ -107,6 +112,11 @@ export function scriptedAgents({
     };
   };
   const runtime = createScriptedRuntime({ select });
+  const of = (agentId: string) =>
+    runs.filter(
+      (r) =>
+        r.request.identity.agentId === agentId && !onlyCreationWake(r.request)
+    );
   return {
     runtime,
     /** 같은 시나리오 묶음을 쓰되 가짜 프로바이더 설정을 바꾼 adapter. 연결마다 설정이 다른 검사가 쓴다. */
@@ -115,11 +125,10 @@ export function scriptedAgents({
     queue(agentId: string, ...scripts: (Script | ScriptSelector)[]) {
       queued.set(agentId, [...(queued.get(agentId) ?? []), ...scripts]);
     },
-    of: (agentId: string) =>
-      runs.filter(
-        (r) =>
-          r.request.identity.agentId === agentId && !onlyCreationWake(r.request)
-      ),
+    of,
+    /** 그 에이전트가 가장 나중에 끝낸 실행 시도(`of` 가운데). */
+    latest: (agentId: string) =>
+      present(of(agentId).at(-1), "a finished run of the agent"),
     createdOf: (agentId: string) =>
       runs.filter(
         (r) =>
@@ -141,7 +150,8 @@ export function capturingTokens(inner: RuntimeAdapter) {
       return inner.execute(request, control);
     },
   };
-  const runOf = (agentId: string) => runs.get(agentId)!;
+  const runOf = (agentId: string) =>
+    present(runs.get(agentId), "the run of the agent");
   return {
     runtime,
     runOf,
@@ -159,6 +169,17 @@ export const toolCallOutcome = (call: ScriptState["calls"][number]) =>
         status: call.status,
         code: call.code,
       };
+
+/** 조직의 하나뿐인 Lead. */
+export const leadOf = <A extends { role: string }>({
+  agents,
+}: {
+  agents: readonly A[];
+}) =>
+  only(
+    agents.filter((agent) => agent.role === "lead"),
+    "the Lead of the organization"
+  );
 
 export const goal = {
   goal: "음성 인식 오류율을 절반으로 줄인다",
@@ -201,11 +222,29 @@ export const idle: Script = { steps: [...idleSteps] };
 
 export const reasons = (runs: { request: Pick<RunRequest, "wakeReasons"> }[]) =>
   runs.flatMap((r) => r.request.wakeReasons);
-export const ok = (record: ToolCallRecord | undefined) => {
-  if (!record?.ok)
-    throw new Error(`tool call failed: ${JSON.stringify(record)}`);
-  return record.output as { id: string };
+/** 성공해야 하는 도구 호출의 답. */
+export const ok = (record: ToolCallRecord | undefined): unknown => {
+  const call = present(record, "the tool call");
+  if (!call.ok)
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_KIND",
+      what: `the call of ${call.tool}`,
+      expected: "ok",
+      actual: `${call.status} ${call.code}`,
+    });
+  return call.output;
 };
+/** 이 실행 시도가 할당받은 작업의 ID. `title`을 주면 그 제목의 작업이다. */
+export const assignedTaskId = ({ request }: ScriptState, title?: string) =>
+  present(
+    request.wakeReasons
+      .flatMap((r) => (r.kind === "task_assigned" ? [r] : []))
+      .find((r) => title === undefined || r.title === title),
+    "the task the run was assigned"
+  ).taskId;
+/** 기록 하나를 담은 답에서 그 기록의 ID. */
+export const recordId = (answer: unknown) =>
+  z.object({ id: z.string() }).parse(answer).id;
 
 /** Lead가 스스로 맡은 작업의 산출물을 근거로 결과를 제출하고, 그 작업이 깨운 실행 시도는 맥락만 읽고 끝난다. */
 const submitting = (leadId: string): Script[] => [
@@ -220,7 +259,7 @@ const submitting = (leadId: string): Script[] => [
         do: "call",
         tool: "record_artifact",
         input: (state) => ({
-          taskId: ok(state.calls.at(-1)).id,
+          taskId: recordId(ok(state.calls.at(-1))),
           title: "보고서",
           format: "text",
           content: "내용",
@@ -231,7 +270,7 @@ const submitting = (leadId: string): Script[] => [
         tool: "submit_result",
         input: (state) => ({
           summary: "결과",
-          artifactIds: [ok(state.calls.at(-1)).id],
+          artifactIds: [recordId(ok(state.calls.at(-1)))],
         }),
       },
     ],
@@ -282,6 +321,9 @@ export function serverHelpers(t: () => TestServerClient) {
     );
   const tasksOf = (orgId: string) =>
     get(`/api/organizations/${orgId}/tasks`, taskListSchema);
+  /** 작업이 하나뿐인 조직의 그 작업. */
+  const onlyTask = async (orgId: string) =>
+    only(await tasksOf(orgId), "the organization's only task");
   const taskDetail = (orgId: string, taskId: string) =>
     get(`/api/organizations/${orgId}/tasks/${taskId}`, taskDetailSchema);
   const eventsOf = (orgId: string) =>
@@ -295,16 +337,19 @@ export function serverHelpers(t: () => TestServerClient) {
     name: string
   ) {
     const created = await create(name);
-    const lead = created.agents.find((a) => a.role === "lead")!;
+    const lead = leadOf(created);
     agents.queue(lead.id, leadReplyScript);
-    const [approval] = await get(
-      `/api/organizations/${created.id}/approvals`,
-      approvalSummaryListSchema
+    const approval = only(
+      await get(
+        `/api/organizations/${created.id}/approvals`,
+        approvalSummaryListSchema
+      ),
+      "the initial approval"
     );
     answered(
       await t().request(
         "POST",
-        `/api/organizations/${created.id}/approvals/${approval!.id}/decision`,
+        `/api/organizations/${created.id}/approvals/${approval.id}/decision`,
         { decision: "approve" }
       ),
       200,
@@ -316,7 +361,16 @@ export function serverHelpers(t: () => TestServerClient) {
       organizationDetailSchema
     );
     expect(org.stage).toBe("researching");
-    const workers = org.agents.filter((a) => a.role === "worker");
+    const found = org.agents.filter((a) => a.role === "worker");
+    const [first, second] = found;
+    if (first === undefined || second === undefined || found.length !== 2)
+      throw new TestEvidenceFailure({
+        code: "WRONG_COUNT",
+        what: "the Workers of the approved team",
+        expected: 2,
+        actual: found.length,
+      });
+    const workers: readonly [typeof first, typeof second] = [first, second];
     return { id: org.id, lead, workers };
   }
 
@@ -335,7 +389,7 @@ export function serverHelpers(t: () => TestServerClient) {
     answered(
       await t().request(
         "POST",
-        `/api/organizations/${id}/results/${submission!.id}/decision`,
+        `/api/organizations/${id}/results/${present(submission, "the submitted result").id}/decision`,
         { decision: "complete" }
       ),
       200,
@@ -348,6 +402,7 @@ export function serverHelpers(t: () => TestServerClient) {
     create,
     say,
     tasksOf,
+    onlyTask,
     taskDetail,
     eventsOf,
     researching,

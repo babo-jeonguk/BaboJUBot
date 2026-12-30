@@ -1,3 +1,4 @@
+import { listeningAddress } from "./listening-address.ts";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -37,10 +38,11 @@ import { realMonotonicClock, type StageCode } from "./within-support.ts";
 const dials = vi.hoisted(() => ({ to: [] as unknown[] }));
 vi.mock("node:net", async (original) => {
   const real = await original<typeof import("node:net")>();
-  const connect = ((...args: Parameters<typeof real.connect>) => {
-    dials.to.push(args[0]);
-    return real.connect(...args);
-  }) as typeof real.connect;
+  const { beforeCall } = await import("@babojubot/contracts/testing");
+  const connect = beforeCall(real.connect, ([to]) => {
+    dials.to.push(to);
+    return undefined;
+  });
   return { ...real, connect, default: { ...real, connect } };
 });
 
@@ -104,7 +106,7 @@ it("listens through a tiered owner, and its cleanup ends the connections the ser
     "a tiered server"
   );
   expect(server.listening).toBe(true);
-  const { port } = server.address() as net.AddressInfo;
+  const { port } = listeningAddress(server);
   const accepted = outer.observe(server, "connection");
   // 클라이언트는 바깥 소유자가 쥔다: 회차의 소유자가 쥐면 듣기의 놓기가 받은 연결을 끊지 않아도 닫혀 보인다.
   const client = acquireClosable(
@@ -131,6 +133,43 @@ class DeferredListen extends net.Server {
     super.listen(options);
   }
 }
+
+class CountedClose extends net.Server {
+  closes = 0;
+  override close(callback?: (error?: Error) => void) {
+    this.closes++;
+    return super.close(callback);
+  }
+}
+
+it("lets the body end a listener early through its owner, and closes it once", async () => {
+  const rounds = opened(realMonotonicClock);
+  const server = await acquireListener(
+    rounds.owner,
+    () => new CountedClose(),
+    { port: 0, host: "127.0.0.1" },
+    "a server the body ends"
+  );
+  await rounds.owner.end(server);
+  expect(server.listening).toBe(false);
+  await rounds.finish("passed");
+  expect(server.closes).toBe(1);
+});
+
+// 소유자가 쥔 서버를 다른 곳이 닫으면, 그 닫힘이 끝났는지 소유자는 모른다.
+it("reports a listener that was closed outside its owner", async () => {
+  const rounds = opened(realMonotonicClock);
+  const server = await acquireListener(
+    rounds.owner,
+    () => net.createServer(),
+    { port: 0, host: "127.0.0.1" },
+    "a server closed elsewhere"
+  );
+  server.close();
+  await expect(rounds.finish("passed")).rejects.toMatchObject({
+    code: "ERR_SERVER_NOT_RUNNING",
+  });
+});
 
 it("fails a tiered listen that does not start with its stage code", async () => {
   const clock = manualClock();
@@ -570,14 +609,6 @@ it("arms a call with a tiered owner and releases what it acquired with that owne
   });
 });
 
-class CountedClose extends net.Server {
-  closes = 0;
-  override close(callback?: (error?: Error) => void) {
-    this.closes++;
-    return super.close(callback);
-  }
-}
-
 it("rejects a tiered listen with the listen failure, releases nothing for it, and reports it at the cleanup", async () => {
   const rounds = opened(realMonotonicClock);
   const held = await acquireListener(
@@ -586,7 +617,7 @@ it("rejects a tiered listen with the listen failure, releases nothing for it, an
     { port: 0, host: "127.0.0.1" },
     "the port holder"
   );
-  const { port } = held.address() as net.AddressInfo;
+  const { port } = listeningAddress(held);
   const second = new CountedClose();
   await expect(
     acquireListener(
@@ -639,13 +670,14 @@ it("refuses a copy of the watch that was not registered as one, at a holder's en
 });
 
 describe("a tiered run with a step that confirms its end", () => {
-  const failure = new Error("the run could not confirm its end");
+  const endUnknown = () => new Error("the run could not confirm its end");
   /** 취소될 때까지 끝나지 않고, 취소된 뒤 끝을 확인하지 못했다고 거절하는 실행(트리를 끄지 못한 트리 실행과 같다). */
-  const unconfirmedWhenCancelled = (signal: AbortSignal) =>
+  const unconfirmedWhenCancelled = (failure: Error) => (signal: AbortSignal) =>
     new Promise<never>((_, reject) =>
       signal.addEventListener("abort", () => reject(failure), { once: true })
     );
   const unconfirmedRun = (
+    failure: Error,
     judged: "RUN_FAILURE_UNTAKEN" | "RUN_NO_END_STEP",
     what = "the run"
   ) =>
@@ -662,6 +694,7 @@ describe("a tiered run with a step that confirms its end", () => {
     });
 
   it("lets that step confirm the end of a run whose failure the test took, and passes the cleanup", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const folder = await runFolder(rounds.owner);
     const confirmed: string[] = [];
@@ -688,6 +721,7 @@ describe("a tiered run with a step that confirms its end", () => {
 
   // 동기 던짐은 시험이 그 자리에서 받는다: 끝을 확인하는 단계를 넘겼으면 그 단계가 끝을 정한다.
   it("lets that step confirm the end of a run that threw before it returned", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const confirmed: string[] = [];
     expect(() =>
@@ -710,25 +744,31 @@ describe("a tiered run with a step that confirms its end", () => {
   });
 
   it("reports the failure of a run the test did not take, whether or not a step confirmed its end, and keeps the folder", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const folder = await runFolder(rounds.owner);
     const confirmed: string[] = [];
-    const run = acquireRun(rounds.owner, unconfirmedWhenCancelled, "the run", {
-      endMs: stageTierMs.step,
-      endConfirmedBy: async () => {
-        confirmed.push("the holder confirmed the end");
-      },
-    });
+    const run = acquireRun(
+      rounds.owner,
+      unconfirmedWhenCancelled(failure),
+      "the run",
+      {
+        endMs: stageTierMs.step,
+        endConfirmedBy: async () => {
+          confirmed.push("the holder confirmed the end");
+        },
+      }
+    );
     const without = acquireRun(
       rounds.owner,
-      unconfirmedWhenCancelled,
+      unconfirmedWhenCancelled(failure),
       "the run without that step",
       { endMs: stageTierMs.step }
     );
     await expect(rounds.finish("passed")).rejects.toBeDefined();
     expect(rounds.ended().failures).toEqual([
-      unconfirmedRun("RUN_NO_END_STEP", "the run without that step"),
-      unconfirmedRun("RUN_FAILURE_UNTAKEN"),
+      unconfirmedRun(failure, "RUN_NO_END_STEP", "the run without that step"),
+      unconfirmedRun(failure, "RUN_FAILURE_UNTAKEN"),
     ]);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     expect(entryState(folder)).toBe("present");
@@ -748,6 +788,7 @@ describe("a tiered run with a step that confirms its end", () => {
 
   // 소유자가 열린 동안 거절했다고 본문이 그 거절을 받은 것은 아니다: 소유자의 `rejection`으로 받지 않은 거절은 정리가 알린다.
   it("reports the failure of a run the test did not take, though it failed while its owner was open", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const confirmed: string[] = [];
     const thrown = outer.signal();
@@ -768,7 +809,7 @@ describe("a tiered run with a step that confirms its end", () => {
     await outer.wait(thrown.arrived, "TIERED_HELPERS_RUN_THROWN");
     await expect(rounds.finish("passed")).rejects.toBeDefined();
     expect(rounds.ended().failures).toEqual([
-      unconfirmedRun("RUN_FAILURE_UNTAKEN"),
+      unconfirmedRun(failure, "RUN_FAILURE_UNTAKEN"),
     ]);
     expect(confirmed).toEqual(["the holder confirmed the end"]);
     await expect(
@@ -780,6 +821,7 @@ describe("a tiered run with a step that confirms its end", () => {
   });
 
   it("fails the cleanup with that step's failure when it cannot confirm the end, and keeps the folder", async () => {
+    const failure = endUnknown();
     const rounds = opened(realMonotonicClock);
     const folder = await runFolder(rounds.owner);
     const unended = new Error("the holder's program did not end");

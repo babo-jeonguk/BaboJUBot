@@ -129,6 +129,20 @@ const globalObjects = new Set(["globalThis", "global"]);
 /** child_process의 비동기 띄우기. */
 export const asyncLaunchers = new Set(["spawn", "fork", "exec", "execFile"]);
 
+/** 이름과 code가 없는 내장 오류의 생성자. 실패를 모으는 `AggregateError`는 넣지 않는다. */
+export const builtInErrors = new Set(
+  [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "URIError",
+    "EvalError",
+    "DOMException",
+  ].map((name) => `global:${name}`)
+);
+
 export function variableIn(scope, name) {
   for (let at = scope; at; at = at.upper) {
     const variable = at.set.get(name);

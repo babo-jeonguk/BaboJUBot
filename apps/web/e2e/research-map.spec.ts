@@ -1,3 +1,4 @@
+import { only, present } from "@babojubot/contracts/testing";
 import { expect, type Page } from "@playwright/test";
 import {
   conversationPageSchema,
@@ -156,7 +157,10 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await openMap(owner, other, `/orgs/${org.id}/map`);
   await expect(other.getByTestId("map-node")).toHaveCount(2);
 
-  const parentId = (await first.getAttribute("data-node-id"))!;
+  const parentId = present(
+    await first.getAttribute("data-node-id"),
+    "the ID of the first node"
+  );
   await panel.getByRole("button", { name: "＋ 하위 노드" }).click();
   await expect(
     panel.getByRole("radio", { name: "가설·아이디어" })
@@ -176,7 +180,10 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   const { frames, ticks } = await selection();
   // 끝 표본만으로 통과하지 않게 실제 frame 표본이 적어도 하나 있었는지 본다(수는 재지 않는다).
   expect(ticks).toBeGreaterThan(0);
-  const childId = new URL(page.url()).searchParams.get("node")!;
+  const childId = present(
+    new URL(page.url()).searchParams.get("node"),
+    "the chosen node in the address"
+  );
   expect(childId).not.toBe(parentId);
   // 부모도 새 노드도 상태가 "제안됨"이다.
   const shows = (
@@ -230,7 +237,10 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   await expect(panel).toContainText("연구 문제 정리 1");
   // 주 연결은 노드 아래 정적 레이어에 있고, 고른 노드의 경로는 그 위에 같은 경로로 진하게 겹쳐 그린다.
   const primaryCurves = async () =>
-    (await readCurves(page, "rm-layer", [`primary:${childId}`]))[0]!;
+    only(
+      await readCurves(page, "rm-layer", [`primary:${childId}`]),
+      "the curves of the primary link"
+    );
   await expectDrawnTogether(primaryCurves);
 
   await panel
@@ -253,7 +263,10 @@ test("the owner sees the primary tree with faint secondary links, edits the map 
   const childPath = page.locator(
     `svg.rm-layer path[data-id="primary:${childId}"]`
   );
-  const pathBefore = (await childPath.getAttribute("d"))!;
+  const pathBefore = present(
+    await childPath.getAttribute("d"),
+    "the path before the change"
+  );
   await panel.getByRole("button", { name: "주 부모 변경" }).click();
   await panel.getByLabel("새 주 부모 검색").fill("정리 2");
   await panel.getByRole("option", { name: /연구 문제 정리 2/ }).click();
@@ -511,12 +524,13 @@ test("parallel secondary links between the same two nodes are drawn apart and li
     (get) => get("/research-map", researchMapSchema),
     (now) => now.nodes.length === 2
   );
-  const [from, to] = nodes;
+  const from = present(nodes[0], "the node the links start from");
+  const to = present(nodes[1], "the node the links end at");
 
   for (const kind of ["supports", "refutes", "relates", "relates"]) {
     await answered(
       page.request.post(`/api/organizations/${org.id}/research-links`, {
-        data: { sourceNodeId: from!.id, targetNodeId: to!.id, kind },
+        data: { sourceNodeId: from.id, targetNodeId: to.id, kind },
       }),
       201,
       researchLinkSchema
@@ -525,7 +539,7 @@ test("parallel secondary links between the same two nodes are drawn apart and li
   const { links } = await map();
   expect(links).toHaveLength(4);
 
-  await openMap(owner, page, `/orgs/${org.id}/map?node=${from!.id}`);
+  await openMap(owner, page, `/orgs/${org.id}/map?node=${from.id}`);
   for (const l of links)
     await expect(
       page.locator(
@@ -559,8 +573,8 @@ test("parallel secondary links between the same two nodes are drawn apart and li
   await settledGroups({
     shown: [{ at: labels, count: 4 }],
     of: [labels],
-    holds: ([labels]) =>
-      labels.every((a, i) => labels.slice(i + 1).every((b) => apart(a, b))),
+    holds: ([boxes]) =>
+      boxes.every((a, i) => boxes.slice(i + 1).every((b) => apart(a, b))),
   });
 
   const panel = page.getByRole("complementary", { name: "노드 상세" });

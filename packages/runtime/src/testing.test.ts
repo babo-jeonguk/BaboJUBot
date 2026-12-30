@@ -1,3 +1,6 @@
+import type { CredentialRelayEndpoint } from "@babojubot/contracts";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
+import { z } from "zod";
 import { spawn } from "node:child_process";
 import net from "node:net";
 import {
@@ -5,9 +8,14 @@ import {
   OutputLines,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { ownedSocket, testFolders } from "@babojubot/process/testing";
+import {
+  failureOf,
+  ownedSocket,
+  testFolders,
+} from "@babojubot/process/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { grantedToken } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -79,6 +87,7 @@ const monitorEvents = (stderr: string) =>
     .filter((line) => line.startsWith("@failure "))
     .map((line) => JSON.parse(line.slice("@failure ".length)) as unknown);
 const processingFailurePrefix = "FakeServerFailure: 가짜 HTTP 서버가";
+const exitCode = z.number().nullable();
 const processingFailureLines = (stderr: string) =>
   stderr.split("\n").filter((line) => line.startsWith(processingFailurePrefix));
 
@@ -122,9 +131,13 @@ async function startFake() {
       .then(() => text);
   return {
     port: Number(stdout.split("\n")[0]),
-    ended: async () =>
-      (await programs.wait(endedObservation, "TESTING_SERVER_END"))[0] as
-        number | null,
+    ended: async () => {
+      const [code] = await programs.wait(
+        endedObservation,
+        "TESTING_SERVER_END"
+      );
+      return exitCode.parse(code);
+    },
     line,
     stderr: () => stderr,
   };
@@ -228,4 +241,47 @@ it("does not report the client's own cancellation while the handler reads the re
   expect(await fake.ended()).toBe(0);
   expect(monitorEvents(fake.stderr())).toEqual([]);
   expect(processingFailureLines(fake.stderr())).toEqual([]);
+});
+
+it("gives the token a relay granted, and names a relay that only receives or an answer without a token", () => {
+  const receiving: CredentialRelayEndpoint = {
+    verified: true,
+    failed: () => false,
+    recover: async () => {},
+    onFailure: () => () => {},
+    handle: () => {},
+  };
+  const granting = (grant: unknown) => ({ ...receiving, grant });
+  const scope = { signal: new AbortController().signal };
+  const giving = vi.fn(() => ({ token: "synthetic" }));
+  expect(grantedToken(granting(giving), scope, "the relay")).toBe("synthetic");
+  expect(giving.mock.calls).toEqual([[scope]]);
+  for (const relay of [receiving, granting("synthetic")])
+    expect(() => grantedToken(relay, scope, "the relay")).toThrow(
+      failureOf(TestEvidenceFailure, {
+        detail: {
+          code: "UNEXPECTED_KIND",
+          what: "the relay",
+          expected: "a relay that grants",
+          actual: Object.keys(relay).join(),
+        },
+      })
+    );
+  for (const [answer, at] of [
+    [undefined, []],
+    ["synthetic", []],
+    [{}, ["token"]],
+    [{ token: 1 }, ["token"]],
+  ] as const)
+    expect(() =>
+      grantedToken(
+        granting(() => answer),
+        scope,
+        "the relay"
+      )
+    ).toThrow(
+      failureOf(z.ZodError, {
+        issues: [expect.objectContaining({ code: "invalid_type", path: at })],
+      })
+    );
 });

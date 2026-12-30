@@ -8,7 +8,8 @@ export type ReadySource =
 export type ReadyLineDetail =
   | { code: "EXITED"; shown: string }
   | { code: "OUTPUT_OPEN"; shown: string; outputEndMs: number }
-  | { code: "NO_LINE"; shown: string; timeoutMs: number };
+  | { code: "NO_LINE"; shown: string; timeoutMs: number }
+  | { code: "NOT_PIPED"; output: "stdout" | "stderr" };
 
 function readyLineMessage(detail: ReadyLineDetail) {
   switch (detail.code) {
@@ -18,10 +19,12 @@ function readyLineMessage(detail: ReadyLineDetail) {
       return `exited without printing ${detail.shown}, and its output did not end within ${detail.outputEndMs} ms (a descendant may hold it)`;
     case "NO_LINE":
       return `no ${detail.shown} line within ${detail.timeoutMs} ms`;
+    case "NOT_PIPED":
+      return `the program's ${detail.output} is not a pipe; spawn it with ${detail.output} "pipe" to read its lines`;
   }
 }
 
-/** 프로그램이 준비 줄을 쓰지 않았다. `shown`은 기다린 줄(글이나 정규식)을 글로 쓴 것이다. */
+/** 프로그램이 준비 줄을 쓰지 않았거나 줄을 읽을 관이 없다. `shown`은 기다린 줄(글이나 정규식)을 글로 쓴 것이다. */
 export class ReadyLineFailure extends Error {
   override readonly name = "ReadyLineFailure";
   readonly code: ReadyLineDetail["code"];
@@ -46,10 +49,7 @@ export class OutputLines extends EventEmitter {
     super();
     const { child, output } = sourceParts(source);
     const stream = child[output];
-    if (!stream)
-      throw new TypeError(
-        `the program's ${output} is not a pipe; spawn it with ${output} "pipe" to read its lines`
-      );
+    if (!stream) throw new ReadyLineFailure({ code: "NOT_PIPED", output });
     let buffer = "";
     const read = (chunk: Buffer) => {
       buffer += chunk.toString();

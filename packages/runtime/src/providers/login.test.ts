@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { once } from "node:events";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -90,7 +91,7 @@ it("runs the login with the connection's environment and saves a pasted token pr
 // 터미널 echo는 입력 쪽 드라이버가 하므로 출력 스트림만 봐서는 보이지 않는다.
 // 그래서 입력이 raw mode로 바뀌었다가 원래대로 돌아오는지와 출력에 토큰이 없는지를 함께 본다.
 
-function stubConnection(dir: string): Pick<ProviderConnection, "id" | "login"> {
+function stubConnection(dir: string) {
   return {
     id: "stub-login",
     login: {
@@ -99,7 +100,7 @@ function stubConnection(dir: string): Pick<ProviderConnection, "id" | "login"> {
       env: { ...process.env, HOME: path.join(dir, "home") },
       tokenFile: path.join(dir, "home", "token"),
     },
-  };
+  } satisfies Pick<ProviderConnection, "id" | "login">;
 }
 
 function fakeTerminalInput() {
@@ -178,11 +179,7 @@ async function missingTokenFile(file: string) {
     folders.acquire(() => stat(file), "ends by itself", "the login token file"),
     "LOGIN_TOKEN_IO"
   );
-  expect({
-    code: (reason as NodeJS.ErrnoException).code,
-    path: (reason as NodeJS.ErrnoException).path,
-    syscall: (reason as NodeJS.ErrnoException).syscall,
-  }).toEqual({ code: "ENOENT", path: file, syscall: "stat" });
+  expect(reason).toMatchObject({ code: "ENOENT", path: file, syscall: "stat" });
 }
 
 it.each([
@@ -216,7 +213,7 @@ it.each([
     expect(modes[0]).toBe(true);
     expect(modes.at(-1)).toBe(false);
     expect(input.isRaw).toBe(false);
-    const tokenFile = connection.login!.tokenFile!;
+    const { tokenFile } = connection.login;
     expect(
       await folders.step("LOGIN_TOKEN_IO", () => readFile(tokenFile, "utf8"))
     ).toBe("synthetic-token-123\n");
@@ -244,7 +241,7 @@ it("skips on an empty terminal line and restores the terminal", async () => {
   await folders.within(done, "LOGIN_END");
   expect(modes).toContain(true);
   expect(input.isRaw).toBe(false);
-  await missingTokenFile(connection.login!.tokenFile!);
+  await missingTokenFile(connection.login.tokenFile);
 });
 
 it("cancels on Ctrl-C without saving and restores the terminal", async () => {
@@ -267,7 +264,7 @@ it("cancels on Ctrl-C without saving and restores the terminal", async () => {
   expect(text()).not.toContain("partial-secret");
   expect(modes).toContain(true);
   expect(input.isRaw).toBe(false);
-  await missingTokenFile(connection.login!.tokenFile!);
+  await missingTokenFile(connection.login.tokenFile);
 });
 
 it("restores the terminal when the input fails", async () => {
@@ -287,7 +284,7 @@ it("restores the terminal when the input fails", async () => {
   expect(await folders.rejection(done, "LOGIN_END")).toBe(broke);
   expect(modes).toContain(true);
   expect(input.isRaw).toBe(false);
-  await missingTokenFile(connection.login!.tokenFile!);
+  await missingTokenFile(connection.login.tokenFile);
 });
 
 it("leaves a terminal that was already in raw mode in raw mode", async () => {
@@ -379,7 +376,7 @@ async function runInPty(dir: string, sends: Array<[string, string]>) {
     folders,
     {
       command: [
-        python.value!,
+        present(python.value, "python"),
         "-c",
         driver,
         JSON.stringify([

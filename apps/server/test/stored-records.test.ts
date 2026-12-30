@@ -9,12 +9,19 @@ import {
   runDetailSchema,
   runSummaryListSchema,
 } from "@babojubot/contracts";
-import { answered, type Reply } from "@babojubot/contracts/testing";
+import {
+  only,
+  present,
+  ofKind,
+  answered,
+  type Reply,
+} from "@babojubot/contracts/testing";
 import { expectStored, setStoredJson, storedRows } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { expect, it } from "vitest";
 import {
+  leadOf,
   idle,
   proposeScript,
   scriptedAgents,
@@ -55,14 +62,14 @@ async function twoOrganizations() {
   const h = serverHelpers(() => t);
   const request = (path: string) => t.request("GET", path);
   const made = async (name: string) => {
-    const { id, agents: members } = await h.create(name);
+    const created = await h.create(name);
+    const { id } = created;
     const base = `/api/organizations/${id}`;
-    const [approval] = await h.get(
-      `${base}/approvals`,
-      approvalSummaryListSchema
+    const approval = only(
+      await h.get(`${base}/approvals`, approvalSummaryListSchema),
+      "the Lead's approval request"
     );
-    if (!approval) throw new Error("the Lead asked for no approval");
-    return { id, base, approval, lead: members[0]! };
+    return { id, base, approval, lead: leadOf(created) };
   };
   return {
     t,
@@ -165,8 +172,10 @@ it("fails a decided approval request whose chosen workers are broken, and still 
 it("fails only the requests that show a broken Event, and keeps recording and showing the rest", async () => {
   const { t, h, agents, request, broken, other } = await twoOrganizations();
   const events = await h.eventsOf(broken.id);
-  const started = events.find((e) => e.type === "run.started");
-  if (started?.type !== "run.started") throw new Error("no run was started");
+  const started = present(
+    events.find((e) => e.type === "run.started"),
+    "the Event of the started run"
+  );
   const { runId } = started.payload;
   const runs = await request(`${broken.base}/runs`);
   // `run.started`의 payload 자리에 다른 Event의 옳은 payload를 둔다.
@@ -207,11 +216,14 @@ it("fails only the requests that show a broken Event, and keeps recording and sh
   agents.queue(broken.lead.id, idle);
   await h.say(broken.id, "계속해 주세요");
   await t.drain();
-  const latest = answered(
-    await request(`${broken.base}/runs`),
-    200,
-    runSummaryListSchema
-  )[0]!;
+  const latest = present(
+    answered(
+      await request(`${broken.base}/runs`),
+      200,
+      runSummaryListSchema
+    )[0],
+    "the newest run"
+  );
   expect(latest.id).not.toBe(runId);
   answered(
     await request(`${broken.base}/runs/${latest.id}`),
@@ -247,9 +259,13 @@ it("reads Events written before later fields existed exactly as they were stored
     organizationSchema
   );
   const events = await h.eventsOf(broken.id);
-  const created = events.find((e) => e.type === "organization.created");
-  const changed = events.find(
-    (e) => e.type === "organization.approval_policy_changed"
+  const created = present(
+    events.find((e) => e.type === "organization.created"),
+    "the creation Event"
+  );
+  const changed = present(
+    events.find((e) => e.type === "organization.approval_policy_changed"),
+    "the policy change Event"
   );
   const old = [
     {
@@ -270,7 +286,6 @@ it("reads Events written before later fields existed exactly as they were stored
     },
   ];
   for (const { event, payload } of old) {
-    if (!event) throw new Error("the organization left no such Event");
     await statement(() =>
       setStoredJson(
         t.db,
@@ -285,7 +300,7 @@ it("reads Events written before later fields existed exactly as they were stored
     events.map((event) => ({
       ...event,
       payload:
-        old.find((o) => o.event?.id === event.id)?.payload ?? event.payload,
+        old.find((o) => o.event.id === event.id)?.payload ?? event.payload,
     }))
   );
 });
@@ -293,8 +308,11 @@ it("reads Events written before later fields existed exactly as they were stored
 it("reads and decides approval requests written before providers, heartbeats and proposed criteria existed", async () => {
   const { t, h, request, broken } = await twoOrganizations();
   const detail = `${broken.base}/approvals/${broken.approval.id}`;
-  const requested = answered(await request(detail), 200, approvalSchema);
-  if (requested.kind !== "initial_research") throw new Error(requested.kind);
+  const requested = ofKind(
+    answered(await request(detail), 200, approvalSchema),
+    "initial_research",
+    "the approval request"
+  );
   const {
     completionCriteriaProposed: _proposed,
     team,
@@ -345,7 +363,7 @@ it("reads usage stored before cache and cost were reported as unreported, not as
     200,
     runSummaryListSchema
   );
-  const { id } = runs[0]!;
+  const { id } = only(runs, "the creation run");
   const usage = async () => request(`${broken.base}/runs/${id}`);
   const at = { table: "runs", id, column: "usage" };
   await statement(() =>

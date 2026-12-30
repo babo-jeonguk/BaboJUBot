@@ -34,7 +34,7 @@ const toolPlaces = [
   ".agents/scripts/worker-run.ts",
 ];
 const testPlaces = [
-  "packages/db/src/client.test.ts",
+  "packages/runtime/src/providers/process.test.ts",
   "packages/runtime/src/providers/test-support.ts",
 ];
 
@@ -388,7 +388,7 @@ test("product rules reach .tsx files in packages as they reach .ts files", async
   const testTsx = await eslint.calculateConfigForFile(
     "packages/db/src/view.test.tsx"
   );
-  assert.equal(testTsx.rules["product/no-io-in-unreadable"], undefined);
+  assert.equal(testTsx.rules["product/no-bare-error"], undefined);
 });
 
 const unsafeRules = [
@@ -435,12 +435,12 @@ test("code may read outside data as unknown and check it", async () => {
 
 const assertionRule = ["@typescript-eslint/consistent-type-assertions"];
 
-test("product code declares the type of an object literal instead of asserting it", async () => {
+test("code declares the type of an object literal instead of asserting it", async () => {
   const asserted = [
     `type Row = { id: number };\nexport const row = { id: 1 } as Row;\n`,
     `type Row = { id: number };\nexport const rows = [1].map((id) => ({ id }) as Row);\n`,
   ];
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...testPlaces])
     for (const code of asserted)
       assert.deepEqual(
         await idsOf(code, place, assertionRule),
@@ -459,15 +459,13 @@ test("product code declares the type of an object literal instead of asserting i
     // 객체 리터럴이 아닌 값의 단언은 이 규칙의 대상이 아니다.
     `export const text = (value: unknown) => value as string;\n`,
   ];
-  for (const place of productPlaces)
+  for (const place of [...productPlaces, ...testPlaces])
     for (const code of allowed)
       assert.deepEqual(
         await lint(code, place, assertionRule),
         [],
         `${place}: ${code}`
       );
-  for (const place of testPlaces)
-    assert.deepEqual(await lint(asserted[0], place, assertionRule), [], place);
 });
 
 const equalityRule = ["eqeqeq"];
@@ -493,16 +491,6 @@ test("product code compares strictly except for the null check", async () => {
       place
     );
   }
-  for (const place of testPlaces)
-    assert.deepEqual(
-      await lint(
-        `export const same = (a: unknown, b: unknown) => a == b;\n`,
-        place,
-        equalityRule
-      ),
-      [],
-      place
-    );
 });
 
 // 물려받은 이름은 객체가 어디서 왔든(지역 객체 리터럴, 읽은 JSON, 설정) 있으므로 제품 코드·스크립트·시험·가짜 프로그램·설정 모두 본다.
@@ -746,8 +734,6 @@ test("product code does not use what is marked deprecated", async () => {
       place
     );
   assert.deepEqual(await lint(uses(""), productPlaces[0], deprecatedRule), []);
-  for (const place of testPlaces)
-    assert.deepEqual(await lint(deprecated, place, deprecatedRule), [], place);
 });
 
 const parsedRule = ["product/no-assertion-on-parsed-data"];
@@ -1170,13 +1156,6 @@ test("product code does not chain follow-up work inside settled", async () => {
         [],
         `${place}: ${code}`
       );
-  for (const place of testPlaces)
-    for (const code of Object.values(chained))
-      assert.deepEqual(
-        await lint(code, place, chainedSettledRule),
-        [],
-        `${place}: ${code}`
-      );
 });
 
 // 한계: 이름으로 부른 async 함수 안은 모양으로 볼 수 없다. CODING_STANDARDS.md의 지침과 리뷰가 본다.
@@ -1271,13 +1250,6 @@ test("orIfUnreadable callbacks do no I/O in product code", async () => {
       );
   for (const place of productPlaces)
     for (const code of unreadableKept)
-      assert.deepEqual(
-        await lint(code, place, unreadableRule),
-        [],
-        `${place}: ${code}`
-      );
-  for (const place of testPlaces)
-    for (const code of Object.values(unreadableIo))
       assert.deepEqual(
         await lint(code, place, unreadableRule),
         [],
@@ -1409,13 +1381,6 @@ test("product code does not fold a non-zero exit of an outside command into an e
         [],
         `${place}: ${code}`
       );
-  for (const place of testPlaces)
-    for (const code of Object.values(folded))
-      assert.deepEqual(
-        await lint(code, place, exitRule),
-        [],
-        `${place}: ${code}`
-      );
 });
 
 const importRule = ["product/no-undeclared-import"];
@@ -1477,22 +1442,22 @@ test("product code imports only the packages its package.json declares, as runti
   ];
   for (const code of kept)
     assert.deepEqual(await lint(code, place, importRule), [], code);
-  for (const test of testPlaces) {
+  for (const testPlace of testPlaces) {
     assert.deepEqual(
       await lint(
         `import { expect } from "vitest";\nexport const check = () => expect(1).toBe(1);\n`,
-        test,
+        testPlace,
         importRule
       ),
       [],
-      test
+      testPlace
     );
     await reportedAs(
       `import pad from "left-pad";\nexport const padded = pad("1", 3);\n`,
-      test,
+      testPlace,
       importRule,
       [diagnostic("product/no-undeclared-import", "undeclared")],
-      test
+      testPlace
     );
   }
 });
@@ -2013,8 +1978,6 @@ test("product code and tools give every failure class its own name, however it i
   };
   for (const [what, code] of Object.entries(kept))
     await check(code, "packages/db/src/approvals.ts", [], what);
-  for (const place of testPlaces)
-    await check(unnamed["no name"], place, [], "a failure class in a test");
   assert.deepEqual(wrong, []);
 });
 

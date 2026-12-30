@@ -1,3 +1,4 @@
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import assert from "node:assert/strict";
 import {
   expect as playwrightExpect,
@@ -21,7 +22,7 @@ export type Shown = { at: Locator } & (
 export type AllShown = readonly [Shown, ...Shown[]];
 
 /** 신호는 왔지만 아직 재지 못하는 까닭. */
-type Unread = "absent" | "unrendered" | "moving";
+type Unread = "absent" | "unrendered" | "moving" | "no canvas";
 /** 화면 안에서 한 번에 읽은 결과. */
 export type Reading<T> = { value: T } | { unread: Unread };
 
@@ -162,6 +163,29 @@ function measuredBoxes({
   return { value: groups.map((group) => group.map(boxOf)) };
 }
 
+/** locator마다 하나씩, 준 차례대로. */
+type PerLocator<L extends readonly Locator[], T> = {
+  -readonly [K in keyof L]: T;
+};
+const onePerLocator = <const L extends readonly Locator[], T>(
+  of: L,
+  values: T[]
+): values is T[] & PerLocator<L, T> => values.length === of.length;
+
+/** 화면 안에서 읽은 값을 locator마다의 값으로 준다. 수가 다르면 읽기가 틀린 것이다. */
+function eachOf<const L extends readonly Locator[], T>(
+  of: L,
+  values: T[]
+): PerLocator<L, T> {
+  if (onePerLocator(of, values)) return values;
+  throw new TestEvidenceFailure({
+    code: "WRONG_COUNT",
+    what: "what was read for each locator",
+    expected: of.length,
+    actual: values.length,
+  });
+}
+
 /** locator마다 맞는 요소 모두의 상자. 모두 한 배치에서 잰 값이다. */
 export async function settledGroups<const L extends readonly Locator[]>(
   {
@@ -171,17 +195,17 @@ export async function settledGroups<const L extends readonly Locator[]>(
   }: {
     shown: AllShown;
     of: L;
-    holds?: (groups: { -readonly [K in keyof L]: Box[] }) => boolean;
+    holds?: (groups: PerLocator<L, Box[]>) => boolean;
   },
   expect?: Expect
 ) {
   const page = shown[0].at.page();
   const moving = await movingIn(page);
-  const read = async () => {
+  const read = async (): Promise<Reading<PerLocator<L, Box[]>>> => {
     const found = await Promise.all(of.map((at) => at.elementHandles()));
-    return (await page.evaluate(measuredBoxes, { found, moving })) as Reading<{
-      -readonly [K in keyof L]: Box[];
-    }>;
+    const reading = await page.evaluate(measuredBoxes, { found, moving });
+    if ("unread" in reading) return reading;
+    return { value: eachOf(of, reading.value) };
   };
   return settled({ shown, read, holds }, expect);
 }
@@ -195,13 +219,12 @@ export async function settledBoxes<const L extends readonly Locator[]>(
   }: {
     shown: AllShown;
     of: L;
-    holds?: (boxes: { -readonly [K in keyof L]: Box }) => boolean;
+    holds?: (boxes: PerLocator<L, Box>) => boolean;
   },
   expect?: Expect
 ) {
-  const single = (groups: Box[][]) =>
-    groups.map(([box]) => box) as { -readonly [K in keyof L]: Box };
-  const groups = await settledGroups(
+  const single = (groups: Box[][]) => eachOf(of, groups.flat());
+  const settledOnce = await settledGroups(
     {
       shown,
       of,
@@ -210,14 +233,14 @@ export async function settledBoxes<const L extends readonly Locator[]>(
     },
     expect
   );
-  return single(groups);
+  return single(settledOnce);
 }
 
 /** 들어오는 효과나 전환이 끝나기를 기다린다. 끝없는 반복(spin·pulse)과 멈춰 둔 효과는 기다리지 않는다. */
 export async function animationsEnded(page: Page) {
   const moving = await movingIn(page);
   await playwrightExpect
-    .poll(() => moving.evaluate((moving) => moving()), {
+    .poll(() => moving.evaluate((isMoving) => isMoving()), {
       message: "the animations did not end",
     })
     .toBe(false);
@@ -233,15 +256,16 @@ export async function expectNoHorizontalOverflow(
     {
       shown,
       read: () =>
-        moving.evaluate((moving): Reading<{ drawn: number; window: number }> =>
-          moving()
-            ? { unread: "moving" }
-            : {
-                value: {
-                  drawn: document.documentElement.scrollWidth,
-                  window: window.innerWidth,
-                },
-              }
+        moving.evaluate(
+          (isMoving): Reading<{ drawn: number; window: number }> =>
+            isMoving()
+              ? { unread: "moving" }
+              : {
+                  value: {
+                    drawn: document.documentElement.scrollWidth,
+                    window: window.innerWidth,
+                  },
+                }
         ),
       holds: ({ drawn, window }) => drawn <= window,
     },

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { ofKind, only } from "@babojubot/contracts/testing";
+import { accepted } from "./accepted-support.ts";
 import { planApprovalDecision } from "./approval.ts";
 import type { HarnessLibraryContents } from "./harness.ts";
 import {
@@ -119,18 +121,20 @@ describe("buildAddWorkerProposal", () => {
   });
 
   it("fixes the worker default as the proposal when the Lead leaves the provider out", () => {
-    const built = buildAddWorkerProposal({ role: "researcher" }, library, {
-      workerDefault,
-      connections,
-    });
-    if (typeof built === "string") throw new Error(built);
-    expect(built.choice).toEqual(workerDefault);
-    const providerOnly = buildAddWorkerProposal(
-      { role: "researcher", provider: "fake" },
-      library,
-      { workerDefault, connections }
+    const built = accepted(
+      buildAddWorkerProposal({ role: "researcher" }, library, {
+        workerDefault,
+        connections,
+      })
     );
-    if (typeof providerOnly === "string") throw new Error(providerOnly);
+    expect(built.choice).toEqual(workerDefault);
+    const providerOnly = accepted(
+      buildAddWorkerProposal(
+        { role: "researcher", provider: "fake" },
+        library,
+        { workerDefault, connections }
+      )
+    );
     expect(providerOnly.choice).toEqual({ provider: "fake", model: null });
   });
 });
@@ -164,17 +168,16 @@ describe("nextWorkerName", () => {
 
 describe("planAddWorker", () => {
   it("creates the worker with its own copies right away when the policy is off", () => {
-    const plan = planAddWorker(
-      run,
-      proposal,
-      {
-        policy: off,
-        stage: "researching",
-        agentNames: [],
-      },
-      source
+    const plan = ofKind(
+      planAddWorker(
+        run,
+        proposal,
+        { policy: off, stage: "researching", agentNames: [] },
+        source
+      ),
+      "added",
+      "the plan to add a worker"
     );
-    if (plan.kind !== "added") throw new Error(plan.kind);
     expect(plan.worker).toMatchObject({
       organizationId: "org-1",
       role: "worker",
@@ -201,17 +204,16 @@ describe("planAddWorker", () => {
   });
 
   it("only files an approval request, keeping the stage, when the policy is on", () => {
-    const plan = planAddWorker(
-      run,
-      proposal,
-      {
-        policy: on,
-        stage: "researching",
-        agentNames: [],
-      },
-      source
+    const plan = ofKind(
+      planAddWorker(
+        run,
+        proposal,
+        { policy: on, stage: "researching", agentNames: [] },
+        source
+      ),
+      "pending_approval",
+      "the plan to add a worker"
     );
-    if (plan.kind !== "pending_approval") throw new Error(plan.kind);
     expect(plan.approval).toMatchObject({
       organizationId: "org-1",
       kind: "add_worker",
@@ -237,24 +239,26 @@ describe("planApprovalDecision for add_worker", () => {
   };
 
   it("approving creates one worker from the snapshot, keeps the stage and wakes the Lead", () => {
-    const plan = planApprovalDecision(
-      approval,
-      { decision: "approve" },
-      {
-        stage: "result_review",
-        agentNames: ["문헌 조사자 1"],
-        workerDefault,
-        connections,
-      },
-      source
+    const plan = accepted(
+      planApprovalDecision(
+        approval,
+        { decision: "approve" },
+        {
+          stage: "result_review",
+          agentNames: ["문헌 조사자 1"],
+          workerDefault,
+          connections,
+        },
+        source
+      )
     );
-    if (typeof plan === "string") throw new Error(plan);
     expect(plan.status).toBe("approved");
     expect(plan.stage).toBe("result_review");
-    expect(plan.workers.map((w) => w.name)).toEqual(["문헌 조사자 2"]);
+    const worker = only(plan.workers, "the worker the approval creates");
+    expect(worker.name).toBe("문헌 조사자 2");
     // 사용자가 바꾸지 않았으면 Lead 제안이다.
     expect(plan.decidedWorkers).toEqual([
-      { agentId: plan.workers[0]!.id, provider: "fake", model: "fake-large" },
+      { agentId: worker.id, provider: "fake", model: "fake-large" },
     ]);
     expect(plan.copies.map((c) => c.content)).toEqual(["# 조사자", "# 성향"]);
     expect(plan.template).toBeNull();
@@ -267,21 +271,23 @@ describe("planApprovalDecision for add_worker", () => {
       kind: "add_worker",
       decision: "approve",
       stage: "result_review",
-      createdAgentIds: [plan.workers[0]!.id],
+      createdAgentIds: [worker.id],
     });
   });
 
   it("creates the worker with the Owner's provider and model, keeping the request as the Lead sent it", () => {
-    const plan = planApprovalDecision(
-      approval,
-      { decision: "approve", choices: [{ provider: "fake-2", model: null }] },
-      { stage: "researching", agentNames: [], workerDefault, connections },
-      source
+    const plan = accepted(
+      planApprovalDecision(
+        approval,
+        { decision: "approve", choices: [{ provider: "fake-2", model: null }] },
+        { stage: "researching", agentNames: [], workerDefault, connections },
+        source
+      )
     );
-    if (typeof plan === "string") throw new Error(plan);
-    expect(plan.workers[0]).toMatchObject({ provider: "fake-2", model: null });
+    const worker = only(plan.workers, "the worker the approval creates");
+    expect(worker).toMatchObject({ provider: "fake-2", model: null });
     expect(plan.decidedWorkers).toEqual([
-      { agentId: plan.workers[0]!.id, provider: "fake-2", model: null },
+      { agentId: worker.id, provider: "fake-2", model: null },
     ]);
     expect(approval.proposal.choice).toEqual({
       provider: "fake",
@@ -317,45 +323,48 @@ describe("planApprovalDecision for add_worker", () => {
 
   it("uses the worker default at decision time for a request from before proposals had a provider", () => {
     const { choice: _choice, ...legacy } = proposal;
-    const plan = planApprovalDecision(
-      { ...approval, proposal: legacy },
-      { decision: "approve" },
-      { stage: "researching", agentNames: [], workerDefault, connections },
-      source
+    const plan = accepted(
+      planApprovalDecision(
+        { ...approval, proposal: legacy },
+        { decision: "approve" },
+        { stage: "researching", agentNames: [], workerDefault, connections },
+        source
+      )
     );
-    if (typeof plan === "string") throw new Error(plan);
     expect(plan.workers[0]).toMatchObject(workerDefault);
   });
 
   it("names the new worker apart from a Lead renamed to a worker-shaped name", () => {
-    const plan = planApprovalDecision(
-      approval,
-      { decision: "approve" },
-      {
-        stage: "researching",
-        agentNames: ["문헌 조사자 1"],
-        workerDefault,
-        connections,
-      },
-      source
+    const plan = accepted(
+      planApprovalDecision(
+        approval,
+        { decision: "approve" },
+        {
+          stage: "researching",
+          agentNames: ["문헌 조사자 1"],
+          workerDefault,
+          connections,
+        },
+        source
+      )
     );
-    if (typeof plan === "string") throw new Error(plan);
     expect(plan.workers.map((w) => w.name)).toEqual(["문헌 조사자 2"]);
   });
 
   it("rejecting creates nothing, keeps the stage and wakes the Lead with the reason", () => {
-    const plan = planApprovalDecision(
-      approval,
-      { decision: "reject", note: "지금은 인원이 충분하다" },
-      {
-        stage: "researching",
-        agentNames: [],
-        workerDefault,
-        connections,
-      },
-      source
+    const plan = accepted(
+      planApprovalDecision(
+        approval,
+        { decision: "reject", note: "지금은 인원이 충분하다" },
+        {
+          stage: "researching",
+          agentNames: [],
+          workerDefault,
+          connections,
+        },
+        source
+      )
     );
-    if (typeof plan === "string") throw new Error(plan);
     expect(plan).toMatchObject({
       status: "rejected",
       note: "지금은 인원이 충분하다",

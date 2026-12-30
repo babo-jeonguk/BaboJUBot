@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { present } from "@babojubot/contracts/testing";
 import { checkMockLoads, checkedTestFiles } from "./check-mock-loads.ts";
 import {
   MockLoadCycle,
@@ -17,11 +18,8 @@ const at = (file: string) => path.posix.join(root, file);
 
 /** 글로 주는 저장소: 상대 이름은 파일로, 그 밖은 바깥 이름으로 푼다. */
 const files = (texts: Record<string, string>): ModuleSource => ({
-  read: (file) => {
-    const text = texts[path.posix.relative(root, file)];
-    if (text === undefined) throw new Error(`no file ${file}`);
-    return text;
-  },
+  read: (file) =>
+    present(texts[path.posix.relative(root, file)], `the file ${file}`),
   resolve: (from, specifier) =>
     specifier.startsWith(".")
       ? { file: path.posix.resolve(path.posix.dirname(from), specifier) }

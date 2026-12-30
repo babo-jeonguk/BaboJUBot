@@ -1,4 +1,6 @@
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
+import { present } from "@babojubot/contracts/testing";
+import { unusedDatabase } from "@babojubot/db/testing";
 import {
   plannedStepsPreload,
   swapRacePreload,
@@ -25,7 +27,6 @@ import {
 import path from "node:path";
 import { expect, it } from "vitest";
 import { readerExit, Workspaces } from "../src/workspace.ts";
-import { unused } from "./stand-ins.ts";
 import { acquireTreeCall, allOwned } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -84,12 +85,12 @@ const launch = (cwd: string, plan: SwapRacePlan, requested = "dir/a.md") => ({
   plan,
 });
 /** 읽는 프로세스의 정한 파일 작업에 `steps`를 끼운다. */
-const run = async (cwd: string, steps: PlannedStep[], requested: string) => {
+const run = async (cwd: string, planned: PlannedStep[], requested: string) => {
   const { code, bytes } = await runPinned(folders, {
     cwd,
     preload: plannedStepsPreload,
     requested,
-    plan: steps,
+    plan: planned,
   });
   return { code, content: bytes?.toString("utf8") ?? null };
 };
@@ -137,16 +138,20 @@ async function inWaves<T>(
     const slice = items.slice(at, at + raceWorkers);
     const tries = await folders.step("WORKSPACE_RACE_PREPARE", () =>
       allOwned(
-        slice.map(async (item) =>
-          fill(await mkdtemp(path.join(unit, "try-")), outside(item))
-        )
+        slice.map(async (item) => ({
+          item,
+          filled: await fill(
+            await mkdtemp(path.join(unit, "try-")),
+            outside(item)
+          ),
+        }))
       )
     );
     const runs = await runPinnedAll(
       folders,
-      slice.map((item, index) => launches(item, tries[index]!))
+      tries.map(({ item, filled }) => launches(item, filled))
     );
-    records.push(...tries.map(({ root }) => recordIn(root)));
+    records.push(...tries.map(({ filled }) => recordIn(filled.root)));
     for (const result of runs)
       results.push({
         code: result.code,
@@ -211,7 +216,7 @@ it("reads the file when nothing changes", async () => {
       acquireTreeCall(
         folders,
         () =>
-          new Workspaces(root, unused("db")).readArtifact(
+          new Workspaces(root, unusedDatabase()).readArtifact(
             "organization-one",
             relative
           ),
@@ -274,13 +279,13 @@ it.for(units)(
   needs(links),
   async (unit) => {
     const items = unitPlans(unit).flatMap((plan) => [
-      { plan, present: true },
-      { plan, present: false },
+      { plan, hasOutside: true },
+      { plan, hasOutside: false },
     ]);
     const tries = await unitTries();
     const results = await tries(
       items,
-      ({ present }) => present,
+      ({ hasOutside }) => hasOutside,
       ({ plan }, { root, base }) =>
         launch(base, {
           ...plan,
@@ -296,7 +301,9 @@ it.for(units)(
       { code: unknown; content: string | null }[]
     >();
     results.forEach((result, at) => {
-      const key = JSON.stringify(items[at]!.plan);
+      const key = JSON.stringify(
+        present(items[at], "the item of the result").plan
+      );
       answers.set(key, [...(answers.get(key) ?? []), result]);
     });
     const all = [...answers.values()].flat();

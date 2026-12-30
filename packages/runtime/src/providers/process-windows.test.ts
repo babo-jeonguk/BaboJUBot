@@ -1,8 +1,11 @@
+import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import crossSpawn from "cross-spawn";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import { combinedFailure, hasErrorCode } from "@babojubot/contracts";
 import {
   prepareSupervisor,
@@ -16,6 +19,7 @@ import {
 import {
   acquireRun,
   lifelineClosed,
+  ownedTreeRun,
   ownedTreeRunCapMs,
   ownedTreeRunEndMs,
   preparingProcessMs,
@@ -52,8 +56,6 @@ declare module "@babojubot/process/test-support" {
     PROCESS_WINDOWS_MARKER: Record<string, never>;
     /** 프로그램이 남긴 자식을 알리기까지. */
     PROCESS_WINDOWS_CHILD: Record<string, never>;
-    /** cross-spawn으로 띄운 프로그램이 끝나고 출력이 닫히기까지. */
-    PROCESS_WINDOWS_CROSS_SPAWN_END: Record<string, never>;
     /** 따로 띄운 서버가 첫 자식 frame을 알리기까지. */
     PROCESS_WINDOWS_SERVER_FRAME: Record<string, never>;
     /** 강제로 끝낸 서버가 끝나기까지. */
@@ -65,18 +67,12 @@ const isMissingProgram = hasErrorCode("ENOENT");
 // Windows에는 프로세스 그룹이 없어, 실행 시도의 프로그램이 남긴 프로그램을 감독 실행기의 묶음(Job Object)이 끄는지를 본다.
 const owner = testFolders({ tier: "process" });
 const providers = providerOwnership(owner);
-const {
-  temp,
-  record,
-  prepareSupervisorForTest,
-  restoreSupervisor,
-  ended,
-  marker,
-} = windowsSupervisorHelpers(owner, {
-  folderStage: "PROCESS_WINDOWS_FOLDER",
-  prepareSupervisor,
-  preparingProcessMs,
-});
+const { temp, prepareSupervisorForTest, restoreSupervisor, ended, marker } =
+  windowsSupervisorHelpers(owner, {
+    folderStage: "PROCESS_WINDOWS_FOLDER",
+    prepareSupervisor,
+    preparingProcessMs,
+  });
 
 /** 자손 관찰이 필요한 회차: listener를 먼저 얻고 마지막 자손 판정을 맡긴다. */
 async function observedScene() {
@@ -103,6 +99,8 @@ async function observedScene() {
   return { lifelines, descendants, unique };
 }
 
+const namedChild = z.object({ child: z.string() });
+
 function run(
   script: string,
   options: {
@@ -112,7 +110,7 @@ function run(
     descendants?: string[];
   } = {}
 ) {
-  const frames: Record<string, unknown>[] = [];
+  const frames: unknown[] = [];
   const reported = owner.signal();
   const descendants = options.descendants ?? [];
   let childName: string | undefined;
@@ -125,10 +123,11 @@ function run(
         cwd: options.cwd ?? process.cwd(),
         env: { PATH: process.env.PATH },
         onFrame: async (frame) => {
-          frames.push(record(frame));
-          if (typeof record(frame).child === "string") {
-            descendants.push(record(frame).child as string);
-            childName ??= record(frame).child as string;
+          frames.push(frame);
+          const named = namedChild.safeParse(frame).data?.child;
+          if (named !== undefined) {
+            descendants.push(named);
+            childName ??= named;
             reported.fire();
           }
         },
@@ -137,7 +136,7 @@ function run(
   );
   const child = async () => {
     await owner.wait(reported.arrived, "PROCESS_WINDOWS_CHILD");
-    return childName!;
+    return present(childName, "the child the program named");
   };
   return { attempt, frames, child };
 }
@@ -180,7 +179,7 @@ const launchEnvironment = (launch: Launch) => ({
 async function throughSupervisor(launch: Launch): Promise<LaunchEnd> {
   await prepareSupervisorForTest();
   const limitMs = stageTierMs.step;
-  const run = await owner.within(
+  const ran = await owner.within(
     acquireRun(
       owner,
       (signal) =>
@@ -199,72 +198,91 @@ async function throughSupervisor(launch: Launch): Promise<LaunchEnd> {
     ),
     "TREE_RUN_END"
   );
-  if (!run.started) {
-    if (isMissingProgram(run.error)) return { kind: "missing" };
-    throw run.error;
+  if (!ran.started) {
+    if (isMissingProgram(ran.error)) return { kind: "missing" };
+    throw ran.error;
   }
   return {
     kind: "ended",
-    code: run.code,
-    signal: run.signal,
-    stdout: run.stdout.toString("utf8"),
-    stderr: run.stderr.toString("utf8"),
-    ...(run.stopped && { stopped: run.stopped }),
+    code: ran.code,
+    signal: ran.signal,
+    stdout: ran.stdout.toString("utf8"),
+    stderr: ran.stderr.toString("utf8"),
+    ...(ran.stopped && { stopped: ran.stopped }),
   };
 }
 
-/** cross-spawn은 찾지 못한 프로그램의 `exit`를 `error`로 바꾼다. 끝은 어느 쪽에나 오는 `close`로 본다. */
-function crossSpawnEnd(
-  launch: Launch,
-  signal: AbortSignal
-): Promise<LaunchEnd> {
-  return new Promise((resolve, reject) => {
-    const child = crossSpawn(launch.command, launch.args ?? [], {
-      cwd: launch.cwd,
-      env: launchEnvironment(launch),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    child.stdout?.on("data", (chunk: Buffer) => stdout.push(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => stderr.push(chunk));
-    let failed: { failure: unknown } | undefined;
-    child.on("error", (error) => {
-      failed = {
-        failure: failed
-          ? combinedFailure([failed.failure, error], "the program failed")
-          : error,
-      };
-    });
-    child.once("close", (code, endSignal) => {
-      if (!failed)
-        resolve({
-          kind: "ended",
-          code,
-          signal: endSignal,
-          stdout: Buffer.concat(stdout).toString("utf8"),
-          stderr: Buffer.concat(stderr).toString("utf8"),
-        });
-      else if (isMissingProgram(failed.failure)) resolve({ kind: "missing" });
-      else reject(failed.failure);
-    });
-    signal.addEventListener("abort", () => child.kill("SIGKILL"), {
-      once: true,
-    });
-  });
+const crossSpawnProgram = fileURLToPath(
+  new URL("../../test-fixtures/cross-spawn-end.ts", import.meta.url)
+);
+const crossSpawnEnd = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("missing") }),
+  z.strictObject({
+    kind: z.literal("failed"),
+    failures: z.array(
+      z.strictObject({ code: z.string().optional(), message: z.string() })
+    ),
+  }),
+  z.strictObject({
+    kind: z.literal("ended"),
+    code: z.number().nullable(),
+    signal: z.string().nullable(),
+    stdout: z.string(),
+    stderr: z.string(),
+  }),
+]);
+
+type BaselineDetail =
+  | {
+      code: "NOT_LAUNCHED";
+      failures: Extract<
+        z.infer<typeof crossSpawnEnd>,
+        { kind: "failed" }
+      >["failures"];
+    }
+  | { code: "NOT_TOLD"; exit: number | null; stderr: string };
+
+/** 기준을 얻지 못했다: cross-spawn이 없는 프로그램과 다른 까닭으로 띄우지 못했거나, 기준 프로그램이 끝을 알리지 못했다. */
+class BaselineFailure extends Error {
+  override readonly name = "BaselineFailure";
+  readonly code: BaselineDetail["code"];
+  readonly detail: BaselineDetail;
+  constructor(detail: BaselineDetail) {
+    super(`cross-spawn gave no end to compare: ${JSON.stringify(detail)}`);
+    this.code = detail.code;
+    this.detail = detail;
+  }
 }
 
-/** cross-spawn의 공개된 `spawn`이 띄운 결과. 프로그램을 찾고 명령줄을 만드는 규칙의 기준이다. */
-const throughCrossSpawn = (launch: Launch) =>
-  owner.within(
-    acquireRun(
-      owner,
-      (signal) => crossSpawnEnd(launch, signal),
-      "the program started through cross-spawn",
-      { cap: stageTierMs.step, endMs: stageTierMs.step }
-    ),
-    "PROCESS_WINDOWS_CROSS_SPAWN_END"
+/**
+ * cross-spawn의 공개된 `spawn`이 띄운 결과. 프로그램을 찾고 명령줄을 만드는 규칙의 기준이다. 무엇을 띄울지는 그 규칙을 타지 않는 글자로
+ * 건넨다.
+ */
+async function throughCrossSpawn(launch: Launch): Promise<LaunchEnd> {
+  const { command, args = [], cwd } = launch;
+  const asked = { command, args, cwd, env: launchEnvironment(launch) };
+  const ran = await ownedTreeRun(
+    owner,
+    {
+      command: [process.execPath, crossSpawnProgram],
+      args: [Buffer.from(JSON.stringify(asked)).toString("base64")],
+      cwd: process.cwd(),
+      env: process.env,
+      limitMs: stageTierMs.step,
+    },
+    "the program started through cross-spawn"
   );
+  if (ran.code !== 0)
+    throw new BaselineFailure({
+      code: "NOT_TOLD",
+      exit: ran.code,
+      stderr: ran.stderr,
+    });
+  const end = crossSpawnEnd.parse(JSON.parse(ran.stdout));
+  if (end.kind === "failed")
+    throw new BaselineFailure({ code: "NOT_LAUNCHED", failures: end.failures });
+  return end;
+}
 
 /** 두 길의 끝을 한 값으로 견준다. 어긋나면 종료 코드와 출력의 전문이 둘 다 보인다. */
 const bothEnds = async (launch: Launch) => ({

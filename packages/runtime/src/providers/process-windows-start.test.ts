@@ -40,7 +40,6 @@ const owner = testFolders({ tier: "process" });
 const providers = providerOwnership(owner);
 const {
   temp,
-  record,
   prepareSupervisorForTest,
   expectExactSupervisor,
   restoreSupervisor,
@@ -60,7 +59,7 @@ function run(
     cwd?: string;
   } = {}
 ) {
-  const frames: Record<string, unknown>[] = [];
+  const frames: unknown[] = [];
   // 시작 실패로 끝나는 실행 시도라 그 끝은 `broken`이므로 `ownBrokenRun`에 맡긴다.
   const attempt = providers.ownBrokenRun(
     () =>
@@ -70,7 +69,7 @@ function run(
         cwd: options.cwd ?? process.cwd(),
         env: { PATH: process.env.PATH },
         onFrame: async (frame) => {
-          frames.push(record(frame));
+          frames.push(frame);
         },
       }),
     runEndMs

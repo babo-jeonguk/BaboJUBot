@@ -26,12 +26,16 @@ declare module "@babojubot/process/test-support" {
 // 링크를 따라가는 열기는 대상이 없는 링크에서도 ENOENT로 실패하므로, 열기 오류만으로는 정말 없는 표식과 표식 자리에 놓인 링크를 가르지 못한다.
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
-  const constants = {
+  const withoutPosix = {
     ...real.constants,
     O_NOFOLLOW: undefined,
     O_NONBLOCK: undefined,
   };
-  return { ...real, constants, default: { ...real, constants } };
+  return {
+    ...real,
+    constants: withoutPosix,
+    default: { ...real, constants: withoutPosix },
+  };
 });
 /**
  * 이 경로(`at`, 그 시험의 표식)를 여는 열기의 flags를 `flags`에 남긴다. 시험이 두 값 없이 열었는지(위 대역이 그 열기에서 실제로

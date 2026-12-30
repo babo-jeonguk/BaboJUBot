@@ -1,3 +1,4 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { createLateWork } from "@babojubot/process";
 import { chmodSync } from "node:fs";
 import {
@@ -89,21 +90,28 @@ beforeEach(async () => {
 
 const homes = (base = data) => connectionFolders(base, "claude");
 
-const workspace = (
-  organizationId = org,
-  base = data
-): NonNullable<RunRequest["workspace"]> => ({
-  cwd: path.join(base, "organizations", organizationId, "shared"),
-  organization: path.join(base, "organizations", organizationId, "shared"),
-  personal: path.join(base, "organizations", organizationId, "agents", agent),
-  peers: [
-    {
-      agentId: peer,
-      path: path.join(base, "organizations", organizationId, "agents", peer),
-      access: "read",
-    },
-  ],
-});
+const workspace = (organizationId = org, base = data) =>
+  ({
+    cwd: path.join(base, "organizations", organizationId, "shared"),
+    organization: path.join(base, "organizations", organizationId, "shared"),
+    personal: path.join(base, "organizations", organizationId, "agents", agent),
+    peers: [
+      {
+        agentId: peer,
+        path: path.join(base, "organizations", organizationId, "agents", peer),
+        access: "read",
+      },
+    ],
+  }) satisfies NonNullable<RunRequest["workspace"]>;
+
+const containerOf = (
+  productHome: ProductHome,
+  asked: Parameters<typeof placeAttempt>[2]
+) =>
+  present(
+    placeAttempt(settings, productHome, asked)?.container,
+    "the container of the placed attempt"
+  );
 
 function launch(
   options: {
@@ -115,12 +123,10 @@ function launch(
   } = {}
 ): ContainerLaunch {
   const ws = "workspace" in options ? options.workspace : workspace();
-  const placement = placeAttempt(
-    settings,
-    options.home ?? homes().home(org, "container"),
-    { workspace: ws, identity }
-  );
-  return placement!.container!({
+  return containerOf(options.home ?? homes().home(org, "container"), {
+    workspace: ws,
+    identity,
+  })({
     cwd: options.cwd ?? ws?.cwd ?? home,
     program: "claude",
     ...(options.attempt ? { attempt: options.attempt } : {}),
@@ -136,7 +142,10 @@ const refusal = (run: () => unknown) => {
     expect(error.message).not.toContain(root);
     return error.code;
   }
-  throw new Error("expected a refusal");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the refused container",
+  });
 };
 
 async function attemptDir() {
@@ -208,7 +217,7 @@ describe("container mount grants", needs("docker-isolation"), () => {
     const self = workspace();
     self.peers = [
       ...(self.peers ?? []),
-      { agentId: agent, path: self.personal!, access: "read" },
+      { agentId: agent, path: self.personal, access: "read" },
     ];
     expect(refusal(() => launch({ workspace: self }))).toBe("mount_overlap");
   });
@@ -361,9 +370,10 @@ describe(
   needs("docker-isolation"),
   () => {
     const maintain = (cwd: string) =>
-      placeAttempt(settings, homes().home(org, "container"), {
-        organizationId: org,
-      })!.container!({ cwd, program: "claude" });
+      containerOf(homes().home(org, "container"), { organizationId: org })({
+        cwd,
+        program: "claude",
+      });
 
     it("mounts the product folder and the organization's own folder read-only as the working folder", () => {
       const shared = path.join(data, "organizations", org, "shared");

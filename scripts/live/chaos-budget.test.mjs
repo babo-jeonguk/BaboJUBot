@@ -299,6 +299,9 @@ ownedTest(
   "a failing readiness check refuses the run and names the failure",
   "quick",
   async (owner) => {
+    const hungUp = Object.assign(new Error("socket hang up"), {
+      code: "ECONNRESET",
+    });
     await withGate(
       owner,
       () => {},
@@ -327,9 +330,7 @@ ownedTest(
         ]);
       },
       async () => {
-        throw Object.assign(new Error("socket hang up"), {
-          code: "ECONNRESET",
-        });
+        throw hungUp;
       }
     );
   }

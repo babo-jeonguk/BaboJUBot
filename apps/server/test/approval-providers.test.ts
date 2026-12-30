@@ -11,12 +11,20 @@ import {
   providerSettingsSchema,
 } from "@babojubot/contracts";
 import assert from "node:assert/strict";
-import { answered, type Reply } from "@babojubot/contracts/testing";
+import {
+  ofKind,
+  only,
+  present,
+  answered,
+  type Reply,
+} from "@babojubot/contracts/testing";
 import { createFakeProviders, type Script } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import type { z } from "zod";
 import {
+  leadOf,
+  ok,
   idle,
   initialRequest,
   scriptedAgents,
@@ -79,14 +87,16 @@ const decisionRoute = async (
       path: `/api/organizations/${orgId}/approvals/${approvalId}/decision`,
     };
   await t.deliverNotifications();
-  const message = (
-    await get(
-      t,
-      "/api/channels/fake/messages",
-      fakeChannelMessageSchema.array()
-    )
-  ).find((m) => m.kind === "approval_request" && m.sourceId === approvalId);
-  if (!message) throw new Error(`no channel message for ${approvalId}`);
+  const message = present(
+    (
+      await get(
+        t,
+        "/api/channels/fake/messages",
+        fakeChannelMessageSchema.array()
+      )
+    ).find((m) => m.kind === "approval_request" && m.sourceId === approvalId),
+    "the approval request in the channel"
+  );
   return {
     method: "POST",
     path: `/api/channels/fake/messages/${message.id}/reply`,
@@ -120,9 +130,17 @@ function pendingApprovalId(reply: Reply) {
   return outcome.approval.id;
 }
 const teamOf = (a: Approval) => {
-  if (a.kind !== "initial_research") throw new Error(a.kind);
-  return a.proposal.team;
+  return ofKind(a, "initial_research", "the approval").proposal.team;
 };
+
+/** 가짜 프로바이더 둘. */
+function twoFakes(options: Parameters<typeof createFakeProviders>[1]) {
+  const [fake, fake2] = createFakeProviders(2, options);
+  return [
+    present(fake, "the first fake provider"),
+    present(fake2, "the second fake provider"),
+  ] as const;
+}
 
 /**
  * 생성으로 깨어난 Lead가 이 시나리오로 초기 연구 승인을 요청하는 서버. 연결 둘이 같은 가짜 adapter를 쓰고,
@@ -134,11 +152,11 @@ async function leadProposes(created: Script) {
     { id: "fake-2-mini", label: "미니" },
     { id: "fake-2-max", label: "맥스" },
   ];
-  const [fake, fake2] = createFakeProviders(2, {
+  const [fake, fake2] = twoFakes({
     adapter: () => agents.runtime,
   });
   const t = await serveTest(owner, {
-    providers: [fake!, { ...fake2!, listModels: async () => fake2Models }],
+    providers: [fake, { ...fake2, listModels: async () => fake2Models }],
   });
   return Object.assign(agents, {
     t,
@@ -174,12 +192,12 @@ describe("Lead provider proposals in the initial research approval", () => {
     const t = agents.t;
     const { create } = serverHelpers(() => t);
     const org = await create("작업자별 프로바이더 조직");
-    const lead = org.agents.find((a) => a.role === "lead")!;
+    const lead = leadOf(org);
 
-    const [run] = agents.createdOf(lead.id);
-    const [listed, requested] = run!.state.calls;
+    const run = only(agents.createdOf(lead.id), "the run of the creation");
+    const [listed, requested] = run.state.calls;
     expect(listed).toMatchObject({ tool: "list_providers", ok: true });
-    const output = listed!.ok ? listed!.output : undefined;
+    const output = ok(listed);
     const catalog = providerCatalogSchema.parse(output);
     expect(catalog).toEqual({
       workerDefault: { provider: "fake", model: null },
@@ -192,16 +210,16 @@ describe("Lead provider proposals in the initial research approval", () => {
     expect(output).not.toHaveProperty("providers.0.maxConcurrentRuns");
     expect(requested).toMatchObject({ ok: true });
 
-    const [pending] = await pendingOf(t, org.id);
-    const before = await approval(t, org.id, pending!.id);
-    expect(teamOf(before)[0]!.choice).toEqual({
+    const pending = only(await pendingOf(t, org.id), "the pending approval");
+    const before = await approval(t, org.id, pending.id);
+    expect(teamOf(before)[0]?.choice).toEqual({
       provider: "fake-2",
       model: "fake-2-max",
     });
     expect(before.decidedWorkers).toBeNull();
 
     const mine = { provider: "fake", model: "fake-mini" };
-    const onlyMine = await decide(t, org.id, pending!.id, {
+    const onlyMine = await decide(t, org.id, pending.id, {
       decision: "approve",
       choices: [mine],
     });
@@ -212,7 +230,7 @@ describe("Lead provider proposals in the initial research approval", () => {
       status: 422,
       body: { error: { code: "invalid_input" } },
     });
-    const unknownProvider = await decide(t, org.id, pending!.id, {
+    const unknownProvider = await decide(t, org.id, pending.id, {
       decision: "approve",
       choices: [mine, { provider: "nope", model: null }],
     });
@@ -226,7 +244,7 @@ describe("Lead provider proposals in the initial research approval", () => {
       status: 422,
       body: { error: { code: "unknown_provider" } },
     });
-    const unknownModel = await decide(t, org.id, pending!.id, {
+    const unknownModel = await decide(t, org.id, pending.id, {
       decision: "approve",
       choices: [mine, { provider: "fake", model: "fake-2-max" }],
     });
@@ -240,7 +258,7 @@ describe("Lead provider proposals in the initial research approval", () => {
       status: 422,
       body: { error: { code: "unknown_model" } },
     });
-    const choicesOnRequestChanges = await decide(t, org.id, pending!.id, {
+    const choicesOnRequestChanges = await decide(t, org.id, pending.id, {
       decision: "request_changes",
       note: "다시",
       choices: [mine, mine],
@@ -249,11 +267,11 @@ describe("Lead provider proposals in the initial research approval", () => {
       status: 422,
       body: { error: { code: "invalid_input" } },
     });
-    expect((await approval(t, org.id, pending!.id)).status).toBe("pending");
+    expect((await approval(t, org.id, pending.id)).status).toBe("pending");
     expect(await workersOf(t, org.id)).toEqual([]);
 
     agents.queue(lead.id, idle);
-    const res = await decide(t, org.id, pending!.id, {
+    const res = await decide(t, org.id, pending.id, {
       decision: "approve",
       choices: [{ provider: "fake-2", model: "fake-2-max" }, mine],
     });
@@ -265,7 +283,7 @@ describe("Lead provider proposals in the initial research approval", () => {
       ["연구원 1", "fake-2", "fake-2-max"],
       ["연구원 2", "fake", "fake-mini"],
     ]);
-    const after = await approval(t, org.id, pending!.id);
+    const after = await approval(t, org.id, pending.id);
     expect(teamOf(after)).toEqual(teamOf(before));
     expect(after.decidedWorkers).toEqual(
       workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
@@ -294,14 +312,14 @@ describe("Lead provider proposals in the initial research approval", () => {
     const t = agents.t;
     const { create } = serverHelpers(() => t);
     const org = await create("일부 작업자 변경 조직");
-    const lead = org.agents.find((a) => a.role === "lead")!;
-    const [pending] = await pendingOf(t, org.id);
-    const before = await approval(t, org.id, pending!.id);
+    const lead = leadOf(org);
+    const pending = only(await pendingOf(t, org.id), "the pending approval");
+    const before = await approval(t, org.id, pending.id);
     agents.dropFake2Model("fake-2-mini");
 
     const unchanged = { provider: "fake-2", model: "fake-2-mini" };
     expect(
-      await decide(t, org.id, pending!.id, {
+      await decide(t, org.id, pending.id, {
         decision: "approve",
         choices: [unchanged, { provider: "fake-2", model: "fake-2-gone" }],
       })
@@ -311,7 +329,7 @@ describe("Lead provider proposals in the initial research approval", () => {
     });
 
     agents.queue(lead.id, idle);
-    const res = await decide(t, org.id, pending!.id, {
+    const res = await decide(t, org.id, pending.id, {
       decision: "approve",
       choices: [unchanged, { provider: "fake", model: "fake-mini" }],
     });
@@ -322,7 +340,7 @@ describe("Lead provider proposals in the initial research approval", () => {
       unchanged,
       { provider: "fake", model: "fake-mini" },
     ]);
-    const after = await approval(t, org.id, pending!.id);
+    const after = await approval(t, org.id, pending.id);
     expect(teamOf(after)).toEqual(teamOf(before));
     expect(after.decidedWorkers).toEqual(
       workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
@@ -336,9 +354,9 @@ describe("Lead provider proposals in the initial research approval", () => {
     const t = agents.t;
     const { create } = serverHelpers(() => t);
     const org = await create("기본값 고정 조직");
-    const lead = org.agents.find((a) => a.role === "lead")!;
-    const [pending] = await pendingOf(t, org.id);
-    expect(teamOf(await approval(t, org.id, pending!.id))[0]!.choice).toEqual({
+    const lead = leadOf(org);
+    const pending = only(await pendingOf(t, org.id), "the pending approval");
+    expect(teamOf(await approval(t, org.id, pending.id))[0]?.choice).toEqual({
       provider: "fake",
       model: null,
     });
@@ -353,7 +371,7 @@ describe("Lead provider proposals in the initial research approval", () => {
     );
     agents.queue(lead.id, idle);
     answered(
-      await decide(t, org.id, pending!.id, { decision: "approve" }),
+      await decide(t, org.id, pending.id, { decision: "approve" }),
       200,
       approvalSchema
     );
@@ -361,7 +379,7 @@ describe("Lead provider proposals in the initial research approval", () => {
     expect((await workersOf(t, org.id)).map(choiceOf)).toEqual([
       { provider: "fake", model: null },
     ]);
-    expect((await approval(t, org.id, pending!.id)).decidedWorkers).toEqual([
+    expect((await approval(t, org.id, pending.id)).decidedWorkers).toEqual([
       expect.objectContaining({ provider: "fake", model: null }),
     ]);
   });
@@ -380,8 +398,11 @@ describe("Lead provider proposals in the initial research approval", () => {
     const t = agents.t;
     const { create } = serverHelpers(() => t);
     const org = await create("잘못된 제안 조직");
-    const lead = org.agents.find((a) => a.role === "lead")!;
-    const [, requested] = agents.createdOf(lead.id)[0]!.state.calls;
+    const lead = leadOf(org);
+    const [, requested] = only(
+      agents.createdOf(lead.id),
+      "the run of the creation"
+    ).state.calls;
     expect(requested).toEqual({
       tool: "request_initial_approval",
       ok: false,
@@ -399,11 +420,11 @@ describe("Lead provider proposals in the initial research approval", () => {
     const t = agents.t;
     const { create } = serverHelpers(() => t);
     const org = await create("반려 조직");
-    const lead = org.agents.find((a) => a.role === "lead")!;
-    const [pending] = await pendingOf(t, org.id);
+    const lead = leadOf(org);
+    const pending = only(await pendingOf(t, org.id), "the pending approval");
     agents.queue(lead.id, idle);
     answered(
-      await decide(t, org.id, pending!.id, {
+      await decide(t, org.id, pending.id, {
         decision: "reject",
         note: "아니요",
       }),
@@ -411,7 +432,7 @@ describe("Lead provider proposals in the initial research approval", () => {
       approvalSchema
     );
     await t.drain();
-    expect((await approval(t, org.id, pending!.id)).decidedWorkers).toBeNull();
+    expect((await approval(t, org.id, pending.id)).decidedWorkers).toBeNull();
   });
 });
 
@@ -428,7 +449,7 @@ async function leadSession(name: string) {
     { id: "fake-2-max", label: "맥스" },
   ];
   let fake2Hold: ReturnType<typeof owner.gate> | undefined;
-  const [fake, fake2] = createFakeProviders(2, {
+  const [fake, fake2] = twoFakes({
     adapter: () => ({
       ...agents.runtime,
       execute(request, control) {
@@ -439,9 +460,9 @@ async function leadSession(name: string) {
   });
   const t = await serveTest(owner, {
     providers: [
-      fake!,
+      fake,
       {
-        ...fake2!,
+        ...fake2,
         listModels: async (signal) => {
           await fake2Hold?.wait(signal);
           return fake2Models;
@@ -455,7 +476,7 @@ async function leadSession(name: string) {
   agents.queue(org.lead.id, { steps: [{ do: "hold", until: gate.wait }] });
   await say(org.id, "작업자를 더 둘지 보세요");
   await owner.wait(gate.arrived, "APPROVAL_PROVIDERS_LEAD_HELD");
-  const token = tokens.get(org.lead.id)!;
+  const token = present(tokens.get(org.lead.id), "the token of the held run");
   return {
     org,
     agents,
@@ -529,8 +550,11 @@ describe("Lead provider proposals when adding a worker", () => {
     const res = await s.addWorker({ role: "researcher", provider: "fake-2" });
     const approvalId = pendingApprovalId(res);
     await s.finish();
-    const requested = await approval(s.t, s.org.id, approvalId);
-    if (requested.kind !== "add_worker") throw new Error(requested.kind);
+    const requested = ofKind(
+      await approval(s.t, s.org.id, approvalId),
+      "add_worker",
+      "the requested approval"
+    );
     expect(requested.proposal.choice).toEqual({
       provider: "fake-2",
       model: null,
@@ -545,10 +569,16 @@ describe("Lead provider proposals when adding a worker", () => {
       approvalSchema
     );
     await s.t.drain();
-    const added = (await workersOf(s.t, s.org.id)).at(-1)!;
+    const added = present(
+      (await workersOf(s.t, s.org.id)).at(-1),
+      "the added Worker"
+    );
     expect(choiceOf(added)).toEqual({ provider: "fake", model: "fake-max" });
-    const decided = await approval(s.t, s.org.id, approvalId);
-    if (decided.kind !== "add_worker") throw new Error(decided.kind);
+    const decided = ofKind(
+      await approval(s.t, s.org.id, approvalId),
+      "add_worker",
+      "the decided approval"
+    );
     expect(decided.proposal.choice).toEqual({
       provider: "fake-2",
       model: null,
@@ -668,8 +698,8 @@ describe.each<Via>(["dashboard", "channel"])(
       const t = agents.t;
       const { create, eventsOf } = serverHelpers(() => t);
       const org = await create(`${via} 선택 조직`);
-      const lead = org.agents.find((a) => a.role === "lead")!;
-      const [pending] = await pendingOf(t, org.id);
+      const lead = leadOf(org);
+      const pending = only(await pendingOf(t, org.id), "the pending approval");
       const kept = { provider: "fake-2", model: "fake-2-mini" };
       const changed = { provider: "fake", model: "fake-max" };
 
@@ -694,17 +724,17 @@ describe.each<Via>(["dashboard", "channel"])(
         ],
       ];
       for (const [body, refusal] of refusals) {
-        const res = await decideVia(t, via, org.id, pending!.id, body);
+        const answer = await decideVia(t, via, org.id, pending.id, body);
         expect(
-          { status: res.status, body: res.body },
+          { status: answer.status, body: answer.body },
           JSON.stringify(body)
         ).toEqual({ status: 422, body: refusal });
       }
-      expect((await approval(t, org.id, pending!.id)).status).toBe("pending");
+      expect((await approval(t, org.id, pending.id)).status).toBe("pending");
       expect(await workersOf(t, org.id)).toEqual([]);
 
       agents.queue(lead.id, idle);
-      const res = await decideVia(t, via, org.id, pending!.id, {
+      const res = await decideVia(t, via, org.id, pending.id, {
         decision: "approve",
         choices: [kept, changed],
       });
@@ -712,14 +742,14 @@ describe.each<Via>(["dashboard", "channel"])(
       await t.drain();
       const workers = await workersOf(t, org.id);
       expect(workers.map(choiceOf)).toEqual([kept, changed]);
-      expect((await approval(t, org.id, pending!.id)).decidedWorkers).toEqual(
+      expect((await approval(t, org.id, pending.id)).decidedWorkers).toEqual(
         workers.map((w) => ({ agentId: w.id, ...choiceOf(w) }))
       );
       expect((await organization(t, org.id)).stage).toBe("researching");
 
       // 결정한 뒤 목록이 바뀌어도 이미 결정한 요청이라는 판정이 먼저다.
       agents.dropFake2Model("fake-2-mini");
-      const again = await decideVia(t, via, org.id, pending!.id, {
+      const again = await decideVia(t, via, org.id, pending.id, {
         decision: "approve",
         choices: [kept, { provider: "fake-2", model: "fake-2-gone" }],
       });
@@ -759,7 +789,11 @@ describe.each<Via>(["dashboard", "channel"])(
         approvalSchema
       );
       await s.t.drain();
-      expect(choiceOf((await workersOf(s.t, s.org.id)).at(-1)!)).toEqual({
+      expect(
+        choiceOf(
+          present((await workersOf(s.t, s.org.id)).at(-1), "the added Worker")
+        )
+      ).toEqual({
         provider: "fake-2",
         model: "fake-2-max",
       });

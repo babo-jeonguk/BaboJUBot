@@ -1,3 +1,4 @@
+import { only } from "@babojubot/contracts/testing";
 import {
   expect,
   type APIRequestContext,
@@ -20,6 +21,7 @@ import {
   taskListSchema,
   type ConversationMessage,
   type CreateOrganizationInput,
+  type OrganizationDetail,
 } from "@babojubot/contracts";
 import { readOnEvent, type TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
@@ -113,6 +115,19 @@ export function leadComposer(page: Page) {
     .filter({ has: page.getByLabel("Lead에게 보낼 메시지") });
 }
 
+/** 조직에 하나뿐인 Lead. */
+export const leadOf = ({ agents }: Pick<OrganizationDetail, "agents">) =>
+  only(
+    agents.filter(({ role }) => role === "lead"),
+    "the organization's Lead"
+  );
+
+/** 막 만든 조직과 그 Lead. */
+async function created(response: ReplyResponse | Promise<ReplyResponse>) {
+  const organization = await answered(response, 201, organizationDetailSchema);
+  return { ...organization, lead: leadOf(organization) };
+}
+
 /**
  * 조직을 만든다. 목표를 주지 않으면 공용 목표를 쓴다. 본문이 답을 기다리지 않고 끝나도, 회차는 이 요청이 끝난 뒤에 열린 조직을
  * 멈춘다.
@@ -124,13 +139,11 @@ export const createdOrganization = (
     Partial<CreateOrganizationInput>
 ) =>
   owner.step("WEB_ORGANIZATION_CREATED", () =>
-    answered(
+    created(
       request.post("/api/organizations", {
         data: { ...goalInput, ...input },
         timeout: insideStepMs,
-      }),
-      201,
-      organizationDetailSchema
+      })
     )
   );
 
@@ -144,11 +157,7 @@ export const createdOnScreen = (
   submit: () => Promise<unknown>
 ) =>
   owner.step("WEB_ORGANIZATION_CREATED", async () =>
-    answered(
-      await replyToPost(page, "/api/organizations", submit),
-      201,
-      organizationDetailSchema
-    )
+    created(await replyToPost(page, "/api/organizations", submit))
   );
 
 /** 승인 요청을 승인한다. */

@@ -8,11 +8,17 @@ import {
   approvalSchema,
   approvalSummaryListSchema,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import { leadReplyScript } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { calls, goal, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import {
+  leadOf,
+  calls,
+  goal,
+  scriptedAgents,
+  serverHelpers,
+} from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
 
 const owner = testFolders({ tier: "process" });
@@ -48,28 +54,31 @@ describe("agent profile", () => {
     const [worker] = org.workers;
 
     // 고르지 않은 에이전트는 ID에서 정한 기본 얼굴이다.
-    const current = defaultAgentAppearance(worker!.id);
+    const current = defaultAgentAppearance(worker.id);
     expect(
-      (await organization(org.id)).agents.find((a) => a.id === worker!.id)
+      (await organization(org.id)).agents.find((a) => a.id === worker.id)
         ?.appearance
     ).toEqual(current);
     // 바꿀 얼굴은 지금 얼굴과 반드시 다르다: 색을 지금과 다른 값으로 둔다. 기본 얼굴은 매번 새 ID에서 정해지므로
     // 고정 얼굴은 우연히 기본 얼굴과 같아 바뀐 것이 없게 될 수 있다.
     const chosen: AgentAppearance = {
       ...current,
-      color: faceColors.find((color) => color !== current.color)!,
+      color: present(
+        faceColors.find((color) => color !== current.color),
+        "another face color"
+      ),
     };
 
     const stream = await t.subscribe({
       kind: "organization",
       organizationId: org.id,
     });
-    const renamed = await patch(org.id, worker!.id, {
+    const renamed = await patch(org.id, worker.id, {
       name: "  통계 담당  ",
       appearance: chosen,
     });
     expect(answered(renamed, 200, agentDetailSchema)).toMatchObject({
-      id: worker!.id,
+      id: worker.id,
       name: "통계 담당",
       appearance: chosen,
     });
@@ -78,8 +87,8 @@ describe("agent profile", () => {
       organizationId: org.id,
       payload: {
         by: "owner",
-        agentId: worker!.id,
-        name: { from: worker!.name, to: "통계 담당" },
+        agentId: worker.id,
+        name: { from: worker.name, to: "통계 담당" },
         appearance: chosen,
       },
     });
@@ -87,7 +96,7 @@ describe("agent profile", () => {
 
     // 저장된 이름·얼굴은 조직 상세에도 보이고, 다른 조직의 에이전트는 그대로다.
     const after = await organization(org.id);
-    expect(after.agents.find((a) => a.id === worker!.id)).toMatchObject({
+    expect(after.agents.find((a) => a.id === worker.id)).toMatchObject({
       name: "통계 담당",
       appearance: chosen,
     });
@@ -98,7 +107,7 @@ describe("agent profile", () => {
 
     // 같은 값이면 아무것도 남기지 않는다.
     const before = (await eventsOf(org.id)).length;
-    const same = await patch(org.id, worker!.id, { name: "통계 담당" });
+    const same = await patch(org.id, worker.id, { name: "통계 담당" });
     answered(same, 200, agentDetailSchema);
     expect(await eventsOf(org.id)).toHaveLength(before);
 
@@ -106,9 +115,10 @@ describe("agent profile", () => {
     agents.queue(org.lead.id, leadReplyScript);
     await say(org.id, "팀 상황은 어때요?");
     await t.drain();
-    const [lastRun] = agents.of(org.lead.id).slice(-1);
     expect(
-      lastRun!.request.context.team.find((m) => m.id === worker!.id)?.name
+      agents
+        .latest(org.lead.id)
+        .request.context.team.find((m) => m.id === worker.id)?.name
     ).toBe("통계 담당");
   });
 
@@ -120,7 +130,7 @@ describe("agent profile", () => {
     const other = await researching(agents, "남의 조직");
     const [worker] = org.workers;
 
-    const outside = await patch(org.id, other.workers[0]!.id, {
+    const outside = await patch(org.id, other.workers[0].id, {
       name: "가로채기",
     });
     expect({ status: outside.status, body: outside.body }).toEqual({
@@ -136,19 +146,19 @@ describe("agent profile", () => {
       status: 404,
       body: { error: { code: "not_found" } },
     });
-    const malformed = await patch("not-a-uuid", worker!.id, { name: "x" });
+    const malformed = await patch("not-a-uuid", worker.id, { name: "x" });
     expect({ status: malformed.status, body: malformed.body }).toEqual({
       status: 404,
       body: { error: { code: "not_found" } },
     });
     expect(
       (await organization(other.id)).agents.find(
-        (a) => a.id === other.workers[0]!.id
+        (a) => a.id === other.workers[0].id
       )?.name
-    ).toBe(other.workers[0]!.name);
+    ).toBe(other.workers[0].name);
 
     // 같은 조직의 다른 이름은 대소문자만 달라도 겹친다. 다른 조직의 이름은 상관없다.
-    const taken = await patch(org.id, worker!.id, {
+    const taken = await patch(org.id, worker.id, {
       name: org.lead.name.toUpperCase(),
     });
     expect({ status: taken.status, body: taken.body }).toEqual({
@@ -156,7 +166,7 @@ describe("agent profile", () => {
       body: { error: { code: "name_taken" } },
     });
     answered(
-      await patch(org.id, worker!.id, { name: other.workers[0]!.name }),
+      await patch(org.id, worker.id, { name: other.workers[0].name }),
       200,
       agentDetailSchema
     );
@@ -167,7 +177,7 @@ describe("agent profile", () => {
     const t = await serveTest(owner, { runtime: agents.runtime });
     const { get, create, say, patch, organization } = helpers(t);
     const created = await create("이름 겹침 조직");
-    const lead = created.agents[0]!;
+    const lead = leadOf(created);
     // 팀 승인 전에 Lead가 작업자 이름 모양을 가져도 새 팀은 그 이름을 피한다.
     answered(
       await patch(created.id, lead.id, { name: "연구원 1" }),
@@ -179,14 +189,17 @@ describe("agent profile", () => {
       calls(),
       calls({ tool: "add_worker", input: { role: "researcher" } })
     );
-    const [approval] = await get(
-      `/api/organizations/${created.id}/approvals`,
-      approvalSummaryListSchema
+    const approval = only(
+      await get(
+        `/api/organizations/${created.id}/approvals`,
+        approvalSummaryListSchema
+      ),
+      "the initial approval"
     );
     answered(
       await t.request(
         "POST",
-        `/api/organizations/${created.id}/approvals/${approval!.id}/decision`,
+        `/api/organizations/${created.id}/approvals/${approval.id}/decision`,
         { decision: "approve" }
       ),
       200,
@@ -202,7 +215,9 @@ describe("agent profile", () => {
     // 작업자 이름을 Lead가 다음에 받을 번호로 바꿔 두어도 작업자 추가는 그 이름을 피한다.
     const [, second] = (await organization(created.id)).agents;
     answered(
-      await patch(created.id, second!.id, { name: "연구원 4" }),
+      await patch(created.id, present(second, "the Worker of the team").id, {
+        name: "연구원 4",
+      }),
       200,
       agentDetailSchema
     );
@@ -221,7 +236,7 @@ describe("agent profile", () => {
       ...goal,
     });
     const org = answered(res, 201, organizationDetailSchema);
-    const lead = org.agents[0]!;
+    const lead = leadOf(org);
     for (const body of [
       {},
       { name: "   " },
@@ -238,7 +253,7 @@ describe("agent profile", () => {
         body: { error: { code: "invalid_input" } },
       });
     }
-    expect((await organization(org.id)).agents[0]!.name).toBe(lead.name);
+    expect(leadOf(await organization(org.id)).name).toBe(lead.name);
     answered(
       await patch(org.id, lead.id, {
         name: "가".repeat(agentNameMaxLength),

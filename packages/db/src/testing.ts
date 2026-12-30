@@ -15,6 +15,11 @@ import {
   hasErrorCode,
   orIfMissing,
 } from "@babojubot/contracts";
+import {
+  TestEvidenceFailure,
+  only,
+  present,
+} from "@babojubot/contracts/testing";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import net from "node:net";
@@ -92,6 +97,7 @@ import {
   runs,
   toolOperations,
 } from "./schema.ts";
+import * as schema from "./schema.ts";
 import {
   entryState,
   isListOf,
@@ -169,14 +175,12 @@ function ownedOpening(open: () => Promise<DatabaseHandle>) {
       opened = await open();
       return { db: opened.db, url: opened.url, progress: opened.progress };
     },
-    release: (_value: OwnedTestDatabase, deadline: StageDeadline) =>
-      opened
-        ? deadline.within(opened.close(), "DATABASE_CLOSE", {
-            progress: opened.progress,
-          })
-        : Promise.reject(
-            new TypeError("the database to close was never opened")
-          ),
+    release: async (_value: OwnedTestDatabase, deadline: StageDeadline) => {
+      const handle = present(opened, "the database to close");
+      return deadline.within(handle.close(), "DATABASE_CLOSE", {
+        progress: handle.progress,
+      });
+    },
   };
 }
 
@@ -323,14 +327,12 @@ export function acquireEmbeddedCluster(
   };
   return acquireEmbedded(owner, options, scene, what, {
     start: begin,
-    release: (_cluster, deadline) =>
-      started
-        ? deadline.within(started.stop(), "EMBEDDED_STOP", {
-            progress: started.stopping,
-          })
-        : Promise.reject(
-            new TypeError("the cluster to stop was never started")
-          ),
+    release: async (_cluster, deadline) => {
+      const cluster = present(started, "the cluster to stop");
+      return deadline.within(cluster.stop(), "EMBEDDED_STOP", {
+        progress: cluster.stopping,
+      });
+    },
   });
 }
 
@@ -687,16 +689,18 @@ export async function holdFastStop(
     const { client } = held;
     await client.connect();
     const { rows } = await client.query<{ xlogpos: string }>("IDENTIFY_SYSTEM");
+    const { xlogpos } = only(rows, "the answer to IDENTIFY_SYSTEM");
     const streaming = new Promise<void>((resolve) => {
       client.connection.once("replicationStart", () => resolve());
     });
     await Promise.race([
       streaming,
-      client
-        .query(`START_REPLICATION PHYSICAL ${rows[0]!.xlogpos}`)
-        .then(() => {
-          throw new Error("the replication ended before it started");
-        }),
+      client.query(`START_REPLICATION PHYSICAL ${xlogpos}`).then(() => {
+        throw new TestEvidenceFailure({
+          code: "SETUP_FAILED",
+          what: "the replication that holds the fast stop",
+        });
+      }),
     ]);
   });
   return held;
@@ -757,14 +761,11 @@ export function startTestCluster(
   });
 }
 
-export function testClusterPort() {
-  const port = inject("testClusterPort");
-  if (!port)
-    throw new Error(
-      "테스트 cluster가 없습니다. vitest 설정의 globalSetup에 packages/db/src/test-cluster.ts를 넣으세요."
-    );
-  return port;
-}
+export const testClusterPort = () =>
+  present(
+    inject("testClusterPort"),
+    "the test cluster (packages/db/src/test-cluster.ts in the globalSetup of the vitest config)"
+  );
 
 /** 시험 cluster의 관리 연결 주소(DB 만들기·지우기). */
 const adminUrl = () => clusterUrl(testClusterPort(), "postgres");
@@ -834,7 +835,8 @@ async function migrationsBefore(
   const journalPath = path.join(before, "meta/_journal.json");
   const journal = readJson(
     await fsp.readFile(journalPath, "utf8"),
-    isObjectOf({ entries: isListOf(isObjectOf({ tag: isText })) })
+    isObjectOf({ entries: isListOf(isObjectOf({ tag: isText })) }),
+    journalPath
   );
   const index = journal.entries.findIndex((e) => e.tag === tag);
   journal.entries = journal.entries.slice(0, index);
@@ -926,7 +928,7 @@ export async function insertLegacyOrganization(
     goal: null,
     completionCriteria: null,
   };
-  const lead = creation.agents[0]!;
+  const lead = only(creation.agents, "the Lead of the creation plan");
   await db.transaction(async (tx) => {
     await tx.insert(organizations).values(organizationRow(organization));
     await tx.insert(agents).values(creation.agents.map(agentRow));
@@ -973,10 +975,10 @@ export async function failRunEnd(
   `);
   return {
     failed: async () => {
-      const result = await db.execute(
+      const { rows } = await db.execute<{ n: number }>(
         sql`select case when is_called then last_value else 0 end::int as n from fail_run_end_failed`
       );
-      return (result.rows[0] as { n: number }).n;
+      return only(rows, "the count of failed writes").n;
     },
     remove: async () => {
       await db.execute(
@@ -1009,10 +1011,10 @@ export async function failArtifactRecord(db: Database): Promise<{
   `);
   return {
     failed: async () => {
-      const result = await db.execute(
+      const { rows } = await db.execute<{ n: number }>(
         sql`select case when is_called then last_value else 0 end::int as n from fail_artifact_record_failed`
       );
-      return (result.rows[0] as { n: number }).n;
+      return only(rows, "the count of failed writes").n;
     },
     remove: async () => {
       await db.execute(
@@ -1202,7 +1204,7 @@ export async function lockWaiters(
     db,
     sql`select count(*)::int as n from pg_stat_activity where ${and(...conditions)}`
   );
-  return rows[0]!.n;
+  return only(rows, "the count of waiting connections").n;
 }
 
 /**
@@ -1284,14 +1286,22 @@ export class QueueFailure extends Error {
 /**
  * 일들을 겹친다: 행을 쥔 채 하나씩 시작해 줄에 선 것을 보고 다음을 시작하며, 모두 선 뒤 놓는다. 그 행을 기다릴 다른 일은 먼저 끝낸다.
  * 차례가 정해지는 것은 첫 일의 첫 잠금뿐이다. 앞선 일이 행을 고치면 뒤의 차례가 바뀔 수 있고, 한 일의 다음 잠금은 줄을 앞지를 수 있다.
- * 결과는 받은 차례로 돌려준다. 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다.
+ * 결과는 받은 차례로 돌려준다. 제품과 같은 세기로 쥐어 그 행을 가리키는 기록(FK)은 기다리지 않는다. `caps`는 그 번호의 일이 끝나기까지의 상한이다.
  */
 export async function queuedOn<T extends readonly unknown[]>(
   owner: Pick<TieredOwner, "acquire" | "gate" | "step" | "wait" | "within">,
   db: Database,
   row: QueueRow,
-  works: { readonly [K in keyof T]: () => Promise<T[K]> }
-): Promise<T> {
+  works: { readonly [K in keyof T]: () => Promise<T[K]> },
+  caps?: Readonly<Record<number, number>>
+): Promise<T>;
+export async function queuedOn(
+  owner: Pick<TieredOwner, "acquire" | "gate" | "step" | "wait" | "within">,
+  db: Database,
+  row: QueueRow,
+  works: readonly (() => Promise<unknown>)[],
+  caps: Readonly<Record<number, number>> = {}
+): Promise<readonly unknown[]> {
   const release = owner.gate();
   let holder: number | undefined;
   const holding = owner.acquire(
@@ -1348,7 +1358,8 @@ export async function queuedOn<T extends readonly unknown[]>(
             return end;
           },
           "ends by itself",
-          `work ${work} queued on the row`
+          `work ${work} queued on the row`,
+          { cap: caps[work] }
         )
       );
       await joined();
@@ -1373,8 +1384,38 @@ export async function queuedOn<T extends readonly unknown[]>(
     throw combinedFailure(failures, "works queued on one row failed");
   return outcomes.flatMap((end) =>
     end.status === "fulfilled" ? [end.value] : []
-  ) as readonly unknown[] as T;
+  );
 }
+
+/** 연결해 달라는 부름을 모두 이름 있는 실패로 거절하는 풀. */
+class UnusedPool extends pg.Pool {
+  override connect(): Promise<pg.PoolClient>;
+  override connect(
+    callback: (
+      error: Error | undefined,
+      client: pg.PoolClient | undefined,
+      done: () => void
+    ) => void
+  ): void;
+  override connect(
+    callback?: (
+      error: Error | undefined,
+      client: pg.PoolClient | undefined,
+      done: () => void
+    ) => void
+  ): Promise<pg.PoolClient> | void {
+    const failure = new TestEvidenceFailure({
+      code: "UNEXPECTED_CALL",
+      what: "the database",
+    });
+    if (!callback) return Promise.reject(failure);
+    callback(failure, undefined, () => {});
+  }
+}
+
+/** 이 시험이 쓰지 않는 DB. 질의하면 이름 있는 실패로 거절된다. 만들기만 하고 기다리지 않은 질의는 연결을 찾지 않아 알리지 못한다. */
+export const unusedDatabase = (): Database =>
+  drizzle(new UnusedPool(), { schema });
 
 /** 끊은 backend가 연결 목록에서 사라지기까지. 물을 때마다 그 DB에 새 연결을 연다: 풀의 연결은 끊긴 것일 수 있다. */
 export function backendGone(
@@ -1466,7 +1507,10 @@ export async function databaseRefusal(
     if (failure instanceof pg.DatabaseError) return refusalOf(failure);
     throw failure;
   }
-  throw new Error("the statement was not refused");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the statement",
+  });
 }
 
 const refusalOf = ({
@@ -1486,5 +1530,8 @@ export async function embeddedFailure(
     if (failure instanceof EmbeddedPostgresFailure) return failure.detail;
     throw failure;
   }
-  throw new Error("the work did not fail");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the work on the embedded Postgres",
+  });
 }

@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { testFolders } from "@babojubot/process/testing";
 import { InvariantBroken } from "@babojubot/contracts";
+import { listeningAddress } from "@babojubot/process";
 import { fakeClock, neverAborted, outcomeAfterDrain } from "../test/support.ts";
 import {
   createServerWork,
@@ -45,7 +46,7 @@ async function serve(app: express.Express) {
     { port: 0, host: "127.0.0.1" },
     "the test HTTP server"
   );
-  return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+  return `http://127.0.0.1:${listeningAddress(server).port}`;
 }
 
 function heldHandler() {
@@ -114,18 +115,19 @@ describe("trackHandlers", () => {
   );
 
   it("keeps error handlers registered before and after tracking as error handlers", async () => {
+    const failures = { before: new Error("before"), after: new Error("after") };
     const work = createServerWork();
     const app = express();
     const caught: express.ErrorRequestHandler = (error, _req, res, _next) => {
-      res.status(500).json({ caught: (error as Error).message });
+      res.status(500).json({ caught: error instanceof Error && error.message });
     };
     app.get("/before", () => {
-      throw new Error("before");
+      throw failures.before;
     });
     app.use("/before", caught);
     trackHandlers(app, work);
     app.get("/after", () => {
-      throw new Error("after");
+      throw failures.after;
     });
     app.use("/after", caught);
     const url = await serve(app);
@@ -149,11 +151,12 @@ describe("stopping while a request fails", () => {
     const app = express();
     trackHandlers(app, work);
     const entered = owner.signal();
+    const injected = new Error("the handler failed");
     const fail = owner.gate();
     app.get("/fails", async () => {
       entered.fire();
       await fail.wait(neverAborted);
-      throw new Error("the handler failed");
+      throw injected;
     });
     const caught: express.ErrorRequestHandler = (_error, _req, res, _next) => {
       res.status(500).json({ error: "failed" });
@@ -165,11 +168,11 @@ describe("stopping while a request fails", () => {
       { port: 0, host: "127.0.0.1" },
       "the test HTTP server"
     );
-    const url = `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    const url = `http://127.0.0.1:${listeningAddress(server).port}`;
     const answered = owner.acquire(
       async (signal) => {
         const res = await fetch(url + "/fails", { signal });
-        return { status: res.status, body: (await res.json()) as unknown };
+        return { status: res.status, body: await res.json() };
       },
       "ends by itself",
       "GET /fails",

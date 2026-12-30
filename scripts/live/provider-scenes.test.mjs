@@ -175,13 +175,10 @@ test("does not start the scenes after a scene that failed before its deadline", 
   const timers = manualClock();
   const runner = sceneRunner({ chosen: ["a", "b"], timers });
   const started = [];
-  await runner.attempt("a", 1000, () =>
-    Promise.reject(
-      Object.assign(new Error("run detail failed"), {
-        code: "RUN_DETAIL_FAILED",
-      })
-    )
-  );
+  const failed = Object.assign(new Error("run detail failed"), {
+    code: "RUN_DETAIL_FAILED",
+  });
+  await runner.attempt("a", 1000, () => Promise.reject(failed));
   await runner.attempt("b", 1000, async () => {
     started.push("b");
     return { ok: true };

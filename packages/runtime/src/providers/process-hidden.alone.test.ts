@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -58,7 +59,7 @@ describe("programs that hide their environment", needs("procfs"), () => {
       (deadline) => endLifeline(lifelines, "hidden", deadline),
       "the hidden program the run left"
     );
-    let leader!: LaunchedLeader;
+    let leader: LaunchedLeader | undefined;
     const run = providers.treeScene(
       { launched: (tree) => (leader = tree) },
       () =>
@@ -83,7 +84,7 @@ setInterval(() => {}, 1000);
         )
     );
     await lifelines.connected("hidden");
-    leader.killLeader();
+    present(leader, "the run's leader").killLeader();
     const exit = await folders.wait(
       folders.observe(run.done, "the run did not finish"),
       "PROCESS_HIDDEN_RUN_DONE"

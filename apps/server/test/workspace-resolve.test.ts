@@ -1,4 +1,5 @@
 import {
+  Stats,
   mkdirSync,
   renameSync,
   symlinkSync,
@@ -9,8 +10,9 @@ import { mkdir, realpath, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { Workspaces } from "../src/workspace.ts";
-import { unused } from "./stand-ins.ts";
 import { acquireTreeCall } from "./support.ts";
+import { present } from "@babojubot/contracts/testing";
+import { unusedDatabase } from "@babojubot/db/testing";
 import { folderHolds } from "@babojubot/process";
 import { testFolders } from "@babojubot/process/testing";
 
@@ -30,28 +32,56 @@ const probe = vi.hoisted(() => ({
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  const watched: Record<string, unknown> = {};
-  for (const name of [
-    "lstat",
-    "stat",
-    "readlink",
-    "realpath",
-    "readFile",
-    "open",
-    "opendir",
-    "readdir",
-    "access",
-  ] as const) {
-    const real = actual[name] as (...args: unknown[]) => Promise<unknown>;
-    watched[name] = async (...args: unknown[]) => {
-      // 불린 순간의 칸을 잡는다. await 뒤에 다시 찾으면 그 사이 afterEach가 바꾼 다음 시험의 것을 부른다.
-      const { after } = probe;
-      probe.seen.push(String(args[0]));
-      const result = await real(...args);
-      after?.(name, String(args[0]), result);
-      return result;
-    };
-  }
+  /** 불린 순간의 칸(`seen`, `after`)을 받는다. await 뒤에 다시 찾으면 그 사이 afterEach가 바꾼 다음 시험의 것을 부른다. */
+  const look = async <T>(
+    name: string,
+    target: unknown,
+    { seen, after }: typeof probe,
+    real: () => Promise<T>
+  ) => {
+    seen.push(String(target));
+    const result = await real();
+    after?.(name, String(target), result);
+    return result;
+  };
+  const watched = {
+    lstat: (...args: Parameters<typeof actual.lstat>) =>
+      look("lstat", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.lstat(...args)
+      ),
+    stat: (...args: Parameters<typeof actual.stat>) =>
+      look("stat", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.stat(...args)
+      ),
+    readlink: (...args: Parameters<typeof actual.readlink>) =>
+      look("readlink", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.readlink(...args)
+      ),
+    realpath: (...args: Parameters<typeof actual.realpath>) =>
+      look("realpath", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.realpath(...args)
+      ),
+    readFile: (...args: Parameters<typeof actual.readFile>) =>
+      look("readFile", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.readFile(...args)
+      ),
+    open: (...args: Parameters<typeof actual.open>) =>
+      look("open", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.open(...args)
+      ),
+    opendir: (...args: Parameters<typeof actual.opendir>) =>
+      look("opendir", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.opendir(...args)
+      ),
+    readdir: (...args: Parameters<typeof actual.readdir>) =>
+      look("readdir", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.readdir(...args)
+      ),
+    access: (...args: Parameters<typeof actual.access>) =>
+      look("access", args[0], { seen: probe.seen, after: probe.after }, () =>
+        actual.access(...args)
+      ),
+  };
   return { ...actual, ...watched, default: { ...actual, ...watched } };
 });
 
@@ -68,13 +98,13 @@ async function folder() {
   }, "turning the swap off");
   const root = await folders.step("RESOLVE_PREPARE", async () => {
     const real = await realpath(made);
-    const shared = path.join(real, "organizations", org, "shared");
-    await mkdir(path.join(shared, "dir"), { recursive: true });
+    const inside = path.join(real, "organizations", org, "shared");
+    await mkdir(path.join(inside, "dir"), { recursive: true });
     await writeFile(
-      path.join(shared, "..", "workspace-identity.json"),
+      path.join(inside, "..", "workspace-identity.json"),
       JSON.stringify({ version: 1, organizationId: org })
     );
-    await writeFile(path.join(shared, "dir", "a.md"), "MINE");
+    await writeFile(path.join(inside, "dir", "a.md"), "MINE");
     return real;
   });
   const shared = path.join(root, "organizations", org, "shared");
@@ -90,7 +120,7 @@ async function read(root: string, requested: string) {
   const result = await folders.within(
     acquireTreeCall(
       folders,
-      () => new Workspaces(root, unused("db")).readArtifact(org, requested),
+      () => new Workspaces(root, unusedDatabase()).readArtifact(org, requested),
       `the read of ${requested}`
     ),
     "SERVER_TREE_CALL"
@@ -107,10 +137,10 @@ async function read(root: string, requested: string) {
 it("answers the same whether or not anything is outside when a folder in the path turns into a link leading out", async () => {
   const answers: string[] = [];
   // 두 읽기는 차례로 돈다: 바꿔치기 대역(`probe`)이 파일 하나에 하나뿐이라 읽기마다 그 상태를 새로 건다.
-  for (const present of [true, false]) {
+  for (const hasOutside of [true, false]) {
     const { root, shared } = await folder();
     const outside = path.join(root, "outside");
-    if (present)
+    if (hasOutside)
       await folders.step("RESOLVE_PREPARE", async () => {
         await mkdir(outside);
         await writeFile(path.join(outside, "a.md"), "OUTSIDE");
@@ -151,7 +181,11 @@ it.each([
     const replacedAt: string[] = [];
     probe.after = (name, target, result) => {
       if (replacedAt.length || name !== "lstat" || target !== link) return;
-      if (!(result as { isSymbolicLink(): boolean }).isSymbolicLink()) return;
+      const seen = present(
+        result instanceof Stats ? result : undefined,
+        "what lstat saw"
+      );
+      if (!seen.isSymbolicLink()) return;
       replacedAt.push(target);
       unlinkSync(link);
       replace(link);

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { present } from "@babojubot/contracts/testing";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
 import { stageTierMs } from "@babojubot/process/test-support";
 import { exitOf } from "./database-child-support.ts";
@@ -39,5 +40,8 @@ export async function unrelatedProgram(
     child.off("message", hear);
   };
   await answers();
-  return { pid: child.pid!, answers };
+  return {
+    pid: present(child.pid, "the pid of the unrelated program"),
+    answers,
+  };
 }

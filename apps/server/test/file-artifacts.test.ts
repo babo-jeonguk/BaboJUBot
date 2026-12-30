@@ -10,7 +10,7 @@ import {
   orgTools,
 } from "@babojubot/contracts";
 import { toolRefusalReplySchema, toolReplySchema } from "./mcp-replies.ts";
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { calls, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
@@ -29,42 +29,52 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
+/** 한 번 온 실행 요청이 준 작업 폴더. */
+const cwdOf = (requests: readonly RunRequest[]) =>
+  present(
+    only(requests, "the request").workspace,
+    "the workspace of the request"
+  ).cwd;
+
 it("passes organization and personal folders, freezes files, replays across HTTP/MCP after deletion, and refuses escaping paths", async () => {
   const agents = scriptedAgents();
   const t = await serveTest(owner, { runtime: agents.runtime });
-  const { researching, say, tasksOf } = serverHelpers(() => t);
+  const { researching, say, onlyTask } = serverHelpers(() => t);
   const org = await researching(agents, "파일 조직");
-  agents.queue(org.workers[0]!.id, idle);
+  agents.queue(org.workers[0].id, idle);
   agents.queue(
     org.lead.id,
     calls({
       tool: "create_task",
-      input: { title: "파일 검증", assigneeAgentId: org.workers[0]!.id },
+      input: { title: "파일 검증", assigneeAgentId: org.workers[0].id },
     })
   );
   await say(org.id, "작업 만들기");
   await t.drain();
-  const task = (await tasksOf(org.id))[0]!;
+  const task = await onlyTask(org.id);
   const gate = owner.gate();
-  let request!: RunRequest;
+  const requests: RunRequest[] = [];
   agents.queue(org.lead.id, (r) => {
-    request = r;
+    requests.push(r);
     return { steps: [{ do: "hold", until: gate.wait }] };
   });
   await say(org.id, "등록");
   await owner.wait(gate.arrived, "FILE_ARTIFACTS_GATE_ARRIVED");
-  const workspace = request.workspace!;
+  const request = only(requests, "the held request");
+  const workspace = present(request.workspace, "the workspace of the request");
   expect(workspace.cwd).toBe(workspace.organization);
   expect(workspace.personal).toContain(org.lead.id);
   expect(workspace.peers?.map((p) => p.agentId).sort()).toEqual(
     org.workers.map((a) => a.id).sort()
   );
+  const personalFolder = present(workspace.personal, "the personal folder");
+  const peerFolders = present(workspace.peers, "the folders of the peers");
   const directories = await owner.step(
     "FILE_ARTIFACTS_READ_CHECK",
     async () => {
-      const personal = (await stat(workspace.personal!)).isDirectory();
+      const personal = (await stat(personalFolder)).isDirectory();
       const peers: boolean[] = [];
-      for (const peer of workspace.peers!)
+      for (const peer of peerFolders)
         peers.push((await stat(peer.path)).isDirectory());
       return { personal, peers };
     }
@@ -342,9 +352,9 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   expect(answered(preserved, 200, artifactSchema).content).toBe(
     "# 등록 원문\n근거"
   );
-  let nextRequest!: RunRequest;
+  const nextRequests: RunRequest[] = [];
   agents.queue(org.lead.id, (r) => {
-    nextRequest = r;
+    nextRequests.push(r);
     return idle;
   });
   const message = await restarted.request(
@@ -354,11 +364,16 @@ it("passes organization and personal folders, freezes files, replays across HTTP
   );
   answered(message, 201, conversationMessageSchema);
   await restarted.drain();
+  const nextWorkspace = present(
+    only(nextRequests, "the request after the restart").workspace,
+    "the workspace of the request"
+  );
+  const nextPersonal = present(nextWorkspace.personal, "the personal folder");
   const restartedDirectories = await owner.step(
     "FILE_ARTIFACTS_READ_CHECK",
     async () => ({
-      cwd: (await stat(nextRequest.workspace!.cwd)).isDirectory(),
-      personal: (await stat(nextRequest.workspace!.personal!)).isDirectory(),
+      cwd: (await stat(nextWorkspace.cwd)).isDirectory(),
+      personal: (await stat(nextPersonal)).isDirectory(),
     })
   );
   expect(restartedDirectories.cwd).toBe(true);
@@ -403,15 +418,15 @@ it("starts and serves other organizations when one organization's folder path is
       200,
       runSummaryListSchema
     );
-  let healthyRequest!: RunRequest;
+  const healthyRequests: RunRequest[] = [];
   agents.queue(healthy.lead.id, (r) => {
-    healthyRequest = r;
+    healthyRequests.push(r);
     return idle;
   });
   await say(healthy.id, "정상 조직 실행");
   await restarted.drain();
   const healthyDirectory = await owner.step("FILE_ARTIFACTS_READ_CHECK", () =>
-    stat(healthyRequest.workspace!.cwd).then((info) => info.isDirectory())
+    stat(cwdOf(healthyRequests)).then((info) => info.isDirectory())
   );
   expect(healthyDirectory).toBe(true);
 
@@ -420,15 +435,15 @@ it("starts and serves other organizations when one organization's folder path is
   expect((await runsOf(broken.id))[0]?.status).toBe("failed");
 
   await owner.step("FILE_ARTIFACTS_PREPARE", () => rm(brokenShared));
-  let repairedRequest!: RunRequest;
+  const repairedRequests: RunRequest[] = [];
   agents.queue(broken.lead.id, (r) => {
-    repairedRequest = r;
+    repairedRequests.push(r);
     return idle;
   });
   await say(broken.id, "경로를 고친 뒤 실행");
   await restarted.drain();
   const repairedDirectory = await owner.step("FILE_ARTIFACTS_READ_CHECK", () =>
-    stat(repairedRequest.workspace!.cwd).then((info) => info.isDirectory())
+    stat(cwdOf(repairedRequests)).then((info) => info.isDirectory())
   );
   expect(repairedDirectory).toBe(true);
 });

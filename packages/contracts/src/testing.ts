@@ -115,3 +115,89 @@ export function refused(reply: Reply, expected: number, code: string): void {
       errorCode: error.code,
     });
 }
+
+type EvidenceDetail =
+  | { code: "VALUE_MISSING"; what: string }
+  | { code: "WRONG_COUNT"; what: string; expected: number; actual: number }
+  | { code: "UNEXPECTED_KIND"; what: string; expected: string; actual: string }
+  | { code: "UNEXPECTED_CALL"; what: string }
+  | { code: "SETUP_FAILED"; what: string }
+  | { code: "EXPECTED_FAILURE"; what: string };
+
+function evidenceMessage(detail: EvidenceDetail) {
+  switch (detail.code) {
+    case "VALUE_MISSING":
+      return `${detail.what} is missing`;
+    case "WRONG_COUNT":
+    case "UNEXPECTED_KIND":
+      return `${detail.what}: expected ${detail.expected}, got ${detail.actual}`;
+    case "UNEXPECTED_CALL":
+      return `${detail.what} was used, though this test does not use it`;
+    case "SETUP_FAILED":
+      return `${detail.what} could not be prepared`;
+    case "EXPECTED_FAILURE":
+      return `${detail.what} did not fail`;
+  }
+}
+
+/** 시험이 이어 가는 데 필요한 증거가 없다. `what`은 무엇이 없었는지이고, 받은 값은 비밀일 수 있어 싣지 않는다. */
+export class TestEvidenceFailure extends Error {
+  override readonly name = "TestEvidenceFailure";
+  readonly code: EvidenceDetail["code"];
+  readonly detail: EvidenceDetail;
+  constructor(detail: EvidenceDetail, options?: ErrorOptions) {
+    super(evidenceMessage(detail), options);
+    this.code = detail.code;
+    this.detail = detail;
+  }
+}
+
+/** 다음 동작에 쓸 값. 있고 없음이 제품의 답이면 이것 대신 그 답을 비교한다. */
+export function present<T>(value: T, what: string): NonNullable<T> {
+  if (value === undefined || value === null)
+    throw new TestEvidenceFailure({ code: "VALUE_MISSING", what });
+  return value;
+}
+
+/** 하나뿐인 것이 명세인 목록의 그 값. 여럿 가운데 첫째를 읽는 자리에는 `present`를 쓴다. */
+export function only<T>(values: readonly T[], what: string): NonNullable<T> {
+  if (values.length !== 1)
+    throw new TestEvidenceFailure({
+      code: "WRONG_COUNT",
+      what,
+      expected: 1,
+      actual: values.length,
+    });
+  return present(values[0], what);
+}
+
+/** 갈래가 있는 값 가운데 이 시험이 이어 갈 갈래. 어느 갈래인지가 제품의 답이면 이것 대신 그 답을 비교한다. */
+export function ofKind<T extends { kind: string }, K extends T["kind"]>(
+  value: T,
+  kind: K,
+  what: string
+): T & { kind: K } {
+  const matches = (given: T): given is T & { kind: K } => given.kind === kind;
+  if (matches(value)) return value;
+  throw new TestEvidenceFailure({
+    code: "UNEXPECTED_KIND",
+    what,
+    expected: kind,
+    actual: value.kind,
+  });
+}
+
+/**
+ * 진짜 함수를 부르기 직전에 인수를 본다. `before`는 답을 바꾸지 못하고, 동기로 던지면 진짜 함수를 부르지 않는다.
+ * `new`로 부르는 것과 전용 `promisify`가 있는 함수(`exec`, `execFile`)를 그렇게 바꾼 것에는 닿지 않는다.
+ */
+export const beforeCall = <F extends (...args: never[]) => unknown>(
+  real: F,
+  before: (args: readonly unknown[]) => undefined
+): F =>
+  new Proxy(real, {
+    apply(target, receiver, args: unknown[]): unknown {
+      before(Object.freeze([...args]));
+      return Reflect.apply(target, receiver, args);
+    },
+  });

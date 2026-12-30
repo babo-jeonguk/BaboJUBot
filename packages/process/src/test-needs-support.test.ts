@@ -12,7 +12,7 @@ import {
 import { createServer, type ListenOptions } from "node:net";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { hasErrorCode, orIfMissing } from "@babojubot/contracts";
+import { hasErrorCode, orIfMissing, failureCode } from "@babojubot/contracts";
 import { readCommand, runCommand } from "./bounded-command.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { listenAttempt } from "./listen-attempt.ts";
@@ -29,17 +29,18 @@ import {
 import { OutputLines, lineMatching } from "./ready-line-support.ts";
 import { testFolders } from "./test-folders.ts";
 import {
-  absenceOf,
   missingOn,
   NotATestSystem,
   osBehaviourNames,
   readSkipText,
   skipProblems,
   skipText,
+  SkipRecordInvalid,
   testSystem,
   testSystems,
   type Need,
   type ReportedSkip,
+  type SkipRecord,
 } from "./test-needs-support.ts";
 import { stageTierMs } from "./test-tiers.ts";
 
@@ -66,8 +67,7 @@ const answer = (work: () => Promise<unknown>, ...codes: string[]) =>
     work().then(
       () => "done",
       (error: unknown) => {
-        if (hasErrorCode(...codes)(error))
-          return (error as NodeJS.ErrnoException).code!;
+        if (hasErrorCode(...codes)(error)) return failureCode(error);
         throw error;
       }
     )
@@ -182,20 +182,20 @@ async function refusedListening<Code extends string>(
   at: ListenOptions,
   code: Code
 ) {
-  const { refused } = await owner.within(
+  const { refusal: refused } = await owner.within(
     owner.acquire(
       async () => {
         const server = createServer();
         const attempt = listenAttempt(server, () => server.listen(at));
-        const refused = await orIfMissing(
+        const refusal = await orIfMissing(
           () => attempt.then(() => undefined),
           hasErrorCode(code),
           code
         );
-        return { server, refused };
+        return { server, refusal };
       },
-      ({ server, refused }, deadline) =>
-        refused === undefined
+      ({ server, refusal }, deadline) =>
+        refusal === undefined
           ? deadline.within(
               new Promise<void>((resolve, reject) =>
                 server.close((error) => (error ? reject(error) : resolve()))
@@ -295,7 +295,7 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
         "NEED_CHILD_READY",
         { unless: owner.observe(lines, "end") }
       );
-      return groupSeen(readJson(line, isAsked));
+      return groupSeen(readJson(line, isAsked, "the ready line of the child"));
     },
   },
   "posix-open-errors": {
@@ -303,9 +303,8 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
     lacks: ["ENOENT"],
     seen: async () => {
       const root = await folder();
-      const [a, b, file] = ["a", "b", "file"].map((name) =>
-        path.join(root, name)
-      ) as [string, string, string];
+      const file = path.join(root, "file");
+      const [a, b] = [path.join(root, "a"), path.join(root, "b")];
       await done(() => writeFile(file, "x"));
       const notFolder = await answer(
         () => readFile(path.join(file, "x")),
@@ -488,9 +487,9 @@ describe("judging a reported skip", () => {
     system,
     ...(detail === undefined ? {} : { detail }),
   });
-  const skipped = (record?: unknown, cases?: unknown): ReportedSkip => ({
+  const skipped = (given?: unknown, cases?: unknown): ReportedSkip => ({
     skipped: true,
-    record,
+    record: given,
     cases,
   });
   const codes = (reported: ReportedSkip, on: (typeof testSystems)[number]) =>
@@ -570,10 +569,21 @@ describe("judging a reported skip", () => {
 });
 
 it("reads back only a record from the text a runner passes on", () => {
-  const absent = absenceOf("fifo", "windows")!;
+  const absent: SkipRecord = { need: "fifo", system: "windows" };
   expect(readSkipText(skipText(absent))).toEqual(absent);
   for (const text of ["not on Windows", "", true, undefined])
     expect(readSkipText(text)).toBeUndefined();
+});
+
+it("refuses to write a text that would not read back as a record", () => {
+  const unknownNeed: SkipRecord = {
+    // @ts-expect-error 표에 없는 필요조건이다.
+    need: "no such need",
+    system: "windows",
+  };
+  expect(() => skipText(unknownNeed)).toThrow(
+    failureOf(SkipRecordInvalid, { record: unknownNeed })
+  );
 });
 
 it("does not run on a system no table names", () => {

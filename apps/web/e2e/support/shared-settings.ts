@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import {
   attemptEach,
   combinedFailure,
@@ -133,7 +134,11 @@ export type SettingsWriteFailureDetail =
   | { code: "SENT_WRITE_FAILED"; url: string; status: number }
   /** 화면이 떠나거나 연결이 끊겨 응답 없이 끝났다. */
   | { code: "SENT_WRITE_LOST"; url: string }
-  | { code: "NO_ANSWER"; url: string; ms: number };
+  | { code: "NO_ANSWER"; url: string; ms: number }
+  /** 붙잡으려던 요청이 오기 전에 보내려 했다. */
+  | { code: "NOTHING_HELD"; url: string }
+  /** 붙잡았다가 보낸 요청이 응답 없이 끝났다. */
+  | { code: "HELD_WRITE_LOST"; url: string };
 
 function settingsWriteMessage(detail: SettingsWriteFailureDetail) {
   switch (detail.code) {
@@ -143,10 +148,14 @@ function settingsWriteMessage(detail: SettingsWriteFailureDetail) {
       return `send로 보낸 ${detail.url} PUT이 응답 없이 끝났다`;
     case "NO_ANSWER":
       return `화면이 보낸 ${detail.url} PUT이 정리의 ${detail.ms}ms 안에 끝나지 않았다`;
+    case "NOTHING_HELD":
+      return `${detail.url} PUT이 아직 route에 닿지 않았다`;
+    case "HELD_WRITE_LOST":
+      return `${detail.url} PUT이 응답 없이 실패했다`;
   }
 }
 
-/** 화면이 보낸 설정 변경이 정리에서 끝을 확인할 수 없거나, `send`로 보낸 것이 성공으로 끝나지 않았다. */
+/** 화면이 보낸 설정 변경의 끝을 확인할 수 없거나, 붙잡은 것을 보내지 못했거나, 보낸 것이 성공으로 끝나지 않았다. */
 export class SettingsWriteFailure extends Error {
   override readonly name = "SettingsWriteFailure";
   readonly code: SettingsWriteFailureDetail["code"];
@@ -287,7 +296,7 @@ export async function holdSharedSettings(
     await target.route(url, handler);
     const arrived = async () => {
       await owner.wait(arrival.arrived, "WEB_ROUTE_ARRIVED");
-      return held.request!;
+      return present(held.request, `the ${url} PUT that arrived`);
     };
     const send = () => {
       decided.send = true;
@@ -297,7 +306,7 @@ export async function holdSharedSettings(
       arrived,
       send: () => {
         if (!held.request)
-          throw new Error(`${url} PUT이 아직 route에 닿지 않았다`);
+          throw new SettingsWriteFailure({ code: "NOTHING_HELD", url });
         sent.add(held.request);
         send();
       },
@@ -308,7 +317,8 @@ export async function holdSharedSettings(
           owner.observe(write.response(), `the response to the ${url} PUT`),
           "WEB_SETTINGS_WRITE_RESPONSE"
         );
-        if (!response) throw new Error(`${url} PUT이 응답 없이 실패했다`);
+        if (!response)
+          throw new SettingsWriteFailure({ code: "HELD_WRITE_LOST", url });
         return response;
       },
     };

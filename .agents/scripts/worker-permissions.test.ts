@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { present } from "@babojubot/contracts/testing";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { fileURLToPath } from "node:url";
 import { trackedFiles } from "../../scripts/git.ts";
@@ -33,13 +34,15 @@ const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   "../.."
 );
-const rules = workerDefinition(
-  readFileSync(
-    new URL("../../.opencode/agents/dev-worker.md", import.meta.url),
-    "utf8"
-  )
-)?.rules;
-if (!rules) throw new Error("dev-worker.md has no frontmatter");
+const { rules } = present(
+  workerDefinition(
+    readFileSync(
+      new URL("../../.opencode/agents/dev-worker.md", import.meta.url),
+      "utf8"
+    )
+  ),
+  "the frontmatter of dev-worker.md"
+);
 const tracked = trackedFiles({ root, env: gitEnvironment });
 
 function unresolvedFailureOf(load: () => unknown) {
@@ -286,15 +289,17 @@ ownedTest(
   "quick",
   async (owner) => {
     const sample = async (files: Record<string, string>) => {
-      const root = await owner.within(
+      const sampleRoot = await owner.within(
         owner.make("protected-files-"),
         "SCRIPT_TEST_FOLDER"
       );
       for (const [file, text] of Object.entries(files)) {
-        mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
-        writeFileSync(path.join(root, file), text);
+        mkdirSync(path.join(sampleRoot, path.dirname(file)), {
+          recursive: true,
+        });
+        writeFileSync(path.join(sampleRoot, file), text);
       }
-      return () => settingModules(root, Object.keys(files));
+      return () => settingModules(sampleRoot, Object.keys(files));
     };
     assert.deepEqual(
       unresolvedFailureOf(

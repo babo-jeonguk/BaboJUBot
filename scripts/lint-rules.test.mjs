@@ -688,7 +688,7 @@ test("a climb with its separator and other prefixes pass", async () => {
       );
 });
 
-const lines = (count, line) =>
+const linesOf = (count, line) =>
   Array.from({ length: count }, (_, index) => line(index + 1)).join("\n");
 const longComments = {
   ...asCommentRuns(
@@ -696,14 +696,14 @@ const longComments = {
       Object.entries(longRuns).map(([shape, run]) => [shape, run.lines])
     )
   ),
-  "a doc comment of four lines": `/**\n${lines(4, (n) => ` * 줄 ${n}`)}\n */\n`,
-  "a block comment of four lines": `/* 줄 1\n${lines(3, (n) => `   줄 ${n + 1}`)} */\n`,
-  "a line comment after code and three more": `const b = 1; // 줄 1\n${lines(3, (n) => `// 줄 ${n + 1}`)}\n`,
+  "a doc comment of four lines": `/**\n${linesOf(4, (n) => ` * 줄 ${n}`)}\n */\n`,
+  "a block comment of four lines": `/* 줄 1\n${linesOf(3, (n) => `   줄 ${n + 1}`)} */\n`,
+  "a line comment after code and three more": `const b = 1; // 줄 1\n${linesOf(3, (n) => `// 줄 ${n + 1}`)}\n`,
   "a doc comment of two lines, one of them 250 characters": `/**\n * 짧은 줄\n * ${"가".repeat(250)}\n */\n`,
 };
 const shortComments = {
   ...asCommentRuns(shortRuns),
-  "a doc comment of three lines": `/**\n${lines(3, (n) => ` * 줄 ${n}`)}\n */\n`,
+  "a doc comment of three lines": `/**\n${linesOf(3, (n) => ` * 줄 ${n}`)}\n */\n`,
   "a doc comment of three lines and a blank one": `/**\n * 줄 1\n *\n * 줄 2\n * 줄 3\n */\n`,
 };
 
@@ -1139,12 +1139,115 @@ test("a module double may not look up state the tests swap after an await or in 
     "an awaited hoisted value": `import { vi } from "vitest";\nconst state = await vi.hoisted(async () => ({ made: [] as string[] }));\n${fs}  const mkdtemp = async (prefix: string) => {\n    const folder = await real.mkdtemp(prefix);\n    state.made.push(folder);\n    return folder;\n  };\n  return { ...real, mkdtemp };\n});\n`,
   };
   for (const [shape, code] of Object.entries(wrapped))
-    for (const place of testPlaces.filter((place) => place.endsWith(".ts")))
+    for (const place of testPlaces.filter((each) => each.endsWith(".ts")))
       await reportedAs(
         code,
         place,
         hoistedRules,
         times(1, diagnostic("tests/hoisted-state-at-call", "late")),
+        `${place}: ${shape}`
+      );
+});
+
+test("the look that beforeCall makes is judged as the body of the double it makes", async () => {
+  const shared = `const { beforeCall } = await import("@babojubot/contracts/testing");\n  `;
+  const other = `const { beforeCall } = await import("./own-doubles.ts");\n  `;
+  const seen = `([file]) => {\n    state.seen.push(file);\n  }`;
+  /** @satisfies {Record<string, [string, number]>} */
+  const looks = {
+    "state taken when it is called": [
+      `${shared}const double = beforeCall(real.open, ${seen});`,
+      0,
+    ],
+    "a look handed over in place": [
+      `${shared}const double = { open: beforeCall(real.open, ${seen}) };`,
+      0,
+    ],
+    "state read by work the look leaves behind": [
+      `${shared}const double = beforeCall(real.open, ([file]) => {\n    queueMicrotask(() => {\n      state.seen.push(file);\n    });\n  });`,
+      1,
+    ],
+    "state read after an await": [
+      `${shared}const double = beforeCall(real.open, async ([file]) => {\n    await real.open(file);\n    state.seen.push(file);\n  });`,
+      1,
+    ],
+    "state read by the function put in the real one's place": [
+      `${shared}const double = beforeCall(async (file) => {\n    await real.open(file);\n    state.seen.push(file);\n  }, () => undefined);`,
+      1,
+    ],
+    "a function of another file with the same name": [
+      `${other}const double = beforeCall(real.open, ${seen});`,
+      1,
+    ],
+  };
+  for (const [shape, [double, count]] of Object.entries(looks))
+    for (const place of testPlaces)
+      await reportedAs(
+        mocked(double),
+        place,
+        hoistedRules,
+        times(count, diagnostic("tests/hoisted-state-at-call", "late")),
+        `${place}: ${shape}`
+      );
+});
+
+test("what a Proxy does when it is called is judged as the body of the double, and its other traps are not", async () => {
+  const taking = `async (target, receiver, args) => {\n    const { seen } = state;\n    const handle = await Reflect.apply(target, receiver, args);\n    seen.push(handle);\n    return handle;\n  }`;
+  const late = `async (target, receiver, args) => {\n    const handle = await Reflect.apply(target, receiver, args);\n    state.seen.push(handle);\n    return handle;\n  }`;
+  /** @satisfies {Record<string, [string, number]>} */
+  const proxies = {
+    "state taken before the first await": [
+      `const double = new Proxy(real.open, { apply: ${taking} });`,
+      0,
+    ],
+    "state read by a method": [
+      `const double = new Proxy(real.open, { apply(target, receiver, args) {\n    state.seen.push(args[0]);\n    return Reflect.apply(target, receiver, args);\n  } });`,
+      0,
+    ],
+    "a function given by name": [
+      `const opening = ${taking};\n  const double = new Proxy(real.open, { apply: opening });`,
+      0,
+    ],
+    "a maker's Proxy": [
+      `const wrap = (call) => new Proxy(call, { apply: ${taking} });\n  const double = wrap(real.open);`,
+      0,
+    ],
+    "state read after an await": [
+      `const double = new Proxy(real.open, { apply: ${late} });`,
+      1,
+    ],
+    "state read after an await by a function given by name": [
+      `const opening = ${late};\n  const double = new Proxy(real.open, { apply: opening });`,
+      1,
+    ],
+    "state read by work the call leaves behind": [
+      `const double = new Proxy(real.open, { apply(target, receiver, args) {\n    queueMicrotask(() => {\n      state.seen.push(args[0]);\n    });\n    return Reflect.apply(target, receiver, args);\n  } });`,
+      1,
+    ],
+    "state read by another trap beside it": [
+      `const double = new Proxy(real.open, { apply: ${taking}, get() {\n    return state.fails;\n  } });`,
+      1,
+    ],
+    "a function under another trap's name": [
+      `const double = new Proxy(real.open, { apply: ${taking}, construct: { apply: ${taking} } });`,
+      1,
+    ],
+    "a target that has an apply": [
+      `const double = new Proxy({ apply: ${taking} }, {});`,
+      1,
+    ],
+    "another Proxy than the global one": [
+      `const { Proxy } = await import("./own-proxy.ts");\n  const double = new Proxy(real.open, { apply: ${taking} });`,
+      1,
+    ],
+  };
+  for (const [shape, [double, count]] of Object.entries(proxies))
+    for (const place of testPlaces)
+      await reportedAs(
+        mocked(double),
+        place,
+        hoistedRules,
+        times(count, diagnostic("tests/hoisted-state-at-call", "late")),
         `${place}: ${shape}`
       );
 });
@@ -5105,6 +5208,114 @@ const ownedLaunchShapes = {
     `import { vi } from "vitest";\nconst cp = await vi.importActual("node:child_process");\nexport const run = (owner) => owner.ownChild(() => cp.spawn("x"));\n`,
     [],
   ],
+  "a mock that hands the product's launch to the real one": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const spawn = (...args) => real.spawn(...args);\n  return { ...real, spawn, default: { ...real, spawn } };\n});\n`,
+    [],
+  ],
+  "a mock whose launch sits in the object it gives back": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  return { ...real, spawn: (...args) => (real.spawn as Launch)(...args) };\n});\n`,
+    [],
+  ],
+  "a mock that also makes an unstarted child": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const spawn = () => new real.ChildProcess();\n  return { ...real, spawn };\n});\n`,
+    [],
+  ],
+  "a mock that launches while it is made": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const child = real.spawn("x");\n  return { ...real, spawn: () => child };\n});\n`,
+    [untracked],
+  ],
+  "a mock that calls its own launching function while it is made": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const spawn = (...args) => real.spawn(...args);\n  spawn("x");\n  return { ...real, spawn };\n});\n`,
+    [untracked],
+  ],
+  "a mock that runs a launching function in place": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const child = (() => real.spawn("x"))();\n  return { ...real, spawn: () => child };\n});\n`,
+    [untracked],
+  ],
+  "a mock that hands its launching function on": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const spawn = (...args) => real.spawn(...args);\n  return { ...real, spawn: wrapped(spawn) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that hands the original module on": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  return { ...real, spawn: launching(real) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that takes the real launch out as a value": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const { spawn: launch } = real;\n  return { ...real, spawn: (...args) => launch(...args) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that gives the real launch another name": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const launch = real.spawn;\n  return { ...real, spawn: (...args) => launch(...args) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that reads the real launch by a computed name": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const name = "spawn";\n  return { ...real, spawn: (...args) => real[name](...args) };\n});\n`,
+    [untracked],
+  ],
+  "a mock that loads the original more than once": [
+    `import { vi } from "vitest";\nvi.mock("node:child_process", async (original) => {\n  const real = await original();\n  const again = original;\n  return { ...real, spawn: () => again() };\n});\n`,
+    [untracked],
+  ],
+  "a mock factory kept outside the call": [
+    `import { vi } from "vitest";\nconst double = async (original) => ({ ...(await original()) });\nvi.mock("node:child_process", double);\n`,
+    [untracked],
+  ],
+  "cross-spawn called": [
+    `import crossSpawn from "cross-spawn";\ncrossSpawn("x");\n`,
+    [unowned],
+  ],
+  "the launch of cross-spawn": [
+    `import crossSpawn from "cross-spawn";\ncrossSpawn.spawn("x");\n`,
+    [unowned],
+  ],
+  "the named launch of cross-spawn": [
+    `import { spawn } from "cross-spawn";\nspawn("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn through its namespace": [
+    `import * as cross from "cross-spawn";\ncross.default("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn required and called": [
+    `const crossSpawn = require("cross-spawn");\ncrossSpawn("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn called where it is required": [
+    `require("cross-spawn")("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn imported dynamically": [
+    `const { default: crossSpawn } = await import("cross-spawn");\ncrossSpawn("x");\n`,
+    [unowned],
+  ],
+  "cross-spawn handed on as a value": [
+    `import crossSpawn from "cross-spawn";\nlaunching(crossSpawn);\n`,
+    [unowned],
+  ],
+  "cross-spawn read by a computed name": [
+    `import crossSpawn from "cross-spawn";\nconst name = "spawn";\ncrossSpawn[name]("x");\n`,
+    [untracked],
+  ],
+  "cross-spawn exported": [
+    `export { default } from "cross-spawn";\n`,
+    [untracked],
+  ],
+  "cross-spawn replaced by a factory": [
+    `import { vi } from "vitest";\nvi.mock("cross-spawn", async (original) => ({ ...(await original()) }));\n`,
+    [untracked],
+  ],
+  "cross-spawn returned to ownChild": [
+    `import crossSpawn from "cross-spawn";\nexport const run = (owner) => owner.ownChild(() => crossSpawn("x"));\n`,
+    [],
+  ],
+  "the launch of a required cross-spawn returned to ownChild": [
+    `const { spawn } = require("cross-spawn");\nexport const run = (owner) => owner.ownChild(() => spawn("x"));\n`,
+    [],
+  ],
+  "the synchronous run of cross-spawn": [
+    `import crossSpawn from "cross-spawn";\ncrossSpawn.sync("x", { timeout: 1000, killSignal: "SIGKILL" });\n`,
+    [],
+  ],
   "a vitest mock without a factory": [
     `import { vi } from "vitest";\nvi.mock("node:child_process");\n`,
     [],
@@ -5145,6 +5356,140 @@ test("the repository config refuses unowned child launches in script and agent t
     ".agents/scripts/run-worker.test.ts",
   ])
     await reportedAs(code, place, ownedLaunchRule, [unowned], place);
+});
+
+// 시험이 내는 실패도 이름과 code로 가린다. 본문이 만들어 대역에 넘기고 받은 것과 견주는 실패는 값이라 두고, 내는 자리만 본다.
+const thrownErrorRule = ["tests/no-bare-thrown-error"];
+const thrownErrorPlace = "packages/contracts/src/testing.test.ts";
+const bareThrown = diagnostic("tests/no-bare-thrown-error", "bare");
+/** @satisfies {Record<string, [string, number]>} */
+const thrownErrors = {
+  "a built-in error thrown": [`throw new Error("x");\n`, 1],
+  "a built-in error made without new": [`throw TypeError("x");\n`, 1],
+  "a code put on a built-in error": [
+    `throw Object.assign(new Error("x"), { code: "EIO" });\n`,
+    1,
+  ],
+  "a type wrapper around the error": [
+    `throw (new Error("x") as unknown)!;\n`,
+    1,
+  ],
+  "both sides of a choice": [
+    `export const run = (late: boolean) => {\n  throw late ? new Error("a") : new RangeError("b");\n};\n`,
+    2,
+  ],
+  "the fallback of a received reason": [
+    `export const run = (reason?: unknown) => {\n  throw reason ?? new Error("x");\n};\n`,
+    1,
+  ],
+  "an error named first in the same function": [
+    `export const run = () => {\n  const failure = new Error("x");\n  throw failure;\n};\n`,
+    1,
+  ],
+  "an error put in a variable of the same function": [
+    `export const run = () => {\n  let failure: Error | undefined;\n  failure = new Error("x");\n  throw failure;\n};\n`,
+    1,
+  ],
+  "a named error on one side of a choice": [
+    `export const run = (received?: Error) => {\n  const failure = new Error("x");\n  throw received ?? failure;\n};\n`,
+    1,
+  ],
+  "an error named at the top and thrown there": [
+    `const failure = new Error("x");\nthrow failure;\n`,
+    1,
+  ],
+  "a rejection made in place": [`await Promise.reject(new Error("x"));\n`, 1],
+  "a rejection with a code put on it": [
+    `await Promise.reject(Object.assign(new Error("x"), { code: "EIO" }));\n`,
+    1,
+  ],
+  "a call of an executor's reject": [
+    `await new Promise((_resolve, reject) => reject(new Error("x")));\n`,
+    1,
+  ],
+  "a call of an executor's reject by another name": [
+    `await new Promise((_ok, fail) => fail(new Error("x")));\n`,
+    1,
+  ],
+  "a call of an executor's resolve": [
+    `await new Promise((settle) => settle(new Error("x")));\n`,
+    0,
+  ],
+  "a call of the second parameter of a function that is no executor": [
+    `export const run = (_ok: unknown, fail: (failure: Error) => void) => fail(new Error("x"));\n`,
+    0,
+  ],
+  "a call of the reject made with its promise": [
+    `const gate = Promise.withResolvers();\ngate.reject(new Error("x"));\n`,
+    1,
+  ],
+  "a failure the body made, thrown by the double it is given to": [
+    `const failure = new Error("x");\nexport const double = () => {\n  throw failure;\n};\n`,
+    0,
+  ],
+  "a failure the body made, rejected by the double it is given to": [
+    `const failure = new Error("x");\nexport const double = () => Promise.reject(failure);\n`,
+    0,
+  ],
+  "a failure handed on as a value": [
+    `export const take = (use: (failure: Error) => void) => use(new Error("x"));\n`,
+    0,
+  ],
+  "an error in the condition of a choice": [
+    `export const run = (seen: unknown, failure: unknown) => {\n  throw seen === new Error("x") ? failure : seen;\n};\n`,
+    0,
+  ],
+  "an error that only gives fields to another target": [
+    `export const run = (failure: object) => {\n  throw Object.assign(failure, new Error("x"));\n};\n`,
+    0,
+  ],
+  "a received failure thrown again": [
+    `export const run = (work: () => void) => {\n  try {\n    work();\n  } catch (error) {\n    throw error;\n  }\n};\n`,
+    0,
+  ],
+  "a named failure and a gathering of failures": [
+    `class Refused extends Error {\n  override readonly name = "Refused";\n}\nexport const run = (failures: unknown[]) => {\n  if (failures.length > 0) throw new AggregateError(failures);\n  throw new Refused("x");\n};\n`,
+    0,
+  ],
+  "a class of the file named like a built-in one": [
+    `import { Error } from "./own-error.ts";\nthrow new Error("x");\n`,
+    0,
+  ],
+};
+
+for (const [shape, [code, count]] of Object.entries(thrownErrors))
+  test(`the rule for bare failures of tests judges ${shape}`, async () => {
+    await reportedAs(
+      code,
+      thrownErrorPlace,
+      thrownErrorRule,
+      times(count, bareThrown),
+      shape
+    );
+  });
+
+test("the rule for bare failures of tests knows every built-in error by whatever name it is reached", async () => {
+  for (const name of [
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "URIError",
+    "EvalError",
+    "DOMException",
+  ])
+    for (const { shape, code, same } of accessShapes({
+      value: { global: name, path: [] },
+      use: (made) => `throw new ${made}("x");\n`,
+    }))
+      await reportedAs(
+        code,
+        thrownErrorPlace,
+        thrownErrorRule,
+        same ? [bareThrown] : [],
+        `${name} ${shape}`
+      );
 });
 
 // 소유자로 옮긴 시험: 획득의 시작은 실제 일을 바로 두고, 형 확인은 assert로 한다.

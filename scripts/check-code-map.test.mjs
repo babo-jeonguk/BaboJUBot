@@ -483,11 +483,11 @@ ownedTest(
           "",
         ]),
       });
-      const refused = (specifier) => ({
+      const refused = (entry) => ({
         code: "PACKAGE_ENTRY_REFUSED",
         file: area,
         line: 5,
-        specifier,
+        specifier: entry,
         manifest: "packages/process/package.json",
         refused: "ERR_INVALID_PACKAGE_TARGET",
         exportKeys: [".", "./up", "./nm", ...Object.keys(wildcards)],

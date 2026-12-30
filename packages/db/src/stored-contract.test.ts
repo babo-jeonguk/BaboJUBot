@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { inspect } from "node:util";
+import { only, present } from "@babojubot/contracts/testing";
 import { planOrganizationCreation } from "@babojubot/core";
 import { watchDiagnostics } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -31,13 +32,11 @@ it("says which row is broken without anything that was stored, not even the name
   );
   await query(() => updateProviderLimit(db, "fake", 0));
   await query(() => insertOrganizationCreation(db, creation));
+  const lead = only(creation.agents, "the Lead of the creation plan");
   const claimed = await query(() =>
-    claimNextRun(db, creation.agents[0]!.id, {
-      tokenDigest: randomUUID(),
-      source,
-    })
+    claimNextRun(db, lead.id, { tokenDigest: randomUUID(), source })
   );
-  const { id, organizationId } = claimed!.run;
+  const { id, organizationId } = present(claimed, "the creation run").run;
   const storedName = "stored-only-name";
   await query(() =>
     setStoredJson(

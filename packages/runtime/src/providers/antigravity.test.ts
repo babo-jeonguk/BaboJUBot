@@ -1,7 +1,7 @@
 import { access, writeFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import type { Clock } from "@babojubot/process";
+import { listeningAddress, type Clock } from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { watchDiagnostics, manualClock } from "@babojubot/process/test-support";
 import { failureOf, testFolders } from "@babojubot/process/testing";
@@ -15,7 +15,7 @@ import {
 import { cancelGraceMs } from "./acp-connection.ts";
 import { createAntigravityProvider as unownedAntigravityProvider } from "./antigravity.ts";
 import { ModelListFailure } from "./model-list-failure.ts";
-import { request, required, antigravityCallLimits } from "./test-support.ts";
+import { request, antigravityCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -204,10 +204,10 @@ it("gives the organization tools only to the ACP session, writes nothing into th
     ),
     "AGY_ACP_IO"
   );
-  expect({
-    code: (missingAgents as NodeJS.ErrnoException).code,
-    path: (missingAgents as NodeJS.ErrnoException).path,
-  }).toEqual({ code: "ENOENT", path: path.join(root, ".agents") });
+  expect(missingAgents).toMatchObject({
+    code: "ENOENT",
+    path: path.join(root, ".agents"),
+  });
 });
 
 it.each([
@@ -603,10 +603,7 @@ describe("requests from the program", () => {
       { port: 0, host: "127.0.0.1" },
       "a trigger the program calls"
     );
-    const address = server.address();
-    if (!address || typeof address === "string")
-      throw new Error("the trigger server has no port");
-    return `await fetch('http://127.0.0.1:${address.port}/');`;
+    return `await fetch('http://127.0.0.1:${listeningAddress(server).port}/');`;
   };
   const late = `out(${JSON.stringify({ id: "late", ...permission("allow_once") })});`;
   const lastAnswer = `out({ id: promptId, result: { stopReason: 'cancelled', usage: ${JSON.stringify(sentUsage)} } });`;
@@ -724,13 +721,10 @@ describe("the model list", () => {
     await folders.step("AGY_ACP_IO", () =>
       writeFile(program, `process.stdout.write(${JSON.stringify(output)});`)
     );
-    return required(
-      createAntigravityProvider({
-        dataDir: root,
-        command: fake.written(program),
-      }),
-      "listModels"
-    );
+    return createAntigravityProvider({
+      dataDir: root,
+      command: fake.written(program),
+    }).listModels;
   };
   const { signal } = new AbortController();
 

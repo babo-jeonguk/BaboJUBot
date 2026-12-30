@@ -8,7 +8,7 @@ import {
   runSummaryListSchema,
 } from "@babojubot/contracts";
 import { toolListReplySchema, toolRefusalReplySchema } from "./mcp-replies.ts";
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import { expect, it, vi } from "vitest";
 import {
   answerOf,
@@ -21,7 +21,7 @@ import { listCompactionCandidates } from "@babojubot/db";
 import { setStoredJson } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { relayIdentityHeaders } from "@babojubot/runtime";
-import { idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import { leadOf, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -36,8 +36,6 @@ declare module "@babojubot/process/test-support" {
 
 const owner = testFolders({ tier: "process" });
 
-const leadOf = (org: { agents: { id: string; role: string }[] }) =>
-  org.agents.find((a) => a.role === "lead")!.id;
 function reservationNow(
   scenario: "stopped" | "expired" | "ordinary-run"
 ): Date {
@@ -200,12 +198,17 @@ it("compacts a due paused session without creating a run or activity and denies 
   expect(calls).toBe(1);
   expect(placedIn).toEqual(["host"]);
   expect(maintenanceReplies).toHaveLength(2);
-  const [listed, denied] = maintenanceReplies;
+  const [toolList, call] = maintenanceReplies;
+  const denied = present(call, "the answer to the tool call");
   expect(
-    answered(listed!, 200, toolListReplySchema).result.tools.map((t) => t.name)
+    answered(
+      present(toolList, "the answer to the tool list"),
+      200,
+      toolListReplySchema
+    ).result.tools.map((tool) => tool.name)
   ).toContain("get_run_context");
-  answered(denied!, 200, toolRefusalReplySchema);
-  expect(denied!.body).toEqual({
+  answered(denied, 200, toolRefusalReplySchema);
+  expect(denied.body).toEqual({
     jsonrpc: "2.0",
     id: 1,
     result: {
@@ -282,7 +285,7 @@ it("keeps a normal wake pending while compaction owns the session and uses the c
   const tick = t.startCompactionTick();
   // 붙잡은 압축을 푼 뒤에 다음 실행 시도를 본다.
   await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
-  const lead = await t.watchAgent(leadOf(org));
+  const lead = await t.watchAgent(leadOf(org).id);
   answered(
     await t.request("POST", `/api/organizations/${org.id}/messages`, {
       body: "계속",
@@ -371,7 +374,7 @@ it.each([
     fakeClock(owner, { toFake: ["setInterval", "clearInterval"] });
     const tick = t.startCompactionTick();
     await owner.wait(began.arrived, "COMPACTION_STARTED", { unless: tick });
-    const lead = await t.watchAgent(leadOf(org));
+    const lead = await t.watchAgent(leadOf(org).id);
     answered(
       await t.request("POST", `/api/organizations/${org.id}/messages`, {
         body: "계속",
@@ -535,7 +538,7 @@ it("takes a maintenance token only at /mcp, over its own organization's relay, w
     },
   });
   const createOrganization = async (name: string) => {
-    const org = answered(
+    const created = answered(
       await t.request("POST", "/api/organizations", {
         name,
         goal: "검증",
@@ -545,12 +548,15 @@ it("takes a maintenance token only at /mcp, over its own organization's relay, w
       organizationDetailSchema
     );
     await t.drain();
-    const [run] = answered(
-      await t.request("GET", `/api/organizations/${org.id}/runs`),
-      200,
-      runSummaryListSchema
+    const run = only(
+      answered(
+        await t.request("GET", `/api/organizations/${created.id}/runs`),
+        200,
+        runSummaryListSchema
+      ),
+      "the run of the new organization"
     );
-    return { id: org.id, runId: run!.id };
+    return { id: created.id, runId: run.id };
   };
   // 저장된 세션이 없는 조직은 압축하지 않는다.
   const other = await createOrganization("다른 조직");
@@ -698,8 +704,10 @@ it("skips only the session whose stored reservation is broken and compacts the o
   const candidates = await owner.step("COMPACTION_SESSIONS_READ", () =>
     listCompactionCandidates(t.db)
   );
-  const session = candidates.find((c) => c.organizationId === broken.id);
-  if (!session) throw new Error("no compaction was reserved");
+  const session = present(
+    candidates.find((c) => c.organizationId === broken.id),
+    "the reserved compaction"
+  );
   await owner.step("COMPACTION_SESSIONS_READ", () =>
     setStoredJson(
       t.db,

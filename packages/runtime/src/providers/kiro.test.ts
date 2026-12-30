@@ -29,7 +29,7 @@ import { pointsArgument } from "../../test-fixtures/fixture-point.ts";
 import { sharedFixturePoints } from "./fixture-points-support.ts";
 import { stoodFor, slowPoint } from "./slow-program-support.ts";
 import { probeTimeoutMs } from "./process.ts";
-import { required, request, kiroCallLimits } from "./test-support.ts";
+import { request, kiroCallLimits } from "./test-support.ts";
 import { providerOwnership } from "./test-folders.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -269,10 +269,7 @@ describe("Kiro readiness and models", () => {
       reason: null,
     });
     expect(
-      await folders.within(
-        required(provider, "listModels")(signal),
-        "KIRO_MODELS"
-      )
+      await folders.within(provider.listModels(signal), "KIRO_MODELS")
     ).toEqual([
       { id: "auto", label: "auto" },
       { id: "model-a", label: "Model A" },
@@ -303,10 +300,7 @@ describe("Kiro readiness and models", () => {
       reason: null,
     });
     expect(
-      await folders.within(
-        required(provider, "listModels")(signal),
-        "KIRO_MODELS"
-      )
+      await folders.within(provider.listModels(signal), "KIRO_MODELS")
     ).toEqual([
       { id: "auto", label: "auto" },
       { id: "model-legacy-1", label: "model-legacy-1" },
@@ -434,9 +428,9 @@ describe("Kiro readiness and models", () => {
       id: "kiro-empty",
       command: [...fake.written(program), "empty-models"],
     });
-    expect(
-      await modelRefusal(required(emptyModels, "listModels")(signal))
-    ).toEqual(failureOf(ModelListFailure, { code: "NO_MODELS" }));
+    expect(await modelRefusal(emptyModels.listModels(signal))).toEqual(
+      failureOf(ModelListFailure, { code: "NO_MODELS" })
+    );
     const missing = createKiroProvider({
       dataDir: root,
       id: "kiro-missing",

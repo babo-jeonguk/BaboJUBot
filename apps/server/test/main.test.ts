@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import {
   spawn,
   type ChildProcess,
@@ -6,7 +6,7 @@ import {
 } from "node:child_process";
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -26,6 +26,7 @@ import {
   orIfMissing,
   organizationDetailSchema,
 } from "@babojubot/contracts";
+import { listeningAddress } from "@babojubot/process";
 import { expect, it, onTestFailed, vi } from "vitest";
 import { containerOwner } from "../src/isolation.ts";
 import type { ServerStartRefusal } from "../src/server-start-refused.ts";
@@ -227,14 +228,20 @@ it.each([
 ${member.code}`,
       }
     );
+    const report = child.stdio[3];
     const heard = owner.observe(
-      text(child.stdio[3] as Readable),
+      text(
+        present(
+          report instanceof Readable ? report : undefined,
+          "the group member's pipe"
+        )
+      ),
       "the group member's report"
     );
     await child.ready();
     await lifelines.connected("the group member");
     const postgresEnd = watchClusterEnd(owner, onlyCluster(clusters));
-    child.stdin!.write(`${ask}\n`);
+    present(child.stdin, "the terminal's input").write(`${ask}\n`);
     const { code } = await waitExit(child);
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(0);
@@ -301,7 +308,7 @@ for (const { name, ipc, options, send } of stopRequests)
       // 진단은 오류 문구(Postgres 로그가 섞임) 대신 원인 코드만 남긴다.
       const lines = stderrLines(child);
       expect(lines).toEqual([expect.any(String), ""]);
-      expect(diagnosticsIn(lines[0]!)).toEqual([
+      expect(diagnosticsIn(present(lines[0], "the diagnostic line"))).toEqual([
         {
           event: "server.start-failed",
           cause: "EMBEDDED_EXITED_BEFORE_READY",
@@ -319,7 +326,7 @@ it("ends with the HTTP start error and records the database close failure when b
     { port: 0, host: "127.0.0.1" },
     "the port-taking server"
   );
-  const { port } = taken.address() as { port: number };
+  const { port } = listeningAddress(taken);
   const records = await testFolder();
   const closeRecord = path.join(records, "failed-closes.txt");
   const child = await startMain(
@@ -341,7 +348,9 @@ it("ends with the HTTP start error and records the database close failure when b
     event: "server.close-after-start-failed",
     cause: "INJECTED_CLOSE_FAILURE",
   };
-  expect(diagnosticsIn(lines[0]!)).toEqual([closeFailure]);
+  expect(diagnosticsIn(present(lines[0], "the diagnostic line"))).toEqual([
+    closeFailure,
+  ]);
   expect(diagnosticsIn(child.stderrText())).toEqual([closeFailure]);
   for (const line of [
     `Error: listen EADDRINUSE: address already in use 127.0.0.1:${port}`,
@@ -672,7 +681,7 @@ async function startMain(
     terminal === undefined
       ? [process.execPath, args]
       : [
-          python.value!,
+          present(python.value, "python"),
           ["-c", terminalProgram, terminal, process.execPath, ...args],
         ];
   const stdio: StdioOptions =
@@ -682,11 +691,13 @@ async function startMain(
   const spawned = owner.ownChild(() =>
     spawn(command, commandArgs, { ...options, stdio })
   );
+  const output = present(spawned.stdout, "the server's output");
+  const errors = present(spawned.stderr, "the server's error output");
   let stdout = "";
   let stderr = "";
   const readySeen = owner.signal();
   const start: { line?: true; ended?: ChildOutputEnded } = {};
-  spawned.stdout!.on("data", (chunk) => {
+  output.on("data", (chunk) => {
     stdout += chunk;
     if (/^BaboJUBot server on (https?:\/\/\S+) \(.*\)\r?\n/m.test(stdout)) {
       start.line = true;
@@ -694,7 +705,7 @@ async function startMain(
     }
   });
   // 시작 줄 전에 출력이 끝나면 그 줄은 오지 않는다: 이미 온 온전한 줄만 시작으로 본다.
-  spawned.stdout!.once("end", () => {
+  output.once("end", () => {
     if (start.line) return;
     start.ended = new ChildOutputEnded({
       code: "OUTPUT_ENDED",
@@ -703,7 +714,7 @@ async function startMain(
     });
     readySeen.fire();
   });
-  spawned.stderr!.on("data", (chunk) => (stderr += chunk));
+  errors.on("data", (chunk) => (stderr += chunk));
   onTestFailed(() => {
     console.error(
       `server ${spawned.pid} when the test failed (exit code ${spawned.exitCode}, signal ${spawned.signalCode}): stdout=${JSON.stringify(stdout.slice(-2000))} stderr=${JSON.stringify(stderr.slice(-2000))}`
@@ -718,7 +729,7 @@ async function startMain(
     });
   });
   const closed = Promise.all(
-    [spawned.stdout!, spawned.stderr!].map(
+    [output, errors].map(
       (stream) =>
         new Promise<void>((resolve) => {
           if (stream.closed) resolve();
@@ -753,7 +764,10 @@ async function startMain(
 }
 
 const serverUrl = (child: MainProcess) =>
-  child.stdoutText().match(/BaboJUBot server on (\S+)/)![1]!;
+  present(
+    child.stdoutText().match(/BaboJUBot server on (\S+)/)?.[1],
+    "the address in the server's start line"
+  );
 
 function stderrLines(child: MainProcess) {
   return child.stderrText().split(/\r?\n/);
@@ -792,15 +806,16 @@ async function temporaryFolder() {
 
 /** 그 임시 폴더에 뜬 임시 cluster 하나. */
 function onlyCluster(clusters: ReturnType<typeof ownTemporaryClusters>) {
-  const dataDirs = clusters.dataDirs();
-  expect(dataDirs).toHaveLength(1);
-  return clusters.at(dataDirs[0]!);
+  return clusters.at(only(clusters.dataDirs(), "the temporary cluster"));
 }
 
 /** 준비된 Postgres의 잠금 파일은 넷째 줄이 port다(PostgreSQL 문서 "Database File Layout"). 준비 뒤에는 바뀌지 않는다. */
 function postgresUrl(dataDir: string) {
   const lock = readFileSync(path.join(dataDir, "postmaster.pid"), "utf8");
-  const line = lock.split("\n")[3]!.trim();
+  const line = present(
+    lock.split("\n")[3],
+    "the port line of the lock file"
+  ).trim();
   expect(line).toMatch(/^\d+$/);
   const port = destinationSchema.shape.port.parse(Number(line));
   return `postgres://postgres:postgres@127.0.0.1:${port}/postgres`;

@@ -82,8 +82,8 @@ const scriptRules = {
   },
 };
 
-test("development scripts and fake programs get the product rules", async () => {
-  for (const place of [...scriptPlaces, ...fakePlaces])
+test("development scripts, their tests and fake programs get the product rules", async () => {
+  for (const place of [...scriptPlaces, ...scriptTestPlaces, ...fakePlaces])
     for (const [rule, { messageId, reported, kept }] of Object.entries(
       scriptRules
     )) {
@@ -96,24 +96,6 @@ test("development scripts and fake programs get the product rules", async () => 
         await lint(kept, place, [rule]),
         [],
         `${place}: ${kept}`
-      );
-    }
-  // Promise 규칙과 동기 실행의 상한, 오류를 버리지 않는 규칙은 시험 파일에도 건다.
-  const onTests = new Set([
-    "@typescript-eslint/no-floating-promises",
-    "@typescript-eslint/no-misused-promises",
-    "product/sync-command-timeout",
-  ]);
-  for (const place of scriptTestPlaces)
-    for (const [rule, { messageId, reported }] of Object.entries(scriptRules)) {
-      const expected =
-        rule === "product/no-ignored-error" || onTests.has(rule)
-          ? [diagnostic(rule, messageId)]
-          : [];
-      assert.deepEqual(
-        await idsOf(reported, place, [rule]),
-        expected,
-        `${place}: ${rule}`
       );
     }
 });
@@ -162,17 +144,17 @@ test("development scripts do not drop the error an error listener receives", asy
 });
 
 const chainRule = ["product/no-cleanup-chain"];
-// 시험 코드는 시험 전용 정리 규칙이 본다.
+const browserTestPlace = "apps/web/e2e/home.spec.ts";
 const chainPlaces = [
   "apps/server/src/app.ts",
   "packages/runtime/src/providers/claude.ts",
-  ...scriptPlaces,
-  ...fakePlaces,
-];
-const chainTestPlaces = [
   "packages/db/src/client.test.ts",
+  "packages/runtime/src/providers/process.test.ts",
   "packages/process/src/test-cleanup.ts",
+  browserTestPlace,
+  ...scriptPlaces,
   ...scriptTestPlaces,
+  ...fakePlaces,
 ];
 
 const chains = {
@@ -211,7 +193,7 @@ const chainReports = [
   [caughtChains, "caught"],
 ];
 
-test("cleanup chains in finally and catch blocks are reported in product code and scripts", async () => {
+test("cleanup chains in finally and catch blocks are reported in product code, scripts and their tests", async () => {
   for (const place of chainPlaces) {
     for (const [shapes, messageId] of chainReports)
       for (const [shape, code] of Object.entries(shapes))
@@ -227,13 +209,6 @@ test("cleanup chains in finally and catch blocks are reported in product code an
         `${place}: ${code}`
       );
   }
-  for (const place of chainTestPlaces)
-    for (const code of Object.values(chains))
-      assert.deepEqual(
-        await lint(code, place, chainRule),
-        [],
-        `${place}: ${code}`
-      );
 });
 
 // 한계: 실패 경로가 아닌 곳에서 앞 정리의 실패가 뒤 정리를 건너뛰는 것은 리뷰가 본다.
@@ -329,11 +304,11 @@ test("long-running children are launched only through the shared launch", async 
     "packages/process/src/supervised.ts",
     "packages/process/src/bounded-command.ts",
     "packages/runtime/src/providers/container.ts",
-    ...chainTestPlaces,
+    browserTestPlace,
     ...fakePlaces,
   ])
     for (const code of Object.values(directLaunches).filter(
-      (code) => !code.includes("getBuiltinModule")
+      (each) => !each.includes("getBuiltinModule")
     ))
       assert.deepEqual(
         await lint(code, place, launchRule),
@@ -640,7 +615,7 @@ test("signalling a process by its number and searching for one are left to the s
     "packages/process/src/lease.ts",
     ...scriptPlaces,
     ...fakePlaces,
-    ...chainTestPlaces,
+    browserTestPlace,
     "apps/web/e2e/support/server-process.ts",
     "packages/process/src/test-cleanup.ts",
   ]) {
@@ -753,7 +728,7 @@ test("launch owners end short commands at their time limit", async () => {
       );
   }
   // 실행 소유 파일 밖은 직접 띄우기 규칙(product/no-direct-launch)이 막는다.
-  for (const place of ["apps/server/src/app.ts", ...chainTestPlaces])
+  for (const place of ["apps/server/src/app.ts", browserTestPlace])
     for (const code of Object.values(softCommands))
       assert.deepEqual(
         await lint(code, place, boundedRule),

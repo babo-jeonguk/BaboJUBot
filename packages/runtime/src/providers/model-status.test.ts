@@ -1,3 +1,4 @@
+import { listeningAddress } from "@babojubot/process";
 import http from "node:http";
 import { testFolders } from "@babojubot/process/testing";
 import { acquireListener } from "@babojubot/process/test-cleanup";
@@ -22,10 +23,7 @@ async function answering(answer: http.RequestListener) {
     { port: 0, host: "127.0.0.1" },
     "the model server"
   );
-  const address = server.address();
-  if (address === null || typeof address === "string")
-    throw new Error("the model server has no port");
-  return `http://127.0.0.1:${address.port}/`;
+  return `http://127.0.0.1:${listeningAddress(server).port}/`;
 }
 const ending = { cancel: { endMs: stageTierMs.step } };
 const statusOf = (url: string) =>
@@ -52,11 +50,8 @@ it("tells a refused connection, whatever the system calls it, as no answer", asy
   const unavailable = Object.assign(new Error("connect EADDRNOTAVAIL"), {
     code: "EADDRNOTAVAIL",
   });
-  expect(
-    await modelStatus(
-      Promise.reject(new TypeError("fetch failed", { cause: unavailable }))
-    )
-  ).toBe(0);
+  const fetchFailed = new TypeError("fetch failed", { cause: unavailable });
+  expect(await modelStatus(Promise.reject(fetchFailed))).toBe(0);
 });
 
 it("throws a failure that is not a lost connection", async () => {

@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, vi, assert } from "vitest";
 import { TreeStopFailure, launchTree } from "@babojubot/process";
 import {
   TestResourceMisuse,
@@ -39,7 +39,8 @@ function cleanupTerms() {
     })
   );
   expect(start).not.toHaveBeenCalled();
-  return (refusal as TestResourceMisuse).detail;
+  assert(refusal instanceof TestResourceMisuse);
+  return refusal.detail;
 }
 
 it("adds no judgement to the cleanup for a scene that only expects an answer of the real stop", () => {

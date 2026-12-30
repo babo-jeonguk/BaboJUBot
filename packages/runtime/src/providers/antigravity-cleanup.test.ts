@@ -42,13 +42,13 @@ it("checks at server start only the organizations that have a configuration fold
     "AGY_CLEANUP_FOLDER"
   );
   const organizations = path.join(root, "organizations");
+  const agents = path.join(organizations, "with-folder", "shared", ".agents");
   await folders.step("AGY_CLEANUP_FS", async () => {
     for (const name of ["no-folder-1", "no-folder-2", "no-folder-3"])
       await mkdir(path.join(organizations, name, "shared"), {
         recursive: true,
       });
     await mkdir(path.join(organizations, "no-shared"), { recursive: true });
-    const agents = path.join(organizations, "with-folder", "shared", ".agents");
     await mkdir(agents, { recursive: true });
     await writeFile(
       path.join(agents, "mcp_config.json"),
@@ -59,7 +59,6 @@ it("checks at server start only the organizations that have a configuration fold
   await folders.step("AGY_WORKSPACES_CLEAN", () =>
     cleanupAntigravityWorkspaces(root)
   );
-  const agents = path.join(organizations, "with-folder", "shared", ".agents");
 
   expect(helper.clears).toBe(1);
   expect(await folders.step("AGY_CLEANUP_FS", () => readdir(agents))).toEqual(

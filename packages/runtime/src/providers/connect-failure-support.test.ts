@@ -1,3 +1,4 @@
+import { only } from "@babojubot/contracts/testing";
 import net from "node:net";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -9,7 +10,7 @@ import {
   stagesOf,
   testedRoundsOn,
 } from "@babojubot/process/test-support";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi, assert } from "vitest";
 import {
   RelayCloseFailure,
   failingRelayCloses,
@@ -24,7 +25,8 @@ import {
   testFolders,
   needs,
 } from "@babojubot/process/testing";
-import { combinedFailure } from "@babojubot/contracts";
+import { combinedFailure, hasErrorCode } from "@babojubot/contracts";
+import { listenAttempt } from "@babojubot/process";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -76,11 +78,27 @@ it("binds a relay close plan to the servers made in its call across overlapping 
       failure: { code: "EBUSY" },
     },
     async () => ({
-      matched: await acquireListener(
-        folders,
-        () => net.createServer(),
-        { path: atFirst },
-        "the first relay server"
+      matched: await folders.within(
+        folders.acquire(
+          async () => {
+            const server = net.createServer();
+            await listenAttempt(server, () => server.listen(atFirst));
+            return server;
+          },
+          (server) =>
+            new Promise<void>((resolve, reject) =>
+              server.close((error) => (error ? reject(error) : resolve()))
+            ),
+          "the first relay server",
+          {
+            // 계획이 넣은 실패만 받는다: 그 서버는 실제로 닫혔다.
+            failedRelease: async (failure, server) => {
+              if (server.listening || !hasErrorCode("EBUSY")(failure))
+                throw failure;
+            },
+          }
+        ),
+        "CONNECT_FAILURE_LISTEN_READY"
       ),
       unmatched: await acquireListener(
         folders,
@@ -91,20 +109,11 @@ it("binds a relay close plan to the servers made in its call across overlapping 
     })
   );
   const { matched, unmatched } = await first.result;
-  const firstClosed = awaitedLater(
-    new Promise<Error | undefined>((resolve) =>
-      matched.close((error) => resolve(error))
-    )
-  );
+  const firstClosed = awaitedLater(folders.end(matched));
   // 같은 계획 안에서도 맞지 않는 서버는 정말 열려 있다가 실제로 닫힌다.
   expect(unmatched.listening).toBe(true);
   expect(first.failedAt).toEqual([]);
-  const otherClosed = new Promise<Error | undefined>((resolve) =>
-    unmatched.close((error) => resolve(error))
-  );
-  expect(
-    await folders.step("CLOSABLE_CLOSE", () => otherClosed)
-  ).toBeUndefined();
+  await folders.end(unmatched);
   expect(unmatched.listening).toBe(false);
   expect(first.failedAt).toEqual([]);
 
@@ -124,22 +133,13 @@ it("binds a relay close plan to the servers made in its call across overlapping 
   );
   const secondServer = await second.result;
   expect(secondServer.listening).toBe(true);
-  const secondClosed = new Promise<Error | undefined>((resolve) =>
-    secondServer.close((error) => resolve(error))
-  );
-  expect(
-    await folders.step("CLOSABLE_CLOSE", () => secondClosed)
-  ).toBeUndefined();
+  await folders.end(secondServer);
   expect(secondServer.listening).toBe(false);
   expect(second.failedAt).toEqual([]);
 
   // 첫 계획으로 만든 서버의 늦은 닫기는 두 번째 계획이 아닌 첫 계획에 남는다.
   hold.open();
-  expect(await folders.step("CLOSABLE_CLOSE", () => firstClosed)).toMatchObject(
-    {
-      code: "EBUSY",
-    }
-  );
+  await expect(firstClosed).rejects.toMatchObject({ code: "EBUSY" });
   expect(first.failedAt).toEqual([atFirst]);
   expect(second.failedAt).toEqual([]);
 });
@@ -151,8 +151,7 @@ it("hands a held connect to the owner of its arming, whose cleanup ends it and c
   const { held } = holdingConnectsDuring(rounds.owner, port, () =>
     net.connect({ port, host: "127.0.0.1" })
   );
-  const [socket] = held;
-  if (!socket) throw new Error("the connect was not held");
+  const socket = only(held, "the held connect");
   // 끊길 때의 오류와 닫힘을 따로 듣는다(닫힘을 기다리는 `events.once`는 그 전의 `error`로 거절된다).
   const failure = folders.observe(socket, "error");
   const closed = folders.observe(socket, "close");
@@ -161,9 +160,7 @@ it("hands a held connect to the owner of its arming, whose cleanup ends it and c
   expect(errors).toEqual([]);
   expect(socket.destroyed).toBe(true);
   const [error] = await folders.wait(failure, "HELD_SOCKET_ERROR");
-  expect({ code: (error as NodeJS.ErrnoException).code }).toEqual({
-    code: "ECONNABORTED",
-  });
+  expect(error).toMatchObject({ code: "ECONNABORTED" });
   expect(await folders.wait(closed, "HELD_SOCKET_CLOSED")).toEqual([]);
 });
 
@@ -241,8 +238,7 @@ it(
       })
     );
     const timeout = errors[1];
-    if (!(timeout instanceof StageTimeout))
-      throw new Error("expected the release deadline failure");
+    assert(timeout instanceof StageTimeout);
     expect(stagesOf(timeout)).toEqual({
       waiting: [{ code: "CLOSABLE_CLOSE", progress: "none" }],
       inProgress: [{ kind: "release", stage: "RELEASE", cancelled: false }],

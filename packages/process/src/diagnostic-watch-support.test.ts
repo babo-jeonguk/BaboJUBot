@@ -36,7 +36,7 @@ const lines = () => [
   "[a.cause] it is kept (unknown)",
   "[a.bare] it is kept",
 ];
-const read = () => [
+const readLines = () => [
   { event: "a.all", fields, cause: "EACCES" },
   { event: "a.fields", fields },
   { event: "a.cause", cause: "unknown" },
@@ -100,7 +100,7 @@ describe("watchDiagnostics", () => {
   it("reads the event, the fields and the cause of each line", () => {
     const watched = watchDiagnostics(outer, "warn");
     for (const line of lines()) console.warn(line);
-    expect(watched.seen()).toEqual(read());
+    expect(watched.seen()).toEqual(readLines());
   });
 
   it("receives only the levels it watches, in the order they came", async () => {
@@ -319,7 +319,7 @@ it("refuses a printed diagnostic whose fields are not JSON, and says why", () =>
 
 it("finds the diagnostics among the other lines a program printed", () => {
   const output = ["ready on port 1", ...lines(), "[group] other", ""];
-  expect(diagnosticsIn(output.join("\r\n"))).toEqual(read());
+  expect(diagnosticsIn(output.join("\r\n"))).toEqual(readLines());
 });
 
 it.each([

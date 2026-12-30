@@ -4,10 +4,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { conversationMessageSchema, type Event } from "@babojubot/contracts";
 import {
-  planOrganizationCreation,
-  planOwnerMessage,
-  type FinishedRun,
-} from "@babojubot/core";
+  ofKind,
+  only,
+  present,
+  TestEvidenceFailure,
+} from "@babojubot/contracts/testing";
+import { planOwnerMessage, type FinishedRun } from "@babojubot/core";
 import { testFolders } from "@babojubot/process/testing";
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -20,14 +22,9 @@ import {
   listQueuedMessages,
   markConversationRead,
 } from "./conversations.ts";
-import { insertOrganizationCreation } from "./organizations.ts";
+import { createdOrganization } from "./organization-scene-support.ts";
 import { sendQueuedMessageNow } from "./queued-messages.ts";
-import {
-  claimNextRun,
-  finishRun,
-  interruptRun,
-  loadRunContext,
-} from "./runs.ts";
+import { finishRun, interruptRun, loadRunContext } from "./runs.ts";
 import { conversations, organizations, wakes } from "./schema.ts";
 import {
   acquireTestDatabase,
@@ -68,31 +65,18 @@ const completed: FinishedRun = {
 };
 
 async function organization() {
-  const creation = planOrganizationCreation(
-    {
-      name: "대화 조직",
-      goal: "목표",
-      lead: { provider: "fake", model: null },
-    },
-    { files: [] },
-    source
-  );
-  await owner.step("DATABASE_QUERY", () =>
-    insertOrganizationCreation(t.db, creation)
-  );
-  const lead = creation.agents[0]!;
-  // 생성 깨우기는 첫 실행 시도가 받는다. 아래 검사는 그 실행 시도가 끝난 뒤의 대기열에서 시작한다.
-  const created = await owner.step("DATABASE_QUERY", () =>
-    claimNextRun(t.db, lead.id, {
-      tokenDigest: randomUUID(),
-      source,
-    })
-  );
-  await owner.step("DATABASE_QUERY", () =>
-    finishRun(t.db, created!.run.id, completed, source)
-  );
-  const organizationId = lead.organizationId;
-  const defaultConversation = creation.defaultConversation;
+  const {
+    creation,
+    lead,
+    organizationId,
+    defaultConversation,
+    claim: claimNext,
+  } = await createdOrganization({
+    db: t.db,
+    owner,
+    source,
+    firstEnd: completed,
+  });
   /** 사용자 메시지. `new`면 새 대화를 시작한다. */
   const send = async (
     conversation: { id: string } | "new",
@@ -114,14 +98,9 @@ async function organization() {
   };
   /** Lead의 다음 실행 시도를 시작하고 그 실행 시도로 답장하는 함수를 돌려준다. */
   const claim = async () => {
-    const claimed = await owner.step("DATABASE_QUERY", () =>
-      claimNextRun(t.db, lead.id, {
-        tokenDigest: randomUUID(),
-        source,
-      })
-    );
+    const claimed = await claimNext();
     const run = {
-      id: claimed!.run.id,
+      id: claimed.run.id,
       organizationId,
       agentId: lead.id,
       agentRole: "lead" as const,
@@ -149,7 +128,7 @@ async function organization() {
       owner.step("DATABASE_QUERY", () =>
         finishRun(t.db, run.id, completed, source)
       );
-    return { run, claimed: claimed!, reply, finish };
+    return { run, claimed, reply, finish };
   };
   return {
     creation,
@@ -160,6 +139,10 @@ async function organization() {
     claim,
   };
 }
+
+/** `new`로 보낸 메시지가 시작한 대화. */
+const startedBy = ({ plan }: Awaited<ReturnType<Organization["send"]>>) =>
+  present(plan.conversation, "the conversation the message starts");
 
 const eventViews = (events: readonly Event[]) =>
   events.map((event) => {
@@ -185,7 +168,7 @@ const eventViews = (events: readonly Event[]) =>
           },
         };
       default:
-        throw new Error(`unexpected event ${event.type}`);
+        return event;
     }
   });
 
@@ -207,14 +190,14 @@ type Claim = Awaited<ReturnType<Organization["claim"]>>;
 type ReplyResult = Awaited<ReturnType<Claim["reply"]>>;
 
 const expectAgentReply = (
-  result: ReplyResult,
+  reply: ReplyResult,
   expected: {
     body: string;
     conversationId: string;
     run: { id: string; organizationId: string; agentId: string };
   }
 ) => {
-  if (result.kind !== "ok") throw new Error(result.kind);
+  const result = ofKind(reply, "ok", "the reply of the run");
   expect({
     kind: result.kind,
     value: messageFields(result.value),
@@ -278,21 +261,18 @@ const pageShape = (result: {
 describe("Lead conversations", () => {
   it("stores a new conversation only together with its first owner message", async () => {
     const org = await organization();
-    const { plan, stored } = await org.send("new", "데이터셋 후보를 찾아 줘");
-    expect(stored.kind).toBe("ok");
+    const opened = await org.send("new", "데이터셋 후보를 찾아 줘");
+    expect(opened.stored.kind).toBe("ok");
+    const conversation = startedBy(opened);
     expect(
       await owner.step("DATABASE_QUERY", () =>
-        findConversation(t.db, org.organizationId, plan.conversation!.id)
+        findConversation(t.db, org.organizationId, conversation.id)
       )
-    ).toEqual(plan.conversation);
+    ).toEqual(conversation);
     expect(
       (
         await owner.step("DATABASE_QUERY", () =>
-          listConversationMessages(
-            t.db,
-            org.organizationId,
-            plan.conversation!.id
-          )
+          listConversationMessages(t.db, org.organizationId, conversation.id)
         )
       ).map((m) => m.body)
     ).toEqual(["데이터셋 후보를 찾아 줘"]);
@@ -311,11 +291,7 @@ describe("Lead conversations", () => {
     });
     expect(
       await owner.step("DATABASE_QUERY", () =>
-        findConversation(
-          t.db,
-          org.organizationId,
-          refused.plan.conversation!.id
-        )
+        findConversation(t.db, org.organizationId, startedBy(refused).id)
       )
     ).toBeUndefined();
     // 줄 세우기도 같다.
@@ -329,7 +305,7 @@ describe("Lead conversations", () => {
     const org = await organization();
     const other = await organization();
     const opening = await org.send("new", "새 주제");
-    const started = opening.plan.conversation!;
+    const started = startedBy(opening);
 
     // 사용자 메시지 하나로 깨어난 실행 시도: 고르지 않아도 그 대화로 간다.
     const first = await org.claim();
@@ -429,10 +405,14 @@ describe("Lead conversations", () => {
 
   it("lists the default conversation first, then by last activity, and marks the Lead's replies unread until the owner has seen them", async () => {
     const org = await organization();
-    const older = (await org.send("new", "먼저 시작")).plan.conversation!;
-    const newer = (await org.send("new", "나중 시작")).plan.conversation!;
+    const older = startedBy(await org.send("new", "먼저 시작"));
+    const newer = startedBy(await org.send("new", "나중 시작"));
     const run = await org.claim();
-    const answered = await run.reply("먼저 시작한 대화에 답", older.id);
+    const answered = ofKind(
+      await run.reply("먼저 시작한 대화에 답", older.id),
+      "ok",
+      "the reply to the older conversation"
+    );
     await run.reply("나중 대화에도 답", newer.id);
     await run.finish();
     // 먼저 시작한 대화에 사용자가 다시 말해 그 대화가 가장 최근이 된다.
@@ -447,7 +427,6 @@ describe("Lead conversations", () => {
       ["나중 시작", false, true],
     ]);
 
-    if (answered.kind !== "ok") throw new Error(answered.kind);
     expect(
       await owner.step("DATABASE_QUERY", () =>
         markConversationRead(
@@ -555,8 +534,13 @@ describe("migration 0014_lead_conversations", () => {
     expect(created.every((c) => c.is_default && c.title === "기본 대화")).toBe(
       true
     );
-    const defaultA = created.find((c) => c.organization_id === orgA)!;
-    const defaultB = created.find((c) => c.organization_id === orgB)!;
+    const defaultOf = (orgId: string) =>
+      only(
+        created.filter((c) => c.organization_id === orgId),
+        `the default conversation of ${orgId}`
+      );
+    const defaultA = defaultOf(orgA);
+    const defaultB = defaultOf(orgB);
     // 예전 메시지는 이미 본 것으로 두고, 메시지가 없던 조직은 본 위치가 없다.
     expect(defaultA.read_message_seq).not.toBeNull();
     expect(defaultB.read_message_seq).toBeNull();
@@ -603,40 +587,42 @@ describe("migration 0014_lead_conversations", () => {
   });
 });
 
+/** 실행 중인 Lead에게 `H`를 주고 `L0`로 답한 상태에서 A·B·C를 줄 세운다. */
+async function queuedWhileRunning() {
+  const org = await organization();
+  const transcript = async () =>
+    (
+      await owner.step("DATABASE_QUERY", () =>
+        listConversationMessages(
+          t.db,
+          org.organizationId,
+          org.defaultConversation.id
+        )
+      )
+    ).map((m) => m.body);
+  const { stored } = await org.send(org.defaultConversation, "H");
+  expect(stored.kind).toBe("ok");
+  const run0 = await org.claim();
+  await run0.reply("L0");
+  const queue = async (body: string) =>
+    (await org.send(org.defaultConversation, body)).plan.message.id;
+  const ids = {
+    A: await queue("A"),
+    B: await queue("B"),
+    C: await queue("C"),
+  };
+  return { org, run0, ids, transcript };
+}
+
 // 대화는 Lead가 받은 순서다. 먼저 보냈어도 나중에 받은 사용자 메시지는 그사이 받은 메시지와 Lead 답장 뒤에 온다.
 describe("delivery order", () => {
-  /** 실행 중인 Lead에게 `H`를 주고 `L0`로 답한 상태에서 A·B·C를 줄 세운다. */
-  async function queuedWhileRunning() {
-    const org = await organization();
-    const transcript = async () =>
-      (
-        await owner.step("DATABASE_QUERY", () =>
-          listConversationMessages(
-            t.db,
-            org.organizationId,
-            org.defaultConversation.id
-          )
-        )
-      ).map((m) => m.body);
-    const { stored } = await org.send(org.defaultConversation, "H");
-    const run0 = await org.claim();
-    await run0.reply("L0");
-    const ids: Record<string, string> = {};
-    for (const body of ["A", "B", "C"]) {
-      const { plan } = await org.send(org.defaultConversation, body);
-      ids[body] = plan.message.id;
-    }
-    expect(stored.kind).toBe("ok");
-    return { org, run0, ids, transcript };
-  }
-
   it("shows a message sent now where the Lead received it, before the earlier queued messages, and the Lead context agrees", async () => {
     const { org, run0, ids, transcript } = await queuedWhileRunning();
     // 받기 전에는 보낸 순서로 맨 뒤에 있다(줄 세운 메시지).
     expect(await transcript()).toEqual(["H", "L0", "A", "B", "C"]);
 
     const sent = await owner.step("DATABASE_QUERY", () =>
-      sendQueuedMessageNow(t.db, org.organizationId, ids.B!)
+      sendQueuedMessageNow(t.db, org.organizationId, ids.B)
     );
     expect(sent.kind).toBe("ok");
     expect(await transcript()).toEqual(["H", "L0", "A", "B", "C"]);
@@ -649,15 +635,19 @@ describe("delivery order", () => {
     await run2.reply("L2");
     expect(await transcript()).toEqual(["H", "L0", "B", "L1", "A", "C", "L2"]);
     expect(
-      (await owner.step("DATABASE_QUERY", () =>
-        loadRunContext(t.db, run2.run.id)
-      ))!.context.conversation.map((m) => m.body)
+      (
+        await owner.step("DATABASE_QUERY", () =>
+          loadRunContext(t.db, run2.run.id)
+        )
+      )?.context.conversation.map((m) => m.body)
     ).toEqual(["H", "L0", "B", "L1", "A", "C", "L2"]);
     // 이전 실행 시도의 맥락에는 그때까지 받은 메시지만 있다.
     expect(
-      (await owner.step("DATABASE_QUERY", () =>
-        loadRunContext(t.db, run1.run.id)
-      ))!.context.conversation.map((m) => m.body)
+      (
+        await owner.step("DATABASE_QUERY", () =>
+          loadRunContext(t.db, run1.run.id)
+        )
+      )?.context.conversation.map((m) => m.body)
     ).toEqual(["H", "L0", "B", "L1"]);
   });
 
@@ -693,7 +683,7 @@ describe("delivery order", () => {
   it("marks the Lead reply read when the owner has seen a later-received message that was sent before it", async () => {
     const { org, run0, ids } = await queuedWhileRunning();
     await owner.step("DATABASE_QUERY", () =>
-      sendQueuedMessageNow(t.db, org.organizationId, ids.B!)
+      sendQueuedMessageNow(t.db, org.organizationId, ids.B)
     );
     await run0.finish();
     const run1 = await org.claim();
@@ -707,7 +697,7 @@ describe("delivery order", () => {
           t.db,
           org.organizationId,
           org.defaultConversation.id,
-          ids.C!
+          ids.C
         )
       )
     ).toBe("ok");
@@ -743,14 +733,12 @@ describe("delivery order", () => {
       ["L0", false],
       ["A", false],
     ]);
-    const [{ delivered_seq }] = (
-      await owner.step("DATABASE_QUERY", () =>
-        t.db.execute<{ delivered_seq: string | null }>(
-          sql`select delivered_seq from messages where body = 'A' and organization_id = ${org.organizationId}`
-        )
+    const { rows } = await owner.step("DATABASE_QUERY", () =>
+      t.db.execute<{ delivered_seq: string | null }>(
+        sql`select delivered_seq from messages where body = 'A' and organization_id = ${org.organizationId}`
       )
-    ).rows as [{ delivered_seq: string | null }];
-    expect(delivered_seq).toBeNull();
+    );
+    expect(rows).toEqual([{ delivered_seq: null }]);
     await org.claim();
     expect(await list()).toEqual([
       ["L0", false],
@@ -766,15 +754,17 @@ describe("delivery time", () => {
     org: Awaited<ReturnType<typeof organization>>,
     body: string
   ) => {
-    const found = (
-      await owner.step("DATABASE_QUERY", () =>
-        listConversationMessages(
-          t.db,
-          org.organizationId,
-          org.defaultConversation.id
-        )
+    const messages = await owner.step("DATABASE_QUERY", () =>
+      listConversationMessages(
+        t.db,
+        org.organizationId,
+        org.defaultConversation.id
       )
-    ).find((m) => m.body === body)!;
+    );
+    const found = only(
+      messages.filter((m) => m.body === body),
+      `the message ${body}`
+    );
     return { createdAt: found.createdAt, deliveredAt: found.deliveredAt };
   };
   /** 보낸 시각을 한 시간 앞으로 옮겨 받은 시각과 겹치지 않게 한다. */
@@ -800,11 +790,15 @@ describe("delivery time", () => {
     const run1 = await org.claim();
     const a = await times(org, "A");
     expect(a.deliveredAt).toBe(run1.claimed.run.startedAt);
-    expect(Date.parse(a.deliveredAt!)).toBeGreaterThan(Date.parse(a.createdAt));
+    expect(Date.parse(run1.claimed.run.startedAt)).toBeGreaterThan(
+      Date.parse(a.createdAt)
+    );
     expect(
-      (await owner.step("DATABASE_QUERY", () =>
-        loadRunContext(t.db, run1.run.id)
-      ))!.context.conversation.find((m) => m.body === "A")?.deliveredAt
+      (
+        await owner.step("DATABASE_QUERY", () =>
+          loadRunContext(t.db, run1.run.id)
+        )
+      )?.context.conversation.find((m) => m.body === "A")?.deliveredAt
     ).toBe(run1.claimed.run.startedAt);
   });
 
@@ -886,9 +880,19 @@ describe("transcript pages", () => {
           { ...cursor, limit: 3 }
         )
       );
-      if (result === "invalid_cursor") throw new Error(result);
+      if (result === "invalid_cursor")
+        throw new TestEvidenceFailure({
+          code: "UNEXPECTED_KIND",
+          what: "the transcript page",
+          expected: "a page",
+          actual: result,
+        });
       return { ...result, bodies: result.messages.map((m) => m.body) };
     };
+    const olderThan = (from: { before: string | null }) =>
+      page({ before: present(from.before, "the cursor to older messages") });
+    const newerThan = (from: { after: string | null }) =>
+      page({ after: present(from.after, "the cursor to newer messages") });
     // 메시지가 없는 대화는 양쪽 커서가 모두 없다.
     expect(pageShape(await page())).toEqual({
       bodies: [],
@@ -911,14 +915,14 @@ describe("transcript pages", () => {
       before: true,
       after: true,
     });
-    const middle = await page({ before: latest.before! });
+    const middle = await olderThan(latest);
     expect(pageShape(middle)).toEqual({
       bodies: ["m4", "m5", "m6"],
       hasMore: true,
       before: true,
       after: true,
     });
-    const oldest = await page({ before: middle.before! });
+    const oldest = await olderThan(middle);
     expect(pageShape(oldest)).toEqual({
       bodies: ["m1", "m2", "m3"],
       hasMore: false,
@@ -930,12 +934,8 @@ describe("transcript pages", () => {
     await run.finish();
     const next = await org.claim();
     await next.reply("L3");
-    expect((await page({ before: latest.before! })).bodies).toEqual([
-      "m4",
-      "m5",
-      "m6",
-    ]);
-    const newer = await page({ after: latest.after! });
+    expect((await olderThan(latest)).bodies).toEqual(["m4", "m5", "m6"]);
+    const newer = await newerThan(latest);
     expect(pageShape(newer)).toEqual({
       bodies: ["줄 선 말", "L3"],
       hasMore: false,
@@ -943,12 +943,8 @@ describe("transcript pages", () => {
       after: true,
     });
     // `after` 쪽도 그보다 오래된 쪽의 커서를 준다(화면이 오래된 쪽을 덜어 낸 뒤 다시 받는다).
-    expect((await page({ before: newer.before! })).bodies).toEqual([
-      "m7",
-      "L1",
-      "L2",
-    ]);
-    const tail = await page({ after: newer.after! });
+    expect((await olderThan(newer)).bodies).toEqual(["m7", "L1", "L2"]);
+    const tail = await newerThan(newer);
     expect(pageShape(tail)).toEqual({
       bodies: [],
       hasMore: false,
@@ -997,30 +993,9 @@ describe("transcript pages", () => {
 describe("migration 0018_delivered_message_order", () => {
   it("places messages delivered before the migration where their run took them", async () => {
     // 지금 코드로 만든 기록에서 위치를 지우고 migration의 backfill 문만 다시 돌린다.
-    const { org, run0, ids, transcript } = await (async () => {
-      const org = await organization();
-      const transcript = async () =>
-        (
-          await owner.step("DATABASE_QUERY", () =>
-            listConversationMessages(
-              t.db,
-              org.organizationId,
-              org.defaultConversation.id
-            )
-          )
-        ).map((m) => m.body);
-      await org.send(org.defaultConversation, "H");
-      const run0 = await org.claim();
-      await run0.reply("L0");
-      const ids: Record<string, string> = {};
-      for (const body of ["A", "B", "C"]) {
-        const { plan } = await org.send(org.defaultConversation, body);
-        ids[body] = plan.message.id;
-      }
-      return { org, run0, ids, transcript };
-    })();
+    const { org, run0, ids, transcript } = await queuedWhileRunning();
     await owner.step("DATABASE_QUERY", () =>
-      sendQueuedMessageNow(t.db, org.organizationId, ids.B!)
+      sendQueuedMessageNow(t.db, org.organizationId, ids.B)
     );
     await run0.finish();
     const run1 = await org.claim();
@@ -1040,7 +1015,10 @@ describe("migration 0018_delivered_message_order", () => {
         "utf8"
       )
     );
-    const backfill = file.split("--> statement-breakpoint").at(-1)!;
+    const backfill = present(
+      file.split("--> statement-breakpoint").at(-1),
+      "the backfill statement"
+    );
     const migration = await migrationStatement("0019", 1);
     await withoutDeliveredAtCheck(async () => {
       await owner.step("DATABASE_QUERY", () =>
@@ -1084,13 +1062,16 @@ describe("migration 0019_delivered_message_time", () => {
       ["Q", run1.claimed.run.startedAt],
     ]);
     // 받은 실행 시도를 찾지 못한 메시지는 보낸 시각을 쓴다.
-    const [q] = (
-      await owner.step("DATABASE_QUERY", () =>
-        t.db.execute<{ created_at: string }>(
-          sql`select created_at from messages where body = 'Q' and organization_id = ${org.organizationId}`
+    const q = only(
+      (
+        await owner.step("DATABASE_QUERY", () =>
+          t.db.execute<{ created_at: string }>(
+            sql`select created_at from messages where body = 'Q' and organization_id = ${org.organizationId}`
+          )
         )
-      )
-    ).rows;
+      ).rows,
+      "the stored message Q"
+    );
     const migration = await migrationStatement("0019", 1);
 
     await withoutDeliveredAtCheck(async () => {
@@ -1123,7 +1104,7 @@ describe("migration 0019_delivered_message_time", () => {
       ["H", run0.claimed.run.startedAt],
       ["L0", null],
       ["A", run1.claimed.run.startedAt],
-      ["Q", new Date(q!.created_at).toISOString()],
+      ["Q", new Date(q.created_at).toISOString()],
     ]);
   });
 });
@@ -1134,13 +1115,20 @@ async function migrationStatement(prefix: string, index: number) {
     path.dirname(fileURLToPath(import.meta.url)),
     "../migrations"
   );
-  const name = (
-    await owner.step("CONVERSATIONS_MIGRATION_READ", () => fsp.readdir(dir))
-  ).find((f) => f.startsWith(`${prefix}_`))!;
+  const files = await owner.step("CONVERSATIONS_MIGRATION_READ", () =>
+    fsp.readdir(dir)
+  );
+  const name = only(
+    files.filter((f) => f.startsWith(`${prefix}_`)),
+    `the migration ${prefix}`
+  );
   const file = await owner.step("CONVERSATIONS_MIGRATION_READ", () =>
     fsp.readFile(path.join(dir, name), "utf8")
   );
-  return file.split("--> statement-breakpoint")[index]!;
+  return present(
+    file.split("--> statement-breakpoint")[index],
+    `statement ${index} of ${name}`
+  );
 }
 
 /**

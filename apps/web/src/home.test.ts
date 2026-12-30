@@ -208,19 +208,19 @@ test("where each agent is: the Lead waiting for the owner stands with the decisi
 });
 
 test("the Lead's question names the oldest open decision", () => {
-  const at = "2026-10-27T00:00:00Z";
+  const createdAt = "2026-10-27T00:00:00Z";
   expect(decisionBubble(org(1, "awaiting_approval"))).toBeNull();
   expect(
     decisionBubble(
       org(1, "awaiting_approval", {
-        pendingDecisions: [{ kind: "initial_research", createdAt: at }],
+        pendingDecisions: [{ kind: "initial_research", createdAt }],
       })
     )
   ).toBe("계획 승인");
   expect(
     decisionBubble(
       org(1, "result_review", {
-        pendingDecisions: [{ kind: "result_submission", createdAt: at }],
+        pendingDecisions: [{ kind: "result_submission", createdAt }],
       })
     )
   ).toBe("결과 검토");

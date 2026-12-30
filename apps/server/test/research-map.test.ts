@@ -1,4 +1,4 @@
-import { answered } from "@babojubot/contracts/testing";
+import { only, present, answered } from "@babojubot/contracts/testing";
 import {
   researchMapSchema,
   researchNodeDetailSchema,
@@ -11,9 +11,12 @@ import type { CallStep, ScriptState, ScriptStep } from "@babojubot/runtime";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
+  assignedTaskId,
+  leadOf,
   calls,
   idle,
   ok,
+  recordId,
   reasons,
   scriptedAgents,
   serverHelpers,
@@ -83,22 +86,17 @@ describe("research map", () => {
   it("a worker's run creates nodes, assigns primary parents, adds secondary links and links its task, recording each edit without waking anyone", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, tasksOf, mapOf, nodeDetail, mapEvents } =
+    const { researching, say, onlyTask, mapOf, nodeDetail, mapEvents } =
       helpers(t);
     const org = await researching(agents, "지도 조직");
     const [w1] = org.workers;
-    const id = (i: number) => (state: ScriptState) => ok(state.calls[i]).id;
-    const assignedTask = (state: ScriptState) =>
-      (
-        state.request.wakeReasons.find(
-          (r) => r.kind === "task_assigned"
-        ) as Extract<WakeReason, { kind: "task_assigned" }>
-      ).taskId;
+    const id = (i: number) => (state: ScriptState) =>
+      recordId(ok(state.calls[i]));
     const step = <T extends OrgToolName>(
       tool: T,
       input?: CallStep<T>["input"]
     ): CallStep<T> => ({ do: "call", tool, input });
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: [
         { do: "read_context" },
         step("create_research_node", () => ({
@@ -132,7 +130,7 @@ describe("research map", () => {
           }))
         ),
         step("link_task_research_node", (s) => ({
-          taskId: assignedTask(s),
+          taskId: assignedTaskId(s),
           researchNodeId: id(1)(s),
         })),
         step("get_research_node", (s) => ({ nodeId: id(1)(s) })),
@@ -143,13 +141,13 @@ describe("research map", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "가설 세우기", assigneeAgentId: w1!.id },
+        input: { title: "가설 세우기", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업을 맡겨 주세요");
     await t.drain();
 
-    const run = agents.of(w1!.id)[0]!;
+    const run = only(agents.of(w1.id), "the worker's run");
     expect(run.state.calls.map(toolCallOutcome)).toEqual([
       { tool: "create_research_node", ok: true },
       { tool: "create_research_node", ok: true },
@@ -163,16 +161,15 @@ describe("research map", () => {
       { tool: "get_research_map", ok: true },
     ]);
     const runId = run.request.identity.runId;
-    const [P, H, E] = [0, 1, 3].map((i) => ok(run.state.calls[i]).id) as [
-      string,
-      string,
-      string,
-    ];
-    const [task] = await tasksOf(org.id);
-    expect(task!.researchNodeId).toBe(H);
+    const createdId = (call: number) => recordId(ok(run.state.calls[call]));
+    const P = createdId(0);
+    const H = createdId(1);
+    const E = createdId(3);
+    const task = await onlyTask(org.id);
+    expect(task.researchNodeId).toBe(H);
 
     const map = await mapOf(org.id);
-    const byWorker = { author: "agent", agentId: w1!.id, runId };
+    const byWorker = { author: "agent", agentId: w1.id, runId };
     expect(map.nodes).toEqual([
       expect.objectContaining({
         id: P,
@@ -199,7 +196,7 @@ describe("research map", () => {
 
     const detail = await nodeDetail(org.id, H);
     expect(run.state.calls[8]).toMatchObject({ ok: true, output: detail });
-    expect(detail.tasks.map((x) => x.id)).toEqual([task!.id]);
+    expect(detail.tasks.map((x) => x.id)).toEqual([task.id]);
     expect(detail.edits.map((e) => [e.operation, e.editor])).toEqual([
       ["create_node", byWorker],
       ["assign_parent", byWorker],
@@ -220,7 +217,7 @@ describe("research map", () => {
     for (const e of events)
       expect(e.payload).toMatchObject({
         author: "agent",
-        agentId: w1!.id,
+        agentId: w1.id,
         runId,
         wokenAgentId: null,
       });
@@ -243,11 +240,7 @@ describe("research map", () => {
     const editsBefore = (await mapEvents(org.id)).length;
 
     const taskParams = (state: ScriptState) => ({
-      taskId: (
-        state.request.wakeReasons.find(
-          (r) => r.kind === "task_assigned"
-        ) as Extract<WakeReason, { kind: "task_assigned" }>
-      ).taskId,
+      taskId: assignedTaskId(state),
     });
     const attempt = <T extends OrgToolName>(
       tool: T,
@@ -324,24 +317,24 @@ describe("research map", () => {
       })),
       attempt("create_task", () => ({
         title: "x",
-        assigneeAgentId: w1!.id,
+        assigneeAgentId: w1.id,
         researchNodeId: D,
       })),
     ];
-    agents.queue(w1!.id, {
+    agents.queue(w1.id, {
       steps: tries,
     });
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "검증 작업", assigneeAgentId: w1!.id },
+        input: { title: "검증 작업", assigneeAgentId: w1.id },
       })
     );
     await say(org.id, "작업");
     await t.drain();
 
-    const run = agents.of(w1!.id)[0]!;
+    const run = only(agents.of(w1.id), "the worker's run");
     expect(run.state.calls.map(toolCallOutcome)).toEqual([
       {
         tool: "assign_research_node_parent",
@@ -472,7 +465,7 @@ describe("research map", () => {
   it("records the owner as editor of each map edit and wakes the Lead once per edit, discarding without losing children, links or tasks and restoring the previous status", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, say, tasksOf, mapOf, nodeDetail, mapEvents, edit } =
+    const { researching, say, onlyTask, mapOf, nodeDetail, mapEvents, edit } =
       helpers(t);
     const org = await researching(agents, "사용자 편집 조직");
     // 작업자 실행 시도가 노드를 만들고 작업을 그 노드에 연결한다(기본 시나리오).
@@ -480,13 +473,13 @@ describe("research map", () => {
       org.lead.id,
       calls({
         tool: "create_task",
-        input: { title: "문제 정리", assigneeAgentId: org.workers[0]!.id },
+        input: { title: "문제 정리", assigneeAgentId: org.workers[0].id },
       })
     );
     await say(org.id, "작업");
     await t.drain();
-    const [task] = await tasksOf(org.id);
-    const root = task!.researchNodeId!;
+    const task = await onlyTask(org.id);
+    const root = present(task.researchNodeId, "the task's research node");
     expect((await mapOf(org.id)).nodes.map((n) => n.id)).toEqual([root]);
     const leadRunsBefore = agents.of(org.lead.id).length;
     const eventsBefore = (await mapEvents(org.id)).length;
@@ -508,17 +501,16 @@ describe("research map", () => {
       createdBy: { author: "owner" },
     });
     await owner.wait(gate.arrived, "RESEARCH_MAP_LEAD_HELD");
-    const responses = [
-      await edit("PATCH", org.id, `/research-nodes/${root}`, {
-        title: "고친 문제 제목",
-        status: "in_progress",
-      }),
-      await edit("POST", org.id, "/research-nodes", {
-        kind: "problem",
-        title: "두 번째 문제",
-      }),
-    ];
-    const second = answered(responses[1]!, 201, researchNodeSchema);
+    const edited = await edit("PATCH", org.id, `/research-nodes/${root}`, {
+      title: "고친 문제 제목",
+      status: "in_progress",
+    });
+    const added = await edit("POST", org.id, "/research-nodes", {
+      kind: "problem",
+      title: "두 번째 문제",
+    });
+    const responses = [edited, added];
+    const second = answered(added, 201, researchNodeSchema);
     responses.push(
       await edit("POST", org.id, `/research-nodes/${child.id}/parent`, {
         parentNodeId: second.id,
@@ -542,11 +534,11 @@ describe("research map", () => {
       status: "discarded",
       statusBeforeDiscard: "in_progress",
       title: "고친 문제 제목",
-      tasks: [expect.objectContaining({ id: task!.id })],
-      artifacts: [expect.objectContaining({ taskId: task!.id })],
+      tasks: [expect.objectContaining({ id: task.id })],
+      artifacts: [expect.objectContaining({ taskId: task.id })],
     });
     const kept = await mapOf(org.id);
-    expect(kept.nodes.find((n) => n.id === child.id)!.parentNodeId).toBe(root);
+    expect(kept.nodes.find((n) => n.id === child.id)?.parentNodeId).toBe(root);
     expect(kept.links).toEqual([
       expect.objectContaining({
         sourceNodeId: second.id,
@@ -601,12 +593,12 @@ describe("research map", () => {
         wokenAgentId: org.lead.id,
       });
     // 실행 중이던 실행 시도는 첫 편집만 받고, 그 사이 편집은 다음 실행 시도 하나로 묶인다.
-    const [held, next, ...rest] = agents.of(org.lead.id).slice(leadRunsBefore);
-    expect(rest).toEqual([]);
-    expect(mapEdits([held!]).map((r) => r.editId)).toEqual([
-      events[0]!.payload.editId,
+    const woken = agents.of(org.lead.id).slice(leadRunsBefore);
+    expect(woken).toHaveLength(2);
+    expect(mapEdits(woken.slice(0, 1)).map((r) => r.editId)).toEqual([
+      events[0]?.payload.editId,
     ]);
-    expect(mapEdits([next!])).toEqual(
+    expect(mapEdits(woken.slice(1))).toEqual(
       events.slice(1).map((e): unknown =>
         expect.objectContaining({
           editId: e.payload.editId,
@@ -615,7 +607,7 @@ describe("research map", () => {
         })
       )
     );
-    expect(mapEdits([next!]).map((r) => r.summary)).toContain(
+    expect(mapEdits(woken.slice(1)).map((r) => r.summary)).toContain(
       `노드 “사용자가 세운 가설” 주 부모: “고친 문제 제목” → “두 번째 문제”`
     );
 
@@ -634,20 +626,20 @@ describe("research map", () => {
   it("records a node link made at task creation as the creating agent's map edit", async () => {
     const agents = scriptedAgents();
     const t = await serveTest(owner, { runtime: agents.runtime });
-    const { researching, seedMap, say, tasksOf, mapEvents, nodeDetail } =
+    const { researching, seedMap, say, onlyTask, mapEvents, nodeDetail } =
       helpers(t);
     const org = await researching(agents, "생성 연결 조직");
     const { H } = await seedMap(org.id);
     await t.drain();
     const editsBefore = (await mapEvents(org.id)).length;
-    agents.queue(org.workers[0]!.id, idle);
+    agents.queue(org.workers[0].id, idle);
     agents.queue(
       org.lead.id,
       calls({
         tool: "create_task",
         input: {
           title: "가설 검증",
-          assigneeAgentId: org.workers[0]!.id,
+          assigneeAgentId: org.workers[0].id,
           researchNodeId: H,
         },
       })
@@ -655,9 +647,9 @@ describe("research map", () => {
     await say(org.id, "작업");
     await t.drain();
 
-    const [task] = await tasksOf(org.id);
-    expect(task!.researchNodeId).toBe(H);
-    const leadRun = agents.of(org.lead.id).at(-1)!.request.identity.runId;
+    const task = await onlyTask(org.id);
+    expect(task.researchNodeId).toBe(H);
+    const leadRun = agents.latest(org.lead.id).request.identity.runId;
     expect(
       (await mapEvents(org.id)).slice(editsBefore).map((e) => e.payload)
     ).toEqual([
@@ -667,13 +659,13 @@ describe("research map", () => {
         agentId: org.lead.id,
         runId: leadRun,
         nodeId: H,
-        taskId: task!.id,
+        taskId: task.id,
         wokenAgentId: null,
       }),
     ]);
     expect((await nodeDetail(org.id, H)).edits.at(-1)).toMatchObject({
       operation: "link_task",
-      taskId: task!.id,
+      taskId: task.id,
     });
   });
 
@@ -683,7 +675,7 @@ describe("research map", () => {
     const { create, say, eventsOf, edit, mapOf } = helpers(t);
     const created = await create("승인 전");
     const orgId = created.id;
-    const lead = created.agents[0]!.id;
+    const lead = leadOf(created).id;
     agents.queue(
       lead,
       calls(
@@ -696,7 +688,7 @@ describe("research map", () => {
     );
     await say(orgId, "지도에 써 봐");
     await t.drain();
-    const run = agents.of(lead)[0]!;
+    const run = only(agents.of(lead), "the Lead's run");
     expect(run.state.calls.map(toolCallOutcome)).toEqual([
       {
         tool: "create_research_node",

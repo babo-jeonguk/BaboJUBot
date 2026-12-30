@@ -1,5 +1,7 @@
 import type { ResearchNode } from "@babojubot/contracts";
+import { ofKind, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
+import { accepted } from "./accepted-support.ts";
 import {
   planDiscard,
   planLinkAddition,
@@ -64,14 +66,18 @@ const map = (...extra: ResearchNode[]): MapSnapshot => ({
 
 describe("planNodeCreation", () => {
   it("creates a proposed node under an optional primary parent and wakes the Lead only for the owner's edit", () => {
-    const byOwner = planNodeCreation(
-      map(),
-      owner,
-      { kind: "hypothesis", title: "새 가설", body: "", parentNodeId: "P" },
-      source
+    const byOwner = ofKind(
+      accepted(
+        planNodeCreation(
+          map(),
+          owner,
+          { kind: "hypothesis", title: "새 가설", body: "", parentNodeId: "P" },
+          source
+        )
+      ),
+      "edit",
+      "the new node"
     );
-    if (typeof byOwner === "string" || byOwner.kind !== "edit")
-      throw new Error(String(byOwner));
     expect(byOwner.value).toMatchObject({
       status: "proposed",
       parentNodeId: "P",
@@ -94,14 +100,18 @@ describe("planNodeCreation", () => {
       wokenAgentId: "lead",
     });
 
-    const byAgent = planNodeCreation(
-      map(),
-      agent,
-      { kind: "problem", title: "루트", body: "" },
-      source
+    const byAgent = ofKind(
+      accepted(
+        planNodeCreation(
+          map(),
+          agent,
+          { kind: "problem", title: "루트", body: "" },
+          source
+        )
+      ),
+      "edit",
+      "the new node"
     );
-    if (typeof byAgent === "string" || byAgent.kind !== "edit")
-      throw new Error(String(byAgent));
     expect(byAgent.value.parentNodeId).toBeNull();
     expect(byAgent.value.createdBy).toEqual({
       author: "agent",
@@ -358,5 +368,8 @@ function restoreRefusal(run: () => unknown) {
       return { nodeId: failure.nodeId };
     throw failure;
   }
-  throw new Error("nothing was thrown");
+  throw new TestEvidenceFailure({
+    code: "EXPECTED_FAILURE",
+    what: "the restore",
+  });
 }

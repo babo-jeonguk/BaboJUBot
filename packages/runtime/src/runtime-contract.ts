@@ -1,6 +1,7 @@
+import { listeningAddress } from "@babojubot/process";
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
-import type { AddressInfo } from "node:net";
 import {
   orgTools,
   orgToolsBasePath,
@@ -195,7 +196,7 @@ async function startFakeToolServer(
     { port: 0, host: "127.0.0.1" },
     "the fake tool server"
   );
-  const { port } = server.address() as AddressInfo;
+  const { port } = listeningAddress(server);
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     get requests() {
@@ -235,10 +236,12 @@ export function describeRuntimeContract(
   }: RuntimeContractOptions
 ): void {
   if (!watchingPrograms())
-    throw new Error(
-      `${name}: watch the programs runs start, so that "no program" is seen and not assumed: wrap ./providers/start-process.ts with ` +
-        "watchPrograms and @babojubot/process with watchProcessPackage (providers/program-watch-support.ts) through vi.mock"
-    );
+    throw new TestEvidenceFailure({
+      code: "SETUP_FAILED",
+      what:
+        `the watch on the programs ${name} starts (wrap ./providers/start-process.ts with watchPrograms and @babojubot/process ` +
+        "with watchProcessPackage from providers/program-watch-support.ts through vi.mock)",
+    });
   const newAgent = (): RuntimeContractAgent => ({
     organizationId: crypto.randomUUID(),
     agentId: crypto.randomUUID(),
@@ -574,27 +577,25 @@ export function describeRuntimeContract(
     if (steers)
       it("takes a steered message into the run it is working on so that the run's result reflects it, and refuses one for an unknown or returned run", async () => {
         const env = await contract();
-        const { steer: steerRun } = env.adapter;
-        if (!steerRun) throw new Error(`${name} gives steers but no steer`);
+        const steerRun = present(env.adapter.steer, `the steer of ${name}`);
         // 활동 기록을 실행 시작 전부터 붙잡는다. 끼워 넣기는 붙잡힌 활동의 기록을 기다리지 않고 결정돼야 한다.
         const attempt = run(env, steers.scene, newAgent(), {
           holdActivities: true,
         });
-        const { hold } = attempt;
-        if (!hold) throw new Error("the run's activities were not held");
+        const hold = present(attempt.hold, "the held activities of the run");
         // 끼워 넣기를 주는 연결은 그 상한을 이름으로 준다.
         if (callLimits.steer === undefined)
           throw new ProviderOwnershipFailure({
             code: "NO_CALL_LIMIT",
             call: "steer",
           });
-        const steer = (runId: string, body: string) =>
+        const steer = (runId: string, said: string) =>
           resources.step("CONTRACT_STEER", () =>
             steerRun({
               runId,
               messageId: crypto.randomUUID(),
               conversationId: crypto.randomUUID(),
-              body,
+              body: said,
             })
           );
         const body = `끼워 넣는 말 ${crypto.randomUUID().slice(0, 8)}`;

@@ -603,10 +603,8 @@ test("renders each report problem code as its own stderr line", () => {
   );
 });
 
-const unreadableCause = new SyntaxError("Unexpected token");
-
-/** @type {{ [C in Refusal["code"]]: { detail: Extract<Refusal, { code: C }>, text: string } }} */
-const refusalLines = {
+/** @returns {{ [C in Refusal["code"]]: { detail: Extract<Refusal, { code: C }>, text: string } }} */
+const refusalLines = () => ({
   UNKNOWN_SYSTEM: {
     detail: { code: "UNKNOWN_SYSTEM", os: "aix" },
     text: 'unknown system "aix" (one of linux, macos, windows)',
@@ -623,7 +621,7 @@ const refusalLines = {
     detail: {
       code: "REPORT_UNREADABLE",
       file: "/reports/core.json",
-      cause: unreadableCause,
+      cause: new SyntaxError("Unexpected token"),
     },
     text: "cannot read test report /reports/core.json: Unexpected token",
   },
@@ -631,7 +629,7 @@ const refusalLines = {
     detail: { code: "UNKNOWN_SUITE", suite: "aix" },
     text: `unknown test suite "aix" (scripts/test-suites.ts: ${testSuites.map((each) => each.name).join(", ")})`,
   },
-};
+});
 
 /** @param {Refusal} detail */
 function refusedWith(detail) {
@@ -647,7 +645,8 @@ function refusedWith(detail) {
 }
 
 test("renders each refusal of the report checker as its stderr text", () => {
-  const entries = Object.values(refusalLines);
+  const lines = refusalLines();
+  const entries = Object.values(lines);
   for (const { detail, text } of entries) {
     assert.equal(renderRefused(detail), `${text}\n`, detail.code);
     const refused = refusedWith(detail);
@@ -665,11 +664,11 @@ test("renders each refusal of the report checker as its stderr text", () => {
   const texts = entries.map(({ text }) => text);
   assert.equal(new Set(texts).size, texts.length);
   assert.equal(
-    new ReportCheckRefused(refusalLines.USAGE.detail).name,
+    new ReportCheckRefused(lines.USAGE.detail).name,
     "ReportCheckRefused"
   );
   assert.equal(
-    new UnknownSuite(refusalLines.UNKNOWN_SUITE.detail).name,
+    new UnknownSuite(lines.UNKNOWN_SUITE.detail).name,
     "UnknownSuite"
   );
   // 원인이 Error가 아닌 값이면 그 값의 글을 싣는다.

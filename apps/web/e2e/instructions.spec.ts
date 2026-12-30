@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { expect, type Page } from "@playwright/test";
 import {
   agentInstructionsSchema,
@@ -17,11 +18,14 @@ test("the owner edits an agent's Role copy, keeps the draft through a failure, a
   const org = await createdOrganization(owner, page.request, {
     name: "사본 편집 E2E 조직",
   });
-  const leadId = org.agents.find((a) => a.role === "lead")!.id;
+  const leadId = org.lead.id;
   const api = `/api/organizations/${org.id}/agents/${leadId}/instructions`;
   const copies = async () =>
     (await readState(page.request, api, agentInstructionsSchema)).copies;
-  const original = (await copies()).find((c) => c.path === "AGENTS.md")!;
+  const original = present(
+    (await copies()).find((c) => c.path === "AGENTS.md"),
+    "the Lead's AGENTS.md"
+  );
 
   await openWithLiveEvents(owner, page, `/orgs/${org.id}/agents/${leadId}`);
   const other = await context.newPage();

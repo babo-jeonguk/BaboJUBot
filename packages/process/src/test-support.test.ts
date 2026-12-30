@@ -1,3 +1,4 @@
+import { only, present } from "@babojubot/contracts/testing";
 import { failureOf } from "./failure-of-support.ts";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -94,11 +95,11 @@ vi.mock("node:fs", async (importOriginal) => {
     if (fault?.uses !== undefined) throw failure(fault.uses);
     real.appendFileSync(...args);
   };
-  const readFileSync = ((...args: Parameters<typeof real.readFileSync>) => {
+  const readFileSync = (...args: Parameters<typeof real.readFileSync>) => {
     const fault = measures(args[0]) ? modeCalls.current() : undefined;
     if (fault?.uses !== undefined) throw failure(fault.uses);
     return real.readFileSync(...args);
-  }) as typeof real.readFileSync;
+  };
   const doubles = {
     symlinkSync,
     unlinkSync,
@@ -231,8 +232,7 @@ describe("fileLinks", () => {
   it("makes one file link in the temporary folder, removes that link and answers yes when links can be made", () => {
     vi.stubEnv("BABOJUBOT_REQUIRE_FILE_LINKS", "1");
     expect(fileLinks()).toEqual({ value: true });
-    expect(linking.made).toHaveLength(1);
-    const [target, link, type] = linking.made[0]!;
+    const [target, link, type] = only(linking.made, "the link it made");
     expect(path.dirname(String(link))).toBe(tmpdir());
     expect(target).toBe(`${String(link)}.target`);
     expect(type).toBe("file");
@@ -247,8 +247,7 @@ describe("fileLinks", () => {
       expect.objectContaining({ code: "EBUSY" })
     );
     // 지우기 실패는 그 확인이 만든 링크 하나에서 났다.
-    expect(linking.made).toHaveLength(1);
-    const link = linking.made[0]![1];
+    const [, link] = only(linking.made, "the link it made");
     expect(linking.removed).toEqual([[link]]);
     expect(fault.failedAt).toEqual([String(link)]);
   });
@@ -272,8 +271,9 @@ describe("fileLinks", () => {
       },
     });
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
-    expect(linking.made).toHaveLength(1);
-    expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
+    expect(refusal.failedAt).toEqual([
+      String(only(linking.made, "the link it tried to make")[1]),
+    ]);
     // 만들지 못한 링크는 지울 것이 없다.
     expect(linking.removed).toEqual([]);
     expect(said).toEqual([
@@ -295,8 +295,9 @@ describe("fileLinks", () => {
       })
     );
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
-    expect(linking.made).toHaveLength(1);
-    expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
+    expect(refusal.failedAt).toEqual([
+      String(only(linking.made, "the link it tried to make")[1]),
+    ]);
   });
 
   // 권한 밖의 실패(디스크·임시 폴더 오류)는 링크를 지원하지 않는다는 답이 아니다. 건너뛰지 않고 그 원인으로 실패한다.
@@ -307,8 +308,9 @@ describe("fileLinks", () => {
       expect.objectContaining({ code: "EIO" })
     );
     // 거절은 그 확인이 만들려던 링크 하나에서 났다.
-    expect(linking.made).toHaveLength(1);
-    expect(refusal.failedAt).toEqual([String(linking.made[0]![1])]);
+    expect(refusal.failedAt).toEqual([
+      String(only(linking.made, "the link it tried to make")[1]),
+    ]);
   });
 });
 
@@ -335,7 +337,10 @@ describe("commandFailure", () => {
   });
 
   it("throws when a signal ended the command", needs(python), () => {
-    const [command, ...args] = endsItselfBy(python.value!, "SIGTERM");
+    const [command, ...args] = endsItselfBy(
+      present(python.value, "python"),
+      "SIGTERM"
+    );
     expect(() => commandFailure(command, args, stageTierMs.step)).toThrow(
       failureOf(CommandCheckFailure, {
         code: "SIGNALLED",

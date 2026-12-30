@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { only, present } from "@babojubot/contracts/testing";
 import {
   planOrganizationCreation,
   type HarnessLibraryContents,
@@ -54,13 +55,14 @@ it("judges a new worker by the policy under the organization's lock, not by the 
     source
   );
   await query(() => insertOrganizationCreation(db, creation));
-  const lead = creation.agents[0]!;
+  const lead = only(creation.agents, "the Lead of the creation plan");
   const organization = lead.organizationId;
   await query(() => setOrganizationStage(db, organization, "researching"));
   const claimed = await query(() =>
     claimNextRun(db, lead.id, { tokenDigest: randomUUID(), source })
   );
-  const run = { id: claimed!.run.id, agentRole: lead.role };
+  const { run: leadRun } = present(claimed, "the creation run");
+  const run = { id: leadRun.id, agentRole: lead.role };
 
   // 도구 경로의 접수를 거치지 않으므로 두 일 모두 조직 행을 한 번만 잠근다.
   const [policy, added] = await queuedOn(owner, db, { organization }, [
@@ -100,10 +102,13 @@ it("judges a new worker by the policy under the organization's lock, not by the 
   ]);
   expect(added).toMatchObject({
     kind: "ok",
-    value: { status: "pending_approval", approval: { id: requests[0]!.id } },
+    value: {
+      status: "pending_approval",
+      approval: { id: only(requests, "the approval request").id },
+    },
   });
   const stored = await query(() => findOrganization(db, organization));
-  expect(stored!.agents.map((agent) => agent.id)).toEqual([lead.id]);
+  expect(stored?.agents.map((agent) => agent.id)).toEqual([lead.id]);
   const events = await query(() => listOrganizationEvents(db, organization));
   expect(events.map((event) => event.type).slice(-3)).toEqual([
     "organization.approval_policy_changed",

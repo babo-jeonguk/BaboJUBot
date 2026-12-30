@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { testFolders } from "@babojubot/process/testing";
 import { failureCode } from "@babojubot/contracts";
+import { only } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
 import {
   databaseChildren,
@@ -62,8 +63,8 @@ const ends = [
 ] as const;
 
 /** Windows의 실행기는 서버와 함께 끝나 Postgres를 차례로 끝내지 못한다. 그때는 다음 시작이 기록으로 복구한다. */
-const shutDown =
-  process.platform === "win32" ? (expect.any(Boolean) as boolean) : true;
+const shutDown: unknown =
+  process.platform === "win32" ? expect.any(Boolean) : true;
 
 const clusterFolder = async () =>
   ownCluster(owner, await acquireClusterFolder(owner));
@@ -125,7 +126,7 @@ async function connectionOf(url: string, busy: boolean) {
           "select count(*)::int as running from pg_stat_activity where state = 'active' and query like '%as working' and pid <> pg_backend_pid()"
         )
       );
-      if (rows[0]!.running > 0) return;
+      if (only(rows, "the count of running queries").running > 0) return;
     }
   });
   return {

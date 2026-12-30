@@ -7,11 +7,17 @@ import {
   type OrgToolInput,
   type OrgToolName,
 } from "@babojubot/contracts";
-import { answered, type Reply } from "@babojubot/contracts/testing";
+import { answered, present, type Reply } from "@babojubot/contracts/testing";
 import { insertLegacyOrganization } from "@babojubot/db/testing";
 import type { testFolders } from "@babojubot/process/testing";
 import { expect } from "vitest";
-import { capturingTokens, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import { z } from "zod";
+import {
+  capturingTokens,
+  recordId,
+  scriptedAgents,
+  serverHelpers,
+} from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -71,13 +77,13 @@ export async function refusalScene(
         ],
       })
     );
-  const conversationOf = async (organizationId: string) =>
-    (
-      await helpers.get(
-        `/api/organizations/${organizationId}/conversations`,
-        conversationSummaryListSchema
-      )
-    )[0]!.id;
+  const conversationOf = async (organizationId: string) => {
+    const [first] = await helpers.get(
+      `/api/organizations/${organizationId}/conversations`,
+      conversationSummaryListSchema
+    );
+    return present(first, "a conversation of the organization").id;
+  };
   return { agents, t, helpers, heldRun, legacyOrganization, conversationOf };
 }
 
@@ -109,9 +115,12 @@ export async function calledIn<T>(
   return answer;
 }
 
+const fieldsOf = (input: unknown) =>
+  z.record(z.string(), z.unknown()).parse(input);
+
 /** 이 입력으로 부를 때 서버가 받는 경로 변수와 본문. */
 export function sentBy(tool: OrgToolName, input: unknown) {
-  const fields = input as Record<string, unknown>;
+  const fields = fieldsOf(input);
   const { params } = orgTools[tool];
   return {
     params: Object.fromEntries(params.map((name) => [name, fields[name]])),
@@ -126,13 +135,12 @@ export function callTool(
   input: unknown
 ): Promise<Reply> {
   const { method } = orgTools[tool];
-  const { path, rest } = splitOrgToolInput(
-    tool,
-    input as Record<string, unknown>
-  );
+  const { path, rest } = splitOrgToolInput(tool, fieldsOf(input));
   switch (method) {
     case "GET": {
-      const query = new URLSearchParams(rest as Record<string, string>);
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(rest))
+        query.set(name, String(value));
       return t.tool(token, method, query.size ? `${path}?${query}` : path);
     }
     case "POST":
@@ -164,7 +172,7 @@ export async function researchRecords(
 ) {
   const text = (about: string) => `${organizationName}의 ${about}`;
   const made = async <K extends OrgToolName>(tool: K, input: OrgToolInput<K>) =>
-    ((await callOk(t, caller, tool, input)) as { id: string }).id;
+    recordId(await callOk(t, caller, tool, input));
   const task = (title: string, researchNodeId?: string) =>
     made("create_task", {
       title: text(title),

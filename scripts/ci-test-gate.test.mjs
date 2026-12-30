@@ -13,6 +13,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isAlias, isSeq, parse, parseDocument } from "yaml";
+import { present } from "@babojubot/contracts/testing";
 import { ownedTest } from "@babojubot/process/owned-test";
 import { requiredVariables } from "@babojubot/process/test-needs";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
@@ -49,7 +50,7 @@ const workflow = parse(
   )
 );
 // macOS·Windows도 필수다. 실제 프로그램 연결·파일 경계·부팅 검사가 시스템마다 달라 그 시스템에서만 드러나는 결함을 막는다.
-const suites = [
+const requiredSuites = [
   "unit",
   "runtime",
   "db",
@@ -64,13 +65,13 @@ const suites = [
 ];
 const fileSuites = ["files-linux", "files-windows", "files-macos"];
 const gate = workflow.jobs.test;
-const step = gate.steps.find(
+const gateStep = gate.steps.find(
   (candidate) => candidate.name === "Check test results"
 );
-const gateCommand = step.run.match(
+const gateCommand = gateStep.run.match(
   /^node (scripts\/check-ci-test-gate\.mjs)\s*$/
 );
-assert.ok(gateCommand, `Unsupported gate command: ${step.run}`);
+assert.ok(gateCommand, `Unsupported gate command: ${gateStep.run}`);
 // fileURLToPath는 Windows 드라이브 문자와 공백을 그대로 둔다.
 const gateScript = fileURLToPath(
   new URL(`../${gateCommand[1]}`, import.meta.url)
@@ -93,7 +94,7 @@ function runGate({
     changes: { result: changes, outputs: { code, files } },
     "test-packages": { result: code === "false" ? "skipped" : "success" },
     ...Object.fromEntries(
-      suites.map((suite) => [
+      requiredSuites.map((suite) => [
         `test-${suite}`,
         {
           result: results[suite] ?? (code === "false" ? "skipped" : "success"),
@@ -115,7 +116,7 @@ function runGate({
   // Windows child processes may need the system root to load runtime DLLs.
   if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
   // 실패 이유 조회용 토큰. 시험에서는 비워 조회 없이 판정만 본다.
-  const { GITHUB_TOKEN: token, ...bindings } = step.env;
+  const { GITHUB_TOKEN: token, ...bindings } = gateStep.env;
   assert.equal(token, "${{ github.token }}");
   for (const [name, expression] of Object.entries(bindings)) {
     if (name === "NODE_OPTIONS") {
@@ -227,13 +228,13 @@ test("each mandatory suite has its own job result and direct gate dependency", (
   assert.equal(gate.name, "ci / test");
   assert.equal(gate.if, "always()");
   assert.ok(gate.needs.includes("changes"));
-  for (const suite of suites) {
+  for (const suite of requiredSuites) {
     const id = `test-${suite}`;
     assert.ok(workflow.jobs[id], `Missing independent job ${id}`);
     assert.equal(workflow.jobs[id].strategy?.matrix, undefined);
     assert.ok(gate.needs.includes(id), `Gate must directly need ${id}`);
     assert.ok(
-      Object.values(step.env).some((binding) =>
+      Object.values(gateStep.env).some((binding) =>
         binding.includes(`needs.${id}.result`)
       ),
       `Gate must receive ${id}'s own result`
@@ -467,7 +468,7 @@ test("each file-system verification has its own job, runs only for file-boundary
     assert.ok(job["timeout-minutes"] > 0, `${id} needs a time limit`);
     assert.ok(gate.needs.includes(id), `Gate must directly need ${id}`);
     assert.ok(
-      Object.values(step.env).some((binding) =>
+      Object.values(gateStep.env).some((binding) =>
         binding.includes(`needs.${id}.result`)
       ),
       `Gate must receive ${id}'s own result`
@@ -578,7 +579,7 @@ test("rejects a file-boundary change reported for a Markdown-only change", () =>
   );
 });
 
-for (const suite of suites) {
+for (const suite of requiredSuites) {
   const name = jobName(`test-${suite}`);
   for (const result of ["failure", "cancelled", "skipped", ""]) {
     test(`rejects ${suite}=${result || "missing"} despite a successful matrix summary`, () => {
@@ -657,7 +658,7 @@ ownedTest(
       owner.make("ci-gate-summary-"),
       "SCRIPT_TEST_FOLDER"
     );
-    for (const suite of suites) {
+    for (const suite of requiredSuites) {
       const summary = path.join(dir, `${suite}.md`);
       const failures = [
         {
@@ -885,12 +886,12 @@ const suitesRunBy = (run, suites, packages) => {
     for (const command of commands) {
       // 조각 하나도 스위트 전체와 같은 식으로 센다: 평소 몫만 조각의 것이고, 멈춤과 정리의 몫은 같다.
       if (/^playwright test(?: --shard=\d+\/\d+)?$/.test(command)) {
-        const suite = suites.find(
+        const playwrightSuite = suites.find(
           (each) =>
             each.runner === "playwright" && each.folder === workspace.folder
         );
-        if (suite === undefined) return undefined;
-        names.push(suite.name);
+        if (playwrightSuite === undefined) return undefined;
+        names.push(playwrightSuite.name);
         continue;
       }
       const [whole, config = defaultVitestConfig] =
@@ -1504,11 +1505,11 @@ const dbPackages = new Map([
 const dbFlow = (changes) => ({
   jobs: { "test-db": { "timeout-minutes": 42, steps: dbSteps(), ...changes } },
 });
-const recorded = [dbSuite, bootCheckSuite];
+const recordedSuites = [dbSuite, bootCheckSuite];
 
 test("finds the step and job limits that no longer follow a changed tier", () => {
   assert.deepEqual(
-    timeLimitProblems(dbFlow(), recorded, [dbJob], dbPackages),
+    timeLimitProblems(dbFlow(), recordedSuites, [dbJob], dbPackages),
     []
   );
   /** @type {TieredSuite} */
@@ -1553,7 +1554,7 @@ test("refuses a time limit table it cannot match to the workflow and the suites"
   assert.deepEqual(
     timeLimitProblems(
       flow,
-      [...recorded, e2eSuite, untiered],
+      [...recordedSuites, e2eSuite, untiered],
       [
         { ...dbJob, steps: [...dbJob.steps, untimedStep] },
         { id: "test-e2e", reserveMinutes: 5, steps: [] },
@@ -1580,9 +1581,10 @@ test("refuses a time limit table it cannot match to the workflow and the suites"
 
 test("refuses to derive the limit of a job whose matrix branches share it", () => {
   const flow = dbFlow({ strategy: { matrix: { part: ["a", "b"] } } });
-  assert.deepEqual(timeLimitProblems(flow, recorded, [dbJob], dbPackages), [
-    { code: "MATRIX_JOB", job: "test-db" },
-  ]);
+  assert.deepEqual(
+    timeLimitProblems(flow, recordedSuites, [dbJob], dbPackages),
+    [{ code: "MATRIX_JOB", job: "test-db" }]
+  );
 });
 
 test("reads a comma list of node:test suites as one step that runs each of them, and no other list", () => {
@@ -1612,7 +1614,7 @@ test("reads a comma list of node:test suites as one step that runs each of them,
           each.name === "Check boot script isolation" ? { ...each, run } : each
         ),
       }),
-      [...recorded, otherSuite],
+      [...recordedSuites, otherSuite],
       [listJob],
       dbPackages
     );
@@ -1722,7 +1724,7 @@ test("refuses a job that runs the Playwright suite in a step the table does not 
       {
         jobs: {
           ...jobs,
-          other: fixtureValue(e2eFlow(shard).jobs["test-e2e"], "job"),
+          other: present(e2eFlow(shard).jobs["test-e2e"], "job"),
         },
       },
       [e2eSuite],
@@ -1818,12 +1820,6 @@ const runtimePackages = new Map([
 ]);
 const runtimeSuites = [processSuite, processAloneSuite, filesSuite];
 
-/** @type {<T>(value: T | undefined, what: string) => T} */
-const fixtureValue = (value, what) => {
-  if (value === undefined) throw new Error(`the fixture has no ${what}`);
-  return value;
-};
-
 /**
  * 기록한 step마다 식이 정한 시한을 단 워크플로.
  * @param {readonly TimedJob[]} jobs
@@ -1838,9 +1834,7 @@ function flowOf(jobs, { runsByStep: runs, listsByJob: lists }) {
       name: each.name,
       "timeout-minutes": Math.ceil(
         ciStepMs(
-          each.suites.map((name) =>
-            fixtureValue(byName.get(name), `suite ${name}`)
-          ),
+          each.suites.map((name) => present(byName.get(name), `suite ${name}`)),
           each.usualMs
         ) / minuteMs
       ),
@@ -1853,7 +1847,7 @@ function flowOf(jobs, { runsByStep: runs, listsByJob: lists }) {
       ),
       steps: [
         ...steps,
-        countCheck(fixtureValue(lists[timed.id], `list of ${timed.id}`)),
+        countCheck(present(lists[timed.id], `list of ${timed.id}`)),
       ],
     };
   }
@@ -1976,8 +1970,8 @@ test("reads the server file suite from a volume step and lets each volume run it
   );
   // 같은 볼륨을 두 step이 돌면 그 볼륨의 스위트가 두 번 돈다.
   const flow = volumeFlow(["NTFS", "SMB"]);
-  const again = fixtureValue(flow.jobs["files-volumes"], "volume job").steps[1];
-  fixtureValue(again, "second volume step").run = volumeStep("NTFS").run;
+  const again = present(flow.jobs["files-volumes"], "volume job").steps[1];
+  present(again, "second volume step").run = volumeStep("NTFS").run;
   assert.deepEqual(
     timeLimitProblems(
       flow,
@@ -2005,11 +1999,10 @@ const volumeJob = (volumes) => ({
 
 test("reads a volume step only when its shell words are plain and the runner accepts them", () => {
   /** @type {(run: string) => LimitProblem[]} */
-  const problemsOf = (run) => {
+  const problemsOf = (command) => {
     const flow = volumeFlow(["SMB"]);
-    const step = fixtureValue(flow.jobs["files-volumes"], "volume job")
-      .steps[0];
-    fixtureValue(step, "volume step").run = run;
+    const step = present(flow.jobs["files-volumes"], "volume job").steps[0];
+    present(step, "volume step").run = command;
     return timeLimitProblems(
       flow,
       [serverFilesSuite],
@@ -2057,7 +2050,7 @@ test("refuses a suite that a job runs both directly and on a volume, in either o
   };
   for (const directFirst of [true, false]) {
     const flow = volumeFlow(["NTFS"]);
-    const job = fixtureValue(flow.jobs["files-volumes"], "volume job");
+    const job = present(flow.jobs["files-volumes"], "volume job");
     const directStep = {
       name: direct.name,
       "timeout-minutes": Math.ceil(
@@ -2177,7 +2170,7 @@ test("refuses a count check whose --expect list the gate cannot read", () => {
 
 test("refuses a step table that does not match what each step of a job runs", () => {
   const flow = flowOf(runtimeJobs, runtimeCommands);
-  fixtureValue(flow.jobs["test-runtime"], "runtime job").steps.push({
+  present(flow.jobs["test-runtime"], "runtime job").steps.push({
     name: runtimeStep.name,
     run: "pnpm --filter @babojubot/files run test",
   });
@@ -2321,9 +2314,7 @@ test("refuses a tiered suite that runs more than once in a job however its runs 
       runsByStep: { "Run files tests": filesRun, ...runs },
       listsByJob: { "test-files": "files" },
     });
-    fixtureValue(flow.jobs["test-files"], "files job").steps.push(
-      ...unrecorded
-    );
+    present(flow.jobs["test-files"], "files job").steps.push(...unrecorded);
     assert.deepEqual(
       timeLimitProblems(flow, [filesSuite], untabled ? [] : [job], packages),
       problems,
@@ -3110,10 +3101,10 @@ const installGuide = {
     "the script imports packages without pnpm install before it",
 };
 
-function installProblems(workflow, base) {
+function installProblems(flow, base) {
   /** @type {InstallProblem[]} */
   const problems = [];
-  for (const [id, job] of Object.entries(workflow.jobs)) {
+  for (const [id, job] of Object.entries(flow.jobs)) {
     const steps = job.steps ?? [];
     steps.forEach((each, index) => {
       const installed = steps
@@ -3125,7 +3116,7 @@ function installProblems(workflow, base) {
         const before = steps.slice(0, index);
         const emptied = each.env?.NODE_OPTIONS === "";
         const reason =
-          [workflow.env, job.env, emptied ? undefined : each.env].some(
+          [flow.env, job.env, emptied ? undefined : each.env].some(
             (env) => env?.NODE_OPTIONS !== undefined
           ) || /NODE_OPTIONS/.test(each.run ?? "")
             ? "node_options"
@@ -3431,8 +3422,10 @@ ownedTest(
       path.join(base, "scripts", "first.mjs"),
       'import "node:path";\n'
     );
-    const job = (run) => ({ jobs: { judge: { steps: [{ run }] } } });
-    for (const run of [
+    const job = (command) => ({
+      jobs: { judge: { steps: [{ run: command }] } },
+    });
+    for (const command of [
       "node --import ./scripts/first.mjs scripts/first.mjs",
       "node -r ./scripts/first.mjs scripts/first.mjs",
       "node --test-reporter=tap scripts/first.mjs",
@@ -3440,9 +3433,9 @@ ownedTest(
       "node --eval=1",
     ])
       assert.deepEqual(
-        installProblems(job(run), base),
-        [{ code: "RUNNER_UNREAD", job: "judge", run }],
-        run
+        installProblems(job(command), base),
+        [{ code: "RUNNER_UNREAD", job: "judge", run: command }],
+        command
       );
     assert.deepEqual(
       installProblems(job("node scripts/first.mjs --full"), base),

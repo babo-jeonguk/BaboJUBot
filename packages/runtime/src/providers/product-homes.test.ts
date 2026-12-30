@@ -8,7 +8,6 @@ import {
   writeFile,
 } from "node:fs/promises";
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -18,7 +17,11 @@ import {
   type ProviderConnection,
   type RunRequest,
 } from "@babojubot/contracts";
-import { createLateWork, folderHolds } from "@babojubot/process";
+import {
+  createLateWork,
+  folderHolds,
+  listeningAddress,
+} from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
@@ -254,16 +257,16 @@ async function setup(connection: Connection) {
     { port: 0, host: "127.0.0.1" },
     "the organization tools"
   );
-  const { port } = server.address() as net.AddressInfo;
+  const { port } = listeningAddress(server);
   /** 프로그램을 띄우고 그것이 제 홈을 본 데까지. 프로그램은 `finish`가 풀 때까지 그 자리에 서 있다. */
   async function start(execution: Execution) {
-    const run = `${execution}-run`;
+    const runName = `${execution}-run`;
     const command = [
       ...fake.written(wrapper),
       JSON.stringify({
         looks,
         points: points.address,
-        run,
+        run: runName,
         place: connection.place,
       }),
       path.resolve("test-fixtures", connection.fake),
@@ -299,13 +302,13 @@ async function setup(connection: Connection) {
       emit: async () => {},
     });
     const looked = async (when: "started" | "released") => {
-      await points.reached(`${run}:${when}`, "PRODUCT_HOMES_LOOKED", {
+      await points.reached(`${runName}:${when}`, "PRODUCT_HOMES_LOOKED", {
         endsWith: running,
       });
       return lookSchema.parse(
         JSON.parse(
           await io(() =>
-            readFile(path.join(looks, `${run}-${when}.json`), "utf8")
+            readFile(path.join(looks, `${runName}-${when}.json`), "utf8")
           )
         )
       );
@@ -322,18 +325,18 @@ async function setup(connection: Connection) {
       async finish() {
         expect(await treeOf(home)).toEqual(before);
         // 붙들린 프로그램이 이제 풀렸다: 그 전에는 서 있었다.
-        expect(points.release(`${run}:go`)).toBe(1);
+        expect(points.release(`${runName}:go`)).toBe(1);
         const released = await looked("released");
         expect(released).toEqual({ ...started, tree: before });
         const result = await folders.within(running, "PROVIDER_EXECUTE");
         expect(result).toMatchObject({ stopReason: "completed", error: null });
         const { place } = connection;
         // OpenCode는 뜬 뒤에 로그인을 받으므로 이 컴퓨터의 실행이 받은 로그인은 끝난 홈에서 읽는다.
-        const login =
+        const loginSeen =
           execution === "host" && place !== undefined
             ? await io(() => readFile(path.join(home, place), "utf8"))
             : released.login;
-        return { home, sources, login };
+        return { home, sources, login: loginSeen };
       },
     };
   }

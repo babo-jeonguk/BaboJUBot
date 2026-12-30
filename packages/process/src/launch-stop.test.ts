@@ -1,7 +1,6 @@
 import { failureOf } from "./failure-of-support.ts";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { callArming } from "./call-arming-support.ts";
 import {
@@ -10,7 +9,10 @@ import {
   treeRunEndMs,
   treeStopMs,
 } from "./test-cleanup.ts";
-import type { FakeSupervisor } from "./fake-supervisor-support.ts";
+import {
+  fakeSupervisorProgram,
+  type FakeSupervisor,
+} from "./fake-supervisor-support.ts";
 import {
   launchTree,
   OutputOpenAfterEnd,
@@ -64,9 +66,6 @@ type SupervisorFault = {
   /** 가짜 실행기로 바꾼 띄우기의 명령. 결함이 실제로 그 시험의 트리에서 났는지 시험이 본다. */
   replaced: string[][];
 };
-const fakeProgram = fileURLToPath(
-  new URL("./fake-supervisor-support.ts", import.meta.url)
-);
 const supervisorCalls = callArming<SupervisorFault>();
 vi.mock("./supervisor.ts", async (original) => {
   const real = await original<typeof import("./supervisor.ts")>();
@@ -86,7 +85,7 @@ vi.mock("./supervisor.ts", async (original) => {
             "silent" in supervisor
               ? [supervisor.silent]
               : [
-                  fakeProgram,
+                  fakeSupervisorProgram,
                   JSON.stringify(supervisor([...command, ...rest])),
                 ],
           options: {},

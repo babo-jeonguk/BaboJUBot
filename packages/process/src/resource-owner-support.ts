@@ -29,7 +29,16 @@ export const uncaughtLate: LateFailure = (failure) =>
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   (typeof value === "object" || typeof value === "function") &&
   value !== null &&
-  typeof (value as { then?: unknown }).then === "function";
+  "then" in value &&
+  typeof value.then === "function";
+/** 부를 수 있는 `then`이 없는 값은 `Awaited`가 자기 자신이다. */
+const alreadyValue = <R>(started: R): started is R & Awaited<R> =>
+  !isThenable(started);
+
+/** 시작이 돌려준 것: 그 자리에서 얻은 값이거나, 그 획득만의 Promise다. */
+export type Begun<R> =
+  | { kind: "now"; value: R & Awaited<R> }
+  | { kind: "later"; promise: Promise<Awaited<R>> };
 
 /**
  * 비동기 시작의 `then`을 한 번만 불러 그 획득만의 Promise를 만든다: 같은 Promise를 두 번 맡겨도 획득은 저마다고, `then`마다 일을 다시
@@ -37,28 +46,83 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
  */
 const adoptedOnce = <R>(
   started: R,
-  got: (value: unknown) => void,
+  got: (value: Awaited<R>) => void,
   refused: (failure: unknown) => void
-): R =>
-  isThenable(started)
-    ? (Promise.resolve(started).then(
-        (value) => {
-          got(value);
-          return value;
-        },
-        (failure: unknown) => {
-          refused(failure);
-          throw failure;
-        }
-      ) as R)
-    : started;
+): Begun<R> => {
+  if (alreadyValue(started)) return { kind: "now", value: started };
+  return {
+    kind: "later",
+    promise: Promise.resolve(started).then(
+      (value) => {
+        got(value);
+        return value;
+      },
+      (failure: unknown) => {
+        refused(failure);
+        throw failure;
+      }
+    ),
+  };
+};
 
-type ReleaseFunction = (
-  acquired: unknown,
-  deadline: StageDeadline
-) => Promise<unknown>;
 /** 기다림 없이 그 자리에서 끝나는 되돌리기(환경 값, 엿본 메서드, 주입한 실패). 돌려주는 값이 없다. */
 export type SyncRestore = () => undefined;
+/** 얻은 값에 묶은 놓기. */
+type BoundRelease = {
+  release: (deadline: StageDeadline) => Promise<unknown>;
+  folders: () => readonly string[];
+  /** 놓기가 거절됐을 때의 판정. */
+  judge?: (failure: unknown, deadline: StageDeadline) => Promise<unknown>;
+};
+/**
+ * 놓기의 선언을 한 번 갈라 얻은 것. 종류는 값을 얻기 전에도(등록, 정리 길이의 셈) 알고, 놓기는 값을 얻은 때에 `bind`로 그 값에 묶는다.
+ * `in order`는 정리의 차례 사슬에서 놓는 함수 놓기, `restore`는 그 사슬에서 그 자리에 끝나는 되돌리기다.
+ */
+type DeclaredRelease<R> = (
+  | { kind: "in order" | "folders" | "after the end" | "ends by itself" }
+  | { kind: "restore"; restore: SyncRestore }
+) & { bind: (value: R) => BoundRelease };
+
+function declaredRelease<R>(
+  release: StagedRelease<R> | { restore: SyncRestore },
+  what: string,
+  failedRelease: AcquireDeclared<R>["failedRelease"]
+): DeclaredRelease<R> {
+  const nothing: BoundRelease = { release: async () => {}, folders: () => [] };
+  const removing = (foldersOf: (value: R) => readonly unknown[]) => ({
+    kind: "folders" as const,
+    bind: (value: R) => ({
+      ...nothing,
+      folders: () => foldersOf(value).map((folder) => folderPath(folder, what)),
+    }),
+  });
+  if (typeof release === "function")
+    return {
+      kind: "in order",
+      bind: (value) => ({
+        ...nothing,
+        release: (deadline) => release(value, deadline),
+        ...(failedRelease && {
+          judge: (failure: unknown, deadline: StageDeadline) =>
+            failedRelease(failure, value, deadline),
+        }),
+      }),
+    };
+  if (release === "ends by itself")
+    return { kind: "ends by itself", bind: () => nothing };
+  if (typeof release === "string") return removing((folder) => [folder]);
+  if ("restore" in release)
+    return { kind: "restore", restore: release.restore, bind: () => nothing };
+  if ("whenEnded" in release)
+    return {
+      kind: "after the end",
+      bind: (value) => ({
+        ...nothing,
+        release: (deadline) => release.whenEnded(value, deadline),
+      }),
+    };
+  return removing((value) => release.removeFolders(value));
+}
 /** 놓기가 거절됐지만 판정(`failedRelease`)이 끝을 확인했으면 그 거절이 `judged`에 있고, 본문의 `end`가 그것을 받는다. */
 type Ending = { judged: unknown } | undefined;
 
@@ -80,14 +144,9 @@ export type Progress = {
 export type OwnerEntry = {
   acquiring: Promise<unknown>;
   owning: OwnerRound;
-  // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 놓기를 값의 형을 지우고 담는다(`"remove folder"`는 문자열 값만 받았다).
-  release:
-    | ReleaseFunction
-    | "remove folder"
-    | "ends by itself"
-    | { removeFolders: (acquired: unknown) => readonly string[] }
-    | { whenEnded: ReleaseFunction }
-    | { restore: SyncRestore };
+  releaseKind: DeclaredRelease<never>["kind"];
+  /** `restore`인 획득의 되돌리기. */
+  restore?: SyncRestore;
   what: string;
   /** 지울 폴더 목록(`removedFolders`가 처음 물을 때 정한다). */
   listedFolders?: ListedFolders;
@@ -106,13 +165,9 @@ export type OwnerEntry = {
     deadline: StageDeadline,
     start: { received: boolean }
   ) => Promise<unknown>;
-  failedRelease?: (
-    failure: unknown,
-    acquired: unknown,
-    deadline: StageDeadline
-  ) => Promise<unknown>;
   outcome?:
-    { acquired: true; value: unknown } | { acquired: false; failure: unknown };
+    | { acquired: true; bound: BoundRelease }
+    | { acquired: false; failure: unknown };
   received?: true;
   /** 놓기 실행이 끝남(성공이든 실패든). 그 실행이 끝나는 차례에 달고 되돌아가지 않는다. */
   released?: true;
@@ -142,10 +197,6 @@ export function cleanupGroups(entries: readonly OwnerEntry[]) {
   }
   return { separate: [...separate.values()], chains: [...separate], shared };
 }
-
-/** 정리의 차례 사슬에서 놓는 것: 함수 놓기를 가진 획득과 되돌리기. */
-type Releasable = OwnerEntry &
-  ({ release: ReleaseFunction } | { release: { restore: SyncRestore } });
 
 /** 소유자에 맡긴 시험 대상 회차: 남은 정리의 길이(닫을 것이 없으면 없음)와, 그 회차를 닫거나 닫는 중이면 기다려 낸 실패들. */
 export type NestedRound = {
@@ -217,32 +268,21 @@ type ListedFolders = { folders: readonly string[] } | { failure: unknown };
  */
 export function removedFolders(
   entry: OwnerEntry,
-  value: unknown
+  bound: BoundRelease
 ): ListedFolders {
-  entry.listedFolders ??= listFolders(entry, value);
+  entry.listedFolders ??= listFolders(bound);
   return entry.listedFolders;
 }
 
-function listFolders(entry: OwnerEntry, value: unknown): ListedFolders {
-  const { release } = entry;
+function listFolders(bound: BoundRelease): ListedFolders {
   try {
-    if (release === "remove folder")
-      return { folders: [folderPath(value, entry.what)] };
-    if (typeof release === "object" && "removeFolders" in release)
-      return {
-        folders: release
-          .removeFolders(value)
-          .map((folder) => folderPath(folder, entry.what)),
-      };
-    return { folders: [] };
+    return { folders: bound.folders() };
   } catch (failure) {
     return { failure };
   }
 }
 
-const removesFolders = (entry: OwnerEntry) =>
-  entry.release === "remove folder" ||
-  (typeof entry.release === "object" && "removeFolders" in entry.release);
+const removesFolders = (entry: OwnerEntry) => entry.releaseKind === "folders";
 
 /**
  * 함께 지우는 사슬들의 폴더가 서로 겹치면 지우지 않는다: 한 사슬이 다른 사슬이 아직 쓰거나 지우는 폴더를 지운다. 다른 사슬의 폴더를
@@ -250,11 +290,11 @@ const removesFolders = (entry: OwnerEntry) =>
  */
 function chainFolderRefusals(
   chain: SeparateChain,
-  taken: readonly { entry: OwnerEntry; value: unknown }[],
+  taken: readonly { entry: OwnerEntry; bound: BoundRelease }[],
   others: readonly (readonly [SeparateChain, readonly OwnerEntry[]])[]
 ): TestResourceFailure[] {
-  const own = taken.flatMap(({ entry, value }) => {
-    const listed = removedFolders(entry, value);
+  const own = taken.flatMap(({ entry, bound }) => {
+    const listed = removedFolders(entry, bound);
     return "folders" in listed ? listed.folders : [];
   });
   return own.flatMap((folder) =>
@@ -265,7 +305,7 @@ function chainFolderRefusals(
         const listed =
           outcome === undefined
             ? { failure: undefined }
-            : removedFolders(entry, outcome.value);
+            : removedFolders(entry, outcome.bound);
         if (!("folders" in listed))
           return [
             new TestResourceFailure(
@@ -310,17 +350,9 @@ export function ownerCore(
   lateFailure: LateFailure,
   rounds: ReturnType<typeof callAttribution<OwnerRound>>
 ) {
-  const hasReleaseFunction = (
-    entry: OwnerEntry
-  ): entry is OwnerEntry & { release: ReleaseFunction } =>
-    typeof entry.release === "function";
-  const isRestore = (
-    entry: OwnerEntry
-  ): entry is OwnerEntry & { release: { restore: SyncRestore } } =>
-    typeof entry.release === "object" && "restore" in entry.release;
   /** 정리의 차례 사슬에 서는 것: 함수 놓기와 되돌리기. */
-  const releasesInOrder = (entry: OwnerEntry): entry is Releasable =>
-    hasReleaseFunction(entry) || isRestore(entry);
+  const releasesInOrder = (entry: OwnerEntry) =>
+    entry.releaseKind === "in order" || entry.releaseKind === "restore";
   const opened = (): OwnerRound => ({
     closed: false,
     entries: [],
@@ -345,6 +377,7 @@ export function ownerCore(
     options: EntryOptions<R>
   ) => {
     const owning = open();
+    const declared = declaredRelease(release, what, options.failedRelease);
     const acquired = Promise.withResolvers<R>();
     const controller = new AbortController();
     const progress: Progress = {
@@ -358,7 +391,8 @@ export function ownerCore(
     const entry: OwnerEntry = {
       acquiring: acquired.promise,
       owning,
-      release: release as OwnerEntry["release"],
+      releaseKind: declared.kind,
+      ...(declared.kind === "restore" && { restore: declared.restore }),
       what,
       startMs: options.startMs,
       confirmMs: options.confirmMs ?? options.startMs,
@@ -368,9 +402,7 @@ export function ownerCore(
       controller,
       cancellable: options.cancellable ?? false,
       progress,
-      // 획득마다 값의 형이 다르다. 등록할 때 형이 맞춘 판정을 값의 형을 지우고 담는다.
-      failedStart: options.failedStart as OwnerEntry["failedStart"],
-      failedRelease: options.failedRelease as OwnerEntry["failedRelease"],
+      failedStart: options.failedStart,
       chain: chains.current(),
     };
     timing.admit(entry, owning);
@@ -380,35 +412,41 @@ export function ownerCore(
       owning.progress.delete(progress);
       entry.outcome ??= outcome;
     };
-    acquired.promise.then(
-      (value) => settle({ acquired: true, value }),
-      (failure: unknown) => settle({ acquired: false, failure })
+    const settleValue = (value: R) =>
+      settle({ acquired: true, bound: declared.bind(value) });
+    acquired.promise.then(settleValue, (failure: unknown) =>
+      settle({ acquired: false, failure })
     );
     owning.entries.push(entry);
-    return { acquired, owning, entry, settle };
+    return { acquired, owning, entry, settle, settleValue };
   };
   const byStarted = new WeakMap<Promise<unknown>, OwnerEntry>();
   const byValue = new WeakMap<object, OwnerEntry>();
   /** 판정의 거절은 기한 안에서 그대로 던진다: 기한이 지나 난 거절은 기한이 자기 실패로 알아보고 늦은 실패로 다시 알리지 않는다. */
-  const releaseOnce = (entry: Releasable, value: unknown) => {
-    if (isRestore(entry)) return restoreOnce(entry);
+  const releaseOnce = (entry: OwnerEntry) => {
+    const { restore, outcome, what } = entry;
+    if (restore) return restoreOnce(entry, restore);
+    if (!outcome?.acquired)
+      return Promise.reject(
+        new TestResourceFailure({ code: "NO_OUTCOME", what })
+      );
+    const { bound } = outcome;
     let released: { failure: unknown } | undefined;
     return (entry.ending ??= timing
       .stage("release", entry, async (deadline): Promise<Ending> => {
-        const failed = await entry.release(value, deadline).then(
+        const failed = await bound.release(deadline).then(
           () => undefined,
           (failure: unknown) => ({ failure })
         );
         if (failed === undefined) return undefined;
         // 기한이 지난 뒤의 거절은 판정할 자리가 없다: 그대로 던져 원인과 함께 늦은 실패로 드러낸다.
-        if (!entry.failedRelease || deadline.remainingMs() === 0)
-          throw failed.failure;
+        if (!bound.judge || deadline.remainingMs() === 0) throw failed.failure;
         released = failed;
-        await entry.failedRelease(failed.failure, value, deadline);
+        await bound.judge(failed.failure, deadline);
         return { judged: failed.failure };
       })
       .catch((error: unknown) => {
-        if (released === undefined || !entry.failedRelease) throw error;
+        if (released === undefined) throw error;
         throw unconfirmedEnd(entry.what, "release", released.failure, error);
       })
       .finally(() => {
@@ -420,11 +458,12 @@ export function ownerCore(
    * 잃지 않게 늦은 실패로 알린다(이미 시작한 일을 멈췄다고 하지 않는다).
    */
   const restoreOnce = (
-    entry: OwnerEntry & { release: { restore: SyncRestore } }
+    entry: OwnerEntry,
+    restore: SyncRestore
   ): Promise<Ending> =>
     (entry.ending ??= (async () => {
       try {
-        const result: unknown = entry.release.restore();
+        const result: unknown = restore();
         if (result === undefined) return undefined;
         const thenable = isThenable(result);
         if (thenable)
@@ -473,19 +512,19 @@ export function ownerCore(
     release: StagedRelease<Awaited<R>> | { restore: SyncRestore },
     what: string,
     options: EntryOptions<Awaited<R>>
-  ): R {
-    const { acquired, owning, entry, settle } = register(
+  ): Begun<R> {
+    const { acquired, owning, entry, settle, settleValue } = register(
       release,
       what,
       options
     );
     // 받자마자 그 값으로 끝을 청하거나 다음 것을 얻어도 그것을 보게, 얻은 값과 결과를 함께 단다.
-    const got = (value: unknown) => {
-      settle({ acquired: true, value });
+    const got = (value: Awaited<R>) => {
+      settleValue(value);
       if (typeof value === "object" && value !== null)
         byValue.set(value, entry);
     };
-    let started: R;
+    let started: Begun<R>;
     try {
       started = adoptedOnce(
         rounds.run(owning, () => start(entry.controller.signal)),
@@ -499,9 +538,13 @@ export function ownerCore(
       acquired.reject(error);
       throw error;
     }
-    acquired.resolve(Promise.resolve(started));
-    if (started instanceof Promise) byStarted.set(started, entry);
-    else got(started);
+    if (started.kind === "later") {
+      acquired.resolve(started.promise);
+      byStarted.set(started.promise, entry);
+    } else {
+      acquired.resolve(Promise.resolve(started.value));
+      got(started.value);
+    }
     // 시험에는 이 Promise가 아니라 획득의 표를 준다(`tieredRoundsOn`). 이 소유자의 획득인지는 `byStarted`가 가린다.
     return started;
   }
@@ -549,18 +592,18 @@ export function ownerCore(
       );
     // 사슬들은 함께 정리하고, 사슬 밖의 것은 모든 사슬이 끝난 뒤에 정리한다. 한 사슬의 실패는 다른 사슬을 멈추지 않지만, 실패가 있으면
     // 사슬 밖의 폴더는 남긴다(사슬이 남긴 것이 그 안에 있을 수 있다).
-    const { chains, shared } = cleanupGroups(ending.entries.splice(0));
+    const groups = cleanupGroups(ending.entries.splice(0));
     const held = endFailures.length > 0 || nestedFailures.length > 0;
     // 사슬이 없으면 기다리지 않는다: 끝 확인의 기한이 정리를 시작한 그 차례에 선다.
     const apart =
-      chains.length === 0
+      groups.chains.length === 0
         ? []
         : (
             await Promise.all(
-              chains.map(([chain, entries]) =>
+              groups.chains.map(([chain, entries]) =>
                 cleanGroup(ending, entries, held, {
                   chain,
-                  others: chains.filter(([other]) => other !== chain),
+                  others: groups.chains.filter(([other]) => other !== chain),
                 })
               )
             )
@@ -569,7 +612,7 @@ export function ownerCore(
       ...endFailures,
       ...nestedFailures,
       ...apart,
-      ...(await cleanGroup(ending, shared, held || apart.length > 0)),
+      ...(await cleanGroup(ending, groups.shared, held || apart.length > 0)),
     ];
   }
   /** 획득 묶음 하나의 정리: 끝 확인, 놓기, 판정, 끝난 뒤 놓기, 폴더 지우기 차례다. `held`면 실패가 이미 있어 폴더를 남긴다. */
@@ -641,13 +684,13 @@ export function ownerCore(
         });
       }
     const taken = confirmed.flatMap(({ entry, outcome }) =>
-      outcome.acquired ? [{ entry, value: outcome.value }] : []
+      outcome.acquired ? [{ entry, bound: outcome.bound }] : []
     );
     const releasing = (independent: boolean) =>
       taken
-        .flatMap(({ entry, value }) =>
+        .flatMap(({ entry }) =>
           releasesInOrder(entry) && entry.independent === independent
-            ? [() => releaseOnce(entry, value)]
+            ? [() => releaseOnce(entry)]
             : []
         )
         .reverse();
@@ -692,17 +735,12 @@ export function ownerCore(
     if (held || failures.length) return failures;
     const afterEnd = await attemptEach(
       taken
-        .flatMap(({ entry, value }) => {
-          const { release } = entry;
-          if (typeof release !== "object" || !("whenEnded" in release))
-            return [];
-          return [
+        .filter(({ entry }) => entry.releaseKind === "after the end")
+        .map(
+          ({ entry, bound }) =>
             () =>
-              timing.stage("release after the end", entry, (deadline) =>
-                release.whenEnded(value, deadline)
-              ),
-          ];
-        })
+              timing.stage("release after the end", entry, bound.release)
+        )
         .reverse()
     );
     const crossing =
@@ -715,8 +753,8 @@ export function ownerCore(
     const removals = [...taken]
       .reverse()
       .filter(({ entry }) => removesFolders(entry))
-      .map(({ entry, value }) => async () => {
-        const listed = removedFolders(entry, value);
+      .map(({ entry, bound }) => async () => {
+        const listed = removedFolders(entry, bound);
         if (!("folders" in listed)) throw listed.failure;
         return timing.removeFolders(entry, listed.folders);
       });
@@ -724,7 +762,7 @@ export function ownerCore(
     for (const removal of removals)
       unremoved.push(
         ...(await removal().then(
-          (failures) => failures,
+          (left) => left,
           (failure: unknown) => [failure]
         ))
       );
@@ -758,13 +796,12 @@ export function ownedGateParts(owning: OwnerRound) {
     async wait(signal: AbortSignal) {
       reached.resolve();
       signal.throwIfAborted();
-      let abort!: () => void;
+      const waited = Promise.withResolvers<void>();
+      const abort = () => waited.reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      opened.promise.then(waited.resolve, waited.reject);
       try {
-        await new Promise<void>((resolve, reject) => {
-          abort = () => reject(signal.reason);
-          signal.addEventListener("abort", abort, { once: true });
-          opened.promise.then(resolve, reject);
-        });
+        await waited.promise;
       } finally {
         signal.removeEventListener("abort", abort);
       }

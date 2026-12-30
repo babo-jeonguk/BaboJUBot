@@ -1,13 +1,14 @@
+import {
+  only,
+  present,
+  TestEvidenceFailure,
+} from "@babojubot/contracts/testing";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import {
-  TreeStopFailure,
-  unconfirmedEnd,
-  type stopProblemOf,
-} from "@babojubot/process";
+import { TreeStopFailure, unconfirmedEnd } from "@babojubot/process";
 import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
@@ -67,10 +68,11 @@ async function finishedPid(): Promise<number> {
   );
   await folders.wait(folders.observe(child, "close"), "RECOVERY_PID_EXIT");
   if (child.exitCode !== 0)
-    throw new Error(
-      `the finished process ended with ${child.exitCode ?? child.signalCode}`
-    );
-  return child.pid!;
+    throw new TestEvidenceFailure({
+      code: "SETUP_FAILED",
+      what: `the finished process (it ended with ${child.exitCode ?? child.signalCode})`,
+    });
+  return present(child.pid, "the finished process's number");
 }
 
 /**
@@ -81,12 +83,12 @@ async function finishedPid(): Promise<number> {
 function testStart(): string {
   switch (process.platform) {
     case "linux": {
-      const ticks = processStartTicks(process.pid);
-      if (ticks === undefined)
-        throw new Error(
-          "this test process's start could not be read from /proc"
-        );
-      return String(ticks);
+      return String(
+        present(
+          processStartTicks(process.pid),
+          "this test process's start in /proc"
+        )
+      );
     }
     case "darwin":
       return String(Math.floor(performance.timeOrigin * 1000));
@@ -97,7 +99,10 @@ function testStart(): string {
           10_000n
       );
     default:
-      throw new Error(`no start unit is known on ${process.platform}`);
+      throw new TestEvidenceFailure({
+        code: "SETUP_FAILED",
+        what: `a start time on ${process.platform}`,
+      });
   }
 }
 
@@ -183,7 +188,10 @@ async function leftGroup(lifelines: TieredLifelineWatch) {
     })
   );
   await folders.wait(folders.observe(leader, "close"), "RECOVERY_LEADER_END");
-  return { group: leader.pid!, name: member.name };
+  return {
+    group: present(leader.pid, "the leader's number"),
+    name: member.name,
+  };
 }
 async function records() {
   const root = await folders.within(
@@ -251,7 +259,10 @@ async function bystander() {
     })
   );
   await lifelines.connected("bystander");
-  return { pid: child.pid!, answers: () => lifelines.answers("bystander") };
+  return {
+    pid: present(child.pid, "the bystander's number"),
+    answers: () => lifelines.answers("bystander"),
+  };
 }
 
 // 시작 시각은 언제 물어도 같으므로 비교에 여유를 두지 않는다.
@@ -368,14 +379,13 @@ async function recordingServer(lifelines: TieredLifelineWatch) {
   lines.close();
   await lifelines.connected(program);
   const directory = path.join(home, "processes");
-  const [name, ...others] = await list(directory);
-  expect(others).toEqual([]);
+  const name = only(await list(directory), "the run's record");
   const saved = z
     .object({ pid: z.number(), start: z.string(), lease: z.string() })
     .parse(
       JSON.parse(
         await folders.step("RECOVERY_IO", () =>
-          readFile(path.join(directory, name!), "utf8")
+          readFile(path.join(directory, name), "utf8")
         )
       )
     );
@@ -419,14 +429,18 @@ it(
     expect(told).toMatchObject({
       event: "recovery.record-unconfirmed",
       cause: "TREE_LEFT",
-      fields: { problem: { programs: { group: 0, outside: 2 } } },
+      fields: {
+        problem: {
+          programs: {
+            group: 0,
+            outside: 2,
+            listed: expect.arrayContaining([
+              expect.objectContaining({ pid: run.saved.pid }),
+            ]),
+          },
+        },
+      },
     });
-    const { problem } = told!.fields as {
-      problem: ReturnType<typeof stopProblemOf>;
-    };
-    expect(problem.programs!.listed.map(({ pid }) => pid)).toContain(
-      run.saved.pid
-    );
   }
 );
 
@@ -438,10 +452,13 @@ describe(
     it("removes its record once its tree has ended", async () => {
       const run = await recordingServer(await acquireLifelines(folders));
       run.lose();
-      const { lease, pid, start } = run.saved;
+      const { saved } = run;
       // 이 정리는 그 실행기의 끝을 기다리기만 하고 기록은 건드리지 않는다.
       await folders.step("RECOVERY_SUPERVISOR_ENDS", () =>
-        cleanThroughSupervisor({ lease, recorded: { pid, start } })
+        cleanThroughSupervisor({
+          lease: saved.lease,
+          recorded: { pid: saved.pid, start: saved.start },
+        })
       );
       await run.ended();
       expect(await list(run.directory)).toEqual([]);
@@ -513,6 +530,7 @@ const marked = async (value: string, script?: string) => {
   const ended = folders.observe(child, "close");
   await lifelines.connected("marked");
   return {
+    pid: present(child.pid, "the marked program's number"),
     child,
     answers: () => lifelines.answers("marked"),
     closed: () => folders.wait(ended, "RECOVERY_MARKED_END"),
@@ -560,8 +578,7 @@ describe(
         const member = leavingMember(lifelines);
         const leader = await marked(value, member.leader);
         await leader.closed();
-        const group = leader.child.pid!;
-        await recordFor(directory, group, value);
+        await recordFor(directory, leader.pid, value);
         await recover(root);
         // 남은 구성원이 꺼졌는지는 그 구성원이 쥔 연결의 닫힘으로 본다(거둔 대표의 그룹 번호로 보지 않는다).
         await lifelines.closed(member.name);
@@ -583,7 +600,7 @@ describe(
         await recover(root);
         await leftover.answers();
         expect(await list(directory)).toEqual([`${value}.json`]);
-        expect(programsNotice(leftover.child.pid!)).toMatchObject({ total: 1 });
+        expect(programsNotice(leftover.pid)).toMatchObject({ total: 1 });
         expect(warned.seen()).toEqual([
           {
             event: "recovery.record-unconfirmed",
@@ -599,7 +616,7 @@ describe(
                   listed: [
                     {
                       place: "outside",
-                      pid: leftover.child.pid,
+                      pid: leftover.pid,
                       name: path.basename(process.execPath),
                     },
                   ],
@@ -755,7 +772,9 @@ describe("what recovery could not settle", () => {
       expect(told).toEqual([
         { id: expect.any(String), kind: "record", path: file, problem },
       ]);
-      expect((await recheck()).unconfirmed).not.toContain(told[0]!.id);
+      expect((await recheck()).unconfirmed).not.toContain(
+        only(told, "the notice of the record").id
+      );
       expect(recordNotices(root)).toEqual(told);
       await remove(file);
       await recheck();
@@ -813,7 +832,7 @@ describe("what recovery could not settle", () => {
     const { root, directory } = await records();
     const value = crypto.randomUUID();
     const running = await marked(value);
-    const pid = running.child.pid!;
+    const { pid } = running;
     const file = path.join(directory, `${value}.json`);
     await write(file, "{");
     const other = path.join(root, "providers/codex/processes");
@@ -859,7 +878,10 @@ describe("what recovery could not settle", () => {
 
     fails.failure = leaves(process.pid, "node");
     await recheck();
-    const told = programsNotice(process.pid);
+    const told = present(
+      programsNotice(process.pid),
+      "the notice of the program that is left"
+    );
     expect(told).toEqual({
       id: expect.any(String),
       kind: "programs",
@@ -868,7 +890,7 @@ describe("what recovery could not settle", () => {
     });
 
     fails.failure = undefined;
-    expect((await recheck()).unconfirmed).toContain(told!.id);
+    expect((await recheck()).unconfirmed).toContain(told.id);
     expect(programsNotice(process.pid)).toEqual(told);
     expect(await list(directory)).toEqual([`${marker}.json`]);
 
@@ -883,12 +905,15 @@ describe("what recovery could not settle", () => {
     { pid, lease: value }: { pid: number; lease: string },
     failure: TreeStopFailure
   ) =>
-    (await unconfirmedEnd({
-      pid,
-      lease: value,
-      supervisorStart: Promise.resolve(testStart()),
-      stop: () => Promise.reject(failure),
-    }))!;
+    present(
+      await unconfirmedEnd({
+        pid,
+        lease: value,
+        supervisorStart: Promise.resolve(testStart()),
+        stop: () => Promise.reject(failure),
+      }),
+      "the unconfirmed end of the run"
+    );
 
   /** 트리 말고는 모두 끝난 실행. */
   const recorded = (home: string) => ({ home, restEnded: () => true });
@@ -901,8 +926,8 @@ describe("what recovery could not settle", () => {
       await marked(crypto.randomUUID()),
       await marked(crypto.randomUUID()),
     ];
-    const runs = programs.map(({ child }) => ({
-      pid: child.pid!,
+    const runs = programs.map(({ pid }) => ({
+      pid,
       lease: crypto.randomUUID(),
       start: testStart(),
       boot: supervisorBoot(),
@@ -922,7 +947,10 @@ describe("what recovery could not settle", () => {
         );
     expect(mine()).toHaveLength(2);
     // 둘째 실행의 번호가 다시 주어져 도는 실행이 그 번호로 적었다.
-    const reused = { ...runs[1]!, lease: crypto.randomUUID() };
+    const reused = {
+      ...present(runs[1], "the second run"),
+      lease: crypto.randomUUID(),
+    };
     runRecord(home, []).save(reused);
     await recheck();
     expect(mine()).toEqual([]);
@@ -1000,7 +1028,10 @@ describe("what recovery could not settle", () => {
           recorded(path.join(root, "providers/claude"))
         );
       else await recover(root);
-      const told = programsNotice(process.pid)!;
+      const told = present(
+        programsNotice(process.pid),
+        "the notice of the program that is left"
+      );
 
       fails.failure = uncheckedLeft();
       const before = warned.seen().length;

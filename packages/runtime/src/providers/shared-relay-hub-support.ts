@@ -27,11 +27,11 @@ function sharedRelayHubMessage(code: SharedRelayHubCode, open: number) {
 }
 
 export class SharedRelayHubFailure extends Error {
+  override readonly name = "SharedRelayHubFailure";
   readonly code: SharedRelayHubCode;
   readonly open: number | undefined;
   constructor(code: SharedRelayHubCode, open?: number) {
     super(sharedRelayHubMessage(code, open ?? 0));
-    this.name = "SharedRelayHubFailure";
     this.code = code;
     this.open = open;
   }

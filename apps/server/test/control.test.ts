@@ -1,4 +1,9 @@
-import { answered } from "@babojubot/contracts/testing";
+import {
+  only,
+  present,
+  answered,
+  beforeCall,
+} from "@babojubot/contracts/testing";
 import {
   agentDetailSchema,
   conversationMessageSchema,
@@ -28,6 +33,7 @@ import {
   setOrganizationStage,
 } from "@babojubot/db/testing";
 import {
+  leadOf,
   chatMessages,
   calls,
   goal,
@@ -113,7 +119,7 @@ function helpers(t: ServedTest) {
       organizationDetailSchema
     );
     await t.drain();
-    return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
+    return { ...org, lead: leadOf(org) };
   }
   return {
     ...served,
@@ -148,7 +154,7 @@ describe("organization pause and resume", () => {
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "첫 메시지");
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
-    const [running] = await runsOf(org.id);
+    const running = only(await runsOf(org.id), "the held run");
 
     expect(
       answered(await control(org.id, "pause"), 200, organizationSchema)
@@ -159,7 +165,7 @@ describe("organization pause and resume", () => {
     await t.drain();
     expect(await runsOf(org.id)).toEqual([
       expect.objectContaining({
-        id: running!.id,
+        id: running.id,
         status: "cancelled",
         cancelReason: "organization_paused",
       }),
@@ -182,9 +188,9 @@ describe("organization pause and resume", () => {
     });
     await t.drain();
     const [next, cancelled] = await runsOf(org.id);
-    expect(cancelled!.id).toBe(running!.id);
+    expect(cancelled?.id).toBe(running.id);
     expect(next).toMatchObject({ status: "completed", wakeCount: 2 });
-    expect(bodies(agents.of(org.lead.id).at(-1)!.request.wakeReasons)).toEqual([
+    expect(bodies(agents.latest(org.lead.id).request.wakeReasons)).toEqual([
       "둘",
       "셋",
     ]);
@@ -195,7 +201,7 @@ describe("organization pause and resume", () => {
         payload: {
           by: "owner",
           from: "planning",
-          cancelledRunIds: [running!.id],
+          cancelledRunIds: [running.id],
         },
       },
       {
@@ -238,24 +244,23 @@ describe("organization pause and resume", () => {
     const injected = new Error("temporary lookup failure");
     let armed = false;
     const thrown: unknown[] = [];
-    // 형은 고르는 열을 받는 모양만 알지만, 열 없이 부르는 조회(`select()`)도 같은 함수로 와서 그대로 넘긴다.
-    const select = ((fields: Parameters<typeof db.select>[0]) => {
-      const chosen: object | undefined = fields;
+    const select = beforeCall(db.select, ([fields]) => {
       if (
         armed &&
-        chosen !== undefined &&
-        "agentId" in chosen &&
-        chosen.agentId === wakes.agentId
+        typeof fields === "object" &&
+        fields !== null &&
+        "agentId" in fields &&
+        fields.agentId === wakes.agentId
       ) {
         armed = false;
         thrown.push(injected);
         throw injected;
       }
-      return db.select(fields);
-    }) as typeof db.select;
+      return undefined;
+    });
     const t = await serveTest(owner, {
       runtime: quietCreation(),
-      db: replacing(db, { select }),
+      db: replacing(db, { select } satisfies Pick<typeof db, "select">),
     });
     const { createOrganization, say, control, runsOf } = helpers(t);
     const org = await createOrganization("재개 뒤 깨우기 복구");
@@ -339,14 +344,17 @@ describe("organization pause and resume", () => {
     agents.queue(proposing.lead.id, idle);
     await pauseAndResume(proposing.id, "awaiting_approval");
     // 수정 요청을 받아 계획 수립으로 돌아간 조직(Lead는 읽기만 한다).
-    const [approval] = await get(
-      `/api/organizations/${proposing.id}/approvals`,
-      approvalSummaryListSchema
+    const approval = only(
+      await get(
+        `/api/organizations/${proposing.id}/approvals`,
+        approvalSummaryListSchema
+      ),
+      "the initial approval"
     );
     answered(
       await t.request(
         "POST",
-        `/api/organizations/${proposing.id}/approvals/${approval!.id}/decision`,
+        `/api/organizations/${proposing.id}/approvals/${approval.id}/decision`,
         { decision: "request_changes", note: "팀을 줄여 주세요" }
       ),
       200,
@@ -366,7 +374,7 @@ describe("running runs", () => {
     const t = await serveTest(owner, { runtime: agents.runtime });
     const { researching, say, get, runsOf } = helpers(t);
     const org = await researching(agents, "오래 실행 중인 작업자");
-    const worker = org.workers[0]!;
+    const worker = org.workers[0];
     const gate = owner.gate();
     agents.queue(worker.id, { steps: [{ do: "hold", until: gate.wait }] });
     agents.queue(
@@ -381,15 +389,15 @@ describe("running runs", () => {
     await say(org.id, "긴 작업을 맡겨 주세요");
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
     await lead.handled();
-    const [held] = await runsOf(org.id, worker.id);
+    const held = only(await runsOf(org.id, worker.id), "the run of the Worker");
     // 그 뒤 Lead 실행 시도 50개로 최근 목록에서 작업자의 실행 시도를 밀어낸다. 실행 시도마다 앞의 것이 끝난 뒤에 보내야 하나로
     // 합쳐지지 않는다.
     for (let i = 0; i < 50; i++) {
-      const lead = await t.watchAgent(org.lead.id);
+      const again = await t.watchAgent(org.lead.id);
       await say(org.id, `메시지 ${i}`);
-      await lead.handled();
+      await again.handled();
     }
-    expect((await runsOf(org.id)).map((r) => r.id)).not.toContain(held!.id);
+    expect((await runsOf(org.id)).map((r) => r.id)).not.toContain(held.id);
 
     expect(
       await get(
@@ -398,7 +406,7 @@ describe("running runs", () => {
       )
     ).toEqual([
       expect.objectContaining({
-        id: held!.id,
+        id: held.id,
         agentId: worker.id,
         status: "running",
       }),
@@ -415,48 +423,45 @@ describe("agent pause and resume", () => {
     const org = await researching(agents, "에이전트 일시정지 조직");
     const [held, free] = org.workers;
     expect(
-      answered(await control(org.id, "pause", held!.id), 200, agentDetailSchema)
+      answered(await control(org.id, "pause", held.id), 200, agentDetailSchema)
     ).toMatchObject({
-      id: held!.id,
+      id: held.id,
       paused: true,
     });
 
-    agents.queue(held!.id, idle, idle);
-    agents.queue(free!.id, idle);
+    agents.queue(held.id, idle, idle);
+    agents.queue(free.id, idle);
     agents.queue(
       org.lead.id,
       calls(
         {
           tool: "create_task",
-          input: { title: "멈춘 작업자 작업", assigneeAgentId: held!.id },
+          input: { title: "멈춘 작업자 작업", assigneeAgentId: held.id },
         },
         {
           tool: "create_task",
-          input: { title: "다른 작업자 작업", assigneeAgentId: free!.id },
+          input: { title: "다른 작업자 작업", assigneeAgentId: free.id },
         }
       )
     );
     await say(org.id, "작업을 나눠 주세요");
     await t.drain();
-    expect(await runsOf(org.id, held!.id)).toEqual([]);
-    expect(await runsOf(org.id, free!.id)).toHaveLength(1);
+    expect(await runsOf(org.id, held.id)).toEqual([]);
+    expect(await runsOf(org.id, free.id)).toHaveLength(1);
 
     answered(await control(org.id, "pause"), 200, organizationSchema);
     answered(await control(org.id, "resume"), 200, organizationSchema);
     await t.drain();
-    expect(await runsOf(org.id, held!.id)).toEqual([]);
-    expect((await agentDetail(org.id, held!.id)).paused).toBe(true);
+    expect(await runsOf(org.id, held.id)).toEqual([]);
+    expect((await agentDetail(org.id, held.id)).paused).toBe(true);
 
     expect(
-      answered(
-        await control(org.id, "resume", held!.id),
-        200,
-        agentDetailSchema
-      ).paused
+      answered(await control(org.id, "resume", held.id), 200, agentDetailSchema)
+        .paused
     ).toBe(false);
     await t.drain();
-    expect(await runsOf(org.id, held!.id)).toHaveLength(1);
-    expect(agents.of(held!.id)[0]!.request.wakeReasons).toMatchObject([
+    expect(await runsOf(org.id, held.id)).toHaveLength(1);
+    expect(agents.of(held.id)[0]?.request.wakeReasons).toMatchObject([
       { kind: "task_assigned", title: "멈춘 작업자 작업" },
     ]);
     expect(
@@ -464,9 +469,9 @@ describe("agent pause and resume", () => {
     ).toMatchObject([
       {
         type: "agent.paused",
-        payload: { by: "owner", agentId: held!.id, runId: null },
+        payload: { by: "owner", agentId: held.id, runId: null },
       },
-      { type: "agent.resumed", payload: { by: "owner", agentId: held!.id } },
+      { type: "agent.resumed", payload: { by: "owner", agentId: held.id } },
     ]);
   });
 
@@ -480,7 +485,7 @@ describe("agent pause and resume", () => {
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일");
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
-    const [running] = await runsOf(org.id);
+    const running = only(await runsOf(org.id), "the held run");
 
     answered(
       await control(org.id, "pause", org.lead.id),
@@ -499,7 +504,7 @@ describe("agent pause and resume", () => {
       (e) => e.type === "agent.paused"
     );
     expect(event).toMatchObject({
-      payload: { agentId: org.lead.id, runId: running!.id },
+      payload: { agentId: org.lead.id, runId: running.id },
     });
   });
 });
@@ -515,7 +520,7 @@ describe("organization stop", () => {
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "첫 메시지");
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
-    const [running] = await runsOf(org.id);
+    const running = only(await runsOf(org.id), "the held run");
 
     expect(
       answered(await control(org.id, "stop"), 200, organizationSchema)
@@ -567,7 +572,7 @@ describe("organization stop", () => {
         payload: {
           by: "owner",
           from: "planning",
-          cancelledRunIds: [running!.id],
+          cancelledRunIds: [running.id],
         },
       },
     ]);
@@ -624,7 +629,7 @@ describe("interrupt and send", () => {
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일을 시작해 주세요");
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
-    const [running] = await runsOf(org.id);
+    const running = only(await runsOf(org.id), "the held run");
     const stream = await t.subscribe({
       kind: "organization",
       organizationId: org.id,
@@ -647,7 +652,7 @@ describe("interrupt and send", () => {
         payload: {
           by: "owner",
           agentId: org.lead.id,
-          runId: running!.id,
+          runId: running.id,
           messageId: message.id,
         },
       },
@@ -657,17 +662,17 @@ describe("interrupt and send", () => {
     await t.drain();
     const [next, cancelled] = await runsOf(org.id);
     expect(cancelled).toMatchObject({
-      id: running!.id,
+      id: running.id,
       status: "cancelled",
       cancelReason: "owner_interrupt",
     });
     expect(next).toMatchObject({ status: "completed", cancelReason: null });
-    expect(bodies(agents.of(org.lead.id).at(-1)!.request.wakeReasons)).toEqual([
+    expect(bodies(agents.latest(org.lead.id).request.wakeReasons)).toEqual([
       "방향을 바꿔 주세요",
     ]);
     const conversation = await chatMessages(t, org.id);
     expect(conversation.find((m) => m.id === message.id)).toMatchObject({
-      deliveredToRunId: next!.id,
+      deliveredToRunId: present(next, "the run after the interruption").id,
     });
     expect((await organization(org.id)).stage).toBe("planning");
     expect((await agentDetail(org.id, org.lead.id)).paused).toBe(false);
@@ -712,13 +717,13 @@ describe("interrupt and send", () => {
     const org = await createOrganization("정리 중 중단하고 보내기");
     await say(org.id, "긴 일을 시작해 주세요");
     await owner.wait(held.arrived, "CONTROL_RUN_HELD");
-    const [running] = await runsOf(org.id);
+    const running = only(await runsOf(org.id), "the held run");
 
     const first = await interrupt(org.id, "방향을 바꿔 주세요");
     const second = await interrupt(org.id, "이것도 반영해 주세요");
     expect(await runsOf(org.id)).toEqual([
       expect.objectContaining({
-        id: running!.id,
+        id: running.id,
         status: "running",
         cancelReason: "owner_interrupt",
       }),
@@ -726,23 +731,22 @@ describe("interrupt and send", () => {
     expect(
       (await eventsOf(org.id)).filter((e) => e.type === "agent.interrupted")
     ).toMatchObject([
-      { payload: { runId: running!.id, messageId: first.id } },
-      { payload: { runId: running!.id, messageId: second.id } },
+      { payload: { runId: running.id, messageId: first.id } },
+      { payload: { runId: running.id, messageId: second.id } },
     ]);
 
     held.open();
     await t.drain();
     const [next, cancelled] = await runsOf(org.id);
     expect(cancelled).toMatchObject({
-      id: running!.id,
+      id: running.id,
       status: "cancelled",
       cancelReason: "owner_interrupt",
     });
     expect(next).toMatchObject({ status: "completed", wakeCount: 2 });
-    expect(bodies(received.at(-1)!)).toEqual([
-      "방향을 바꿔 주세요",
-      "이것도 반영해 주세요",
-    ]);
+    expect(bodies(present(received.at(-1), "the last received wakes"))).toEqual(
+      ["방향을 바꿔 주세요", "이것도 반영해 주세요"]
+    );
   });
 });
 
@@ -757,7 +761,7 @@ describe("stop the current run", () => {
     agents.queue(org.lead.id, holding(gate));
     await say(org.id, "긴 일을 시작해 주세요");
     await owner.wait(gate.arrived, "CONTROL_RUN_HELD");
-    const [running] = await runsOf(org.id);
+    const running = only(await runsOf(org.id), "the held run");
     const before = (await chatMessages(t, org.id)).length;
     const stream = await t.subscribe({
       kind: "organization",
@@ -779,7 +783,7 @@ describe("stop the current run", () => {
       payload: {
         by: "owner",
         agentId: org.lead.id,
-        runId: running!.id,
+        runId: running.id,
         messageId: null,
       },
     });
@@ -788,7 +792,7 @@ describe("stop the current run", () => {
     await t.drain();
     expect(await runsOf(org.id)).toEqual([
       expect.objectContaining({
-        id: running!.id,
+        id: running.id,
         status: "cancelled",
         cancelReason: "owner_interrupt",
       }),
@@ -800,7 +804,7 @@ describe("stop the current run", () => {
     await t.drain();
     const [next] = await runsOf(org.id);
     expect(next).toMatchObject({ status: "completed", cancelReason: null });
-    expect(bodies(agents.of(org.lead.id).at(-1)!.request.wakeReasons)).toEqual([
+    expect(bodies(agents.latest(org.lead.id).request.wakeReasons)).toEqual([
       "이어서 해 주세요",
     ]);
   });
@@ -950,16 +954,19 @@ describe("decisions while paused", () => {
       helpers(t);
     const org = await createOrganization("멈춘 채 승인");
     agents.queue(org.lead.id, leadReplyScript);
-    const [approval] = await get(
-      `/api/organizations/${org.id}/approvals`,
-      approvalSummaryListSchema
+    const approval = only(
+      await get(
+        `/api/organizations/${org.id}/approvals`,
+        approvalSummaryListSchema
+      ),
+      "the initial approval"
     );
     answered(await control(org.id, "pause"), 200, organizationSchema);
 
     answered(
       await t.request(
         "POST",
-        `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
+        `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
         { decision: "approve" }
       ),
       200,
@@ -982,19 +989,22 @@ describe("decisions while paused", () => {
       { type: "approval.decided", payload: { stage: "researching" } },
     ]);
     await t.drain();
-    expect(agents.of(org.lead.id).at(-1)!.request.wakeReasons).toMatchObject([
+    expect(agents.latest(org.lead.id).request.wakeReasons).toMatchObject([
       { kind: "approval_decision", decision: "approve" },
     ]);
 
     const stopping = await createOrganization("중단 뒤 승인");
-    const [pending] = await get(
-      `/api/organizations/${stopping.id}/approvals`,
-      approvalSummaryListSchema
+    const pending = only(
+      await get(
+        `/api/organizations/${stopping.id}/approvals`,
+        approvalSummaryListSchema
+      ),
+      "the initial approval"
     );
     answered(await control(stopping.id, "stop"), 200, organizationSchema);
     const refused = await t.request(
       "POST",
-      `/api/organizations/${stopping.id}/approvals/${pending!.id}/decision`,
+      `/api/organizations/${stopping.id}/approvals/${pending.id}/decision`,
       { decision: "approve" }
     );
     expect({ status: refused.status, body: refused.body }).toEqual({
@@ -1004,7 +1014,7 @@ describe("decisions while paused", () => {
     expect(
       (
         await get(
-          `/api/organizations/${stopping.id}/approvals/${pending!.id}`,
+          `/api/organizations/${stopping.id}/approvals/${pending.id}`,
           approvalSchema
         )
       ).status
@@ -1020,9 +1030,12 @@ describe("decisions while paused", () => {
     const t = await serveTest(owner, { runtime: agents.runtime });
     const { createOrganization, get } = helpers(t);
     const org = await createOrganization("최종 완료 뒤 승인");
-    const [approval] = await get(
-      `/api/organizations/${org.id}/approvals`,
-      approvalSummaryListSchema
+    const approval = only(
+      await get(
+        `/api/organizations/${org.id}/approvals`,
+        approvalSummaryListSchema
+      ),
+      "the initial approval"
     );
     // 양성 대조: 단계를 바꾸기 전에는 그 조직의 승인 요청이 Inbox에 나온다.
     const before = await get("/api/inbox", inboxSchema);
@@ -1041,7 +1054,7 @@ describe("decisions while paused", () => {
 
     const refused = await t.request(
       "POST",
-      `/api/organizations/${org.id}/approvals/${approval!.id}/decision`,
+      `/api/organizations/${org.id}/approvals/${approval.id}/decision`,
       { decision: "approve" }
     );
     expect({ status: refused.status, body: refused.body }).toEqual({
@@ -1051,8 +1064,8 @@ describe("decisions while paused", () => {
 
     const overview = await get("/api/overview", overviewSchema);
     expect(
-      overview.organizations.find((o) => o.organizationId === org.id)!
-        .pendingDecisions
+      overview.organizations.find((o) => o.organizationId === org.id)
+        ?.pendingDecisions
     ).toEqual([]);
 
     const inbox = await get("/api/inbox", inboxSchema);

@@ -8,7 +8,14 @@ import {
 } from "@babojubot/contracts";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
-import { calls, goal, ok, scriptedAgents, serverHelpers } from "./scenarios.ts";
+import {
+  leadOf,
+  calls,
+  goal,
+  ok,
+  scriptedAgents,
+  serverHelpers,
+} from "./scenarios.ts";
 import { serveTest, type ServedTest } from "./support.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -30,7 +37,7 @@ function helpers(t: ServedTest) {
     });
     const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    return { id: org.id, lead: org.agents.find((a) => a.role === "lead")! };
+    return { id: org.id, lead: leadOf(org) };
   }
   return { ...served, createOrganization };
 }
@@ -47,7 +54,7 @@ const recall = (
 const lastCalls = (
   agents: ReturnType<typeof scriptedAgents>,
   agentId: string
-) => agents.of(agentId).at(-1)!.state.calls;
+) => agents.latest(agentId).state.calls;
 const recalled = (output: unknown) =>
   memoryEntryListSchema.parse(output).map((m: MemoryEntry) => m.content);
 
@@ -66,12 +73,12 @@ describe("organization and agent memory", () => {
         write("organization", "조직 공통: 평가셋은 공개 평가셋"),
         {
           tool: "message_agent",
-          input: { recipientAgentId: worker!.id, body: "기억을 확인해 줘" },
+          input: { recipientAgentId: worker.id, body: "기억을 확인해 줘" },
         }
       )
     );
     agents.queue(
-      worker!.id,
+      worker.id,
       calls(
         recall("agent"),
         recall("organization"),
@@ -88,7 +95,7 @@ describe("organization and agent memory", () => {
       source: { agentId: org.lead.id },
     });
     expect(ok(lead2)).toMatchObject({ scope: "organization", agentId: null });
-    const [ownMemory, shared] = lastCalls(agents, worker!.id);
+    const [ownMemory, shared] = lastCalls(agents, worker.id);
     expect(recalled(ok(ownMemory))).toEqual([]);
     expect(recalled(ok(shared))).toEqual(["조직 공통: 평가셋은 공개 평가셋"]);
 
@@ -110,7 +117,7 @@ describe("organization and agent memory", () => {
         agentId: org.lead.id,
         scope: "organization",
       }),
-      expect.objectContaining({ agentId: worker!.id, scope: "agent" }),
+      expect.objectContaining({ agentId: worker.id, scope: "agent" }),
     ]);
     const logged = answered(
       await t.request("GET", `/api/organizations/${org.id}/events`),
@@ -156,7 +163,7 @@ describe("organization and agent memory", () => {
     });
 
     // 끝난 실행 시도의 토큰으로는 읽지도 쓰지도 못한다.
-    const token = agents.of(b.lead.id).at(-1)!.request.access.token;
+    const token = agents.latest(b.lead.id).request.access.token;
     const expiredRead = await t.tool(
       token,
       "GET",

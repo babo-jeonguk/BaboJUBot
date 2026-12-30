@@ -21,14 +21,6 @@ type Summary = { id: string; unread: boolean };
 const orgA = "00000000-0000-4000-8000-00000000000a";
 const orgB = "00000000-0000-4000-8000-00000000000b";
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
-  });
-  return { promise, resolve };
-}
-
 let client: QueryClient;
 
 const owner = testFolders({ tier: "quick" });
@@ -49,15 +41,16 @@ beforeEach(() => {
  * 둘 다 끝난 뒤의 캐시가 최종 상태다.
  */
 async function startHeldFetch<T>(queryKey: QueryKey) {
-  const response = deferred<T>();
-  const reached = deferred<void>();
+  const response = Promise.withResolvers<T>();
+  const answer = awaitedLater(response.promise);
+  const reached = Promise.withResolvers<void>();
   let calls = 0;
   const observer = new QueryObserver<T>(client, {
     queryKey,
     queryFn: () => {
       calls += 1;
       reached.resolve();
-      return response.promise;
+      return answer;
     },
   });
   const unsubscribe = observer.subscribe(() => {});
@@ -78,7 +71,7 @@ async function startHeldFetch<T>(queryKey: QueryKey) {
     observer,
     async release(value: T) {
       response.resolve(value);
-      await response.promise;
+      await answer;
       await settled;
     },
     calls: () => calls,

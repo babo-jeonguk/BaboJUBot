@@ -7,6 +7,11 @@ import path from "node:path";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { DrizzleQueryError, sql } from "drizzle-orm";
+import {
+  TestEvidenceFailure,
+  only,
+  present,
+} from "@babojubot/contracts/testing";
 import { describe, expect, it, vi } from "vitest";
 import { ephemeralCluster, openDatabase } from "./client.ts";
 import {
@@ -47,6 +52,7 @@ import {
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import {
   entryState,
+  isJsonObject,
   isMaybe,
   isObjectOf,
   isOneOf,
@@ -159,7 +165,7 @@ const seen = vi.hoisted(() => ({
 }));
 vi.mock("./cluster-end.ts", async (original) => {
   const real = await original<typeof import("./cluster-end.ts")>();
-  const awaitClusterEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
+  const lookedAtEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
     const { earlierLimitMs = limitMs } = holds;
     seen.looks.push({ dataDir, limitMs });
     const unknown = holds.unknownEnd;
@@ -173,7 +179,7 @@ vi.mock("./cluster-end.ts", async (original) => {
     }
     return real.awaitClusterEnd(dataDir, Math.min(limitMs, earlierLimitMs));
   };
-  return { ...real, awaitClusterEnd };
+  return { ...real, awaitClusterEnd: lookedAtEnd };
 });
 /** 그 폴더의 끝을 볼 때마다 준 상한. */
 const limitsGivenTo = (dataDir: string) =>
@@ -429,7 +435,7 @@ describe("embedded Postgres lifetime", () => {
       const logged = watchDiagnostics(owner, "error", "warn");
       const lose = async () => {
         gone.open();
-        await holds.lost!.gone;
+        await present(holds.lost, "the lost supervisor").gone;
       };
       if (when === "while the database is open") await lose();
       const closed = awaitedLater(owner.end(handle));
@@ -459,7 +465,9 @@ describe("embedded Postgres lifetime", () => {
     const owned = await acquireEmbeddedCluster(owner, options, {
       start: async () => (cluster = await startEmbeddedCluster(options)),
     });
-    await expect(cluster!.stop()).rejects.toEqual(
+    await expect(
+      present(cluster, "the started cluster").stop()
+    ).rejects.toEqual(
       failureOf(EmbeddedPostgresFailure, {
         detail: { code: "EMBEDDED_END_UNCONFIRMED", why: "unreadable" },
         cause: failureOf(AggregateError, {
@@ -516,7 +524,9 @@ describe("embedded Postgres lifetime", () => {
       });
       const written = await owner.within(
         owner.acquire(
-          async () => ({ held: (await holdClusterEnd(witness))! }),
+          async () => ({
+            held: present(await holdClusterEnd(witness), "the writing end"),
+          }),
           async ({ held }) => fs.closeSync(held),
           "the writing end given to Postgres"
         ),
@@ -541,7 +551,9 @@ describe("embedded Postgres lifetime", () => {
       expect(await status(() => awaitClusterEnd(witness, 0))).toMatchObject({
         why: "held",
       });
-      expect(await embeddedFailure(cluster!.stop())).toEqual({
+      expect(
+        await embeddedFailure(present(cluster, "the started cluster").stop())
+      ).toEqual({
         code: "EMBEDDED_END_UNCONFIRMED",
         why: "no-evidence",
       });
@@ -594,12 +606,12 @@ describe("embedded Postgres lifetime", () => {
     );
     const exitObs = owner.observe(exitOf(child), "the child's exit");
     let output = "";
-    child.stdout!.on("data", (chunk) => {
+    child.stdout.on("data", (chunk) => {
       output += chunk;
     });
     // `exit` 때 출력은 아직 열려 있을 수 있어 출력의 끝은 따로 기다린 뒤 읽는다.
     const outputEnded = owner.observe(
-      finished(child.stdout!),
+      finished(child.stdout),
       "the child's output ending"
     );
     // 시작에 실패한 뒤 프로세스를 붙잡는 것이 없어 스스로(신호 없이 0으로) 끝난다. 붙잡혔다면 이 기다림이 실패한다.
@@ -640,7 +652,7 @@ describe("embedded Postgres lifetime", () => {
     );
     const exitObs = owner.observe(exitOf(child), "the child's exit");
     const outputEnded = owner.observe(
-      finished(child.stdout!),
+      finished(child.stdout),
       "the child's output ending"
     );
     const lines = lineReader(owner, child);
@@ -702,7 +714,12 @@ describe("a Postgres left by a killed process", () => {
     });
     child.kill("SIGKILL");
     const failure = await lines.next("CLIENT_CHILD_LINE").then(
-      () => new Error("the child ended with a ready line"),
+      () => {
+        throw new TestEvidenceFailure({
+          code: "EXPECTED_FAILURE",
+          what: "the child killed before its ready line",
+        });
+      },
       (error: unknown) => error
     );
     expect(failure).toEqual(
@@ -722,13 +739,15 @@ describe("a Postgres left by a killed process", () => {
     `);
     const owners = `${dataDir}.owner`;
     // 그 폴더에는 Postgres의 끝을 알리는 통로도 있다.
-    const [generation, ...others] = await fixture(() =>
-      fs.readdirSync(owners).filter((name) => name !== "alive")
+    const generation = only(
+      await fixture(() =>
+        fs.readdirSync(owners).filter((name) => name !== "alive")
+      ),
+      "the owner record"
     );
-    expect(others).toEqual([]);
-    const recordFile = path.join(owners, generation!);
-    const record = await fixture((): unknown =>
-      JSON.parse(fs.readFileSync(recordFile, "utf8"))
+    const recordFile = path.join(owners, generation);
+    const record = await fixture(() =>
+      readJson(fs.readFileSync(recordFile, "utf8"), isJsonObject, recordFile)
     );
     expect(record).toEqual({
       pid: holder.pid,
@@ -743,7 +762,7 @@ describe("a Postgres left by a killed process", () => {
     await fixture(() => {
       fs.writeFileSync(
         recordFile,
-        JSON.stringify({ ...(record as object), pid: unrelated.pid })
+        JSON.stringify({ ...record, pid: unrelated.pid })
       );
     });
     const handle = await acquireEmbeddedDatabase(owner, {
@@ -927,7 +946,7 @@ describe("a Postgres left by a killed process", () => {
       signal: null,
     });
     await recordOwner(dataDir, {
-      pid: gone.pid!,
+      pid: present(gone.pid, "the pid of the ended program"),
       persistent: true,
       handle: endedOwnerHandle(),
     });
@@ -961,38 +980,40 @@ describe("a Postgres left by a killed process", () => {
           stdio: ["pipe", "pipe", "inherit"],
         })
       );
-      child.stdin!.on("error", onlyDisconnect);
+      child.stdin.on("error", onlyDisconnect);
       return {
         child,
         exit: owner.observe(exitOf(child), "the child's exit"),
         reader: lineReader(owner, child),
       };
     });
-    const firstLines = await Promise.all(
-      spawned.map(({ reader }) =>
-        reader.next("CLIENT_CHILD_READY", { cap: stageTierMs.boot })
-      )
+    const started = await Promise.all(
+      spawned.map(async (one) => ({
+        ...one,
+        message: readJson(
+          await one.reader.next("CLIENT_CHILD_READY", {
+            cap: stageTierMs.boot,
+          }),
+          isObjectOf({ opened: isMaybe(isOneOf(true)) }),
+          "the ready line of the child"
+        ),
+      }))
     );
-    const messages = firstLines.map((line) =>
-      readJson(line, isObjectOf({ opened: isMaybe(isOneOf(true)) }))
+    const winner = only(
+      started.filter(({ message }) => message.opened === true),
+      "the process that uses the folder"
     );
-    const winners = messages.flatMap((message, index) =>
-      message.opened === true ? [index] : []
-    );
-    expect(winners).toHaveLength(1);
-    const winnerIndex = winners[0]!;
-    const winner = spawned[winnerIndex]!;
-    for (const [index, message] of messages.entries()) {
-      if (index === winnerIndex) continue;
+    for (const { message, exit } of started.filter((one) => one !== winner)) {
       expect(message).toEqual({
         failure: { code: "EMBEDDED_IN_USE", ownerPid: winner.child.pid },
       });
-      expect(
-        await owner.wait(spawned[index]!.exit, "CLIENT_CHILD_EXIT")
-      ).toEqual({ code: 0, signal: null });
+      expect(await owner.wait(exit, "CLIENT_CHILD_EXIT")).toEqual({
+        code: 0,
+        signal: null,
+      });
     }
 
-    winner.child.stdin!.write("query\n");
+    winner.child.stdin.write("query\n");
     expect(JSON.parse(await winner.reader.next("CLIENT_CHILD_LINE"))).toEqual({
       query: 1,
     });
@@ -1076,7 +1097,7 @@ describe("a Postgres left by a killed process", () => {
     await owner.within(
       owner.acquire(
         () => ephemeralCluster(),
-        { removeFolders: ({ dataDir }) => [dataDir, `${dataDir}.owner`] },
+        { removeFolders: ({ dataDir: made }) => [made, `${made}.owner`] },
         "a new temporary cluster folder",
         { cap: stageTierMs.boot }
       ),
@@ -1112,12 +1133,12 @@ describe("a Postgres left by a killed process", () => {
     const link = await owner.within(
       owner.acquire(
         async () => {
-          const link = path.join(
+          const at = path.join(
             os.tmpdir(),
             `babojubot-pg-link-${process.pid}-${Date.now()}.owner`
           );
-          fs.symlinkSync(outside, link, "dir");
-          return link;
+          fs.symlinkSync(outside, at, "dir");
+          return at;
         },
         "remove folder",
         "a link named like a temporary owner record"
@@ -1201,7 +1222,9 @@ async function killedTemporary(
 const holdingEnd = (dataDir: string) =>
   owner.within(
     owner.acquire(
-      async () => ({ held: (await holdClusterEnd(dataDir))! }),
+      async () => ({
+        held: present(await holdClusterEnd(dataDir), "the writing end"),
+      }),
       async ({ held }) => fs.closeSync(held),
       "the held pipe"
     ),
@@ -1232,15 +1255,16 @@ it("fails only the work on a connection cut while in use, without crashing the p
         const { rows } = await owner.step("DATABASE_QUERY", async () =>
           tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`)
         );
+        const { pid } = only(rows, "the backend of the transaction");
         const terminated = await askServer(database.url, (client) =>
           client.query<{ pg_terminate_backend: boolean }>(
             "select pg_terminate_backend($1) as pg_terminate_backend",
-            [rows[0]!.pid]
+            [pid]
           )
         );
         expect(terminated.rows).toEqual([{ pg_terminate_backend: true }]);
         // 끊은 backend가 끝날 때까지 기다린 뒤 같은 연결로 쓴다.
-        await backendGone(owner, "DATABASE_QUERY", database, rows[0]!.pid);
+        await backendGone(owner, "DATABASE_QUERY", database, pid);
         lastQuery = tx.execute(sql`select 1`);
         await lastQuery;
       }),
@@ -1254,7 +1278,12 @@ it("fails only the work on a connection cut while in use, without crashing the p
   // not queryable"). drizzle은 그 실패를 질의와 함께 감싸고(drizzle-orm 0.45 `errors.js` `DrizzleQueryError`), transaction은
   // 실패한 뒤 rollback을 부르는데 그것도 같은 이유로 실패해 그 실패로 거절된다(`node-postgres/session.js` `transaction`).
   const lastError = await lastQuery.then(
-    () => new Error("the last query on the cut connection did not fail"),
+    () => {
+      throw new TestEvidenceFailure({
+        code: "EXPECTED_FAILURE",
+        what: "the last query on the cut connection",
+      });
+    },
     (error: unknown) => error
   );
   // 원인은 code 없는 pg의 글뿐이라 drizzle이 감싼 질의와 인자, 원인이 오류임까지 본다. 특정 pg 오류를 주장하는 대신

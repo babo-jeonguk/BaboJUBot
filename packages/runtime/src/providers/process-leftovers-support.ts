@@ -1,3 +1,5 @@
+import { only } from "@babojubot/contracts/testing";
+import { z } from "zod";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -33,6 +35,7 @@ const keep = "setInterval(() => {}, 1000)";
  */
 export function leftoverRuns(folders: TieredOwner) {
   const providers = providerOwnership(folders);
+  const leftPrograms = z.object({ child: z.number(), grandchild: z.number() });
   type OwnRun = (
     start: () => ReturnType<typeof startProcess>
   ) => ReturnType<typeof startProcess>;
@@ -79,7 +82,7 @@ lines.on("line", (line) => {
 ${keep};
 `;
       const reported = folders.signal();
-      const pids: number[] = [];
+      const frames: unknown[] = [];
       // 정리는 늦게 맡긴 것부터 하므로 자식·손자를 실행 시도 뒤에 맡겨 먼저 끈다. 그래야 실행 시도의 정리가 그것에 매이지 않는다.
       let tree: LaunchedLeader;
       const run = providers.treeScene(
@@ -92,8 +95,7 @@ ${keep};
               cwd: process.cwd(),
               env: { PATH: process.env.PATH },
               onFrame: async (frame) => {
-                const { child, grandchild } = frame as Record<string, number>;
-                pids.push(child!, grandchild!);
+                frames.push(frame);
                 reported.fire();
               },
             })
@@ -101,6 +103,7 @@ ${keep};
       );
       folders.own(child.end, names.child);
       folders.own(grandchild.end, names.grandchild);
+      /** 둘을 남겼다는 알림의 도착. 번호는 싣지 않는다. */
       const left = folders.wait(
         reported.arrived,
         "PROCESS_LEFTOVERS_REPORTED",
@@ -112,10 +115,18 @@ ${keep};
         }
       );
       return {
-        run,
+        /** 실행의 끝과 남긴 둘의 번호. 알림이 하나뿐인지는 더 올 수 없는 끝에서야 정해지므로 번호는 여기서만 준다. */
+        finished: async () => {
+          const done = await folders.wait(
+            folders.observe(run.done, "the run did not finish"),
+            "PROVIDER_RUN_DONE"
+          );
+          const told = leftPrograms.parse(only(frames, "the programs it left"));
+          return { done, pids: [told.child, told.grandchild] };
+        },
+        cancel: () => run.end(),
         left,
         names,
-        pids,
         lifelines,
         killLeader: () => tree.killLeader(),
       };
@@ -142,11 +153,6 @@ ${keep};
         await lifelines.connected("unrelated");
         return { answers: () => lifelines.answers("unrelated") };
       }),
-    finished: (run: ReturnType<typeof startProcess>) =>
-      folders.wait(
-        folders.observe(run.done, "the run did not finish"),
-        "PROVIDER_RUN_DONE"
-      ),
     stopped: async (lifelines: TieredLifelineWatch, ...names: string[]) => {
       for (const name of names) await lifelines.closed(name);
     },

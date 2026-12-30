@@ -152,11 +152,13 @@ test("the owner picks the Lead's provider when creating an organization and late
   });
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  const { id: orgId, agents } = await createdOnScreen(owner, page, () =>
+  const {
+    id: orgId,
+    lead: { id: leadId },
+  } = await createdOnScreen(owner, page, () =>
     dialog.getByRole("button", { name: "만들기" }).click()
   );
   await expect(page).toHaveURL(`/orgs/${orgId}/chat`);
-  const leadId = agents.find((a) => a.role === "lead")!.id;
 
   await firstRunCompleted(owner, request, orgId);
   await openWithLiveEvents(owner, page, `/orgs/${orgId}/agents/${leadId}`);

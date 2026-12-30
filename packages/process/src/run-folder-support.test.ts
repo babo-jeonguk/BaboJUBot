@@ -27,9 +27,9 @@ const outer = testFolders({ tier: "quick" });
 it("removes the run folder at the owner's folder stage even when another release of the owner fails", async () => {
   const removed: string[] = [];
   const rounds = testedRoundsOn(outer, manualClock(), "quick", {
-    removeFolder: async (folder) => {
-      removed.push(folder);
-      await removeFolder(folder);
+    removeFolder: async (made) => {
+      removed.push(made);
+      await removeFolder(made);
     },
   });
   const failed = new Error("another release of the suite failed");

@@ -1,5 +1,6 @@
+import { present } from "@babojubot/contracts/testing";
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import {
   ControlMessageMalformed,
@@ -46,19 +47,27 @@ const transitionShape: Shape = {
   reject: (fields) => fields >= 1,
 };
 /** 아래 시험들은 종류별로 줄을 골라 만들어지므로, 한 종류를 지우거나 이름을 틀리면 그 사례의 시험이 실패 없이 사라진다. 그래서 빈 것을 따로 본다. */
-const offShape = (rows: string[][], shape: Shape) => ({
-  rows: rows
+const offShape = (table: string[][], shape: Shape) => ({
+  rows: table
     .filter(
-      ([kind, ...fields]) =>
-        kind === undefined ||
-        !Object.hasOwn(shape, kind) ||
-        !shape[kind]!(fields.length)
+      ([kind = "", ...fields]) =>
+        !Object.hasOwn(shape, kind) || shape[kind]?.(fields.length) !== true
     )
     .map((row) => row.join(" ")),
   emptyKinds: Object.keys(shape).filter(
-    (kind) => !rows.some(([each]) => each === kind)
+    (kind) => !table.some(([each]) => each === kind)
   ),
 });
+
+/** 그 종류의 줄마다, 자리로 칸을 읽는 함수. 없는 칸은 그 줄과 함께 알린다. */
+const cellsOf = (table: string[][], kind: string) =>
+  table
+    .filter(([each]) => each === kind)
+    .map(
+      (row) => (place: number) =>
+        present(row[place], `cell ${place} of the row "${row.join(" ")}"`)
+    );
+const textOf = (hex: string) => bytes(hex).toString("utf8");
 
 // 위 모양 확인이 빠진 종류와 모양 밖의 줄을 실제로 짚는지 본다(Rust 시험도 같은 사례를 본다).
 it("finds a kind with no rows and rows of an unknown kind or shape", () => {
@@ -96,30 +105,32 @@ describe("control channel framing", () => {
     });
   });
 
-  for (const [, message, encoded] of vectors.filter(
-    ([kind]) => kind === "ok"
-  )) {
-    const text = bytes(message!).toString("utf8");
+  for (const cell of cellsOf(vectors, "ok")) {
+    const text = textOf(cell(1));
+    const encoded = bytes(cell(2));
     it(`frames ${JSON.stringify(text)} and reads it back, whole or a byte at a time`, () => {
-      expect(encodeMessage(text)).toEqual(bytes(encoded!));
-      expect(new MessageReader().push(bytes(encoded!))).toEqual([text]);
+      expect(encodeMessage(text)).toEqual(encoded);
+      expect(new MessageReader().push(encoded)).toEqual([text]);
       const reader = new MessageReader();
       const read: string[] = [];
-      for (const byte of bytes(encoded!))
+      for (const byte of encoded)
         read.push(...reader.push(Buffer.from([byte])));
       expect(read).toEqual([text]);
     });
   }
 
-  for (const [, code, encoded] of vectors.filter(([kind]) => kind === "bad"))
-    it(`refuses ${JSON.stringify(bytes(encoded!).toString("latin1"))} with ${code}`, () => {
-      expect(() => new MessageReader().push(bytes(encoded!))).toThrow(
-        // 벡터의 코드가 틀리면 이 비교가 실패한다.
-        failureOf(ControlMessageMalformed, {
-          code: code as ControlMessageMalformed["code"],
-        })
-      );
+  for (const cell of cellsOf(vectors, "bad")) {
+    const code = cell(1);
+    const encoded = bytes(cell(2));
+    it(`refuses ${JSON.stringify(encoded.toString("latin1"))} with ${code}`, () => {
+      const read = vi.fn(() => new MessageReader().push(encoded));
+      expect(read).toThrow(ControlMessageMalformed);
+      // 벡터의 코드가 틀리면 이 비교가 실패한다.
+      expect(read.mock.results).toEqual([
+        { type: "throw", value: expect.objectContaining({ code }) },
+      ]);
     });
+  }
 
   // 실행기의 첫 메시지: 시작 시각과 부팅 식별자의 칸은 반드시 있다(값, 그 체제에 없음 `-`, 읽지 못한 까닭 `-:CODE`).
   const told = (cell: string): Told => {
@@ -128,20 +139,18 @@ describe("control channel framing", () => {
       ? { kind: "unread", code: cell.slice(2) }
       : { kind: "value", value: cell };
   };
-  for (const [, start, boot, line] of vectors.filter(
-    ([kind]) => kind === "hello"
-  )) {
-    const text = bytes(line!).toString("utf8");
+  for (const cell of cellsOf(vectors, "hello")) {
+    const text = textOf(cell(3));
     it(`reads the first message ${JSON.stringify(text)}`, () => {
       expect(readSupervisorLine(text)).toEqual({
         kind: "hello",
-        start: told(start!),
-        boot: told(boot!),
+        start: told(cell(1)),
+        boot: told(cell(2)),
       });
     });
   }
-  for (const [, line] of vectors.filter(([kind]) => kind === "old-hello")) {
-    const text = bytes(line!).toString("utf8");
+  for (const cell of cellsOf(vectors, "old-hello")) {
+    const text = textOf(cell(1));
     it(`reads ${JSON.stringify(text)} as another protocol's first message`, () => {
       expect(readSupervisorLine(text)).toEqual({
         kind: "other-protocol",
@@ -159,9 +168,10 @@ describe("control channel framing", () => {
   );
 
   // 끄기의 답 `left`: 이유 코드는 두 쪽이 이 벡터로 맞춘다.
-  const leftRows = vectors.filter(([kind]) => kind === "left");
-  for (const [, reason, line] of leftRows) {
-    const text = bytes(line!).toString("utf8");
+  const leftRows = cellsOf(vectors, "left");
+  for (const cell of leftRows) {
+    const reason = cell(1);
+    const text = textOf(cell(2));
     it(`reads the stop's answer ${JSON.stringify(text)}`, () => {
       expect(readSupervisorLine(text)).toMatchObject({
         kind: "left",
@@ -171,7 +181,7 @@ describe("control channel framing", () => {
     });
   }
   it("knows every reason the supervisor writes, and only those", () => {
-    expect(new Set(leftRows.map(([, reason]) => reason))).toEqual(
+    expect(new Set(leftRows.map((cell) => cell(1)))).toEqual(
       new Set(leftReasons)
     );
   });
@@ -191,28 +201,28 @@ describe("control channel framing", () => {
       detail: "2 (x)",
     });
   });
-  for (const [, place, pid, name, line] of vectors.filter(
-    ([kind]) => kind === "left-program"
-  )) {
-    const text = bytes(line!).toString("utf8");
+  for (const cell of cellsOf(vectors, "left-program")) {
+    const [place, pid, name] = [cell(1), cell(2), cell(3)];
+    const text = textOf(cell(4));
     it(`reads the program left ${JSON.stringify(text)}`, () => {
       expect(readSupervisorLine(text)).toEqual({
         kind: "left-program",
         place,
         pid: Number(pid),
-        ...(name !== "-" && { name: bytes(name!).toString("utf8") }),
+        ...(name !== "-" && { name: textOf(name) }),
       });
     });
   }
-  const endedRows = vectors.filter(([kind]) => kind === "ended");
-  for (const [, steps, line] of endedRows) {
-    const text = bytes(line!).toString("utf8");
+  const endedRows = cellsOf(vectors, "ended");
+  for (const cell of endedRows) {
+    const steps = cell(1);
+    const text = textOf(cell(2));
     it(`reads the stop's answer ${JSON.stringify(text)}`, () => {
       expect(readSupervisorLine(text)).toEqual({
         kind: "ended",
         ...(steps !== "-" && {
           failed: {
-            steps: steps!.split(","),
+            steps: steps.split(","),
             detail: text.slice(text.indexOf(": ") + 2),
           },
         }),
@@ -222,9 +232,7 @@ describe("control channel framing", () => {
   it("knows every failed step the supervisor writes, and only those", () => {
     expect(
       new Set(
-        endedRows.flatMap(([, steps]) =>
-          steps === "-" ? [] : steps!.split(",")
-        )
+        endedRows.flatMap((cell) => (cell(1) === "-" ? [] : cell(1).split(",")))
       )
     ).toEqual(new Set(stepFailures));
   });
@@ -315,12 +323,12 @@ describe("control channel order", () => {
     });
   });
 
-  for (const [, phase, event, next] of table.filter(
-    ([kind]) => kind === "transition"
-  ))
+  for (const cell of cellsOf(table, "transition")) {
+    const [phase, event, next] = [cell(1), cell(2), cell(3)];
     it(`goes from ${phase} to ${next} on ${event}`, () => {
-      expect(nextPhase(phase!, event!)).toBe(next);
+      expect(nextPhase(phase, event)).toBe(next);
     });
+  }
 
   const run = (events: string[]) =>
     events.reduce<string | undefined>(
@@ -329,7 +337,7 @@ describe("control channel order", () => {
       "hello"
     );
   for (const [kind, ...events] of table.filter(
-    ([kind]) => kind === "accept" || kind === "reject"
+    ([each]) => each === "accept" || each === "reject"
   ))
     it(`${kind}s ${events.join(" → ")}`, () => {
       if (kind === "accept") expect(run(events)).toBeDefined();

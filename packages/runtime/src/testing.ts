@@ -1,6 +1,12 @@
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { OrgToolName, RuntimeAdapter } from "@babojubot/contracts";
+import type {
+  CredentialRelayEndpoint,
+  OrgToolName,
+  RuntimeAdapter,
+} from "@babojubot/contracts";
 import { z } from "zod";
+import type { RelayGrantScope } from "./providers/credential-relay.ts";
 import {
   createScriptedRuntime,
   type FakeProviderSettings,
@@ -29,8 +35,29 @@ export const runMountsIn = (text: string): string[][] =>
   dockerArgsIn(text)
     .filter((args) => args.includes("run"))
     .map((args) =>
-      args.flatMap((arg, i) => (arg === "--mount" ? [args[i + 1]!] : []))
+      args.flatMap((arg, i) =>
+        arg === "--mount"
+          ? [present(args[i + 1], "the place after --mount")]
+          : []
+      )
     );
+
+/** 연결은 중계의 받는 쪽만 알린다. 시험이 그 중계에서 권한을 직접 내어 토큰만 받는다. */
+export function grantedToken(
+  relay: CredentialRelayEndpoint,
+  scope: RelayGrantScope,
+  what: string
+): string {
+  if (!("grant" in relay) || typeof relay.grant !== "function")
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_KIND",
+      what,
+      expected: "a relay that grants",
+      actual: Object.keys(relay).join(),
+    });
+  const granted: unknown = Reflect.apply(relay.grant, relay, [scope]);
+  return z.object({ token: z.string() }).parse(granted).token;
+}
 
 /** 검사가 `execute`를 직접 쓰는 adapter에 붙인다. 가짜 프로바이더의 실행을 쓰지 않으므로 끼워 넣기는 늘 거절된다. */
 export function fakeDeclarations(

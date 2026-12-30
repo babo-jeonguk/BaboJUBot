@@ -16,14 +16,16 @@ import type { PlannedAction, PlannedStep } from "../swap-race-support.ts";
 import "./hooks.ts";
 import {
   fileOperations,
-  plannedActions,
+  plannedFileActions,
   watchOperations,
   type FileOperation,
 } from "./operations.ts";
 
 const isOperations = isListOf(isOneOf(...fileOperations));
 const isAction = (value: unknown): value is PlannedAction =>
-  isFilledListOf(isText)(value) && isOneOf(...plannedActions)(value[0]);
+  isFilledListOf(isText)(value) &&
+  (isOneOf(...plannedFileActions)(value[0]) ||
+    (value[0] === "exec" && value.length > 1));
 const isStep: Is<PlannedStep> = isObjectOf({
   on: isOperations,
   when: isOneOf("before", "after"),
@@ -34,28 +36,31 @@ const isStep: Is<PlannedStep> = isObjectOf({
   actions: isMaybe(isListOf(isAction)),
   fails: isMaybe(isText),
 });
-const steps = readJson(process.env.PLAN ?? "", isListOf(isStep)).map(
+const steps = readJson(process.env.PLAN ?? "", isListOf(isStep), "PLAN").map(
   (step) => ({ ...step, seen: 0 })
 );
 
-function act([operation, ...args]: PlannedAction) {
-  switch (operation) {
-    case "exec":
-      return execFileSync(args[0]!, args.slice(1), {
-        timeout: 10_000,
-        killSignal: "SIGKILL",
-      });
+function act(action: PlannedAction) {
+  switch (action[0]) {
+    case "exec": {
+      const [, program, ...args] = action;
+      execFileSync(program, args, { timeout: 10_000, killSignal: "SIGKILL" });
+      return;
+    }
     case "linkSync":
     case "mkdirSync":
     case "renameSync":
     case "symlinkSync":
     case "unlinkSync":
     case "writeFileSync": {
-      const run = fs[operation] as (...args: string[]) => unknown;
-      return run(...args);
+      const [operation, ...args] = action;
+      Reflect.apply(fs[operation], fs, args);
     }
   }
 }
+
+/** 그 작업이 실패할 오류. */
+const planned = (code: string) => Object.assign(new Error(code), { code });
 
 function due(step: (typeof steps)[number], target: unknown) {
   if (step.name !== undefined && target !== step.name) return false;
@@ -72,8 +77,7 @@ const at =
       if (step.when !== when || !step.on.includes(on) || !due(step, target))
         continue;
       for (const action of step.actions ?? []) act(action);
-      if (step.fails !== undefined)
-        throw Object.assign(new Error(step.fails), { code: step.fails });
+      if (step.fails !== undefined) throw planned(step.fails);
     }
   };
 

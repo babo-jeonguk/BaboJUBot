@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { hasErrorCode, type RuntimeAdapter } from "@babojubot/contracts";
 // 이 파일을 부르는 경계 대역이 "@babojubot/process"를 갈음하므로 그 입구의 값은 대역이 받은 진짜 모듈에서 읽는다(여기서 읽으면 모듈 읽기가 서로를 기다린다).
 import type { LaunchedTree, TreeStopFailure } from "@babojubot/process";
@@ -48,16 +49,16 @@ export function owningLaunchTree<
     launchTree: (...args: never[]) => StoppableTree;
     TreeStopFailure: typeof TreeStopFailure;
   },
->(real: P): P {
+>(real: P) {
   boundary = true;
-  const launchTree = ((...args: Parameters<P["launchTree"]>) => {
+  const launchTree = (...args: Parameters<P["launchTree"]>) => {
     if (!treeOwner)
       throw new ProviderOwnershipFailure({ code: "NO_TREE_OWNER" });
     return treeOwner(() => real.launchTree(...args), {
       stopMs: reportAfter(treeStopMs),
       TreeStopFailure: real.TreeStopFailure,
     });
-  }) as P["launchTree"];
+  };
   return { ...real, launchTree };
 }
 
@@ -100,12 +101,26 @@ type OwnedAdapter = Omit<
   steer?: OwnedCall<NonNullable<RuntimeAdapter["steer"]>>;
 };
 
-export type OwnedProvider<T extends Provider> = {
+/** 끝 상한을 준 호출은 그 연결에 있다. 없으면 맡길 때 던진다(`CALL_MISSING`). 상한이 여럿 중 하나면 모두에 있는 호출만 친다. */
+type Limited<L extends CallLimits> = {
+  [K in LimitedCall]: [L] extends [{ [P in K]: number }] ? K : never;
+}[LimitedCall];
+
+export type OwnedProvider<
+  T extends Provider,
+  L extends CallLimits = CallLimits,
+> = {
   [K in keyof T]: K extends "adapter"
-    ? OwnedAdapter
+    ? OwnedAdapter & {
+        [C in Extract<Limited<L>, keyof OwnedAdapter>]-?: NonNullable<
+          OwnedAdapter[C]
+        >;
+      }
     : K extends "listModels"
       ? OwnedCall<T[K]>
       : T[K];
+} & {
+  [C in Extract<Limited<L>, "listModels">]-?: OwnedCall<NonNullable<T[C]>>;
 };
 
 /**
@@ -185,6 +200,7 @@ type LimitedCall = "precompact" | "listModels" | "steer";
 
 type ProviderOwnershipDetail =
   | { code: "NO_CALL_LIMIT"; call: LimitedCall }
+  | { code: "CALL_MISSING"; call: LimitedCall }
   | { code: "RUN_BROKEN" }
   | { code: "NO_TREE_OWNER" }
   | { code: "TREE_OWNER_ALREADY_ATTACHED" }
@@ -196,6 +212,8 @@ function providerOwnershipMessage(detail: ProviderOwnershipDetail) {
   switch (detail.code) {
     case "NO_CALL_LIMIT":
       return `the provider has ${detail.call} but no end limit was given for it (CallLimits.${detail.call})`;
+    case "CALL_MISSING":
+      return `an end limit was given for ${detail.call} but the provider has no ${detail.call}`;
     case "RUN_BROKEN":
       return "the run attempt ended without confirming that its programs and their cleanup ended (broken); its folder is kept";
     case "NO_TREE_OWNER":
@@ -243,16 +261,16 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
   const sceneCalls = callArming<{ scene: TreeScene; calls: unknown[][] }>();
   const ownLaunchedTree = <T extends StoppableTree>(
     launch: () => T,
-    { stopMs, TreeStopFailure }: TreeStop,
+    treeStop: TreeStop,
     { expectStop, launched, failProductStop, stopFailure }: TreeScene,
     calls: unknown[][] = []
   ): T => {
     const tree = face.held(
       launch,
-      async (launched, wait) => {
+      async (held, wait) => {
         try {
           await wait(
-            launched.stop(),
+            held.stop(),
             "PROVIDER_TREE_STOP",
             "the launched tree to stop"
           );
@@ -264,7 +282,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
         }
       },
       "a launched tree, by its real stop",
-      stopMs
+      treeStop.stopMs
     );
     launched?.(tree);
     if (!failProductStop) return tree;
@@ -275,7 +293,7 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
         if (failProductStop === "after-stopping") await tree.stop(...received);
         if (stopFailure) throw stopFailure;
         // 실제 끄기가 남은 프로그램을 알릴 때와 같은 모양이다(@babojubot/process `supervised.ts`).
-        throw new TreeStopFailure(
+        throw new treeStop.TreeStopFailure(
           "TREE_LEFT",
           "programs of this tree did not end (left: 1 (the tree did not end))",
           {
@@ -391,25 +409,31 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
     (signal: AbortSignal) =>
       ownCall(signal, (joined) => listModels(joined), listModelsMs);
   /** 몸은 어느 연결이든 같은 일을 하므로 형 매개변수 없이 쓰고, 이 선언이 부른 쪽에 그 연결의 형을 돌려준다. */
-  function ownProvider<T extends Provider>(
+  function ownProvider<T extends Provider, L extends CallLimits>(
     provider: T,
-    limits: CallLimits
-  ): OwnedProvider<T>;
-  function ownProvider(
-    provider: Provider,
-    limits: CallLimits
-  ): {
-    adapter: OwnedAdapter;
-    listModels?: (signal: AbortSignal) => Acquiring<unknown>;
-  } {
+    limits: L
+  ): OwnedProvider<T, L>;
+  function ownProvider(provider: Provider, limits: CallLimits): object {
     const { adapter, listModels, ...rest } = provider;
-    return {
+    const { precompact, steer } = adapter;
+    for (const { call, given } of [
+      { call: "precompact", given: precompact },
+      { call: "listModels", given: listModels },
+      { call: "steer", given: steer },
+    ] as const)
+      if (limits[call] !== undefined && given === undefined)
+        throw new ProviderOwnershipFailure({ code: "CALL_MISSING", call });
+    const owned: {
+      adapter: OwnedAdapter;
+      listModels?: (signal: AbortSignal) => Acquiring<unknown>;
+    } = {
       ...rest,
       adapter: ownAdapter(adapter, limits),
       ...(listModels && {
         listModels: ownList(listModels, limitOf(limits, "listModels")),
       }),
     };
+    return owned;
   }
   /**
    * 정리는 입력을 닫고, 끄기 유예가 가짜 시계(`clock`) 위면 그 타이머까지 시계를 옮긴 뒤 `done`을 `endMs` 안에서 기다린다.
@@ -476,10 +500,20 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       cap?: number;
     } = {}
   ) => {
-    let run!: T;
+    let begun: { run: T } | { failure: unknown } | undefined;
+    const begin = () => {
+      try {
+        const run = start();
+        begun = { run };
+        return run;
+      } catch (failure) {
+        begun = { failure };
+        throw failure;
+      }
+    };
     const finished = face.call(
       async (stop) => {
-        run = start();
+        const run = begin();
         stop.addEventListener("abort", () => ending(run, clock), {
           once: true,
         });
@@ -489,7 +523,10 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
       cap,
       "run attempt"
     );
-    return { run, finished };
+    const attempt = present(begun, "the run attempt, begun or refused");
+    // 시작하지 못한 까닭은 본문이 바로 받는다: 정리가 알리는 `finished`의 거절보다 먼저 보인다.
+    if ("failure" in attempt) throw attempt.failure;
+    return { run: attempt.run, finished };
   };
   /** `done`은 끝의 증거가 아니므로 판정하지 않고, 트리의 끝은 경계 대역이 맡은 실제 끄기가 확인한다(`treeScene`). 대역이 없는 파일에서는 던진다. */
   const ownBrokenRun = <
@@ -539,11 +576,11 @@ function ownershipOn(face: OwnerFace, arming: TieredArmingOwner) {
     ownCall,
     ownProvider,
     /** 시험 파일은 가져온 factory를 이것으로 한 번 묶어 쓰므로, 시험 표나 연결 설정에 값으로 넘긴 factory로 만든 연결도 정리에서 빠지지 않는다. */
-    owning<A extends unknown[], T extends Provider>(
+    owning<A extends unknown[], T extends Provider, L extends CallLimits>(
       create: (...args: A) => T,
-      limits: CallLimits
+      limits: L
     ) {
-      return (...args: A): OwnedProvider<T> =>
+      return (...args: A): OwnedProvider<T, L> =>
         ownProvider(create(...args), limits);
     },
   };

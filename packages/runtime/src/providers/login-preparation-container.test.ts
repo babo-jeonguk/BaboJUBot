@@ -1,7 +1,7 @@
-import { createLateWork } from "@babojubot/process";
+import { only, present } from "@babojubot/contracts/testing";
+import { createLateWork, listeningAddress } from "@babojubot/process";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import http from "node:http";
-import type net from "node:net";
 import path from "node:path";
 import type { Execution, RunRequest } from "@babojubot/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +11,6 @@ import { fixtureFile, runtimeFakes } from "./fake-programs-support.ts";
 import { createAntigravityProvider } from "./antigravity.ts";
 import { createCodexProvider } from "./codex.ts";
 import type { ContainerSettings } from "./container.ts";
-import type { CredentialRelay } from "./credential-relay.ts";
 import {
   request,
   antigravityCallLimits,
@@ -33,7 +32,8 @@ import {
   resetDoubles,
   resetGate,
   setRefusal,
-  spawned,
+  commandsOf,
+  launches,
 } from "./login-preparation-doubles-support.ts";
 import { connectionFolders } from "./folders.ts";
 
@@ -209,7 +209,7 @@ async function relayedSetup(connection: (typeof connections)[number]) {
       { port: 0, host: "127.0.0.1" },
       "a mock server"
     );
-    return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    return `http://127.0.0.1:${listeningAddress(server).port}`;
   };
   const upstreamSeen: (string | undefined)[] = [];
   const upstream = await listen((req, res) => {
@@ -224,7 +224,7 @@ async function relayedSetup(connection: (typeof connections)[number]) {
     relay: { upstream, verified: true },
   });
   const provider = providers.ownProvider(created, connection.limits);
-  const relay = provider.credentialRelay as CredentialRelay;
+  const relay = present(provider.credentialRelay, "the credential relay");
   const grants = () => grantsOf(relay);
   const handed: { onHanded?: () => void } = {};
   const relayUrl = await listen((req, res) => {
@@ -290,14 +290,14 @@ describe.each(connections)("$name", (connection) => {
       );
       await folders.wait(held.arrived, "LOGIN_PREP_CONTAINER_HOLD");
       const attemptFile = held.entered();
-      expect(env.grants()).toHaveLength(1);
-      expect(await env.relayStatus(env.grants()[0]!)).toBe(403);
+      const grant = only(env.grants(), "the grant of the run");
+      expect(await env.relayStatus(grant)).toBe(403);
       cancel.abort();
       held.release();
       const result = await folders.within(running, "PROVIDER_EXECUTE");
       expect(result.stopReason).toBe("cancelled");
-      expect(spawned).toEqual([]);
-      expect(await env.relayStatus(env.grants()[0]!)).toBe(401);
+      expect(launches).toEqual([]);
+      expect(await env.relayStatus(grant)).toBe(401);
       expect(
         await folders.step("LOGIN_PREP_CONTAINER_IO", () =>
           orIfMissing(
@@ -314,7 +314,7 @@ describe.each(connections)("$name", (connection) => {
           ""
         )
       );
-      expect(left).not.toContain(env.grants()[0]!);
+      expect(left).not.toContain(grant);
       expect(
         await folders.step("LOGIN_PREP_CONTAINER_IO", () =>
           readFile(env.original, "utf8")
@@ -329,9 +329,9 @@ describe.each(connections)("$name", (connection) => {
         "PROVIDER_EXECUTE"
       );
       // 정리의 docker 명령(rm·inspect)도 공용 실행으로 띄우므로, 실행 시도를 띄운 docker run만 센다.
-      expect(spawned.filter((command) => command.includes("run"))).toHaveLength(
-        1
-      );
+      expect(
+        commandsOf(launches).filter((command) => command.includes("run"))
+      ).toHaveLength(1);
     }
   );
 
@@ -355,8 +355,8 @@ describe.each(connections)("$name", (connection) => {
         path.dirname(env.connectionPlace),
       ]);
       const [mounts] = await env.runMounts();
-      const sources = (mounts ?? []).map(
-        (mount) => /source=([^,]+)/.exec(mount)![1]!
+      const sources = (mounts ?? []).map((mount) =>
+        present(/source=([^,]+)/.exec(mount)?.[1], "the source of the mount")
       );
       expect(
         sources.filter((source) => insideFolder(env.folder, source))

@@ -4,6 +4,7 @@ import {
   orgToolNames,
   type InitialResearchProposal,
 } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
 import { describe, expect, it } from "vitest";
 import {
   availableOrgTools,
@@ -11,6 +12,7 @@ import {
   checkToolCall,
   planApprovalDecision,
 } from "./approval.ts";
+import { accepted } from "./accepted-support.ts";
 import type { HarnessLibraryContents } from "./harness.ts";
 
 const connections = () => [
@@ -190,32 +192,32 @@ describe("planApprovalDecision", () => {
     workerDefault: { provider: "fake-2", model: "fake-2-mini" },
     connections: connections(),
   };
-  const decide = (input: Parameters<typeof planApprovalDecision>[1]) => {
-    const plan = planApprovalDecision(approval, input, awaiting, source);
-    if (typeof plan === "string") throw new Error(plan);
-    return plan;
-  };
+  const decide = (input: Parameters<typeof planApprovalDecision>[1]) =>
+    accepted(planApprovalDecision(approval, input, awaiting, source));
 
   it("approves into research with one worker per head, each owning separate copies", () => {
     const plan = decide({ decision: "approve" });
     expect(plan.status).toBe("approved");
     expect(plan.stage).toBe("researching");
     expect(plan.workers.map((w) => w.name)).toEqual(["연구원 1", "연구원 2"]);
-    const [a, b] = plan.workers;
     // 함께 들어와도 팀 순서가 들어온 시각에 남아 홈 자리가 이름과 상관없이 정해진다.
-    expect(Date.parse(a!.createdAt)).toBeLessThan(Date.parse(b!.createdAt));
-    const copiesOf = (id: string) =>
-      plan.copies.filter((c) => c.agentId === id);
-    expect(copiesOf(a!.id).map((c) => c.path)).toEqual([
-      "AGENTS.md",
-      "SOUL.md",
-    ]);
-    expect(copiesOf(a!.id).map((c) => c.kind)).toEqual(["role", "soul"]);
+    const entered = plan.workers.map((w) => Date.parse(w.createdAt));
+    expect(present(entered[0], "the first worker's time")).toBeLessThan(
+      present(entered[1], "the second worker's time")
+    );
+    const own = [
+      { path: "AGENTS.md", kind: "role", content: "AGENTS.md 내용" },
+      { path: "SOUL.md", kind: "soul", content: "SOUL.md 내용" },
+    ];
+    expect(
+      plan.workers.map((w) =>
+        plan.copies
+          .filter((c) => c.agentId === w.id)
+          .map(({ path, kind, content }) => ({ path, kind, content }))
+      )
+    ).toEqual([own, own]);
     const ids = plan.copies.map((c) => c.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(copiesOf(a!.id).map((c) => c.content)).toEqual(
-      copiesOf(b!.id).map((c) => c.content)
-    );
     expect(plan.template).toMatchObject({
       organizationId: "org-1",
       approvalId: "approval-1",
@@ -253,7 +255,7 @@ describe("planApprovalDecision", () => {
       }))
     );
     // 요청(Lead 제안)은 그대로다.
-    expect(approval.proposal.team[0]!.choice).toEqual({
+    expect(approval.proposal.team[0]?.choice).toEqual({
       provider: "fake",
       model: "fake-large",
     });
@@ -271,19 +273,20 @@ describe("planApprovalDecision", () => {
       },
       ...connections().slice(1),
     ];
-    const plan = planApprovalDecision(
-      approval,
-      {
-        decision: "approve",
-        choices: [
-          { provider: "fake", model: "fake-large" },
-          { provider: "fake-2", model: "fake-2-mini" },
-        ],
-      },
-      { ...awaiting, connections: listsWithoutLead },
-      source
+    const plan = accepted(
+      planApprovalDecision(
+        approval,
+        {
+          decision: "approve",
+          choices: [
+            { provider: "fake", model: "fake-large" },
+            { provider: "fake-2", model: "fake-2-mini" },
+          ],
+        },
+        { ...awaiting, connections: listsWithoutLead },
+        source
+      )
     );
-    if (typeof plan === "string") throw new Error(plan);
     expect(plan.workers.map((w) => w.model)).toEqual([
       "fake-large",
       "fake-2-mini",
@@ -318,18 +321,19 @@ describe("planApprovalDecision", () => {
 
   it("names the team apart from every agent already in the organization", () => {
     // Lead를 작업자 이름 모양으로 바꾼 뒤 팀을 승인해도 이름이 겹치지 않는다.
-    const plan = planApprovalDecision(
-      approval,
-      { decision: "approve" },
-      {
-        stage: "awaiting_approval",
-        agentNames: ["연구원 1"],
-        workerDefault: { provider: "fake-2", model: "fake-2-mini" },
-        connections: connections(),
-      },
-      source
+    const plan = accepted(
+      planApprovalDecision(
+        approval,
+        { decision: "approve" },
+        {
+          stage: "awaiting_approval",
+          agentNames: ["연구원 1"],
+          workerDefault: { provider: "fake-2", model: "fake-2-mini" },
+          connections: connections(),
+        },
+        source
+      )
     );
-    if (typeof plan === "string") throw new Error(plan);
     expect(plan.workers.map((w) => w.name)).toEqual(["연구원 2", "연구원 3"]);
   });
 
@@ -367,11 +371,8 @@ describe("planApprovalDecision", () => {
         completionCriteriaProposed: true,
       },
     };
-    const plan = (input: Parameters<typeof planApprovalDecision>[1]) => {
-      const p = planApprovalDecision(proposed, input, awaiting, source);
-      if (typeof p === "string") throw new Error(p);
-      return p;
-    };
+    const plan = (input: Parameters<typeof planApprovalDecision>[1]) =>
+      accepted(planApprovalDecision(proposed, input, awaiting, source));
     const approved = plan({ decision: "approve" });
     expect(approved.completionCriteria).toBe("Lead 기준");
     expect(approved.event.payload).toMatchObject({
@@ -386,19 +387,15 @@ describe("planApprovalDecision", () => {
 });
 
 describe("buildInitialResearchProposal", () => {
+  const role = () => ({
+    agent: "worker" as const,
+    label: "연구원",
+    skills: [],
+    files: [],
+    heartbeatMinutes: 60,
+  });
   const library = (): HarnessLibraryContents => ({
-    roles: new Map([
-      [
-        "researcher",
-        {
-          agent: "worker",
-          label: "연구원",
-          skills: [],
-          files: [],
-          heartbeatMinutes: 60,
-        },
-      ],
-    ]),
+    roles: new Map([["researcher", role()]]),
     templates: new Map([
       [
         "basic-research",
@@ -424,28 +421,32 @@ describe("buildInitialResearchProposal", () => {
 
   it("fixes each team line's provider and model, the worker default when the Lead left it out", () => {
     const base = library();
-    const built = buildInitialResearchProposal(
-      { goal: "목표", completionCriteria: "사용자 기준" },
-      {
-        ...input,
-        team: [
-          { role: "researcher", count: 1 },
-          { role: "analyst", count: 2, provider: "fake", model: "fake-large" },
-          { role: "writer", count: 1, provider: "fake" },
-        ],
-      },
-      {
-        ...base,
-        roles: new Map([
-          ...base.roles,
-          ...["analyst", "writer"].map(
-            (name) => [name, base.roles.get("researcher")!] as const
-          ),
-        ]),
-      },
-      { workerDefault, connections: connections() }
+    const built = accepted(
+      buildInitialResearchProposal(
+        { goal: "목표", completionCriteria: "사용자 기준" },
+        {
+          ...input,
+          team: [
+            { role: "researcher", count: 1 },
+            {
+              role: "analyst",
+              count: 2,
+              provider: "fake",
+              model: "fake-large",
+            },
+            { role: "writer", count: 1, provider: "fake" },
+          ],
+        },
+        {
+          ...base,
+          roles: new Map([
+            ...base.roles,
+            ...["analyst", "writer"].map((name) => [name, role()] as const),
+          ]),
+        },
+        { workerDefault, connections: connections() }
+      )
     );
-    if (typeof built === "string") throw new Error(built);
     expect(built.team.map((m) => m.choice)).toEqual([
       workerDefault,
       { provider: "fake", model: "fake-large" },

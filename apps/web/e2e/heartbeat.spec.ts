@@ -14,7 +14,7 @@ test("the owner turns an agent's heartbeat on, changes its interval, sees the ne
   const org = await createdOrganization(owner, page.request, {
     name: "heartbeat E2E 조직",
   });
-  const leadId = org.agents.find((a) => a.role === "lead")!.id;
+  const leadId = org.lead.id;
   const path = `/orgs/${org.id}/agents/${leadId}`;
   await openWithLiveEvents(owner, page, path);
   const other = await context.newPage();

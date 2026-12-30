@@ -1,3 +1,4 @@
+import { only, present } from "@babojubot/contracts/testing";
 import {
   lstat,
   mkdir,
@@ -25,11 +26,11 @@ import {
   realClock,
   type Clock,
   createLateWork,
+  listeningAddress,
 } from "@babojubot/process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import http from "node:http";
-import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -97,7 +98,6 @@ import {
 import { relaySockets } from "./relay.ts";
 import {
   closedOrigin,
-  required,
   attachedRelayHub,
   fixedPolicyRelayHub,
   request,
@@ -121,7 +121,6 @@ import {
 } from "./end-limits-support.ts";
 import { probeTimeoutMs } from "./process.ts";
 import { startProcess } from "./start-process.ts";
-import type { CredentialRelay } from "./credential-relay.ts";
 import {
   failureOf,
   sameAs,
@@ -148,7 +147,11 @@ import { cleanupList } from "./cleanup-list.ts";
 import { connectionFolders } from "./folders.ts";
 
 /** 그 시험이 부른 호출의 문맥(`treeCalls`)에서만 갈음하고, 문맥 밖이면 실제로 돈다. */
-type TreeStub = { result: () => unknown; ran: unknown[][] };
+type RunTree = Parameters<typeof import("@babojubot/process").runTree>;
+type TreeStub = {
+  result: (...command: RunTree) => unknown;
+  ran: RunTree[];
+};
 const treeCalls = callArming<TreeStub>();
 vi.mock("@babojubot/process", async (importOriginal) => {
   const real = await importOriginal<typeof import("@babojubot/process")>();
@@ -158,17 +161,9 @@ vi.mock("@babojubot/process", async (importOriginal) => {
       const stub = treeCalls.current();
       if (!stub) return real.runTree(...args);
       stub.ran.push(args);
-      return Promise.resolve(stub.result());
+      return Promise.resolve(stub.result(...args));
     },
   };
-});
-const refusedLaunch = new TreeLaunchRefused({
-  code: "FOREIGN_MARKER",
-  variable: "X",
-  reason: "the marker is not ours",
-});
-const missingDocker = Object.assign(new Error("spawn docker ENOENT"), {
-  code: "ENOENT",
 });
 /** 상한에 닿아 끈 명령은 끈 이유와 트리를 끝낸 신호를 함께 가질 수 있어, 둘 다 남는지 본다. */
 const stoppedBySignal = () => ({
@@ -217,6 +212,9 @@ const opening = vi.hoisted(() => ({
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
+  const { beforeCall } = await import("@babojubot/contracts/testing");
+  const coded = (message: string, code: string) =>
+    Object.assign(new Error(message), { code });
   return {
     ...actual,
     rm: (...args: Parameters<typeof actual.rm>) => {
@@ -224,9 +222,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       if (!fault?.made.includes(String(args[0]))) return actual.rm(...args);
       fault.failedAt.push(String(args[0]));
       return Promise.reject(
-        Object.assign(new Error("EBUSY: resource busy or locked, rm"), {
-          code: "EBUSY",
-        })
+        coded("EBUSY: resource busy or locked, rm", "EBUSY")
       );
     },
     symlink: (...args: Parameters<typeof actual.symlink>) => {
@@ -235,26 +231,22 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         return actual.symlink(...args);
       refusal.refused.push(realPlace(String(args[1])));
       return Promise.reject(
-        Object.assign(new Error(`${refusal.code}: cannot link`), {
-          code: refusal.code,
-        })
+        coded(`${refusal.code}: cannot link`, refusal.code)
       );
     },
-    lstat: ((...args: Parameters<typeof actual.lstat>) => {
+    lstat: beforeCall(actual.lstat, ([file]) => {
       const before = opening.beforeNameCheck;
-      if (before && !before.ran && insideFolder(before.at, String(args[0]))) {
+      if (before && !before.ran && insideFolder(before.at, String(file))) {
         before.ran = true;
         before.run();
       }
-      return actual.lstat(...args);
-    }) as typeof actual.lstat,
+      return undefined;
+    }),
     open: (...args: Parameters<typeof actual.open>) => {
       const { missMain: miss, beforeWal: before } = opening;
       if (miss && miss.missed === 0 && insideFolder(miss.at, String(args[0]))) {
         miss.missed += 1;
-        return Promise.reject(
-          Object.assign(new Error("no such file"), { code: "ENOENT" })
-        );
+        return Promise.reject(coded("no such file", "ENOENT"));
       }
       if (before && !before.ran && insideFolder(before.at, String(args[0]))) {
         before.ran = true;
@@ -552,14 +544,28 @@ const leftBehind = (held: string) => {
   });
 `;
 };
-const runCall = (calls: Call[]) => {
-  const runs = calls.filter((c) => c.args.includes("run"));
-  expect(runs).toHaveLength(1);
-  return runs[0]!;
-};
-const valuesOf = (args: string[], flag: string) =>
-  args.flatMap((arg, i) => (arg === flag ? [args[i + 1]!] : []));
-const nameOf = (call: Call) => valuesOf(call.args, "--name")[0]!;
+const runCall = (calls: Call[]) =>
+  only(
+    calls.filter((c) => c.args.includes("run")),
+    "the docker run"
+  );
+const valuesOf = (args: readonly string[], flag: string) =>
+  args.flatMap((arg, i) =>
+    arg === flag ? [present(args[i + 1], `the value of ${flag}`)] : []
+  );
+const valueOf = (args: readonly string[], flag: string) =>
+  only(valuesOf(args, flag), `the ${flag} of the command`);
+const nameOf = (call: Call) => valueOf(call.args, "--name");
+/** 그 자리에 붙인 mount 하나. */
+const mountAt = (args: readonly string[], target: string) =>
+  only(
+    valuesOf(args, "--mount").filter((spec) =>
+      spec.includes(`target=${target},`)
+    ),
+    `the mount at ${target}`
+  );
+const sourceOf = (mount: string) =>
+  present(/source=([^,]+)/.exec(mount)?.[1], `the source of ${mount}`);
 const removed = (calls: Call[], name: string) =>
   calls.some((c) => c.args.includes("rm") && c.args.includes(name));
 const control = (signal = new AbortController().signal) => ({
@@ -627,6 +633,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     expect(labels).toContainEqual(
       expect.stringMatching(/^babojubot\.run=[0-9a-f-]{36}$/)
     );
+    const attemptFiles = path.dirname(valueOf(args, "--mcp-config"));
     const relayMount = valuesOf(args, "--mount").filter((m) =>
       m.includes("target=/run/babojubot,")
     );
@@ -646,7 +653,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
         `type=bind,source=${env.peerFolder},target=${env.peerFolder},readonly`,
         `type=bind,source=${home},target=${home}`,
         // 토큰이 든 이 실행 시도만의 파일 폴더(읽기만).
-        `type=bind,source=${realPlace(path.dirname(valuesOf(args, "--mcp-config")[0]!))},target=${path.dirname(valuesOf(args, "--mcp-config")[0]!)},readonly`,
+        `type=bind,source=${realPlace(attemptFiles)},target=${attemptFiles},readonly`,
       ].sort()
     );
     expect(args.join(" ")).not.toMatch(/docker\.sock|--volume|-v /);
@@ -663,7 +670,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       ANTHROPIC_BASE_URL: `${closedOrigin}/api/relay/claude`,
       BABOJUBOT_PERSONAL: env.personal,
     });
-    expect(run.env!.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^[\w-]{43}$/);
+    expect(run.env?.CLAUDE_CODE_OAUTH_TOKEN).toMatch(/^[\w-]{43}$/);
     expect(JSON.stringify(run.env)).not.toContain("synthetic-login");
     expect(run.env).not.toHaveProperty("BABOJUBOT_VENV");
     for (const name of [
@@ -698,15 +705,15 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     expect(result.stopReason).toBe("completed");
     const run = runCall(await env.calls());
     const home = path.join(env.root, "providers/claude");
-    const config = valuesOf(run.args, "--mcp-config")[0]!;
+    const config = valueOf(run.args, "--mcp-config");
     expect(folderHolds(home, config)).toBe(false);
     const attempt = path.dirname(config);
     expect(valuesOf(run.args, "--mount")).toContain(
       `type=bind,source=${realPlace(attempt)},target=${attempt},readonly`
     );
-    expect(
-      path.dirname(valuesOf(run.args, "--append-system-prompt-file")[0]!)
-    ).toBe(attempt);
+    expect(path.dirname(valueOf(run.args, "--append-system-prompt-file"))).toBe(
+      attempt
+    );
     // 끝나면 그 폴더를 지운다.
     expect(
       await folders.rejection(
@@ -972,14 +979,16 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     // 남은 컨테이너가 실행 시도 폴더를 아직 쓴다. 중계 폴더는 중계를 닫으며 지웠다.
     const records = path.join(env.root, "providers", "claude", "processes");
     const names = await folders.step("CONTAINER_IO", () => readdir(records));
-    const runs = names.filter((file) => file.endsWith(".json"));
-    expect(runs).toHaveLength(1);
+    const record = only(
+      names.filter((file) => file.endsWith(".json")),
+      "the run's record"
+    );
     const { folders: used } = z
       .object({ folders: z.array(z.string()) })
       .parse(
         JSON.parse(
           await folders.step("CONTAINER_IO", () =>
-            readFile(path.join(records, runs[0]!), "utf8")
+            readFile(path.join(records, record), "utf8")
           )
         )
       );
@@ -1097,7 +1106,7 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       container: env.container,
     });
     const result = await folders.within(
-      required(provider.adapter, "precompact")(
+      present(provider.adapter.precompact, "the compaction of Claude")(
         {
           session: {
             id: "session-one",
@@ -1169,11 +1178,11 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
       "PROVIDER_EXECUTE"
     );
     expect(result.stopReason).toBe("completed");
-    expect(fault.made).toHaveLength(1);
-    expect([...new Set(fault.failedAt)]).toEqual(fault.made);
-    const attempt = realPlace(fault.made[0]!);
+    const made = only(fault.made, "the folder of the run");
+    expect([...new Set(fault.failedAt)]).toEqual([made]);
+    const attempt = realPlace(made);
     const sources = valuesOf(runCall(await env.calls()).args, "--mount").map(
-      (mount) => /source=([^,]+)/.exec(mount)![1]!
+      sourceOf
     );
     expect(sources.filter((source) => insideFolder(attempt, source))).toEqual([
       path.join(attempt, "auth.json"),
@@ -1214,7 +1223,10 @@ describe("an isolated attempt", needs("docker-isolation"), () => {
     expect(run.args).not.toContain("--publish");
     expect(run.env).toMatchObject({ BABOJUBOT_INBOUND_PORT: "4096" });
     // 이 실행 시도만의 설정 폴더는 조직의 제품 폴더 밖에 있고, 이 컨테이너에 읽기로만 들어간다.
-    const attempt = run.env!.OPENCODE_CONFIG_DIR!;
+    const attempt = present(
+      run.env?.OPENCODE_CONFIG_DIR,
+      "the config folder of the run"
+    );
     expect(folderHolds(path.join(env.root, "providers"), attempt)).toBe(false);
     expect(valuesOf(run.args, "--mount")).toContain(
       `type=bind,source=${realPlace(attempt)},target=${attempt},readonly`
@@ -1476,11 +1488,13 @@ describe(
         ).toEqual([{ sources, holding: [] }]);
         // 치운 로그인은 버리지 않고 이 컴퓨터만 쓰는 연결 폴더에 남긴다.
         const kept = path.join(connection, "set-aside");
-        const names = await folders.step("CONTAINER_IO", () => readdir(kept));
-        expect(names).toHaveLength(1);
+        const name = only(
+          await folders.step("CONTAINER_IO", () => readdir(kept)),
+          "the login set aside"
+        );
         expect(
           await folders.step("CONTAINER_IO", () =>
-            readFile(path.join(kept, names[0]!), "utf8")
+            readFile(path.join(kept, name), "utf8")
           )
         ).toContain("left-in-organization");
       }
@@ -1539,9 +1553,11 @@ describe(
 );
 
 /** 모의 상류와, 조직 도구 listener처럼 `/api/relay/<연결>` 아래를 중계에 넘기는 서버. 중계는 상류 주소를 받은 뒤 만든다. */
-async function relayed(
+async function relayed<
+  P extends { credentialRelay?: { handle: http.RequestListener } },
+>(
   connectionId: string,
-  connect: (upstream: string) => { handle: http.RequestListener },
+  connect: (upstream: string) => P,
   options: { hold?: boolean } = {}
 ) {
   const seen: http.IncomingHttpHeaders[] = [];
@@ -1562,7 +1578,7 @@ async function relayed(
       { port: 0, host: "127.0.0.1" },
       what
     );
-    return `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    return `http://127.0.0.1:${listeningAddress(server).port}`;
   };
   const upstream = await listen((req, res) => {
     seen.push(req.headers);
@@ -1583,7 +1599,11 @@ async function relayed(
       answer.end("{}");
     }
   }, "the mock upstream");
-  const relay = connect(upstream);
+  const provider = connect(upstream);
+  const relay = present<P["credentialRelay"]>(
+    provider.credentialRelay,
+    `the credential relay of ${connectionId}`
+  );
   const tools = await listen((req, res) => {
     const prefix = `/api/relay/${connectionId}`;
     if (!req.url?.startsWith(prefix + "/")) {
@@ -1595,6 +1615,8 @@ async function relayed(
     relay.handle(req, res);
   }, "the organization tools listener");
   return {
+    provider,
+    relay,
     tools,
     seen,
     urls,
@@ -1611,6 +1633,9 @@ async function relayed(
     abandoned: firstClose.arrived,
   };
 }
+
+const authorizationIn = (headers: http.IncomingHttpHeaders) =>
+  headers.authorization;
 
 /** 시험이 중계에 직접 보낸 요청의 답 상태만 보고 본문은 버린다. */
 const relayAnswer = (url: string, init: RequestInit) =>
@@ -1639,9 +1664,8 @@ describe(
       );
       vi.stubEnv("ANTHROPIC_API_KEY", "api-key-secret");
       vi.stubEnv("BABOJUBOT_CLAUDE_PASS_ENV", "ANTHROPIC_API_KEY");
-      let provider!: ReturnType<typeof createClaudeProvider>;
       const network = await relayed("claude", (upstream) => {
-        provider = providerOwnership(folders).owning(
+        return providerOwnership(folders).owning(
           unownedClaudeProvider,
           claudeLimits
         )({
@@ -1649,18 +1673,18 @@ describe(
           container: env.container,
           relay: { upstream, verified: true },
         });
-        return required(provider, "credentialRelay");
       });
 
       const input = env.isolated();
       input.access = { ...input.access, toolsBaseUrl: network.tools };
       const result = await folders.within(
-        provider.adapter.execute(input, control()),
+        network.provider.adapter.execute(input, control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
-      expect(network.seen).toHaveLength(1);
-      expect(network.seen[0]!.authorization).toBe("Bearer synthetic-login");
+      expect(network.seen.map(authorizationIn)).toEqual([
+        "Bearer synthetic-login",
+      ]);
       const run = runCall(await env.calls());
       expect(JSON.stringify(run)).not.toMatch(/synthetic-login|api-key-secret/);
       expect(run.env).not.toHaveProperty("ANTHROPIC_API_KEY");
@@ -1669,7 +1693,7 @@ describe(
         await relayAnswer(`${network.tools}/api/relay/claude/v1/messages`, {
           method: "POST",
           headers: {
-            authorization: `Bearer ${run.env!.CLAUDE_CODE_OAUTH_TOKEN}`,
+            authorization: `Bearer ${present(run.env?.CLAUDE_CODE_OAUTH_TOKEN, "the grant of the run")}`,
           },
         })
       ).toBe(401);
@@ -1678,9 +1702,8 @@ describe(
 
     it("ends the run as failed with the reason when the relay cannot read the login, and the program's own retries never reach the model", async () => {
       const env = await setup(relayProgram());
-      let provider!: ReturnType<typeof createClaudeProvider>;
       const network = await relayed("claude", (upstream) => {
-        provider = providerOwnership(folders).owning(
+        return providerOwnership(folders).owning(
           unownedClaudeProvider,
           claudeLimits
         )({
@@ -1688,22 +1711,21 @@ describe(
           container: env.container,
           relay: { upstream, verified: true },
         });
-        return required(provider, "credentialRelay");
       });
 
       const input = env.isolated();
       input.access = { ...input.access, toolsBaseUrl: network.tools };
       const result = await folders.within(
-        provider.adapter.execute(input, control()),
+        network.provider.adapter.execute(input, control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
       expect(network.seen).toHaveLength(0);
-      expect(required(provider, "credentialRelay").failed()).toBe(true);
+      expect(network.relay.failed()).toBe(true);
       // 복구 전에는 새 실행 시도도 시작하지 않는다.
       const again = await folders.within(
-        provider.adapter.execute(env.isolated(), control()),
+        network.provider.adapter.execute(env.isolated(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(again.stopReason).toBe("failed");
@@ -1791,9 +1813,8 @@ describe(
         await io(() => mkdir(loginFolder, { recursive: true }));
       else
         await putFixtureFile(path.join(loginFolder, "auth.json"), login, 0o600);
-      let provider!: ReturnType<typeof createCodexProvider>;
       const network = await relayed("codex", (upstream) => {
-        provider = providerOwnership(folders).owning(
+        return providerOwnership(folders).owning(
           unownedCodexProvider,
           codexLimits
         )({
@@ -1807,13 +1828,12 @@ describe(
           ],
           ...limits,
         });
-        return required(provider, "credentialRelay");
       });
       const organization = env.homeOf("codex");
       const input = () => {
-        const request = env.isolated();
-        request.access = { ...request.access, toolsBaseUrl: network.tools };
-        return request;
+        const attempt = env.isolated();
+        attempt.access = { ...attempt.access, toolsBaseUrl: network.tools };
+        return attempt;
       };
       const seenSchema = z.looseObject({
         login: z.looseObject({ tokens: z.record(z.string(), z.string()) }),
@@ -1826,11 +1846,21 @@ describe(
           await readText(path.join(organization, "seen-auth.jsonl")),
           seenSchema
         );
-      const seen = async () => (await seenAll()).at(-1)!;
+      const seen = async () => {
+        const last = present(
+          (await seenAll()).at(-1),
+          "what the last program saw"
+        );
+        const grant = present(
+          last.login.tokens.access_token,
+          "the grant it saw"
+        );
+        return { ...last, grant };
+      };
       return {
         env,
         network,
-        provider: () => provider,
+        provider: network.provider,
         input,
         seen,
         seenAll,
@@ -1843,15 +1873,19 @@ describe(
       const t = await codexSetup();
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(t.network.urls).toEqual(["/responses"]);
-      expect(t.network.seen[0]!.authorization).toBe("Bearer real-access-token");
-      expect(t.network.seen[0]!["chatgpt-account-id"]).toBe("real-account");
+      expect(t.network.seen).toEqual([
+        expect.objectContaining({
+          authorization: "Bearer real-access-token",
+          "chatgpt-account-id": "real-account",
+        }),
+      ]);
       const seen = await t.seen();
-      const grant = seen.login.tokens.access_token!;
+      const { grant } = seen;
       expect(grant).not.toBe("real-access-token");
       expect(seen.login.tokens.refresh_token ?? "").toBe("");
       expect(seen.login.tokens.account_id).toBeUndefined();
@@ -1871,11 +1905,9 @@ describe(
       );
       // 조직 폴더는 그 조직의 모든 컨테이너에 들어가므로 빈 파일만 두고, 권한이 든 파일은 이 컨테이너에만 그 위에 읽기로 붙인다.
       const loginAt = path.join(t.organization, "auth.json");
-      const mount = valuesOf(run.args, "--mount").find((spec) =>
-        spec.includes(`target=${loginAt},`)
-      );
+      const mount = mountAt(run.args, loginAt);
       expect(mount).toMatch(/,readonly$/);
-      const source = /source=([^,]+)/.exec(mount!)![1]!;
+      const source = sourceOf(mount);
       expect(source).not.toContain(t.organization);
       expect(entryState(source)).toBe("absent");
       expect(await readText(loginAt)).toBe("");
@@ -1903,18 +1935,16 @@ describe(
         );
 
         const result = await folders.within(
-          t.provider().adapter.execute(t.input(), control()),
+          t.provider.adapter.execute(t.input(), control()),
           "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
         const calls = await t.env.calls();
         const run = runCall(calls);
         expect(removed(calls, nameOf(run))).toBe(true);
-        const mount = valuesOf(run.args, "--mount").find((spec) =>
-          spec.includes(`target=${path.join(t.organization, "auth.json")},`)
-        );
-        expect(entryState(/source=([^,]+)/.exec(mount!)![1]!)).toBe("absent");
-        const grant = (await t.seen()).login.tokens.access_token!;
+        const mount = mountAt(run.args, path.join(t.organization, "auth.json"));
+        expect(entryState(sourceOf(mount))).toBe("absent");
+        const { grant } = await t.seen();
         expect(
           await relayAnswer(`${t.network.tools}/api/relay/codex/responses`, {
             method: "POST",
@@ -1929,16 +1959,16 @@ describe(
       const t = await codexSetup(null);
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
       expect(t.network.urls).toHaveLength(0);
-      expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
+      expect(t.network.relay.failed()).toBe(true);
       // 복구 전에는 새 실행 시도도 시작하지 않는다.
       const again = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(again.stopReason).toBe("failed");
@@ -1954,7 +1984,7 @@ describe(
       const before = await readText(original);
       for (const urls of [1, 2]) {
         const result = await folders.within(
-          t.provider().adapter.execute(t.input(), control()),
+          t.provider.adapter.execute(t.input(), control()),
           "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("completed");
@@ -1971,7 +2001,7 @@ describe(
       const results = await Promise.all(
         [1, 2].map(() =>
           folders.within(
-            t.provider().adapter.execute(t.input(), control()),
+            t.provider.adapter.execute(t.input(), control()),
             "PROVIDER_EXECUTE"
           )
         )
@@ -2037,7 +2067,7 @@ describe(
       const t = await refreshSetup("ok");
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
@@ -2046,9 +2076,9 @@ describe(
         JSON.parse(await readText(path.join(t.loginFolder, "auth.json")))
       );
       expect(login.tokens.refresh_token).toBe("rotated-refresh-1");
-      expect(t.network.seen[0]!.authorization).toBe(
-        `Bearer ${login.tokens.access_token}`
-      );
+      expect(t.network.seen.map(authorizationIn)).toEqual([
+        `Bearer ${login.tokens.access_token}`,
+      ]);
       // 컨테이너는 새 로그인도 보지 못한다.
       expect(JSON.stringify(await t.seen())).not.toContain(
         login.tokens.access_token
@@ -2058,29 +2088,28 @@ describe(
     it("refreshes once when two runs need the expiring login at the same time", async () => {
       const t = await refreshSetup("slow");
 
-      const runs = [1, 2].map(() =>
-        t.provider().adapter.execute(t.input(), control())
-      );
+      const execute = () => t.provider.adapter.execute(t.input(), control());
+      const first = execute();
+      const second = execute();
       // 앞의 갱신을 붙든 채 둘째 실행의 모델 요청까지 중계에 닿게 한다.
       await t.points.reached(slowPoint, "SLOW_PROGRAM_REACHED", {
-        endsWith: runs[0]!,
+        endsWith: first,
       });
       await folders.wait(t.network.askedTwice, "CONTAINER_RELAY_ASKED", {
-        unless: runs[1]!,
+        unless: second,
       });
       t.points.release(slowPoint);
       const results = await Promise.all(
-        runs.map((run) => folders.within(run, "PROVIDER_EXECUTE"))
+        [first, second].map((run) => folders.within(run, "PROVIDER_EXECUTE"))
       );
       expect(results.map((result) => result.stopReason)).toEqual([
         "completed",
         "completed",
       ]);
       expect(await t.refreshes()).toBe(1);
-      expect(t.network.seen).toHaveLength(2);
-      expect(t.network.seen[0]!.authorization).toBe(
-        t.network.seen[1]!.authorization
-      );
+      const [sent, ...others] = t.network.seen.map(authorizationIn);
+      expect(sent).toMatch(/^Bearer ./);
+      expect(others).toEqual([sent]);
     });
 
     it("fails the run and the connection when the refresh fails, and nothing reaches the model", async () => {
@@ -2088,15 +2117,15 @@ describe(
       const t = await refreshSetup("fail");
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
-      expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
+      expect(t.network.relay.failed()).toBe(true);
       expect(t.network.urls).toHaveLength(0);
       const again = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(again.stopReason).toBe("failed");
@@ -2126,7 +2155,7 @@ describe(
         const t = await refreshSetup(mode, limits);
 
         const result = await folders.within(
-          t.provider().adapter.execute(t.input(), control()),
+          t.provider.adapter.execute(t.input(), control()),
           "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
@@ -2143,7 +2172,7 @@ describe(
         clock,
       });
 
-      const running = t.provider().adapter.execute(t.input(), control());
+      const running = t.provider.adapter.execute(t.input(), control());
       await stoodFor(t.points, "refresh:initialize", clock, running, 700);
       t.points.release("refresh:initialize");
       await t.points.reached("refresh:account", "SLOW_PROGRAM_REACHED", {
@@ -2161,17 +2190,17 @@ describe(
       const t = await refreshSetup("fail-once");
 
       const first = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(first.stopReason).toBe("failed");
-      expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
+      expect(t.network.relay.failed()).toBe(true);
       // Checking the relay again reads the login, which runs a new refresh instead of reusing the failed one.
-      await required(t.provider(), "credentialRelay").recover();
+      await t.network.relay.recover();
       expect(await t.refreshes()).toBe(1);
-      expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
+      expect(t.network.relay.failed()).toBe(false);
       const again = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(again.stopReason).toBe("completed");
@@ -2194,7 +2223,7 @@ describe(
         )
       );
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
@@ -2209,7 +2238,7 @@ describe(
         JSON.stringify({ ...realLogin, tokens: { ...realLogin.tokens } })
       );
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
@@ -2257,11 +2286,10 @@ describe(
             value: { type: "key", key: "real-go-key" },
           },
         ]);
-      let provider!: ReturnType<typeof createOpenCodeProvider>;
       const network = await relayed(
         "opencode",
         (upstream) => {
-          provider = providerOwnership(folders).owning(
+          return providerOwnership(folders).owning(
             unownedOpenCodeProvider,
             openCodeLimits
           )({
@@ -2270,31 +2298,34 @@ describe(
             container: env.container,
             relay: { upstream, verified: true },
           });
-          return required(provider, "credentialRelay");
         },
         { hold }
       );
       const input = (model?: string) => {
-        const request = env.isolated();
-        request.access = { ...request.access, toolsBaseUrl: network.tools };
-        if (model) request.model = model;
-        return request;
+        const attempt = env.isolated();
+        attempt.access = { ...attempt.access, toolsBaseUrl: network.tools };
+        if (model) attempt.model = model;
+        return attempt;
       };
       const organization = env.homeOf("opencode");
-      return { env, network, provider: () => provider, input, organization };
+      return { env, network, provider: network.provider, input, organization };
     }
 
     it("sends the free model through the relay with the public key only, as today", async () => {
       const t = await openCodeSetup();
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(t.network.urls).toEqual(["/openai/v1/responses"]);
-      expect(t.network.seen[0]!.authorization).toBe("Bearer public");
-      expect(t.network.seen[0]!["x-api-key"]).toBeUndefined();
+      expect(
+        t.network.seen.map((headers) => [
+          headers.authorization,
+          headers["x-api-key"],
+        ])
+      ).toEqual([["Bearer public", undefined]]);
     });
 
     it.each([
@@ -2318,12 +2349,14 @@ describe(
         const t = await openCodeSetup();
 
         const result = await folders.within(
-          t.provider().adapter.execute(t.input(model), control()),
+          t.provider.adapter.execute(t.input(model), control()),
           "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("completed");
         expect(t.network.urls).toEqual([upstreamPath]);
-        expect(t.network.seen[0]![header]).toBe(value);
+        expect(t.network.seen.map((headers) => headers[header])).toEqual([
+          value,
+        ]);
         const run = runCall(await t.env.calls());
         expect(JSON.stringify(run)).not.toContain("real-go-key");
         // 조직의 제품 폴더에는 로그인을 옮기지 않는다.
@@ -2415,9 +2448,7 @@ describe(
 
         await leave(path.join(t.organization, "data"));
         const result = await folders.within(
-          t
-            .provider()
-            .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+          t.provider.adapter.execute(t.input("opencode-go/glm-5.3"), control()),
           "PROVIDER_EXECUTE"
         );
         expect(result.stopReason).toBe("failed");
@@ -2459,7 +2490,7 @@ describe(
       opening.beforeWal = beforeWal;
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+        t.provider.adapter.execute(t.input("opencode-go/glm-5.3"), control()),
         "PROVIDER_EXECUTE"
       );
       expect(beforeWal.ran).toBe(true);
@@ -2482,7 +2513,7 @@ describe(
       };
       opening.missMain = miss;
       const result = await folders.within(
-        t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+        t.provider.adapter.execute(t.input("opencode-go/glm-5.3"), control()),
         "PROVIDER_EXECUTE"
       );
       expect(miss.missed).toBe(1);
@@ -2513,7 +2544,7 @@ describe(
       opening.beforeWal = beforeWal;
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+        t.provider.adapter.execute(t.input("opencode-go/glm-5.3"), control()),
         "PROVIDER_EXECUTE"
       );
       expect(beforeWal.ran).toBe(true);
@@ -2571,9 +2602,7 @@ describe(
         opening.beforeNameCheck = beforeNameCheck;
 
         const result = await folders.within(
-          t
-            .provider()
-            .adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+          t.provider.adapter.execute(t.input("opencode-go/glm-5.3"), control()),
           "PROVIDER_EXECUTE"
         );
         expect(beforeNameCheck.ran).toBe(true);
@@ -2620,14 +2649,15 @@ describe(
       const t = await openCodeSetup(true, true);
       await connectionLogin(t);
       const cancel = new AbortController();
-      const isolated = t
-        .provider()
-        .adapter.execute(t.input(), control(cancel.signal));
+      const isolated = t.provider.adapter.execute(
+        t.input(),
+        control(cancel.signal)
+      );
       // 격리 실행의 컨테이너가 제 홈을 넣은 채 모델 응답을 기다린다.
       await folders.wait(t.network.requested, "CONTAINER_UPSTREAM");
       expect(t.network.urls).toHaveLength(1);
       const host = await folders.within(
-        t.provider().adapter.execute(onHost(t), control()),
+        t.provider.adapter.execute(onHost(t), control()),
         "PROVIDER_EXECUTE"
       );
       expect(host.stopReason).toBe("completed");
@@ -2651,14 +2681,14 @@ describe(
         path.join(hostHome, "data", "fixture-points.json"),
         JSON.stringify(p.address)
       );
-      const host = t.provider().adapter.execute(onHost(t), control());
+      const host = t.provider.adapter.execute(onHost(t), control());
       await p.reached("opencode:credential", "CONTAINER_LOGIN_COPY_HELD", {
         endsWith: host,
       });
       const isolated = async () =>
         (
           await folders.within(
-            t.provider().adapter.execute(t.input(), control()),
+            t.provider.adapter.execute(t.input(), control()),
             "PROVIDER_EXECUTE"
           )
         ).stopReason;
@@ -2677,12 +2707,12 @@ describe(
       const t = await openCodeSetup(false);
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input("opencode-go/glm-5.3"), control()),
+        t.provider.adapter.execute(t.input("opencode-go/glm-5.3"), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
-      expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
+      expect(t.network.relay.failed()).toBe(true);
       expect(t.network.urls).toHaveLength(0);
     });
   }
@@ -2716,9 +2746,8 @@ describe(
       if (login === null)
         await io(() => mkdir(loginFolder, { recursive: true }));
       else await putFixtureFile(original, JSON.stringify(login), 0o600);
-      let provider!: ReturnType<typeof createAntigravityProvider>;
       const network = await relayed("antigravity", (upstream) => {
-        provider = providerOwnership(folders).owning(
+        return providerOwnership(folders).owning(
           unownedAntigravityProvider,
           antigravityLimits
         )({
@@ -2729,7 +2758,6 @@ describe(
           command,
           clock,
         });
-        return required(provider, "credentialRelay");
       });
       const organization = env.homeOf("antigravity");
       const loginAt = path.join(
@@ -2737,14 +2765,14 @@ describe(
         ".gemini/antigravity-cli/antigravity-oauth-token"
       );
       const input = () => {
-        const request = env.isolated();
-        request.access = { ...request.access, toolsBaseUrl: network.tools };
-        return request;
+        const attempt = env.isolated();
+        attempt.access = { ...attempt.access, toolsBaseUrl: network.tools };
+        return attempt;
       };
       return {
         env,
         network,
-        provider: () => provider,
+        provider: network.provider,
         input,
         original,
         loginAt,
@@ -2755,14 +2783,16 @@ describe(
       const t = await agySetup();
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
       expect(t.network.urls).toEqual([
         "/v1internal:streamGenerateContent?alt=sse",
       ]);
-      expect(t.network.seen[0]!.authorization).toBe("Bearer real-agy-access");
+      expect(t.network.seen.map(authorizationIn)).toEqual([
+        "Bearer real-agy-access",
+      ]);
       const run = runCall(await t.env.calls());
       expect(JSON.stringify(run)).not.toMatch(
         /real-agy-access|real-agy-refresh/
@@ -2771,11 +2801,9 @@ describe(
         `${t.network.tools}/api/relay/antigravity`
       );
       // 권한이 든 로그인 파일은 이 실행 시도 전용 폴더에 있고 이 컨테이너에만 로그인 자리 위에 읽기로 들어간다.
-      const mount = valuesOf(run.args, "--mount").find((spec) =>
-        spec.includes(`target=${t.loginAt},`)
-      );
+      const mount = mountAt(run.args, t.loginAt);
       expect(mount).toMatch(/,readonly$/);
-      expect(entryState(/source=([^,]+)/.exec(mount!)![1]!)).toBe("absent");
+      expect(entryState(sourceOf(mount))).toBe("absent");
       // 조직 폴더에는 빈 파일만 남는다.
       expect(await readText(t.loginAt)).toBe("");
     });
@@ -2784,12 +2812,12 @@ describe(
       const t = await agySetup(null);
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("failed");
       expect(result.error).toContain("인증 중계");
-      expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
+      expect(t.network.relay.failed()).toBe(true);
       expect(t.network.urls).toHaveLength(0);
     });
 
@@ -2815,7 +2843,7 @@ describe(
         ],
         clock,
       });
-      const running = t.provider().adapter.execute(t.input(), control());
+      const running = t.provider.adapter.execute(t.input(), control());
       await points.reached(slowPoint, "SLOW_PROGRAM_REACHED", {
         endsWith: running,
       });
@@ -2838,7 +2866,7 @@ describe(
       const t = await agySetup(expiredLogin());
 
       const result = await folders.within(
-        t.provider().adapter.execute(t.input(), control()),
+        t.provider.adapter.execute(t.input(), control()),
         "PROVIDER_EXECUTE"
       );
       expect(result.stopReason).toBe("completed");
@@ -2847,9 +2875,9 @@ describe(
       );
       expect(login.refreshed).toBe(1);
       expect(login.token.access_token).not.toBe("old-agy-access");
-      expect(t.network.seen[0]!.authorization).toBe(
-        `Bearer ${login.token.access_token}`
-      );
+      expect(t.network.seen.map(authorizationIn)).toEqual([
+        `Bearer ${login.token.access_token}`,
+      ]);
     });
   }
 );
@@ -2858,8 +2886,10 @@ describe(
   "connections behind the credential relay",
   needs("docker-isolation"),
   () => {
-    const connections = {
-      claude: {
+    const connections = [
+      {
+        id: "claude",
+        inContainer: "claude",
         program: "claude-relay.mjs",
         async login(root: string) {
           await putFixtureFile(
@@ -2870,7 +2900,9 @@ describe(
         create: unownedClaudeProvider,
         limits: claudeLimits,
       },
-      codex: {
+      {
+        id: "codex",
+        inContainer: "codex",
         program: "codex-relay.mjs",
         async login(root: string) {
           await putFixtureFile(
@@ -2889,14 +2921,18 @@ describe(
         create: unownedCodexProvider,
         limits: codexLimits,
       },
-      opencode: {
+      {
+        id: "opencode",
+        inContainer: "opencode",
         program: "opencode-simulator.mjs",
         args: ["--relay"],
         async login() {},
         create: unownedOpenCodeProvider,
         limits: openCodeLimits,
       },
-      antigravity: {
+      {
+        id: "antigravity",
+        inContainer: "agy",
         program: "antigravity-simulator.mjs",
         async login(root: string) {
           await putFixtureFile(
@@ -2917,7 +2953,7 @@ describe(
         create: unownedAntigravityProvider,
         limits: antigravityLimits,
       },
-    } as const;
+    ] as const;
     it.each([
       ["Claude", createClaudeProvider],
       ["Codex", createCodexProvider],
@@ -2935,30 +2971,22 @@ describe(
       }
     );
 
-    const containerProgram = {
-      claude: "claude",
-      codex: "codex",
-      opencode: "opencode",
-      antigravity: "agy",
-    } as const;
-
-    it.each(Object.keys(connections) as (keyof typeof connections)[])(
-      "%s: a cancel refuses the run's grant at once, cuts the model request, and returns only after the container is removed",
-      async (id) => {
-        const connection = connections[id];
+    it.each(connections)(
+      "$id: a cancel refuses the run's grant at once, cuts the model request, and returns only after the container is removed",
+      async (connection) => {
+        const { id } = connection;
         const env = await setup({
-          [containerProgram[id]]: [
+          [connection.inContainer]: [
             ...fake(connection.program),
             ...("args" in connection ? connection.args : []),
           ],
         });
         await connection.login(env.root);
-        let provider!: ReturnType<typeof createClaudeProvider>;
-        const grants = () => grantsOf(provider.credentialRelay);
+        const grants = () => grantsOf(network.relay);
         const network = await relayed(
           id,
           (upstream) => {
-            provider = providerOwnership(folders).owning(
+            return providerOwnership(folders).owning(
               connection.create,
               connection.limits
             )({
@@ -2967,7 +2995,6 @@ describe(
               relay: { upstream, verified: true },
               command: fake(connection.program),
             });
-            return provider.credentialRelay as CredentialRelay;
           },
           { hold: true }
         );
@@ -2975,7 +3002,10 @@ describe(
         const input = env.isolated();
         input.access = { ...input.access, toolsBaseUrl: network.tools };
         const cancel = new AbortController();
-        const running = provider.adapter.execute(input, control(cancel.signal));
+        const running = network.provider.adapter.execute(
+          input,
+          control(cancel.signal)
+        );
         await folders.wait(network.requested, "CONTAINER_UPSTREAM");
         expect(network.urls).toHaveLength(1);
         cancel.abort();
@@ -3146,7 +3176,10 @@ describe(
     ];
 
     const byName = (name: string) =>
-      connections.find((connection) => connection.name === name)!;
+      present(
+        connections.find((connection) => connection.name === name),
+        `the connection ${name}`
+      );
     async function noLinkSetup(
       connection: (typeof connections)[number],
       login: string | null,
@@ -3161,23 +3194,25 @@ describe(
       const create = options.create ?? connection.create;
       const env = await setup(connection.programs(), options.base);
       const folder = path.join(env.root, "providers", connection.id);
-      const original = path.join(folder, "login", connection.place.at(-1)!);
+      const original = path.join(
+        folder,
+        "login",
+        present(connection.place.at(-1), "the name of the login")
+      );
       /** 연결 폴더의 로그인 자리. 링크를 만들 수 없으면 이 컴퓨터의 실행·로그인 명령·갱신이 여기의 로그인을 읽고 쓴다. */
       const connectionPlace = path.join(folder, ...connection.place);
       if (login !== null) await putFixtureFile(original, login, 0o600);
-      let provider!: OwnedProvider<ProviderConnection>;
       const network = await relayed(connection.id, (upstream) => {
-        provider = create({
+        return create({
           dataDir: env.root,
           container: env.container,
           relay: { upstream, verified: true },
         });
-        return required(provider, "credentialRelay");
       });
       const isolated = () => {
-        const request = env.isolated();
-        request.access = { ...request.access, toolsBaseUrl: network.tools };
-        return request;
+        const attempt = env.isolated();
+        attempt.access = { ...attempt.access, toolsBaseUrl: network.tools };
+        return attempt;
       };
       const onHost = (): RunRequest => ({ ...isolated(), execution: "host" });
       /** 연결 폴더 자리에 다시 로그인한다(로그인 명령은 연결 폴더에서 돈다: 링크면 따라가 원본에, 아니면 그 자리에 쓴다). */
@@ -3207,17 +3242,16 @@ describe(
       };
       const runs = async () =>
         (await env.calls()).filter((call) => call.args.includes("run"));
-      const authorizations = () =>
-        network.seen.map((headers) => headers.authorization);
-      const execute = (request: RunRequest) =>
+      const authorizations = () => network.seen.map(authorizationIn);
+      const execute = (asked: RunRequest) =>
         folders.within(
-          provider.adapter.execute(request, control()),
+          network.provider.adapter.execute(asked, control()),
           "PROVIDER_EXECUTE"
         );
       return {
         env,
         network,
-        provider: () => provider,
+        provider: network.provider,
         execute,
         folder,
         original,
@@ -3249,13 +3283,9 @@ describe(
             ]);
             expect(result.stopReason).toBe("completed");
             expect(t.authorizations()).toEqual(["Bearer real-access"]);
-            expect(required(t.provider(), "credentialRelay").failed()).toBe(
-              false
-            );
-            const [run] = await t.runs();
-            const sources = valuesOf(run!.args, "--mount").map(
-              (mount) => /source=([^,]+)/.exec(mount)![1]!
-            );
+            expect(t.network.relay.failed()).toBe(false);
+            const run = only(await t.runs(), "the run");
+            const sources = valuesOf(run.args, "--mount").map(sourceOf);
             expect(
               sources.filter((source) => folderHolds(t.folder, source))
             ).toEqual([]);
@@ -3333,7 +3363,7 @@ describe(
         ]);
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
-        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
+        expect(t.network.relay.failed()).toBe(true);
         expect(t.network.urls).toEqual([]);
       }
     );
@@ -3349,10 +3379,10 @@ describe(
           path.dirname(t.connectionPlace),
         ]);
         expect(first.stopReason).toBe("failed");
-        expect(required(t.provider(), "credentialRelay").failed()).toBe(true);
+        expect(t.network.relay.failed()).toBe(true);
         await t.logIn(connection.login("fixed-access"));
-        await required(t.provider(), "credentialRelay").recover();
-        expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
+        await t.network.relay.recover();
+        expect(t.network.relay.failed()).toBe(false);
         const next = await t.execute(t.isolated());
         expect(next.stopReason).toBe("completed");
         expect(t.authorizations()).toEqual(["Bearer fixed-access"]);
@@ -3432,8 +3462,8 @@ describe(
       "keeps one $name login while links become impossible and possible again among isolated runs and runs with isolation off, and the model gets the last login",
       async (connection) => {
         const t = await noLinkSetup(connection, connection.login("login-1"));
-        const run = async (request: RunRequest) =>
-          (await t.execute(request)).stopReason;
+        const run = async (asked: RunRequest) =>
+          (await t.execute(asked)).stopReason;
 
         expect(await run(t.isolated())).toBe("completed");
         expect(await run(t.onHost())).toBe("completed");
@@ -3467,7 +3497,7 @@ describe(
         expect(
           (await io(() => lstat(t.connectionPlace))).isSymbolicLink()
         ).toBe(true);
-        expect(required(t.provider(), "credentialRelay").failed()).toBe(false);
+        expect(t.network.relay.failed()).toBe(false);
       }
     );
 
@@ -3490,7 +3520,7 @@ describe(
     describe("on a real disk that refuses links", needs(volume), () => {
       it("refuses a file link in that folder", async () => {
         const probe = await folders.within(
-          folders.make("babojubot-probe-", volume.value!),
+          folders.make("babojubot-probe-", volume.value),
           "CONTAINER_FOLDER"
         );
         await io(() => writeFile(path.join(probe, "target"), ""));
@@ -3511,13 +3541,13 @@ describe(
         "completes isolated $name runs with the connection's login, and the next one with a login made again",
         async (connection) => {
           const t = await noLinkSetup(connection, connection.login("disk-1"), {
-            base: volume.value!,
+            base: volume.value,
           });
 
           const run = async () =>
             (
               await folders.within(
-                t.provider().adapter.execute(t.isolated(), control()),
+                t.provider.adapter.execute(t.isolated(), control()),
                 "PROVIDER_EXECUTE"
               )
             ).stopReason;
@@ -3603,7 +3633,7 @@ describe("docker failures during container cleanup", () => {
       const failing = failingSettings();
       const signalled = {
         ...failing,
-        docker: endsItselfBy(python.value!, "SIGTERM"),
+        docker: endsItselfBy(present(python.value, "python"), "SIGTERM"),
       };
       expect(
         await folders.within(
@@ -3638,24 +3668,41 @@ describe("docker failures during container cleanup", () => {
     }
   );
 
-  it.each<{ what: string; result: TreeStub["result"]; cause: unknown }>([
+  it.each<{
+    what: string;
+    failed: () => { result: TreeStub["result"]; cause: Error };
+  }>([
     {
       what: "was refused",
-      result: () => Promise.reject(refusedLaunch),
-      cause: sameAs(refusedLaunch),
+      failed: () => {
+        const cause = new TreeLaunchRefused({
+          code: "FOREIGN_MARKER",
+          variable: "X",
+          reason: "the marker is not ours",
+        });
+        return { result: () => Promise.reject(cause), cause };
+      },
     },
     {
       what: "could not start",
-      result: () => ({
-        started: false,
-        error: missingDocker,
-        reason: "spawn docker ENOENT",
-      }),
-      cause: sameAs(missingDocker),
+      failed: () => {
+        const cause = Object.assign(new Error("spawn docker ENOENT"), {
+          code: "ENOENT",
+        });
+        return {
+          result: () => ({
+            started: false,
+            error: cause,
+            reason: "spawn docker ENOENT",
+          }),
+          cause,
+        };
+      },
     },
   ])(
     "keeps the original failure of a docker command that $what",
-    async ({ result, cause }) => {
+    async ({ failed }) => {
+      const { result, cause } = failed();
       const failing = failingSettings();
       await expect(
         treeCalls.run(
@@ -3667,7 +3714,7 @@ describe("docker failures during container cleanup", () => {
         failureOf(DockerCommandFailure, {
           code: "LEFTOVER_LIST_FAILED",
           failure: "not-started",
-          cause,
+          cause: sameAs(cause),
         })
       );
     }
@@ -3868,8 +3915,7 @@ describe("a leftover container that cannot be removed", () => {
     let daemon: "refuses" | "unreachable" | "removed" = "refuses";
     const stub: TreeStub = {
       ran: [],
-      result: () => {
-        const [{ args }] = stub.ran.at(-1) as [{ args: string[] }];
+      result: ({ args }) => {
         if (args[0] === "ps") return answer(0, `${kept}\n`);
         switch (daemon) {
           case "refuses":
@@ -3912,23 +3958,21 @@ describe("a leftover container that cannot be removed", () => {
         "CONTAINER_DOCKER"
       )
     ).toMatchObject({ code: "LEFTOVER_CONTAINERS_NOT_REMOVED" });
-    const listed = notice();
+    const listed = present(notice(), "the notice of the leftover container");
     expect(listed).toMatchObject({ kind: "container", container: kept });
     stub.ran = [];
 
-    expect((await recheck()).unconfirmed).not.toContain(listed!.id);
+    expect((await recheck()).unconfirmed).not.toContain(listed.id);
     expect(notice()).toEqual(listed);
 
     daemon = "unreachable";
-    expect((await recheck()).unconfirmed).toContain(listed!.id);
+    expect((await recheck()).unconfirmed).toContain(listed.id);
     expect(notice()).toEqual(listed);
 
     daemon = "removed";
     await recheck();
     expect(notice()).toBeUndefined();
-    const asked = stub.ran.map(
-      ([options]) => (options as { args: string[] }).args
-    );
+    const asked = stub.ran.map(([options]) => options.args);
     expect(asked.every((args) => args.at(-1) === kept)).toBe(true);
   });
 });
@@ -3961,8 +4005,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       // docker처럼 `run`이 만든 이름만 알고, 그 이름을 지운 뒤에만 없다고 답한다.
       const container = { name: "", removed: false };
       const stub: TreeStub = {
-        result: () => {
-          const [{ args }] = stub.ran.at(-1) as [{ args: string[] }];
+        result: ({ args }) => {
           const known = args.at(-1) === container.name && !container.removed;
           const answered = (code: number, stderr = "") => ({
             started: true as const,
@@ -3973,7 +4016,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
           });
           switch (args[0]) {
             case "run":
-              container.name = args[args.indexOf("--name") + 1]!;
+              container.name = valueOf(args, "--name");
               return Promise.reject(cause);
             case "rm":
               if (known) container.removed = true;
@@ -4008,9 +4051,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
           cause: sameAs(cause),
         })
       );
-      const [ran, ...after] = (stub.ran as [{ args: string[] }][]).map(
-        ([{ args }]) => args
-      );
+      const [ran, ...after] = stub.ran.map(([{ args }]) => args);
       expect(ran?.[0]).toBe("run");
       expect(container).toEqual({
         name: expect.stringMatching(/^babojubot-probe-/),
@@ -4068,9 +4109,7 @@ describe("the isolation probe", needs("docker-isolation"), () => {
           ],
         })
       );
-      expect(
-        (stub.ran as [{ args: string[] }][]).map(([{ args }]) => args[0])
-      ).toEqual(["run"]);
+      expect(stub.ran.map(([{ args }]) => args[0])).toEqual(["run"]);
     }
   );
 
@@ -4199,11 +4238,10 @@ describe("the isolation probe", needs("docker-isolation"), () => {
     );
     // 남긴 폴더의 위치는 대역이 실패시킨 닫기 뒤에야 알므로 거절을 먼저 받는다.
     const failure = await folders.rejection(probing, "CONTAINER_PROBE");
-    expect(failedAt.map((address) => path.basename(address))).toEqual([
-      relaySockets.egress,
-    ]);
+    const kept = only(failedAt, "the relay socket whose close failed");
+    expect(path.basename(kept)).toBe(relaySockets.egress);
     expect(failure).toMatchObject({
-      message: `the relay could not be closed; its folder ${path.dirname(failedAt[0]!)} is kept`,
+      message: `the relay could not be closed; its folder ${path.dirname(kept)} is kept`,
       code: "relay_folder_kept",
       cause: {
         code: "EBUSY",
@@ -4225,10 +4263,10 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       "CONTAINER_PROBE"
     );
     // 가짜 docker가 rm 때 중계 소켓이 남았는지(`relayOpen`) 기록한다.
-    const removed = await removals();
-    const container = String(removed[0]?.args[2]);
+    const told = await removals();
+    const container = String(told[0]?.args[2]);
     expect(container).toMatch(/^babojubot-probe-/);
-    expect(removed).toEqual(
+    expect(told).toEqual(
       Array.from({ length: 3 }, () => ({
         args: ["rm", "-f", container],
         relayOpen: false,
@@ -4271,25 +4309,21 @@ describe("the isolation probe", needs("docker-isolation"), () => {
       probe(environment, { blocked: [], forbidden: [] }),
       "CONTAINER_PROBE"
     );
-    if (!(failure instanceof AggregateError))
-      throw new Error(`expected both failures, got ${String(failure)}`, {
-        cause: failure,
-      });
-    const [ran, removed, ...rest] = failure.errors as Error[];
-    expect(rest).toEqual([]);
-    expect(ran).toEqual(
-      failureOf(DockerCommandFailure, {
-        code: "PROBE_CONTAINER_FAILED",
-        exitCode: 3,
-        stderr: "probe broke",
-      })
-    );
-    expect(removed).toEqual(
-      failureOf(ContainerLeaseFailure, {
-        detail: {
-          code: "REMOVE_UNCONFIRMED",
-          container: expect.stringMatching(/^babojubot-probe-/),
-        },
+    expect(failure).toEqual(
+      failureOf(AggregateError, {
+        errors: [
+          failureOf(DockerCommandFailure, {
+            code: "PROBE_CONTAINER_FAILED",
+            exitCode: 3,
+            stderr: "probe broke",
+          }),
+          failureOf(ContainerLeaseFailure, {
+            detail: {
+              code: "REMOVE_UNCONFIRMED",
+              container: expect.stringMatching(/^babojubot-probe-/),
+            },
+          }),
+        ],
       })
     );
   });
@@ -4442,7 +4476,7 @@ describe(
       decide?: PolicyFault["decide"]
     ) {
       const fault: PolicyFault | undefined = decide && { decide, decided: [] };
-      const probe = () =>
+      const check = () =>
         providers.ownCall(
           neverAborted,
           (signal) =>
@@ -4452,7 +4486,7 @@ describe(
       const { dialed, result } = failingConnectsDuring(
         folders,
         { port: target.port, code: "EHOSTUNREACH" },
-        () => (fault ? policyCalls.run(fault, probe, folders) : probe())
+        () => (fault ? policyCalls.run(fault, check, folders) : check())
       );
       return {
         dialed,
@@ -4646,7 +4680,7 @@ describe(
       ["the relay", 39280, "proxied"],
     ] as const)(
       "reports %s check answered by something other than HTTP as unverified, with the cause its HTTP parser gave",
-      async (_case, port, probe) => {
+      async (_case, port, checked) => {
         const target = forbiddenTarget();
         const warned = watchDiagnostics(folders, "warn");
         const environment = await probeEnvironmentWith(
@@ -4655,13 +4689,13 @@ describe(
         );
         const probed = probing(environment, target);
         const result = await probed.result;
-        expect(result.unverified).toEqual([probe]);
+        expect(result.unverified).toEqual([checked]);
         expect(result.proxied).toEqual([]);
         expect(probed.dialed).toEqual([]);
         expect(warned.seen()).toEqual([
           {
             event: "isolation.probe-check-failed",
-            fields: { probe, failure: "HPE_INVALID_CONSTANT" },
+            fields: { probe: checked, failure: "HPE_INVALID_CONSTANT" },
           },
         ]);
       }

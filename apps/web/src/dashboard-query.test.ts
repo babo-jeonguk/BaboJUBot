@@ -14,6 +14,7 @@ import {
   QueryObserver,
 } from "@tanstack/react-query";
 import { beforeEach, expect, test, vi } from "vitest";
+import { z } from "zod";
 import { testFolders } from "@babojubot/process/testing";
 import { dashboardQuery } from "./api.ts";
 import { answerRequests } from "../test/server-double-support.ts";
@@ -35,7 +36,9 @@ declare module "@babojubot/process/test-support" {
 
 const orgId = "00000000-0000-4000-8000-000000000001";
 const zeros = <K extends string>(keys: readonly K[]) =>
-  Object.fromEntries(keys.map((k) => [k, 0])) as Record<K, number>;
+  z
+    .record(z.enum(keys), z.number())
+    .parse(Object.fromEntries(keys.map((k) => [k, 0])));
 
 function utcDashboard(now: Date): OrganizationDashboard {
   const today = Date.UTC(
@@ -131,9 +134,9 @@ test("after falling back to UTC, refetches at the next UTC midnight rather than 
   // 브라우저 시계를 서울로 둔다(CI는 UTC라 브라우저 자정과 UTC 자정이 같아 구별되지 않는다).
   vi.stubEnv("TZ", "Asia/Seoul");
   vi.setSystemTime(new Date("2026-10-27T14:00:00Z"));
-  const asked: string[] = [];
+  const asked: (string | null)[] = [];
   answerRequests(owner, async (path: string) => {
-    const timeZone = new URL(path, "http://web").searchParams.get("timeZone")!;
+    const timeZone = new URL(path, "http://web").searchParams.get("timeZone");
     asked.push(timeZone);
     return timeZone === "UTC"
       ? Response.json(utcDashboard(new Date()))

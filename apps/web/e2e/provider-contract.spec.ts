@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import { runSummaryListSchema } from "@babojubot/contracts";
 import { expect, type Page } from "@playwright/test";
 import type { TieredOwner } from "@babojubot/process/test-cleanup";
@@ -147,8 +148,8 @@ test("the run detail shows each usage figure with units, unreported ones apart, 
   owner,
 }) => {
   const org = await createOrganization(owner, page, "사용량 조직", "fake");
-  const [run] = await org.runList();
-  await openWithLiveEvents(owner, page, `/orgs/${org.id}/runs/${run!.id}`);
+  const run = present((await org.runList())[0], "the first run");
+  await openWithLiveEvents(owner, page, `/orgs/${org.id}/runs/${run.id}`);
   const usage = page.getByRole("region", { name: "사용량" });
   await expect(usage.getByTestId("usage-입력")).toHaveText("1,234 토큰");
   await expect(usage.getByTestId("usage-출력")).toHaveText("56 토큰");

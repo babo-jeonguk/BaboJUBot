@@ -29,12 +29,14 @@ declare module "@babojubot/process/test-support" {
 let missing: { at: string; missed: string[] } | undefined;
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
+  const noSuchFile = () =>
+    Object.assign(new Error("no such file"), { code: "ENOENT" });
   const open: typeof real.open = async (...args) => {
     // 결함은 불린 순간(첫 await 전) 읽는다. 제품은 확인한 폴더 handle을 거친 경로(`/proc/self/fd/<n>/…`)로 열기도 한다(`insideFolder`).
     const file = String(args[0]);
     if (missing && insideFolder(missing.at, file)) {
       missing.missed.push(realPlace(file));
-      throw Object.assign(new Error("no such file"), { code: "ENOENT" });
+      throw noSuchFile();
     }
     return real.open(...args);
   };

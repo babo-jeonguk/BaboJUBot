@@ -1,8 +1,13 @@
 import http from "node:http";
 import net from "node:net";
 import type { NotificationChannel } from "@babojubot/contracts";
-import { acquireTestDatabase } from "@babojubot/db/testing";
-import { createLateWork, realClock } from "@babojubot/process";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
+import { acquireTestDatabase, unusedDatabase } from "@babojubot/db/testing";
+import {
+  listeningAddress,
+  createLateWork,
+  realClock,
+} from "@babojubot/process";
 import { acquireListener } from "@babojubot/process/test-cleanup";
 import { entryState, stageTierMs } from "@babojubot/process/test-support";
 import {
@@ -26,7 +31,6 @@ import {
   listeningUrl,
   type ServerStart,
 } from "./support.ts";
-import { unused } from "./stand-ins.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -43,7 +47,12 @@ const owner = testFolders({ tier: "process" });
 
 const unusedDocker = {
   checkDaemon: async () => {},
-  probe: async () => unused("the isolation probe's result"),
+  probe: async () => {
+    throw new TestEvidenceFailure({
+      code: "UNEXPECTED_CALL",
+      what: "the isolation probe",
+    });
+  },
   removeOrphans: async () => {},
 } satisfies Omit<DockerEnvironment, "settings">;
 
@@ -208,7 +217,7 @@ it("detaches everything it attached before listening when its port is already ta
   const relay = { attached: 0, closed: 0 };
   const watches = { begun: 0, ended: 0 };
   const { cleanup, refused, dataDir } = await keptFailingStart({
-    port: (holder.address() as net.AddressInfo).port,
+    port: listeningAddress(holder).port,
     notificationChannels: [channel],
     isolation: {
       protectedPorts: [],
@@ -220,7 +229,12 @@ it("detaches everything it attached before listening when its port is already ta
           lateWork: createLateWork(),
           relay: {
             attach: () => void relay.attached++,
-            open: () => unused("an open relay"),
+            open: () => {
+              throw new TestEvidenceFailure({
+                code: "UNEXPECTED_CALL",
+                what: "opening a relay",
+              });
+            },
             revalidate: async () => {},
             close: async () => void relay.closed++,
           },
@@ -295,7 +309,7 @@ it("refuses a server that was given to an earlier start, even once that start cl
   // 아무것도 열기 전에 거절하므로 이 시작에는 거둘 것이 없다.
   await expect(
     startServer({
-      db: unused("db"),
+      db: unusedDatabase(),
       work: createServerWork(),
       lateWork: createLateWork(),
       server,

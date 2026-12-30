@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { combinedParts, failureCode } from "@babojubot/contracts";
+import { present } from "@babojubot/contracts/testing";
 import { awaitedLater } from "@babojubot/process/test-cleanup";
 import { entryState } from "@babojubot/process/test-support";
 import { needs, testFolders } from "@babojubot/process/testing";
@@ -45,11 +46,10 @@ const look = (dataDir: string, limitMs = 0) =>
 async function holding(dataDir: string) {
   return owner.within(
     owner.acquire(
-      async () => ({ held: await holdClusterEnd(dataDir) }),
-      async ({ held }) => {
-        expect(held).toBeTypeOf("number");
-        fs.closeSync(held!);
-      },
+      async () => ({
+        held: present(await holdClusterEnd(dataDir), "the writing end"),
+      }),
+      async ({ held }) => fs.closeSync(held),
       "the held pipe"
     ),
     "CLUSTER_END_FIXTURE"

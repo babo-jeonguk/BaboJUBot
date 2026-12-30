@@ -51,7 +51,7 @@ async function scene() {
 // 건너뛴다.
 it("swaps the armed path right after the first call on it, once", async () => {
   const { file, replacement } = await scene();
-  const swapped = swapAfter(fsPromises, ["readFile"]);
+  const swapped = { readFile: swapAfter(fsPromises, "readFile") };
   const arming = armSwap(owner, { path: file, replacement });
   // 읽은 것은 바꾸기 전의 파일이고, 경로에는 바꾼 파일이 있다.
   expect(
@@ -69,7 +69,7 @@ it("swaps the armed path right after the first call on it, once", async () => {
 
 it("leaves a path that is not armed as the real call does", async () => {
   const { file, replacement } = await scene();
-  const swapped = swapAfter(fsPromises, ["readFile"]);
+  const swapped = { readFile: swapAfter(fsPromises, "readFile") };
   const arming = armSwap(owner, { path: replacement, replacement: file });
   expect(
     await owner.step("FS_SWAP_READ", () => swapped.readFile(file, "utf8"))
@@ -108,7 +108,7 @@ it("closes what open returned and throws the swap's failure when the swap fails"
       return handle;
     },
   };
-  const swapped = swapAfter(recording, ["open"]);
+  const swapped = { open: swapAfter(recording, "open") };
   // 옮길 파일이 없어 바꾸기가 ENOENT로 실패한다.
   armSwap(owner, {
     path: file,
@@ -156,7 +156,7 @@ it("uses the arming it found when called, even after that arming ended and a new
       return readFile(...args);
     },
   };
-  const swapped = swapAfter(held, ["readFile"]);
+  const swapped = { readFile: swapAfter(held, "readFile") };
   // 첫 무장의 끝은 시험이 부르는 소유자에 맡긴다(앞 시험의 정리 자리).
   const ending: { end?: () => void } = {};
   const first = armSwap(
@@ -208,7 +208,7 @@ it("throws the swap's failure first and the close failure after it when both fai
       };
     },
   };
-  const swapped = swapAfter(failing, ["open"]);
+  const swapped = { open: swapAfter(failing, "open") };
   // 옮길 파일이 없어 바꾸기가 ENOENT로 실패한다.
   armSwap(owner, {
     path: file,

@@ -1,3 +1,4 @@
+import { present } from "@babojubot/contracts/testing";
 import type { Route } from "@playwright/test";
 import { awaitedLater, neverAborted } from "@babojubot/process/test-cleanup";
 import {
@@ -83,10 +84,10 @@ test("a handler that failed before answering is reported with the handler that d
     "ACQUISITION_END",
     "RELEASE",
   ]);
-  expect(limits[0]!.inProgress.map(({ what }) => what)).toEqual([
+  expect(limits[0]?.inProgress.map(({ what }) => what)).toEqual([
     `the probe routes: the handler of GET ${probe}/stuck`,
   ]);
-  expect(limits[1]!.waiting).toEqual([{ code: "WEB_ROUTE_DETACH" }]);
+  expect(limits[1]?.waiting).toEqual([{ code: "WEB_ROUTE_DETACH" }]);
 });
 
 test("opening the gate answers the held request and every later one, and leaves the page's other routes in place", async ({
@@ -108,7 +109,7 @@ test("opening the gate answers the held request and every later one, and leaves 
     })
   );
   const read = async (path: string) =>
-    (await page.goto(`${probe}${path}`))!.text();
+    present(await page.goto(`${probe}${path}`), `the answer to ${path}`).text();
   const first = awaitedLater(read("/held"));
   await owner.wait(reached.arrived, "WEB_ROUTE_ARRIVED");
   held.release();

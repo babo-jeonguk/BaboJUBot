@@ -1,5 +1,6 @@
 import { mkdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { TestEvidenceFailure } from "@babojubot/contracts/testing";
 import { armSwap } from "@babojubot/process/fs-swap";
 import { fileLinks } from "@babojubot/process/test-support";
 import { sameAs, testFolders, needs } from "@babojubot/process/testing";
@@ -32,22 +33,22 @@ const swap = vi.hoisted(() => ({
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
-  const swapped = (await import("@babojubot/process/fs-swap")).swapAfter(real, [
-    "open",
-  ]);
+  const { swapAfter } = await import("@babojubot/process/fs-swap");
+  const swappedOpen = swapAfter(real, "open");
   const open: typeof real.open = async (file, ...rest) => {
     const { failing } = swap;
     if (failing && String(file) === failing.path) {
       failing.failedAt.push(String(file));
       throw failing.error;
     }
-    return swapped.open(file, ...rest);
+    return swappedOpen(file, ...rest);
   };
-  const lstat = ((...args: Parameters<typeof real.lstat>) => {
+  const { beforeCall } = await import("@babojubot/contracts/testing");
+  const lstat = beforeCall(real.lstat, ([file]) => {
     const { rechecked } = swap;
-    rechecked.push(String(args[0]));
-    return real.lstat(...args);
-  }) as typeof real.lstat;
+    rechecked.push(String(file));
+    return undefined;
+  });
   return { ...real, open, lstat, default: { ...real, open, lstat } };
 });
 
@@ -88,7 +89,13 @@ describe("opening a file in a place others can change, only if it is a regular f
     const file = path.join(root, "mark.json");
     await owner.step("REGULAR_FILE_WRITE", () => writeFile(file, "content"));
     const result = await owner.within(openForTest(file), "REGULAR_FILE_OPEN");
-    if (typeof result === "string") throw new Error(`not opened: ${result}`);
+    if (typeof result === "string")
+      throw new TestEvidenceFailure({
+        code: "UNEXPECTED_KIND",
+        what: "the opening",
+        expected: "a file",
+        actual: result,
+      });
     expect(result.info.isFile()).toBe(true);
     expect(result.info.size).toBe(7n);
     expect(

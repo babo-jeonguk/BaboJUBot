@@ -9,12 +9,13 @@ import {
   type WakeReason,
   organizationSchema,
 } from "@babojubot/contracts";
-import { answered } from "@babojubot/contracts/testing";
+import { present, answered } from "@babojubot/contracts/testing";
 import { leadReplyScript, type Script } from "@babojubot/runtime";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { describe, expect, it } from "vitest";
 import {
+  leadOf,
   chatMessages,
   goal,
   idle,
@@ -61,7 +62,7 @@ function helpers(t: ServedTest) {
     });
     const org = answered(res, 201, organizationDetailSchema);
     await t.drain();
-    return { ...org, lead: org.agents.find((a) => a.role === "lead")! };
+    return { ...org, lead: leadOf(org) };
   }
   /** `received`는 받은 사용자 메시지를 실행 시도 순서대로 돌려준다. 끝까지 간 실행 시도만 담으므로 취소된 실행 시도가 받은 메시지는 빠진다. */
   async function heldLead(
@@ -76,7 +77,13 @@ function helpers(t: ServedTest) {
     const [running] = await runsOf(org.id);
     const received = () =>
       agents.of(org.lead.id).map((r) => bodies(r.request.wakeReasons));
-    return { org, gate, running: running!, received, agents };
+    return {
+      org,
+      gate,
+      running: present(running, "the held run"),
+      received,
+      agents,
+    };
   }
   return {
     ...served,
@@ -127,9 +134,11 @@ describe("interrupt order", () => {
     const delivered = Object.fromEntries(
       (await conversation(org.id)).map((m) => [m.id, m.deliveredToRunId])
     );
-    expect(delivered[interrupt.id]).toBe(interruptRun!.id);
-    expect(delivered[first.id]).toBe(following!.id);
-    expect(delivered[second.id]).toBe(following!.id);
+    const alone = present(interruptRun, "the run of the interrupt").id;
+    const after = present(following, "the run after the interrupt").id;
+    expect(delivered[interrupt.id]).toBe(alone);
+    expect(delivered[first.id]).toBe(after);
+    expect(delivered[second.id]).toBe(after);
   });
 
   it("delivers an interrupt message sent while paused before the messages that queued before it on resume", async () => {
@@ -192,8 +201,7 @@ describe("withdrawing a queued message", () => {
     expect(received().at(-1)).toEqual(["남길 말"]);
     expect(
       agents
-        .of(org.lead.id)
-        .at(-1)!
+        .latest(org.lead.id)
         .request.context.conversation.map((m) => [m.author, m.body])
     ).toEqual([
       ["owner", "긴 일을 시작해 주세요"],
@@ -249,7 +257,10 @@ describe("withdrawing a queued message", () => {
     expect({ status: malformed.status, body: malformed.body }).toEqual(missing);
     // Lead 메시지는 줄 세운 메시지가 아니다.
     const lead = (await conversation(org.id)).find((m) => m.author === "agent");
-    const leadMessage = await withdraw(org.id, lead!.id);
+    const leadMessage = await withdraw(
+      org.id,
+      present(lead, "the Lead's message").id
+    );
     expect({ status: leadMessage.status, body: leadMessage.body }).toEqual(
       missing
     );
@@ -339,7 +350,10 @@ describe("paused and finished organizations", () => {
     const org = await createOrganization("정리 중 일시정지 조직");
     await send(org.id, "긴 일을 시작해 주세요");
     await owner.wait(held.arrived, "QUEUED_RUN_HELD");
-    const running = (await runsOf(org.id)).find((r) => r.status === "running");
+    const running = present(
+      (await runsOf(org.id)).find((r) => r.status === "running"),
+      "the running run"
+    );
     answered(await post(org.id, "/pause"), 200, organizationSchema);
 
     // 일시정지가 취소한 실행 시도가 아직 정리 중이어도, 붙잡힌 메시지가 중단할 실행 시도는 없다.
@@ -358,7 +372,7 @@ describe("paused and finished organizations", () => {
 
     held.open();
     await t.drain();
-    expect((await runsOf(org.id)).find((r) => r.id === running!.id)).toEqual(
+    expect((await runsOf(org.id)).find((r) => r.id === running.id)).toEqual(
       expect.objectContaining({
         status: "cancelled",
         cancelReason: "organization_paused",

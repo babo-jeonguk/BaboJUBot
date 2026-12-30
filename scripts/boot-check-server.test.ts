@@ -73,9 +73,8 @@ const partValues = (thrown: unknown): unknown[] =>
   );
 
 /** 서버가 끝나며 끊긴 요청. */
-const brokenRequest = Object.assign(new Error("the connection broke"), {
-  code: "ECONNRESET",
-});
+const brokenRequest = () =>
+  Object.assign(new Error("the connection broke"), { code: "ECONNRESET" });
 const noAnswer = { code: "OVERVIEW_FAILED", step: label, status: null };
 
 type TestSignal = ReturnType<TieredOwner["signal"]>;
@@ -267,7 +266,7 @@ ownedTest(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
       "FAKE_TIMER_SET"
     );
-    answer.reject(brokenRequest);
+    answer.reject(brokenRequest());
     clock.advance(endLimitMs);
     const thrown = await rejectionOf(running);
     assert.deepStrictEqual(partValues(thrown), [
@@ -433,7 +432,7 @@ ownedTest(
       owner.observe(clock.whenScheduled(endLimitMs), "the end-limit timer"),
       "FAKE_TIMER_SET"
     );
-    answer.reject(brokenRequest);
+    answer.reject(brokenRequest());
     clock.advance(endLimitMs);
     const thrown = await rejectionOf(running);
     assert.deepStrictEqual(partValues(thrown), [
@@ -615,7 +614,7 @@ ownedTest(
     exited.resolve(exit);
     stdout.end();
     stderr.end();
-    answer.reject(brokenRequest);
+    answer.reject(brokenRequest());
     const thrown = await rejectionOf(running);
     assert.deepStrictEqual(partValues(thrown), [
       stderrFailure,
@@ -725,12 +724,12 @@ ownedTest(
     const { stdout, started, exited, server, stop, calls, kills } = harness(
       owner,
       {
-        fetchOverview: ({ signal, calls }) =>
+        fetchOverview: ({ signal, calls: recorder }) =>
           Promise.resolve({
             ok: true,
             status: 200,
             text: () => {
-              calls.record("text:1");
+              recorder.record("text:1");
               return new Promise<string>((_, reject) => {
                 signal.addEventListener("abort", () => reject(readFailure), {
                   once: true,
@@ -775,7 +774,7 @@ ownedTest(
     stdout.write(readyLine(url));
     await calls.reached("fetch:1");
     exited.resolve(exit);
-    answer.reject(brokenRequest);
+    answer.reject(brokenRequest());
     stdout.emit("error", stdoutFailure);
     stdout.end();
     stderr.end();
