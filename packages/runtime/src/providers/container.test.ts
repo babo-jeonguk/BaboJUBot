@@ -338,7 +338,7 @@ declare module "@babojubot/process/test-support" {
     CONTAINER_LOGIN_COPY_HELD: Record<string, never>;
     /** 입력이 닫힌 프로그램이 `left:end` 지점에 닿기까지. */
     CONTAINER_LEFT_END: Record<string, never>;
-    /** 답하지 않을 `thread/start`가 프로그램에 닿기까지. */
+    /** 답을 받지 못할 `thread/start`가 프로그램에 닿기까지. */
     CONTAINER_THREAD_ASKED: Record<string, never>;
     /** 맡긴 컨테이너 실행 시도가 끝나기까지. */
     CONTAINER_RUN_END: Record<string, never>;
@@ -1962,7 +1962,7 @@ describe(
     ])(
       "when %s, the run fails and returns only after the grant is refused, its own folder deleted and the container removed",
       async (_case, flag) => {
-        // 요청의 시한은 답하지 않는 요청이 프로그램에 닿은 뒤에만 지난다. 앞선 요청이나 프로그램의 시작이 느려도 지나지 않는다.
+        // 두 행 모두 요청이 프로그램에 닿은 것을 본다. 요청의 시한은 그 뒤에, 답하지 않는 행에서만 지난다.
         const clock = manualClock();
         const points = fixturePoints.scene();
         const t = await codexSetup(
@@ -1973,12 +1973,10 @@ describe(
         );
 
         const running = t.provider.adapter.execute(t.input(), control());
-        if (flag === "--never-start-thread") {
-          await points.reached("thread/start", "CONTAINER_THREAD_ASKED", {
-            endsWith: running,
-          });
-          clock.advance(2_000);
-        }
+        await points.reached("thread/start", "CONTAINER_THREAD_ASKED", {
+          endsWith: running,
+        });
+        if (flag === "--never-start-thread") clock.advance(2_000);
         const result = await folders.within(running, "PROVIDER_EXECUTE");
         expect(result.stopReason).toBe("failed");
         const calls = await t.env.calls();
@@ -2189,17 +2187,23 @@ describe(
     });
 
     it.each([
-      ["goes unanswered", "silent", { timeouts: { refresh: 500 } }],
-      ["ends with the program", "exit", undefined],
+      ["goes unanswered", "silent"],
+      ["ends with the program", "exit"],
     ] as const)(
       "fails the run, and starts no model turn, when the refresh %s",
-      async (_case, mode, limits) => {
-        const t = await refreshSetup(mode, limits);
+      async (_case, mode) => {
+        const clock = manualClock();
+        const t = await refreshSetup(mode, {
+          timeouts: { refresh: 500 },
+          clock,
+        });
 
-        const result = await folders.within(
-          t.provider.adapter.execute(t.input(), control()),
-          "PROVIDER_EXECUTE"
-        );
+        const running = t.provider.adapter.execute(t.input(), control());
+        await t.points.reached("refresh:account", "SLOW_PROGRAM_REACHED", {
+          endsWith: running,
+        });
+        if (mode === "silent") clock.advance(500);
+        const result = await folders.within(running, "PROVIDER_EXECUTE");
         expect(result.stopReason).toBe("failed");
         expect(result.error).toContain("인증 중계");
         expect(await t.refreshes()).toBe(0);

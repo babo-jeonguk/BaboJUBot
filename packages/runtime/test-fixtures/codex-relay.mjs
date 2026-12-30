@@ -94,15 +94,15 @@ async function take(line) {
   else if (frame.method === "thread/resume")
     throw new FakeFault({ code: "UNEXPECTED_REQUEST", request: line });
   else if (frame.method === "thread/start") {
-    // `--never-start-thread` tells the test it got `thread/start` and leaves it unanswered; `--die-on-thread` ends (code 1)
-    // instead of answering it.
-    if (args.includes("--never-start-thread")) {
+    // Both flags first tell the test that `thread/start` arrived. Then `--never-start-thread` leaves it unanswered, and
+    // `--die-on-thread` ends (code 1) instead of answering it.
+    if (args.some((arg) => ownFlags.has(arg))) {
       if (points === undefined)
         throw new FakeFault({ code: "SETTING_MISSING", setting: "--points" });
       await enterFixturePoint(points, "thread/start").recorded;
+      if (args.includes("--die-on-thread")) await endActed(1);
       return;
     }
-    if (args.includes("--die-on-thread")) await endActed(1);
     out({ id: frame.id, result: { thread: { id: threadId } } });
   } else if (frame.method === "turn/start") {
     out({ id: frame.id, result: { turn: { id: turnId } } });

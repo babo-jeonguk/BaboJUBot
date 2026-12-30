@@ -43,14 +43,16 @@ function codexHome() {
   return folder;
 }
 const out = (frame) => process.stdout.write(JSON.stringify(frame) + "\n");
-const standAt = async (point) => {
+const pointsOf = () => {
   if (points === undefined)
     throw new FakeFault({
       code: "SETTING_MISSING",
-      setting: "the fixture points of stall",
+      setting: `the fixture points of ${mode}`,
     });
-  await enterFixturePoint(points, point, point).released;
+  return points;
 };
+const standAt = (point) => enterFixturePoint(pointsOf(), point, point).released;
+const tellAt = (point) => enterFixturePoint(pointsOf(), point).recorded;
 const jwt = (claims) =>
   [{ alg: "none" }, claims]
     .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
@@ -92,10 +94,14 @@ async function take(line) {
       out({ id: frame.id, result: { account: null } });
       return;
     }
-    // silent never answers, exit ends (code 1) instead, and stall stands at a point of its own before each answer.
+    // silent and exit first tell the test that the request arrived: silent then never answers, and exit ends (code 1).
+    // stall stands at a point of its own before each answer.
     // fail answers with an error and changes nothing; fail-once does so the first time (leaving `<log>.failed`).
-    if (mode === "silent") return;
-    if (mode === "exit") await endActed(1);
+    if (mode === "silent" || mode === "exit") {
+      await tellAt("refresh:account");
+      if (mode === "exit") await endActed(1);
+      return;
+    }
     if (mode === "stall") await standAt("refresh:account");
     if (mode === "fail-once") {
       const marker = `${log}.failed`;
