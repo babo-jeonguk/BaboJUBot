@@ -47,7 +47,11 @@ import {
   settled,
 } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
-import { awaitClusterUse, notReleased } from "@babojubot/db/admin";
+import {
+  awaitClusterUse,
+  clusterReleaseMs,
+  notReleased,
+} from "@babojubot/db/admin";
 import {
   launchTree,
   listeningAddress,
@@ -75,6 +79,10 @@ const owner = testFolders({ tier: "system" });
 /** 폴더가 놓이기를 기다리기 시작할 때마다 부른다. 한 번만 보는 것(상한 0)은 알리지 않는다. */
 const looks = vi.hoisted(() => ({
   onWait: /** @type {((dataDir: string) => void) | undefined} */ (undefined),
+  /** 있으면 다음 기다림 한 번은 도구가 준 시계 대신 이 시계로 폴더가 놓이기를 기다린다. */
+  waitClock: /** @type {import("@babojubot/process").Clock | undefined} */ (
+    undefined
+  ),
 }));
 vi.mock("@babojubot/db/admin", async (original) => {
   /** @type {typeof import("@babojubot/db/admin")} */
@@ -83,8 +91,11 @@ vi.mock("@babojubot/db/admin", async (original) => {
     ...real,
     /** @type {typeof real.awaitClusterUse} */
     awaitClusterUse: (dataDir, limitMs, clock) => {
-      if (limitMs > 0) looks.onWait?.(dataDir);
-      return real.awaitClusterUse(dataDir, limitMs, clock);
+      if (limitMs <= 0) return real.awaitClusterUse(dataDir, limitMs, clock);
+      const { waitClock = clock } = looks;
+      looks.waitClock = undefined;
+      looks.onWait?.(dataDir);
+      return real.awaitClusterUse(dataDir, limitMs, waitClock);
     },
   };
 });
@@ -1811,6 +1822,7 @@ describe("scene server cleanup", () => {
   );
 
   // 감독 실행기가 놓는 때는 정할 수 없다. 이 시험이 같은 통로를 함께 쥐고, 정리가 기다리기 시작한 뒤에 놓는다.
+  // 놓이기를 기다리는 시한은 시험이 움직인다: 쥐고 있는 동안에는 지나지 않는다.
   it.each(/** @type {const} */ (["persistent", "ephemeral"]))(
     "waits until the folder of a killed server's %s Postgres is let go, and removes it",
     needs("fifo"),
@@ -1823,11 +1835,14 @@ describe("scene server cleanup", () => {
       );
       await killed(server);
       const waits = owner.signal();
+      const clock = manualClock();
+      looks.waitClock = clock;
       looks.onWait = (looked) => {
         if (looked === dataDir) waits.fire();
       };
       owner.atClose(() => {
         looks.onWait = undefined;
+        looks.waitClock = undefined;
       });
       const disposing = owner.acquire(
         () => server.dispose(),
@@ -1838,9 +1853,18 @@ describe("scene server cleanup", () => {
       await owner.wait(waits.arrived, "CHAOS_RELEASE_AWAITED", {
         unless: disposing,
       });
+      await owner.step("CHAOS_RELEASE_AWAITED", () =>
+        clock.whenOnlyScheduled(10)
+      );
       expect(seen()).toEqual({ state: "held" });
       expect(entryState(dataDir)).toBe("present");
       await owner.end(held);
+      expect(
+        await owner.step("CHAOS_SUPERVISOR_LET_GO", () =>
+          awaitClusterUse(dataDir, clusterReleaseMs, realClock)
+        )
+      ).toEqual({ state: "released" });
+      clock.advance(10);
       expect(
         await owner.within(disposing, "CHAOS_SCENE_DISPOSE")
       ).toMatchObject({

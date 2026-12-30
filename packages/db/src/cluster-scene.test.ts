@@ -187,8 +187,10 @@ it(
   "keeps every temporary folder it did not see let go, and tells each",
   needs("fifo"),
   async () => {
+    // 쥐고 있는 동안 지나는 것은 놓이기를 기다리는 상한뿐이다: 정리 단계의 시한이 먼저 지나지 않게 시험이 움직인다.
+    const clock = manualClock();
+    const rounds = testedRoundsOn(owner, clock, "process");
     const temp = await folder();
-    const rounds = testedRoundsOn(owner, realClock, "process");
     ownTemporaryClusters(rounds.owner, temp);
     const unseen = path.join(temp, "babojubot-pg-a");
     await lookLikeCluster(unseen);
@@ -196,7 +198,11 @@ it(
     await quietCluster(held);
     await holding(held);
     ran.releaseLimitMs = 100;
-    expect(await rounds.settle()).toEqual([
+    ran.clock = clock;
+    const settled = owner.observe(rounds.settle(), "the cleanup");
+    await owner.step("CLUSTER_SCENE_LOOK_AGAIN", () => clock.whenScheduled(10));
+    clock.advance(100);
+    expect(await owner.wait(settled, "CLUSTER_SCENE_FIXTURE")).toEqual([
       failureOf(AggregateError, {
         errors: [unconfirmed(unseen, "no-evidence"), unconfirmed(held, "held")],
       }),
