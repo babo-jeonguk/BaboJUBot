@@ -10,13 +10,11 @@ import {
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
-  awaitClusterUse,
   holdClusterUse,
   logName,
   ownerDir,
   prepareClusterUse,
 } from "./cluster-use.ts";
-import { startEmbeddedCluster } from "./client.ts";
 import {
   ClusterReleaseUnconfirmed,
   ClusterSceneFailure,
@@ -25,23 +23,19 @@ import {
   ownTemporaryClusters,
   type TestCluster,
 } from "./testing.ts";
-import { unrelatedProgram } from "./unrelated-program-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
     /** 시험용 폴더와 통로를 만들고 읽는 단계. */
     CLUSTER_SCENE_FIXTURE: Record<string, never>;
-    /** 실제 Postgres를 띄우는 단계. */
-    CLUSTER_SCENE_START: Record<string, never>;
-    /** 실제 Postgres를 켠 쪽이 놓는 단계. */
-    CLUSTER_SCENE_STOP: Record<string, never>;
   }
 }
 
 const ran = vi.hoisted(() => ({
-  commands: [] as (readonly string[])[],
   /** 있으면 제품과 도움이 준 상한 대신 놓기를 기다릴 짧은 상한. */
   releaseLimitMs: undefined as number | undefined,
+  /** 있으면 놓였는지 볼 때마다 부른다. */
+  onLook: undefined as (() => void) | undefined,
   /** 있으면 이 파일을 읽을 때마다 부른다. 읽기는 진짜로 한다. */
   watchedRead: undefined as { file: string; read: () => void } | undefined,
 }));
@@ -59,28 +53,16 @@ vi.mock("./cluster-use.ts", async (original) => {
   const real = await original<typeof import("./cluster-use.ts")>();
   const useWithin: typeof real.awaitClusterUse = (dataDir, limitMs) => {
     const { releaseLimitMs = limitMs } = ran;
+    ran.onLook?.();
     return real.awaitClusterUse(dataDir, Math.min(limitMs, releaseLimitMs));
   };
   return { ...real, awaitClusterUse: useWithin };
 });
-vi.mock("@babojubot/process", async (original) => {
-  const real = await original<typeof import("@babojubot/process")>();
-  const runCommand: typeof real.runCommand = (...args) => {
-    ran.commands.push(args[1]);
-    return real.runCommand(...args);
-  };
-  return { ...real, runCommand };
-});
 beforeEach(() => {
-  ran.commands = [];
+  ran.releaseLimitMs = undefined;
+  ran.onLook = undefined;
   ran.watchedRead = undefined;
 });
-
-/** 정지를 보낸 폴더들. */
-const stops = () =>
-  ran.commands.flatMap(([verb, , dataDir]) =>
-    verb === "stop" && dataDir !== undefined ? [dataDir] : []
-  );
 
 const owner = testFolders({ tier: "process" });
 const fixture = <T>(work: () => T | Promise<T>): Promise<T> =>
@@ -100,8 +82,7 @@ const lookLikeCluster = (dataDir: string) =>
 const unconfirmed = (dataDir: string, why: ClusterReleaseUnconfirmed["why"]) =>
   failureOf(ClusterReleaseUnconfirmed, { dataDir, why });
 
-it("sends no stop to a folder whose Postgres it cannot see, and keeps the folder", async () => {
-  const unrelated = await unrelatedProgram(owner);
+it("keeps a folder when it cannot see what holds it", async () => {
   const rounds = testedRoundsOn(owner, realClock, "process");
   // 폴더를 지우는 것도 시험 대상 회차의 일이다. 바깥은 그 위 폴더만 갖는다.
   const dataDir = await owner.wait(
@@ -113,15 +94,7 @@ it("sends no stop to a folder whose Postgres it cannot see, and keeps the folder
   );
   ownCluster(rounds.owner, dataDir);
   await lookLikeCluster(dataDir);
-  await fixture(() =>
-    fs.writeFileSync(
-      path.join(dataDir, "postmaster.pid"),
-      `${unrelated.pid}\n${dataDir}\n0\n1\n`
-    )
-  );
   expect(await rounds.settle()).toEqual([unconfirmed(dataDir, "no-evidence")]);
-  expect(stops()).toEqual([]);
-  await unrelated.answers();
   expect(entryState(dataDir)).toBe("present");
 });
 
@@ -144,106 +117,87 @@ async function quietCluster(dataDir: string) {
   await fixture(() => prepareClusterUse(dataDir));
 }
 
+const refused = (work: () => Promise<void>) =>
+  owner.rejection(
+    owner.acquire(work, "ends by itself", "the refused work"),
+    "CLUSTER_SCENE_FIXTURE"
+  );
+
 it(
-  "replaces the lock file only of a cluster that ended, and stops nothing there afterwards",
+  "replaces the lock file only of a folder that was let go",
   needs("fifo"),
   async () => {
-    const unrelated = await unrelatedProgram(owner);
     const dataDir = path.join(await folder(), "data");
     const cluster = ownCluster(owner, dataDir);
     await quietCluster(dataDir);
-    const lock = { pid: unrelated.pid, port: 1 };
-    const refused = (work: () => Promise<void>) =>
-      owner.rejection(
-        owner.acquire(work, "ends by itself", "the refused work"),
-        "CLUSTER_SCENE_FIXTURE"
-      );
-    const scene = (code: ClusterSceneFailure["code"]) =>
-      failureOf(ClusterSceneFailure, { code, dataDir });
+    const lockFile = path.join(dataDir, "postmaster.pid");
+    const leave = () => cluster.leaveLock({ pid: process.pid, port: 1 });
 
     const running = await holding(dataDir);
-    expect(await refused(() => cluster.leaveLock(lock))).toEqual(
-      unconfirmed(dataDir, "held")
-    );
-    expect(entryState(path.join(dataDir, "postmaster.pid"))).toBe("absent");
+    expect(await refused(leave)).toEqual(unconfirmed(dataDir, "held"));
+    expect(entryState(lockFile)).toBe("absent");
     await owner.end(running);
-    expect(await refused(cluster.stopNow)).toEqual(
-      scene("CLUSTER_NOT_RUNNING")
-    );
-    await fixture(() => cluster.leaveLock(lock));
-
-    await holding(dataDir);
-    expect(await refused(cluster.stopNow)).toEqual(scene("CLUSTER_NOT_OWNED"));
-    expect(stops()).toEqual([]);
-    await unrelated.answers();
+    await fixture(leave);
+    expect(entryState(lockFile)).toBe("present");
   }
 );
 
 it(
-  "keeps a folder someone holds without a stop when its lock file names another program",
+  "leaves a dead postmaster's lock only once its own is gone",
   needs("fifo"),
   async () => {
-    const unrelated = await unrelatedProgram(owner);
-    const rounds = testedRoundsOn(owner, realClock, "process");
     const dataDir = path.join(await folder(), "data");
-    const cluster = ownCluster(rounds.owner, dataDir);
+    const cluster = ownCluster(owner, dataDir);
     await quietCluster(dataDir);
-    await fixture(() => cluster.leaveLock({ pid: unrelated.pid, port: 1 }));
-    await holding(dataDir);
-    expect(await rounds.settle()).toEqual([unconfirmed(dataDir, "held")]);
-    expect(stops()).toEqual([]);
-    await unrelated.answers();
-  }
-);
-
-it(
-  "leaves a dead postmaster's lock only once its own is gone, and sends no stop there while someone still holds the folder",
-  needs("fifo"),
-  async () => {
-    const rounds = testedRoundsOn(owner, realClock, "process");
-    const dataDir = path.join(await folder(), "data");
-    const cluster = ownCluster(rounds.owner, dataDir);
-    await quietCluster(dataDir);
-    await holding(dataDir);
     await fixture(() => cluster.leaveDeadLock({ port: 1 }));
-    const again = owner.acquire(
-      () => cluster.leaveDeadLock({ port: 1 }),
-      "ends by itself",
-      "the refused lock"
-    );
-    expect(await owner.rejection(again, "CLUSTER_SCENE_FIXTURE")).toEqual(
+    expect(await refused(() => cluster.leaveDeadLock({ port: 1 }))).toEqual(
       failureOf(ClusterSceneFailure, { code: "CLUSTER_STILL_LOCKED", dataDir })
     );
-    expect(await rounds.settle()).toEqual([unconfirmed(dataDir, "held")]);
-    expect(stops()).toEqual([]);
   }
 );
 
-// 잠금 파일이 없어 `pg_ctl`이 멈출 것을 찾지 못한다.
+// 폴더를 쥔 것은 서버를 잃고 제 Postgres를 끝내는 실행기일 수 있다.
 it(
-  "tells both why the stop failed and that the folder is still held",
+  "waits for a folder still held when the test ends, and is content once it is let go",
   needs("fifo"),
   async () => {
     const rounds = testedRoundsOn(owner, realClock, "process");
     const dataDir = path.join(await folder(), "data");
     ownCluster(rounds.owner, dataDir);
     await quietCluster(dataDir);
-    await holding(dataDir);
-    ran.releaseLimitMs = 100;
-    owner.atClose(() => {
-      ran.releaseLimitMs = undefined;
+    const running = await holding(dataDir);
+    const looking = owner.signal();
+    ran.onLook = looking.fire;
+    const settled = owner.observe(rounds.settle(), "the cleanup");
+    await owner.wait(looking.arrived, "CLUSTER_SCENE_FIXTURE", {
+      unless: settled,
     });
+    await owner.end(running);
+    expect(await owner.wait(settled, "CLUSTER_SCENE_FIXTURE")).toEqual([]);
+  }
+);
+
+it(
+  "keeps every temporary folder it did not see let go, and tells each",
+  needs("fifo"),
+  async () => {
+    const temp = await folder();
+    const rounds = testedRoundsOn(owner, realClock, "process");
+    ownTemporaryClusters(rounds.owner, temp);
+    const unseen = path.join(temp, "babojubot-pg-a");
+    await lookLikeCluster(unseen);
+    const held = path.join(temp, "babojubot-pg-b");
+    await quietCluster(held);
+    await holding(held);
+    ran.releaseLimitMs = 100;
     expect(await rounds.settle()).toEqual([
       failureOf(AggregateError, {
-        errors: [
-          failureOf(ClusterSceneFailure, {
-            code: "CLUSTER_NOT_STOPPED",
-            dataDir,
-            pgCtl: { code: 1, signal: null },
-          }),
-          unconfirmed(dataDir, "held"),
-        ],
+        errors: [unconfirmed(unseen, "no-evidence"), unconfirmed(held, "held")],
       }),
+    ]);
+    expect([entryState(unseen), entryState(held)]).toEqual([
+      "present",
+      "present",
     ]);
   }
 );
@@ -307,31 +261,4 @@ it("claims only a folder that has no cluster yet", async () => {
   });
   expect(() => ownCluster(owner, dataDir)).toThrow(there);
   expect(() => ownTemporaryClusters(owner, temp)).toThrow(there);
-});
-
-it("stops the Postgres left in a temporary folder even when another one there cannot be confirmed", async () => {
-  const temp = await folder();
-  const rounds = testedRoundsOn(owner, realClock, "process");
-  const clusters = ownTemporaryClusters(rounds.owner, temp);
-  const unseen = path.join(temp, "babojubot-pg-a");
-  await lookLikeCluster(unseen);
-  const dataDir = path.join(temp, "babojubot-pg-b");
-  await fixture(() => fs.mkdirSync(dataDir));
-  const started = await owner.within(
-    owner.acquire(
-      () => startEmbeddedCluster({ dataDir, persistent: true }, realClock),
-      (cluster, deadline) =>
-        deadline.within(cluster.stop(), "CLUSTER_SCENE_STOP"),
-      "the Postgres the scene leaves"
-    ),
-    "CLUSTER_SCENE_START"
-  );
-  expect(started.port).toBeGreaterThan(0);
-  const running = clusters.at(dataDir);
-  expect(await fixture(running.look)).toMatchObject({ state: "held" });
-  expect(await rounds.settle()).toEqual([unconfirmed(unseen, "no-evidence")]);
-  expect(stops()).toEqual([dataDir]);
-  expect(await fixture(() => awaitClusterUse(dataDir, 0))).toEqual({
-    state: "released",
-  });
 });

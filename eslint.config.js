@@ -1136,9 +1136,7 @@ export default defineConfig([
     rules: { "product/no-number-signal": "error" },
   },
   {
-    // 시험은 DB를 갑자기 멈춰 보며, 그 길은 db/testing의 `sendImmediateStop` 하나다.
-    files: productFiles,
-    ignores: testFiles,
+    files: [...productFiles, ...programFiles, ...testFiles],
     plugins: { product: productRules },
     rules: { "product/no-pg-ctl-run": "error" },
   },

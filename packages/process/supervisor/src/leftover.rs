@@ -11,6 +11,14 @@ pub struct Ended {
     pub failures: Vec<StopFailure>,
 }
 
+/// The supervisor of a lost run is gone. Its tree ends with the job only that supervisor held, and nobody can see that end:
+/// this does not tell that the tree ended.
+#[cfg_attr(unix, allow(dead_code))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SupervisorGone {
+    pub failures: Vec<StopFailure>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OsFailure {
     #[cfg_attr(windows, allow(dead_code))]
@@ -520,55 +528,66 @@ fn program_message(program: &LeftProgram) -> String {
     )
 }
 
-/// The programs left come first, one message each: a name may hold any character.
 pub fn end_messages(result: &StopResult) -> Vec<String> {
-    let programs = match result {
-        Err(Leftover {
-            cause: Cause::TreeNotEnded(left),
-            ..
-        }) => left.listed.as_slice(),
-        _ => &[],
+    match result {
+        Ok(ended) => vec![success_message("ended", &ended.failures)],
+        Err(leftover) => left_messages(leftover),
+    }
+}
+
+#[cfg_attr(unix, allow(dead_code))]
+pub fn gone_messages(result: &Result<SupervisorGone, Leftover>) -> Vec<String> {
+    match result {
+        Ok(gone) => vec![success_message("supervisor-gone", &gone.failures)],
+        Err(leftover) => left_messages(leftover),
+    }
+}
+
+fn success_message(answer: &str, failures: &[StopFailure]) -> String {
+    if failures.is_empty() {
+        return answer.to_owned();
+    }
+    let mut steps: Vec<&str> = Vec::new();
+    for failure in failures {
+        let code = failure.step().code();
+        if !steps.contains(&code) {
+            steps.push(code);
+        }
+    }
+    let texts: Vec<String> = failures.iter().map(ToString::to_string).collect();
+    format!("{answer} {}: {}", steps.join(","), texts.join("; "))
+}
+
+/// The programs left come first, one message each: a name may hold any character.
+fn left_messages(leftover: &Leftover) -> Vec<String> {
+    let code = leftover.cause.code();
+    let (programs, answer) = match &leftover.cause {
+        Cause::TreeNotEnded(left) => (
+            left.listed.as_slice(),
+            format!(
+                "left {code} {} {} {}: {leftover}",
+                left.group, left.outside, left.unchecked
+            ),
+        ),
+        Cause::Unchecked { left } => (&[][..], format!("left {code} {left}: {leftover}")),
+        Cause::ProgramNotEnded
+        | Cause::ProgramEndUnread(_)
+        | Cause::Uncounted(_)
+        | Cause::JobNotEmptied { .. }
+        | Cause::JobEmptiedEndUnread => (&[][..], format!("left {code}: {leftover}")),
     };
     programs
         .iter()
         .map(program_message)
-        .chain([end_message(result)])
+        .chain([answer])
         .collect()
-}
-
-fn end_message(result: &StopResult) -> String {
-    match result {
-        Ok(ended) if ended.failures.is_empty() => "ended".to_owned(),
-        Ok(ended) => {
-            let mut steps: Vec<&str> = Vec::new();
-            for failure in &ended.failures {
-                let code = failure.step().code();
-                if !steps.contains(&code) {
-                    steps.push(code);
-                }
-            }
-            let texts: Vec<String> = ended.failures.iter().map(ToString::to_string).collect();
-            format!("ended {}: {}", steps.join(","), texts.join("; "))
-        }
-        Err(leftover) => {
-            let code = leftover.cause.code();
-            match &leftover.cause {
-                Cause::TreeNotEnded(left) => format!(
-                    "left {code} {} {} {}: {leftover}",
-                    left.group, left.outside, left.unchecked
-                ),
-                Cause::Unchecked { left } => format!("left {code} {left}: {leftover}"),
-                _ => format!("left {code}: {leftover}"),
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         Cause, Ended, LeftProgram, Leftover, OsFailure, Place, ProgramsLeft, StopFailure,
-        after_failures, end_message, end_messages, shown_name,
+        after_failures, end_messages, shown_name,
     };
 
     fn all_os_failures() -> Vec<(OsFailure, String)> {
@@ -922,10 +941,10 @@ mod tests {
             })
         );
         assert_eq!(
-            end_message(&ended),
+            end_messages(&ended).swap_remove(0),
             "ended SIGNAL_REFUSED,LOOK_FAILED: the recorded process could not be ended: error 5; the job object could not be read: error 6"
         );
-        assert_eq!(end_message(&Ok(Ended::default())), "ended");
+        assert_eq!(end_messages(&Ok(Ended::default())), ["ended"]);
         assert_eq!(
             after_failures(
                 Err(Leftover::uncounted(unread.clone(), vec![unread.clone()])),

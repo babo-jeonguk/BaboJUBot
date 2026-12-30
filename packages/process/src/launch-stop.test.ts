@@ -316,6 +316,16 @@ describe(
         },
       },
       {
+        // 정리에만 있는 답이라, 제 트리를 끈 답으로 받지 않는다.
+        reply: "supervisor-gone",
+        exitCode: 0,
+        protocolBreak: {
+          code: "OUT_OF_PHASE",
+          phase: "stopping",
+          message: "supervisor-gone",
+        },
+      },
+      {
         reply: "left SOMETHING_NEW: 1 (the tree did not end)",
         exitCode: 1,
         protocolBreak: {

@@ -4,14 +4,15 @@ import { invariantBroken, settled } from "@babojubot/contracts";
 import {
   endLimitMs,
   onlyOutsideLeft,
+  portsOf,
   SpawnStartFailure,
   superviseTree,
   TreeStopFailure,
   type RecordedSupervisor,
   type SupervisedTree,
   type TreeLaunch,
+  type TreeProgram,
   type TreeSignal,
-  type TreeStdio,
   type TreeStreams,
 } from "./supervised.ts";
 import { collectOutput } from "./collect-output.ts";
@@ -95,9 +96,8 @@ export type LaunchedTree<Pipes extends TreePipes = TreePipes> = SupervisedTree &
   Pipes;
 
 /** 띄우지 못한 프로그램의 자리에는 쓰면 버리고 읽으면 바로 끝나는 통로를 준다. 까닭은 `started`가 알린다. */
-function pipesOf(stdio: TreeStdio, streams: TreeStreams): TreePipes {
-  const [stdin, stdout, stderr] =
-    stdio === "pipe" ? ["pipe", "pipe", "pipe"] : stdio;
+function pipesOf(options: TreeLaunch, streams: TreeStreams): TreePipes {
+  const [stdin, stdout, stderr] = portsOf(options);
   const output = (port: unknown, stream: Readable | undefined) =>
     port === "pipe" ? (stream ?? Readable.from([])) : null;
   return {
@@ -167,7 +167,7 @@ export function launchTree(
 export function launchTree(options: TreeLaunch): LaunchedTree;
 export function launchTree(options: TreeLaunch): LaunchedTree {
   const { tree, streams } = supervised(options);
-  return { ...tree, ...pipesOf(options.stdio, streams) };
+  return { ...tree, ...pipesOf(options, streams) };
 }
 
 /** 트리가 끝났는데 출력이 닫히지 않았다(트리 밖의 누군가가 쥠). */
@@ -191,7 +191,7 @@ export type TreeRun =
       stopped?: "limit" | "aborted" | "output";
     };
 
-export type TreeRunOptions = Omit<TreeLaunch, "stdio"> & {
+export type TreeRunOptions = TreeProgram & {
   limitMs: number;
   signal?: AbortSignal;
   maxOutputBytes: number;

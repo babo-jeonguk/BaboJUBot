@@ -30,7 +30,7 @@ import { ownedConnect } from "./test-connect.ts";
 import { testFolders } from "./test-folders.ts";
 import { entryState, manualClock } from "./test-support.ts";
 import { bodyTierMs, stageTierMs } from "./test-tiers.ts";
-import type { TreeLaunch } from "./supervised.ts";
+import type { TreeProgram } from "./supervised.ts";
 import { testedRoundsOn, tieredRoundsOn } from "./tiered-owner-support.ts";
 import { realMonotonicClock, type StageCode } from "./within-support.ts";
 
@@ -851,9 +851,7 @@ describe("a tiered run with a step that confirms its end", () => {
 describe("a tiered tree run that did not end as it should", () => {
   /** 출력 상한 시험이 주는 출력 상한(프로그램은 이보다 많이 쓴다). */
   const smallOutputBytes = 1_024;
-  const launch = (
-    script: string
-  ): Omit<TreeLaunch, "stdio"> & { limitMs: number } => ({
+  const launch = (script: string): TreeProgram & { limitMs: number } => ({
     command: [process.execPath, "-e", script],
     args: [],
     cwd: process.cwd(),

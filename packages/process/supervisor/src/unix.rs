@@ -1,13 +1,16 @@
 use crate::attempt;
 use crate::leftover::{
     Cause, Ended, LeftProgram, Leftover, OsFailure, PROGRAMS_LISTED, Place, ProgramsLeft,
-    StopFailure, StopResult, after_failures,
+    StopFailure, StopResult, after_failures, end_messages,
 };
 use crate::marked::{self, Holder};
-use crate::protocol::{self, Channel, Exit, First, Read, Termination, Tree};
+use crate::protocol::{self, Channel, Exit, First, Read, Termination, Tree, Witness};
 use crate::recorded::{self, Recorded};
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1023,6 +1026,32 @@ fn start_program(
     }
 }
 
+/// The program gets the input itself. This copy is kept from it: it is closed when the program starts (`FD_CLOEXEC`).
+fn held_stream(witness: Witness) -> Result<File, String> {
+    match witness {
+        Witness::Input => held_pipe(io::stdin()),
+        Witness::Output => Err("this system does not hold the output".to_owned()),
+    }
+}
+
+fn held_pipe(input: impl AsFd) -> Result<File, String> {
+    let failed =
+        |error: io::Error| format!("the input to hold until the stop could not be kept: {error}");
+    let held = File::from(input.as_fd().try_clone_to_owned().map_err(failed)?);
+    if !held.metadata().map_err(failed)?.file_type().is_fifo() {
+        return Err("the input to hold until the stop is not a pipe".to_owned());
+    }
+    // SAFETY: fcntl reads the flags of a descriptor this value owns.
+    let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(failed(io::Error::last_os_error()));
+    }
+    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+        return Err("the input to hold until the stop is not a pipe's writing end".to_owned());
+    }
+    Ok(held)
+}
+
 fn release_standard_streams() {
     // SAFETY: open, dup2 and close on descriptors this process owns.
     unsafe {
@@ -1109,11 +1138,18 @@ pub fn run() -> i32 {
     let start_request = match protocol::read_start(&mut control, &Signals) {
         protocol::StartRequest::Start(start) => start,
         protocol::StartRequest::Clean(clean) => {
-            protocol::write_end(&mut control, &end_left(clean));
+            protocol::write_end(&mut control, &end_messages(&end_left(clean)));
             return protocol::leave(&control, 0);
         }
         protocol::StartRequest::Ended => return protocol::leave(&control, 1),
         protocol::StartRequest::Refused(why) => {
+            control.write_message(&format!("failed: {why}"));
+            return protocol::leave(&control, 1);
+        }
+    };
+    let witness = match start_request.witness.map(held_stream).transpose() {
+        Ok(witness) => witness,
+        Err(why) => {
             control.write_message(&format!("failed: {why}"));
             return protocol::leave(&control, 1);
         }
@@ -1137,7 +1173,7 @@ pub fn run() -> i32 {
     }));
     control.write_message(&format!("ok {}", leader.pid));
     release_standard_streams();
-    protocol::supervise(&mut control, &mut leader, &Signals, start_request)
+    protocol::supervise(&mut control, &mut leader, &Signals, start_request, witness)
 }
 
 #[cfg(all(test, target_os = "linux"))]

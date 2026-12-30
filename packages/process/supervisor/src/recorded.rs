@@ -1,7 +1,10 @@
 //! The supervisor a server recorded and lost: it ends its own tree once its control channel closes, so it is waited for, not signalled.
 //! docs/providers.md#run-launch-cancellation-recovery-and-background-tasks.
 
-use crate::leftover::{Leftover, StopFailure};
+use crate::leftover::{
+    Cause, LeftProgram, Leftover, Place, ProgramsLeft, StopFailure, SupervisorGone,
+};
+use crate::protocol;
 use std::time::Duration;
 
 /// Holds one process, checked to be the recorded one.
@@ -45,10 +48,39 @@ pub fn await_end(
     }
 }
 
+/// Windows: the job that holds the run's tree is only its supervisor's, so the supervisor's end is all that can be seen.
+/// `None` is one that was already gone.
+#[cfg_attr(unix, allow(dead_code))]
+pub fn await_gone(
+    pid: i32,
+    supervisor: Option<&impl Recorded>,
+) -> Result<SupervisorGone, Leftover> {
+    let Some(supervisor) = supervisor else {
+        return Ok(SupervisorGone::default());
+    };
+    let Waited { ended, failures } =
+        await_end(supervisor, protocol::OWN_END_LIMIT, protocol::END_LIMIT)?;
+    if ended {
+        return Ok(SupervisorGone { failures });
+    }
+    Err(Leftover {
+        cause: Cause::TreeNotEnded(ProgramsLeft {
+            listed: vec![LeftProgram {
+                place: Place::Outside,
+                pid,
+                name: None,
+            }],
+            outside: 1,
+            ..ProgramsLeft::default()
+        }),
+        failures,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Recorded, Waited, await_end};
-    use crate::leftover::{Leftover, StopFailure};
+    use super::{Recorded, Waited, await_end, await_gone};
+    use crate::leftover::{Leftover, StopFailure, gone_messages};
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
 
@@ -146,5 +178,26 @@ mod tests {
         };
         assert_eq!(judge(&unread), Err(Leftover::uncounted(why, Vec::new())));
         assert!(!unread.told.get());
+    }
+
+    #[test]
+    fn a_supervisor_that_ended_or_was_already_gone_is_told_as_gone_and_not_as_an_ended_tree() {
+        let answer = |supervisor: Option<&Fake>| gone_messages(&await_gone(42, supervisor));
+        assert_eq!(answer(None), ["supervisor-gone"]);
+        assert_eq!(answer(Some(&stuck())), ["supervisor-gone"]);
+        let refused = Fake {
+            can_be_ended: Some(Err(StopFailure::RecordedEnd { error: 5 })),
+            ..stuck()
+        };
+        assert_eq!(
+            answer(Some(&Fake {
+                ends_when_told: false,
+                ..refused
+            })),
+            [
+                "left-program outside 42",
+                "left TREE_NOT_ENDED 0 1 0: 1 (the tree did not end: 0 in the process group, 1 outside it, 0 that could not be checked; the recorded process could not be ended: error 5)"
+            ]
+        );
     }
 }

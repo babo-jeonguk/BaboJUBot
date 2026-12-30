@@ -13,7 +13,12 @@ import { removeFolder } from "@babojubot/process/remove-folder";
 import { cleanupList } from "./cleanup-list.ts";
 import { acceptLeftRun } from "./left-runs.ts";
 import { makeFolder } from "./owned-folder.ts";
-import { runsLeft, runRecord, recoverProviderProcesses } from "./recovery.ts";
+import {
+  collectRunFolders,
+  runsLeft,
+  runRecord,
+  recoverProviderProcesses,
+} from "./recovery.ts";
 import {
   cleanThroughSupervisor,
   leaseVariable,
@@ -114,6 +119,9 @@ const lease = vi.hoisted(() => ({
   fails: undefined as
     | { lease: string; failedAt: string[]; failure?: TreeStopFailure }
     | undefined,
+  /** 그 표식의 정리에 이 답을 낸다. */
+  answers: undefined as
+    { lease: string; answer: "ended" | "supervisor-gone" } | undefined,
   stopped: [] as unknown[],
   requests: [] as CleanRequest[],
   /** 정리의 답을 이 약속 뒤로 미룬다. 받는 값은 지금까지 온 정리 요청의 수다. */
@@ -128,7 +136,7 @@ vi.mock("@babojubot/process/recovery", async (original) => {
     supervisorBoot: () =>
       lease.bootUntold ? undefined : real.supervisorBoot(),
     cleanThroughSupervisor: async (request: CleanRequest) => {
-      const { requests, stopped, fails, arrived } = lease;
+      const { requests, stopped, fails, answers, arrived } = lease;
       requests.push(request);
       await arrived?.(requests.length);
       stopped.push(request.lease);
@@ -142,9 +150,23 @@ vi.mock("@babojubot/process/recovery", async (original) => {
           )
         );
       }
+      if (request.lease === answers?.lease) return answers.answer;
       return real.cleanThroughSupervisor(request);
     },
   };
+});
+const removal = vi.hoisted(() => ({
+  /** 있으면 그 폴더의 지우기가 이 오류로 실패한다. */
+  refused: undefined as { folder: string; error: Error } | undefined,
+}));
+vi.mock("@babojubot/process/remove-folder", async (original) => {
+  const real =
+    await original<typeof import("@babojubot/process/remove-folder")>();
+  const refusing: typeof real.removeFolder = async (folder, options) => {
+    if (folder === removal.refused?.folder) throw removal.refused.error;
+    await real.removeFolder(folder, options);
+  };
+  return { ...real, removeFolder: refusing };
 });
 
 const folders = testFolders({ tier: "process" });
@@ -152,6 +174,8 @@ const folders = testFolders({ tier: "process" });
 beforeEach(() => {
   folders.restore(() => {
     lease.fails = undefined;
+    lease.answers = undefined;
+    removal.refused = undefined;
     lease.stopped = [];
     lease.requests = [];
     lease.arrived = undefined;
@@ -264,6 +288,59 @@ async function bystander() {
     answers: () => lifelines.answers("bystander"),
   };
 }
+
+// Windows에서는 사라진 실행기의 트리가 아직 끝나는 중일 수 있고, 그 끝은 다시 물어도 볼 수 없다.
+it("forgets a run whose supervisor is gone, and leaves a folder it cannot remove yet to the next start", async () => {
+  const { root, directory } = await records();
+  const folder = makeFolder({
+    home: path.dirname(directory),
+    parent: root,
+    name: "babojubot-attempt",
+    container: false,
+  });
+  folder.abandon();
+  const value = crypto.randomUUID();
+  await writeJson(path.join(directory, `${value}.json`), {
+    pid: await finishedPid(),
+    start: testStart(),
+    boot: supervisorBoot(),
+    lease: value,
+    folders: [folder.record],
+  });
+  lease.answers = { lease: value, answer: "supervisor-gone" };
+  removal.refused = {
+    folder: folder.path,
+    error: Object.assign(new Error("injected: busy"), { code: "EBUSY" }),
+  };
+  const start = async () => {
+    await recover(root);
+    await folders.step("RECOVERY_RUN", () =>
+      collectRunFolders(root, "confirmed")
+    );
+  };
+  const warned = quietWarnings();
+  await start();
+  expect(await list(directory)).toEqual([`${folder.record}.folder`]);
+  expect(entryState(folder.path)).toBe("present");
+  expect(warned.seen()).toEqual([
+    {
+      event: "recovery.folder-kept",
+      fields: {
+        provider: "claude",
+        record: folder.record,
+        why: "failed",
+        containers: "confirmed",
+      },
+      cause: "EBUSY",
+    },
+  ]);
+
+  removal.refused = undefined;
+  await start();
+  expect(await list(directory)).toEqual([]);
+  expect(entryState(folder.path)).toBe("absent");
+  expect(askedLeases()).toEqual([value]);
+});
 
 // 시작 시각은 언제 물어도 같으므로 비교에 여유를 두지 않는다.
 it("leaves a process whose start differs from the recorded one", async () => {

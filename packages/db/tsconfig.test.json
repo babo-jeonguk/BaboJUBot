@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "include": [
+    "test-fixtures",
     "src/**/*.test.*",
     "src/**/*.spec.*",
     "src/**/*-support.*",

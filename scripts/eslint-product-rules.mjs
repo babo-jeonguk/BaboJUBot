@@ -1193,6 +1193,7 @@ const exitAfterOutput = {
   },
 };
 
+const pgCtlName = /^pg_ctl$/;
 const pgCtlFile = /(?:^|[\\/])pg_ctl(?:\.exe)?$/i;
 /**
  * 부르는 모양이 아니라 `pg_ctl`의 경로를 쓰는 자리를 본다. 사용자에게 알리는 글도 같다: 잠금 파일만 보고 끄라고 하면 남의 프로그램을 끄게
@@ -1208,14 +1209,14 @@ const noPgCtlRun = {
     },
     schema: [],
     messages: {
-      run: "제품이 pg_ctl을 돌립니다. pg_ctl은 잠금 파일의 번호로 신호하므로 그 사이 번호가 다른 프로그램에 다시 주어질 수 있고, 서버가 갑자기 끝나면 Postgres를 끌 쪽이 남지 않습니다. 켜기는 launchTree(@babojubot/process), 끄기와 끝의 확인은 그 트리의 stop(), 남이 폴더를 쥐었는지는 awaitClusterUse(cluster-use.ts)로 하세요. 사용자에게도 이 명령으로 끄라고 하지 않고, 폴더를 쓰는 인스턴스가 있는지 확인하라고 알립니다.",
+      run: "pg_ctl을 돌리거나 그 경로를 씁니다. pg_ctl은 잠금 파일의 번호로 신호하므로 그 사이 번호가 다른 프로그램에 다시 주어질 수 있고, 서버가 갑자기 끝나면 Postgres를 끌 쪽이 남지 않습니다. 켜기는 launchTree(@babojubot/process), 끄기와 끝의 확인은 그 트리의 stop()(시험이 갑자기 죽이는 것은 killLeader()), 남이 폴더를 쥐었는지는 awaitClusterUse(cluster-use.ts)로 하세요. 사용자에게도 이 명령으로 끄라고 하지 않고, 폴더를 쓰는 인스턴스가 있는지 확인하라고 알립니다.",
     },
   },
   create(context) {
     const report = (node) => context.report({ node, messageId: "run" });
     const isPgCtl = ({ key, property }) => {
       const name = key ?? property;
-      return (name.name ?? stringOf(name)) === "pg_ctl";
+      return pgCtlName.test(name.name ?? stringOf(name) ?? "");
     };
     const pathText = (node) => {
       if (

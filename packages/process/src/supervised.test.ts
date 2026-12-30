@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { failureOf } from "./failure-of-support.ts";
 import {
+  endAnswers,
   ControlMessageMalformed,
   encodeMessage,
   knownProgramsEnded,
@@ -38,6 +39,7 @@ const vectorShape: Shape = {
   hello: (fields) => fields === 3,
   "old-hello": (fields) => fields === 1,
   ended: (fields) => fields === 2,
+  "supervisor-gone": (fields) => fields === 2,
   left: (fields) => fields === 2,
   "left-program": (fields) => fields === 4,
 };
@@ -74,7 +76,7 @@ it("finds a kind with no rows and rows of an unknown kind or shape", () => {
   expect(
     offShape(
       parse(
-        "ok - 303a2c\nhello - - 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00"
+        "ok - 303a2c\nhello - - 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00"
       ),
       vectorShape
     )
@@ -82,7 +84,7 @@ it("finds a kind with no rows and rows of an unknown kind or shape", () => {
   expect(
     offShape(
       parse(
-        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
+        "ok - 303a2c\nbad NO_COLON 00\nbda 00\nhello 00\nold-hello 00\nended - 00\nsupervisor-gone - 00\nleft X 00\nleft-program group 1 - 00\nhello - - 00"
       ),
       vectorShape
     )
@@ -213,13 +215,15 @@ describe("control channel framing", () => {
       });
     });
   }
-  const endedRows = cellsOf(vectors, "ended");
-  for (const cell of endedRows) {
+  const answerRows = endAnswers.flatMap((kind) =>
+    cellsOf(vectors, kind).map((cell) => ({ kind, cell }))
+  );
+  for (const { kind, cell } of answerRows) {
     const steps = cell(1);
     const text = textOf(cell(2));
-    it(`reads the stop's answer ${JSON.stringify(text)}`, () => {
+    it(`reads the supervisor's last answer ${JSON.stringify(text)}`, () => {
       expect(readSupervisorLine(text)).toEqual({
-        kind: "ended",
+        kind,
         ...(steps !== "-" && {
           failed: {
             steps: steps.split(","),
@@ -232,7 +236,9 @@ describe("control channel framing", () => {
   it("knows every failed step the supervisor writes, and only those", () => {
     expect(
       new Set(
-        endedRows.flatMap((cell) => (cell(1) === "-" ? [] : cell(1).split(",")))
+        answerRows.flatMap(({ cell }) =>
+          cell(1) === "-" ? [] : cell(1).split(",")
+        )
       )
     ).toEqual(new Set(stepFailures));
   });
@@ -252,6 +258,9 @@ describe("control channel framing", () => {
     "ended LOOK_FAILED,SOMETHING_NEW: x",
     "ended LOOK_FAILED",
     "ended: x",
+    "supervisor-gone: x",
+    "supervisor-gone SOMETHING_NEW: x",
+    "supervisor-lost",
     "left UNCHECKED 9007199254740993: 1 (x)",
   ])("refuses the stop's answer %j", (line) => {
     expect(readSupervisorLine(line)).toBeUndefined();

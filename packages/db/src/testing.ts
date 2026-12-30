@@ -26,7 +26,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getBinaries } from "embedded-postgres";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
@@ -41,7 +40,8 @@ import {
   treeStopLimitMs,
   reportAfter,
 } from "@babojubot/process/test-cleanup";
-import { realClock, runCommand } from "@babojubot/process";
+import { realClock } from "@babojubot/process";
+import { insideStepMs } from "@babojubot/process/test-tiers";
 import { inject } from "vitest";
 import type { TestProject } from "vitest/node";
 import {
@@ -131,8 +131,6 @@ declare module "@babojubot/process/test-support" {
     EMBEDDED_STOP: Record<string, never>;
     /** 폴더를 쓰던 Postgres가 그것을 놓았는지 보는 단계. */
     POSTGRES_STATUS: Record<string, never>;
-    /** 시험이 맡은 자리에 남은 Postgres를 즉시 정지하는 단계. */
-    LEFTOVER_POSTGRES_STOP: Record<string, never>;
     /** 빠른 정지를 막을 복제 연결이 이어지기까지. */
     FAST_STOP_HELD: Record<string, never>;
     /** 시험용 Postgres 연결을 닫는 단계. */
@@ -385,35 +383,24 @@ export function acquireClusterFolder(
 type ClusterMisuseCode =
   /** 맡기 전에 이미 cluster가 있었다. */
   | "CLUSTER_ALREADY_THERE"
-  /** 맡은 자리의 것이 아니거나, 잠금 파일이 이제 남의 번호를 가리킨다. */
+  /** 맡은 자리의 것이 아니다. */
   | "CLUSTER_NOT_OWNED"
-  /** 도는 Postgres가 없어 정지할 것이 없다. */
-  | "CLUSTER_NOT_RUNNING"
   /** 잠금 파일이 아직 있어 postmaster가 끝났다고 볼 수 없다. */
-  | "CLUSTER_STILL_LOCKED"
-  /** `pg_ctl stop`이 정지를 확인하지 못했다. */
-  | "CLUSTER_NOT_STOPPED";
+  | "CLUSTER_STILL_LOCKED";
 
-type PgCtlExit = { code: number | null; signal: NodeJS.Signals | null };
-
-/** 시험이 맡지 않았거나 도는지 모르는 cluster를 정지하려 했거나, 그 정지가 확인되지 않았다. */
+/** 시험이 맡을 수 없거나 맡지 않은 자리의 cluster를 쓰려 했다. */
 export class ClusterSceneFailure extends Error {
   override readonly name = "ClusterSceneFailure";
   readonly code: ClusterMisuseCode;
   readonly dataDir: string;
-  /** `CLUSTER_NOT_STOPPED`일 때 `pg_ctl`의 끝. */
-  readonly pgCtl: PgCtlExit | undefined;
-  constructor(code: ClusterMisuseCode, dataDir: string, pgCtl?: PgCtlExit) {
-    super(
-      `${dataDir}: ${code}${pgCtl ? ` (pg_ctl code ${pgCtl.code}, signal ${pgCtl.signal})` : ""}`
-    );
+  constructor(code: ClusterMisuseCode, dataDir: string) {
+    super(`${dataDir}: ${code}`);
     this.code = code;
     this.dataDir = dataDir;
-    this.pgCtl = pgCtl;
   }
 }
 
-/** 시험이 맡은 자리에서 뜬 Postgres. 제품이 멈추지 않고 남긴 것도 이 시험의 정리가 정지한다. 함수는 본문의 단계 안에서 부른다. */
+/** 시험이 맡은 자리에서 뜬 Postgres. 멈추는 것은 그것을 띄운 쪽(그 실행기)이고, 이 시험의 정리는 폴더가 놓인 것만 본다. 함수는 본문의 단계 안에서 부른다. */
 export type TestCluster = {
   readonly dataDir: string;
   /** 지금 그 폴더를 쥔 프로세스가 있는지 한 번 본다. */
@@ -422,9 +409,7 @@ export type TestCluster = {
   firstStarted: (signal: AbortSignal) => Promise<void>;
   /** 그 폴더가 놓이기를 기다린다. 보지 못하면 `ClusterReleaseUnconfirmed`다. */
   released: () => Promise<void>;
-  /** 즉시 정지하고 postmaster가 끝났음을 본다. 그것이 띄운 프로그램은 남을 수 있다(`look`). */
-  stopNow: () => Promise<void>;
-  /** 놓인 것을 본 뒤 잠금 파일을 둔다. 적은 번호는 남의 것이라 그 뒤로 이 자리에는 정지를 보내지 않는다. */
+  /** 놓인 것을 본 뒤 잠금 파일을 둔다. */
   leaveLock: (lock: { pid: number; port: number }) => Promise<void>;
   /** 정지로 지워진 잠금 파일을 스스로 죽은 postmaster가 남긴 것처럼 둔다. 띄운 프로그램은 남아 있을 수 있어 아무도 가질 수 없는 번호만 적는다. */
   leaveDeadLock: (lock: { port: number }) => Promise<void>;
@@ -432,71 +417,19 @@ export type TestCluster = {
 
 /** 어느 프로세스에도 주어지지 않는 번호(Linux의 상한 2^22, macOS의 상한 99999보다 크다). */
 const neverAPid = 2 ** 31 - 1;
-/** 남은 Postgres가 즉시 정지로 끝나기를 `pg_ctl`이 기다리는 시간과, `pg_ctl` 자체의 끝을 기다리는 여유. */
-const immediateStopSeconds = 10;
-const pgCtlMarginMs = 15_000;
 
-type ClusterPlace = { dataDir: string; lockReplaced: boolean };
-
-/** 시험이 Postgres를 멈추는 유일한 길. `pg_ctl stop`은 잠금 파일의 번호로 신호하므로, 그 폴더를 쥔 프로세스가 있을 때만 부른다. */
-async function sendImmediateStop({ dataDir }: ClusterPlace) {
-  const { pg_ctl: pgCtl } = await getBinaries();
-  const { code, signal } = await runCommand(
-    pgCtl,
-    [
-      "stop",
-      "-D",
-      dataDir,
-      "-m",
-      "immediate",
-      "-w",
-      "-t",
-      String(immediateStopSeconds),
-    ],
-    { limitMs: immediateStopSeconds * 1_000 + pgCtlMarginMs }
-  );
-  if (code !== 0)
-    throw new ClusterSceneFailure("CLUSTER_NOT_STOPPED", dataDir, {
-      code,
-      signal,
-    });
-}
+/** 서버를 잃은 실행기가 제 Postgres를 끝내고 폴더를 놓기까지. 그 유예와 끝내는 상한을 담고, 이 기다림의 보고가 단계보다 늦지 않다. */
+const leftReleaseMs = insideStepMs;
 
 const awaitRelease = async (dataDir: string, limitMs: number) =>
   requireReleased(dataDir, await awaitClusterUse(dataDir, limitMs));
 
-/** 정리: 쥔 것이 보일 때만 정지하고, 놓인 것을 보지 못하면 실패해 폴더를 남긴다. 정지가 실패했어도 놓인 것을 보았으면 된다. */
-async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
-  const { dataDir, lockReplaced } = place;
-  const seen = await deadline.within(
-    awaitClusterUse(dataDir, 0),
+/** 정리: 쥔 것이 보여도 정지를 보내지 않는다. 폴더를 쥔 것은 도는 Postgres일 수도, 그것을 이미 끝내는 실행기일 수도 있다. */
+const awaitLeftCluster = (dataDir: string, deadline: StageDeadline) =>
+  deadline.within(
+    awaitRelease(dataDir, Math.min(leftReleaseMs, deadline.remainingMs())),
     "POSTGRES_STATUS"
   );
-  switch (seen.state) {
-    case "released":
-    case "never-initialised":
-      return;
-    case "no-evidence":
-    case "unreadable":
-      throw new ClusterReleaseUnconfirmed(dataDir, seen);
-    case "held":
-      if (lockReplaced) throw new ClusterReleaseUnconfirmed(dataDir, seen);
-  }
-  let released = false;
-  const failures = await attemptEach([
-    () => deadline.within(sendImmediateStop(place), "LEFTOVER_POSTGRES_STOP"),
-    async () => {
-      const limitMs = Math.min(clusterReleaseMs, deadline.remainingMs());
-      await deadline.within(awaitRelease(dataDir, limitMs), "POSTGRES_STATUS");
-      released = true;
-    },
-  ]);
-  if (!released)
-    throw combinedFailure(
-      failures,
-      "the Postgres left in the folder was not stopped, and it was not seen to let go"
-    );
-}
 
 /**
  * postmaster는 잠금 파일을 만든 뒤 이 줄을 남긴다(PostgreSQL `postmaster.c` `PostmasterMain`). 통로는 서버가 먼저 쥐고,
@@ -517,33 +450,15 @@ async function untilFirstStart(dataDir: string, signal: AbortSignal) {
   );
 }
 
-function clusterAt(place: ClusterPlace): TestCluster {
-  const { dataDir } = place;
+function clusterAt(dataDir: string): TestCluster {
   const lockFile = path.join(dataDir, "postmaster.pid");
-  const writeLock = (pid: number, port: number) => {
-    place.lockReplaced = true;
+  const writeLock = (pid: number, port: number) =>
     fs.writeFileSync(lockFile, `${pid}\n${dataDir}\n0\n${port}\n`);
-  };
   return {
     dataDir,
     look: () => awaitClusterUse(dataDir, 0),
     firstStarted: (signal) => untilFirstStart(dataDir, signal),
-    released: () => awaitRelease(dataDir, clusterReleaseMs),
-    stopNow: async () => {
-      if (place.lockReplaced)
-        throw new ClusterSceneFailure("CLUSTER_NOT_OWNED", dataDir);
-      const seen = await awaitClusterUse(dataDir, 0);
-      switch (seen.state) {
-        case "released":
-        case "never-initialised":
-          throw new ClusterSceneFailure("CLUSTER_NOT_RUNNING", dataDir);
-        case "no-evidence":
-        case "unreadable":
-          throw new ClusterReleaseUnconfirmed(dataDir, seen);
-        case "held":
-          await sendImmediateStop(place);
-      }
-    },
+    released: () => awaitRelease(dataDir, leftReleaseMs),
     leaveLock: async ({ pid, port }) => {
       await awaitRelease(dataDir, 0);
       writeLock(pid, port);
@@ -566,12 +481,11 @@ export function ownCluster(
 ): TestCluster {
   if (hasCluster(dataDir))
     throw new ClusterSceneFailure("CLUSTER_ALREADY_THERE", dataDir);
-  const place: ClusterPlace = { dataDir, lockReplaced: false };
   owner.own(
-    (deadline) => stopLeftCluster(place, deadline),
+    (deadline) => awaitLeftCluster(dataDir, deadline),
     "the Postgres left in the folder"
   );
-  return clusterAt(place);
+  return clusterAt(dataDir);
 }
 
 /** 임시 폴더 `temp`에 있는 임시 cluster의 폴더들. */
@@ -591,16 +505,10 @@ export function ownTemporaryClusters(
   const [there] = temporaryClustersIn(temp);
   if (there !== undefined)
     throw new ClusterSceneFailure("CLUSTER_ALREADY_THERE", there);
-  const places = new Map<string, ClusterPlace>();
-  const placeOf = (dataDir: string) => {
-    const place = places.get(dataDir) ?? { dataDir, lockReplaced: false };
-    places.set(dataDir, place);
-    return place;
-  };
   owner.own(async (deadline) => {
     await attemptAll(
       temporaryClustersIn(temp).map(
-        (dataDir) => () => stopLeftCluster(placeOf(dataDir), deadline)
+        (dataDir) => () => awaitLeftCluster(dataDir, deadline)
       ),
       "the Postgres left in the temporary folder"
     );
@@ -609,7 +517,7 @@ export function ownTemporaryClusters(
     at: (dataDir: string): TestCluster => {
       if (!temporaryClustersIn(temp).includes(dataDir))
         throw new ClusterSceneFailure("CLUSTER_NOT_OWNED", dataDir);
-      return clusterAt(placeOf(dataDir));
+      return clusterAt(dataDir);
     },
     /** 지금 있는 임시 cluster의 폴더들. */
     dataDirs: () => temporaryClustersIn(temp),

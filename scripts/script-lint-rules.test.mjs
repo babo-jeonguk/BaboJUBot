@@ -668,7 +668,7 @@ const boundedCommands = [
 ];
 
 const pgCtlRule = ["product/no-pg-ctl-run"];
-/** 제품에서 `pg_ctl`의 경로를 쓴 모양. */
+/** `pg_ctl`의 경로를 쓴 모양. */
 const pgCtlRuns = [
   `const { pg_ctl: pgCtl } = await getBinaries();\nawait runCommand(pgCtl, ["stop"], { limitMs: 1 });\n`,
   `const { pg_ctl } = await getBinaries();\nlaunchTree({ command: [pg_ctl], args: [] });\n`,
@@ -684,22 +684,19 @@ const pgCtlRuns = [
   `const { pg_ctl: pgCtl } = await getBinaries();\nexport const manual = \`Stop it with: "\${pgCtl}" stop\`;\n`,
 ];
 
-test("product code uses pg_ctl neither to run it nor in the text it tells the user", async () => {
+test("product and test code uses pg_ctl neither to run it nor in the text it tells the user", async () => {
   for (const code of pgCtlRuns) {
     for (const place of [
       "packages/db/src/embedded.ts",
       "apps/server/src/main.ts",
+      "packages/db/src/testing.ts",
+      "packages/db/src/client.test.ts",
     ])
       assert.deepEqual(
         await idsOf(code, place, pgCtlRule),
         [diagnostic("product/no-pg-ctl-run", "run")],
         `${place}: ${code}`
       );
-    assert.deepEqual(
-      await idsOf(code, "packages/db/src/testing.ts", pgCtlRule),
-      [],
-      code
-    );
   }
 });
 

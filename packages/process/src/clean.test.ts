@@ -9,9 +9,20 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
-import { TreeStopFailure, type LeftProgram } from "./supervised.ts";
-import { cleanThroughSupervisor } from "./supervisor.ts";
+import {
+  fakeSupervisorProgram,
+  type FakeSupervisor,
+} from "./fake-supervisor-support.ts";
+import {
+  endLimitMs,
+  superviseTree,
+  TreeStopFailure,
+  type LeftProgram,
+} from "./supervised.ts";
+import { cleanThroughSupervisor, cleanupAnswerMs } from "./supervisor.ts";
 import { testFolders } from "./test-folders.ts";
+import { watchDiagnostics } from "./test-support.ts";
+import { reportAfter } from "./test-tiers.ts";
 import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
@@ -24,6 +35,50 @@ declare module "./within-support.ts" {
 // 찾은 번호가 다른 프로그램에 다시 주어지는 장면은 실행기의 Rust 시험(`marked.rs`)이 본다.
 // 띄운 프로그램은 저마다 연결을 쥔다. 정리 뒤의 끝과 살아 있음은 그 연결의 닫힘과 답으로 본다.
 const owner = testFolders({ tier: "process" });
+
+// 실행기가 사라진 것만 본 답(Windows)은 트리의 끝으로 바꾸지 않는다.
+it.each([
+  { answer: "ended", confirmed: "ended", told: [] },
+  { answer: "supervisor-gone", confirmed: "supervisor-gone", told: [] },
+  {
+    answer: "supervisor-gone SIGNAL_REFUSED: the end was refused",
+    confirmed: "supervisor-gone",
+    told: [
+      {
+        event: "process.supervisor-gone-after-failures",
+        fields: { failed: ["SIGNAL_REFUSED"] },
+      },
+    ],
+  },
+])("tells what the clean answered with $answer", async (scene) => {
+  const warned = watchDiagnostics(owner, "warn");
+  const config: FakeSupervisor = {
+    answers: [scene.answer],
+    ending: { kind: "after-answering" },
+  };
+  const { answered } = superviseTree(
+    {
+      file: process.execPath,
+      args: [fakeSupervisorProgram, JSON.stringify(config)],
+      options: {},
+    },
+    {
+      command: [process.execPath],
+      args: [],
+      cwd: process.cwd(),
+      env: { PATH: process.env.PATH },
+      stdio: ["ignore", "ignore", "ignore"],
+    },
+    randomUUID(),
+    { inherited: {}, clean: { pid: 42, start: "1" } }
+  );
+  expect(
+    await owner.step("CLEAN_SUPERVISOR", () => answered(cleanupAnswerMs), {
+      cap: reportAfter(cleanupAnswerMs + 2 * endLimitMs),
+    })
+  ).toBe(scene.confirmed);
+  expect(warned.seen()).toEqual(scene.told);
+});
 
 /** 새 세션(`detached`)에서 오래 도는 프로그램. TERM을 무시한다. 연결을 쥔 뒤에 돌려준다. */
 async function program(

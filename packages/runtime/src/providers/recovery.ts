@@ -233,6 +233,7 @@ const leftOfRecord = async (file: string) =>
 function leftBy(file: string, verdict: RecordVerdict): CleanupSubject[] {
   switch (verdict.kind) {
     case "ended":
+    case "supervisor-gone":
       return closeRecord(file);
     case "of-this-server":
       return [];
@@ -340,6 +341,11 @@ function readRecord(file: string): ProcessRecord | undefined {
 }
 type RunVerdict =
   | { kind: "ended" }
+  /**
+   * Windows에서 실행기가 사라졌다. 트리는 끝나는 중이고 그 끝은 볼 수 없다. 다시 물어도 같은 답이라 기록을 지우고 폴더를 거두어 본다:
+   * 아직 쥔 것이 있어 지우지 못한 폴더는 그 기록이 남아 다음 시작이 다시 거둔다.
+   */
+  | { kind: "supervisor-gone" }
   /** 정리를 청했지만 끝을 확인하지 못했다. 까닭과 남은 프로그램은 `TreeStopFailure`가 갖는다. */
   | { kind: "unconfirmed"; lease: string; cause: unknown };
 type RecordVerdict =
@@ -401,8 +407,7 @@ async function judgeRun({
   try {
     if (recorded === undefined)
       throw withoutIdentity("the run's supervisor did not tell its start");
-    await cleanThroughSupervisor({ lease, recorded });
-    return { kind: "ended" };
+    return { kind: await cleanThroughSupervisor({ lease, recorded }) };
   } catch (cause) {
     return { kind: "unconfirmed", lease, cause };
   }
@@ -418,10 +423,15 @@ export const leftRunSubject = (
   ...programsSubject(run.lease, programs),
   recheck: async () => {
     const verdict = await judgeRun(run);
-    if (verdict.kind === "unconfirmed")
-      return stillLeft(verdict.cause, (now) =>
-        leftRunSubject(run, now, recorded)
-      );
+    switch (verdict.kind) {
+      case "unconfirmed":
+        return stillLeft(verdict.cause, (now) =>
+          leftRunSubject(run, now, recorded)
+        );
+      case "ended":
+      case "supervisor-gone":
+        break;
+    }
     if (!recorded?.restEnded()) return { kind: "resolved" };
     const { home } = recorded;
     const found = closeOwnRecord(
@@ -448,6 +458,7 @@ const recordedRunSubject = (
             recordedRunSubject(file, lease, now)
           );
         case "ended":
+        case "supervisor-gone":
         case "of-this-server":
         case "unusable":
           return { kind: "resolved", found: leftBy(file, verdict) };

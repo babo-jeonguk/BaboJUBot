@@ -101,13 +101,13 @@ apps/server ──> @babojubot/db ─────────┐
 | `/test-needs` | The closed table of behaviours a test may need, the record a skipped test leaves (`absenceOf`, `skipText`), and the verdict on a reported skip (`skipProblems`) | Runner entries (`needs` of `/testing` and `/owned-test`, the web `requires`), the report checkers, tests |
 | `/run-folder` | The test run folder for folders a test keeps on purpose (`acquireRunFolder`, `testRunFolder`, `refuseRealUserInRunFolder`) and the Vitest globalSetup `setup` that creates and removes it | Tests |
 | `/separate-cleanup` | A cleanup chain kept apart from the round's other resources (`separateCleanup`) | Test helper files that own one run's resources (test files outside `db` and `process` cannot import them) |
-| `/recovery` | Supervisor cleanup of what an ended Run left (`cleanThroughSupervisor`, by the Run's marker and recorded Supervisor), and this boot's ID | Runtime restart recovery (`providers/recovery.ts`) and tests only |
+| `/recovery` | Supervisor cleanup of what an ended Run left (`cleanThroughSupervisor`, by the Run's marker and recorded Supervisor), which answers what was confirmed (`ended`, or only `supervisor-gone` on Windows), and this boot's ID | Runtime restart recovery (`providers/recovery.ts`) and tests only |
 
 All other callers terminate spawned process trees solely through the `stop()` handle returned at launch.
 
 A cleanup that ends what a Run left accepts only a Run that has ended: `LeftRun`, made by `unconfirmedEnd` when a stop is refused, or a record an earlier server wrote. A live Run of this server has neither, so a recheck cannot end it.
 
-The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. Embedded Postgres follows the same rule: its supervisor is the only one that stops it, and a start that finds a Postgres still holding the data folder waits for the folder to be let go and then refuses, without signalling it.
+The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. Embedded Postgres follows the same rule: its supervisor is the only one that stops it, and a start that finds a Postgres still holding the data folder waits for the folder to be let go and then refuses, without signalling it. That supervisor holds the folder's stream together with Postgres until it has stopped the tree, so a folder seen as let go is not one whose Postgres is still being ended.
 
 ## Seams
 

@@ -128,7 +128,8 @@ function run(config: FakeSupervisor) {
       );
   };
   const requested = (message: string) => {
-    if (message === "start") return start();
+    // 정리만 청하면 띄울 대표가 없는 시작과 같이 답한다.
+    if (message === "start" || message === "clean") return start();
     const entry = requestEntry(message);
     if (entry === undefined) return broke();
     if (entry === "env") {

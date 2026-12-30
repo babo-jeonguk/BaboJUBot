@@ -576,8 +576,6 @@ describe("a lock file that cannot be read for a moment", () => {
         state: "no-evidence",
       });
       await owner.end(started);
-      // 시험의 정리도 통로로 본다. 정지한 뒤라 새로 두어도 된다.
-      await scene(() => prepareClusterUse(dataDir));
     }
   );
 

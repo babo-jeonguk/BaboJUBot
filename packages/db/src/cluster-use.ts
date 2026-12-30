@@ -136,7 +136,7 @@ export function lookAtLog(dataDir: string): ClusterUse {
   return { state: "released" };
 }
 
-/** 통로를 만든다(있으면 그대로). cluster를 만들기 전에만 부른다: 이미 있는 cluster의 Postgres는 새 통로를 쥐지 않아 놓은 것으로 보인다. */
+/** 통로를 만든다(있으면 그대로). 그 폴더에 도는 Postgres가 없음을 아는 때만 부른다(cluster를 만들기 전, 띄운 것의 끝을 본 뒤): 도는 Postgres는 새 통로를 쥐지 않아 놓은 것으로 보인다. */
 export async function prepareClusterUse(dataDir: string): Promise<void> {
   if (windows) return;
   const pipe = pipeOf(dataDir);

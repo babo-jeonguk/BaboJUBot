@@ -21,7 +21,7 @@ import {
   supervisorStartLimitMs,
   supervisorStopLimitMs,
   trialLimitMs,
-  type TreeLaunch,
+  type TreeProgram,
   type TreeSignal,
 } from "./supervised.ts";
 import { reportAfter } from "./test-tiers.ts";
@@ -333,7 +333,7 @@ export const ownedTreeRunCapMs = (limitMs: number) =>
 /** 취소 뒤 끝 확인의 상한: 트리의 끄기와 그 끝 확인을 감싼다. 바이트 출력을 그대로 받는 실행도 같은 값을 쓴다. */
 export const ownedTreeRunEndMs = reportAfter(treeRunEndMs);
 
-type TreeRunLaunch = Omit<TreeLaunch, "stdio"> & {
+type TreeRunLaunch = TreeProgram & {
   limitMs: number;
   maxOutputBytes?: number;
   /** 실행의 상한을 재는 시계(기본 실제 시계). */

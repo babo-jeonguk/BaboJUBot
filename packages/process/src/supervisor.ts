@@ -18,6 +18,7 @@ import {
   trialLimitMs,
   TreeStopFailure,
   windowsLaunch,
+  type EndConfirmed,
   type NotStarted,
   type RecordedSupervisor,
   type StartUnknown,
@@ -136,14 +137,17 @@ export const supervisorBoot = () =>
 export const cleanupAnswerMs =
   supervisorOwnEndMs + endLimitMs + stopGraceMs + supervisorStopLimitMs;
 
-/** 서버와 실행기가 함께 죽은 실행이 남긴 것을 끝낸다. 끝을 확인하지 못하면 까닭과 함께 던진다. */
+/**
+ * 서버와 실행기가 함께 죽은 실행이 남긴 것을 끝내고, 무엇을 확인했는지 돌려준다. `supervisor-gone`이면 남은 것이 끝났다고 보지 않는다.
+ * 끝내지 못했거나 답을 받지 못하면 까닭과 함께 던진다.
+ */
 export async function cleanThroughSupervisor({
   lease,
   recorded,
 }: {
   lease: string;
   recorded: RecordedSupervisor;
-}) {
+}): Promise<EndConfirmed> {
   if (!supervisor?.ok) {
     const { reason, problem } = unavailableOf(supervisor);
     throw new TreeStopFailure(
@@ -164,7 +168,7 @@ export async function cleanThroughSupervisor({
     lease,
     { inherited: {}, clean: recorded }
   );
-  await answered(cleanupAnswerMs);
+  return answered(cleanupAnswerMs);
 }
 
 export function supervisorLaunch(

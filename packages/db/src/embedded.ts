@@ -145,14 +145,18 @@ export async function startEmbeddedCluster(
   }
 
   let postmaster: LaunchedTree | undefined;
+  /** 준비된 Postgres는 잠금 파일을 얻었으므로, 그것이 끝나면 이 폴더에 다른 Postgres가 없다. */
+  let hadFolder = false;
   let stopPhase = "not stopping";
   // Postgres의 끝을 확인하지 못하면(`endPostmaster`가 던짐) 주인 자격(기록·주인 연결)을 그대로 둔다. 아직 돌 수 있는 Postgres의 주인이
   // 살아 있어야 다른 프로세스가 그 폴더를 가져가 같은 Postgres 위에 켜지 않는다. 멈춘 것을 확인한 뒤의 정리 단계끼리는 서로 독립이다(removeTemporary).
   const stop = async () => {
     stopPhase = "stopping Postgres";
     if (postmaster) await endPostmaster(postmaster, dataDir);
-    if (persistent) await releaseOwner(dataDir, lease);
-    else {
+    if (persistent) {
+      if (hadFolder) await restoreClusterUse(dataDir);
+      await releaseOwner(dataDir, lease);
+    } else {
       stopPhase = "removing its temporary folder";
       await removeTemporary(dataDir, clusterReleaseMs);
     }
@@ -184,6 +188,7 @@ export async function startEmbeddedCluster(
       if (
         (await untilReady(tree, dataDir, earlierLock, deadline)) === "ready"
       ) {
+        hadFolder = true;
         void tree.exited.then((exit) => {
           if (exit.code === null && exit.signal === null)
             diagnostic(
@@ -256,7 +261,10 @@ const hadContent = (error: unknown) =>
   error instanceof EmbeddedPostgresFailure &&
   error.detail.code === "EMBEDDED_INIT_TARGET_CONFLICT";
 
-/** 띄운 프로그램이 postmaster다. 이 프로세스가 끝나면 실행기가 끈다. 폴더를 쥔 것을 볼 통로는 표준 입력으로 물려준다. */
+/**
+ * 띄운 프로그램이 postmaster다. 이 프로세스가 끝나면 실행기가 끈다. 폴더를 쥔 것을 볼 자리는 실행기도 함께 쥔다: Postgres의 프로세스가
+ * 모두 끝나도 실행기가 대표를 거두기 전에는 그 번호가 남아 새 Postgres가 거절한다.
+ */
 async function launchPostmaster(
   postgres: string,
   dataDir: string,
@@ -272,14 +280,22 @@ async function launchPostmaster(
       cwd: path.dirname(postgres),
       // 재부팅 뒤 남은 잠금 파일의 번호가 이 프로세스에 다시 주어졌으면 Postgres는 그것을 도는 Postgres로 본다(`miscinit.c`). `pg_ctl`처럼 알려 준다.
       env: { ...process.env, PG_GRANDPARENT_PID: String(process.pid) },
-      stdio: [input ?? "ignore", "ignore", "ignore"],
-      output: log,
+      ...postmasterStreams(input, log),
       interruptFirst: fastStop,
       withoutAdministrator: true,
     });
   } finally {
     if (input !== undefined) fs.closeSync(input);
   }
+}
+
+/** Windows에는 통로가 없고 로그를 쥔 것을 본다. POSIX에 통로가 없으면 쥔 것을 볼 자리 없이 띄운다. */
+function postmasterStreams(input: number | undefined, output: string) {
+  if (process.platform === "win32")
+    return { heldUntilStop: "output", output } as const;
+  return input === undefined
+    ? ({ stdio: ["ignore", "ignore", "ignore"], output } as const)
+    : ({ heldUntilStop: "input", fifo: input, output } as const);
 }
 
 /** 뜬 프로그램의 번호. 뜨지 않았거나 떴는지 모르면 그 까닭으로 던진다. */
@@ -392,6 +408,19 @@ async function endPostmaster(tree: LaunchedTree, dataDir: string) {
     );
   }
 }
+
+/** 폴더를 쥔 것을 볼 통로가 없어졌으면 다시 둔다. 두지 못해도 정지는 끝난 것이다. */
+const restoreClusterUse = (dataDir: string) =>
+  continueAfterFailure(
+    () => prepareClusterUse(dataDir),
+    (error) =>
+      diagnostic(
+        "error",
+        "db.cluster-use-not-restored",
+        "the pipe that shows what holds the folder of this embedded Postgres could not be made again",
+        { fields: { dataDir }, cause: error }
+      )
+  );
 
 /**
  * 앞 프로세스가 켠 Postgres가 아직 그 폴더를 쥐고 있으면 놓기를 기다린다: 서버를 잃은 실행기가 끄는 중일 수 있다.

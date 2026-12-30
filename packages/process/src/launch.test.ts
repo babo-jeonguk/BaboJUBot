@@ -1,7 +1,13 @@
 import { present } from "@babojubot/contracts/testing";
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, openSync, readFileSync } from "node:fs";
-import { chmod, readFile, writeFile } from "node:fs/promises";
+import {
+  closeSync,
+  constants,
+  openSync,
+  readFileSync,
+  readSync,
+} from "node:fs";
+import { chmod, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +16,7 @@ import {
   unnamedStart,
   type FakeSupervisor,
 } from "./fake-supervisor-support.ts";
-import { settled } from "@babojubot/contracts";
+import { hasErrorCode, settled } from "@babojubot/contracts";
 import {
   launchTree,
   prepareSupervisor,
@@ -43,6 +49,7 @@ import { diagnosticsIn, manualClock, reportedPid } from "./test-support.ts";
 import type { Clock } from "./clock.ts";
 import { callArming } from "./call-arming-support.ts";
 import { entryState } from "./entry-state-support.ts";
+import { makeFifo } from "./fifo-support.ts";
 import { needs } from "./vitest-needs-support.ts";
 
 declare module "./within-support.ts" {
@@ -676,6 +683,160 @@ describe("launchTree", () => {
       cap: treeStopCapMs,
     });
   });
+});
+
+// 다른 프로세스는 그것이 놓였는지로 이 트리를 끄는 일이 남았는지 본다. 대표가 끝난 것은 그 일이 끝난 것이 아니다.
+describe("what a supervisor holds until its tree is stopped", () => {
+  const ran = () => path.join(dataDir, "ran");
+  const program = () => ({
+    command: [
+      process.execPath,
+      "-e",
+      `process.getBuiltinModule("node:fs").writeFileSync(${JSON.stringify(ran())}, "");`,
+    ] as [string, ...string[]],
+    args: [],
+    cwd: process.cwd(),
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
+  });
+  const exited = (tree: ReturnType<typeof launchTree>) =>
+    owner.wait(
+      owner.observe(tree.exited, "the tree's exit"),
+      "LAUNCH_TREE_EXITED"
+    );
+  const stopped = (tree: ReturnType<typeof launchTree>) =>
+    owner.step("LAUNCH_TREE_STOP", () => tree.stop(), { cap: treeStopCapMs });
+  const opened = (file: string, flags: string | number, what: string) =>
+    owner.acquire(
+      () => ({ fd: openSync(file, flags) }),
+      async ({ fd }) => closeSync(fd),
+      what
+    );
+
+  /** 이름 있는 통로. `held`는 그 쓰는 쪽을 쥔 프로세스가 지금 있는지다: 있으면 EAGAIN이고 없으면 0을 읽는다. */
+  async function pipe() {
+    const file = path.join(dataDir, "pipe");
+    await makeFifo(owner, file);
+    const reader = opened(
+      file,
+      constants.O_RDONLY | constants.O_NONBLOCK,
+      "the reading end"
+    );
+    return {
+      file,
+      held: () => {
+        try {
+          return readSync(reader.fd, Buffer.alloc(1)) !== 0;
+        } catch (error) {
+          if (hasErrorCode("EAGAIN")(error)) return true;
+          throw error;
+        }
+      },
+    };
+  }
+
+  it("is the program's input when asked", needs("fifo"), async () => {
+    const { file, held } = await pipe();
+    const given = opened(file, "r+", "the writing end given to the program");
+    const tree = ownedTree({
+      ...program(),
+      heldUntilStop: "input",
+      fifo: given.fd,
+    });
+    await owner.end(given);
+    expect(await exited(tree)).toEqual({ code: 0, signal: null });
+    expect(held()).toBe(true);
+    await stopped(tree);
+    expect(held()).toBe(false);
+  });
+
+  it("is not an input it was only told to pass on", needs("fifo"), async () => {
+    const { file, held } = await pipe();
+    const given = opened(file, "r+", "the writing end given to the program");
+    const tree = ownedTree({
+      ...program(),
+      stdio: [given.fd, "ignore", "ignore"],
+    });
+    await owner.end(given);
+    expect(await exited(tree)).toEqual({ code: 0, signal: null });
+    expect(held()).toBe(false);
+    await stopped(tree);
+  });
+
+  it(
+    "is the program's output file on Windows",
+    needs("windows-job"),
+    async () => {
+      const output = path.join(dataDir, "output");
+      const aside = `${output}.aside`;
+      const tree = ownedTree({ ...program(), heldUntilStop: "output", output });
+      expect(await exited(tree)).toEqual({ code: 0, signal: null });
+      expect(
+        await owner.rejection(
+          owner.acquire(
+            () => rename(output, aside),
+            "ends by itself",
+            "the refused rename"
+          ),
+          "LAUNCH_SCRIPT_WRITE"
+        )
+      ).toMatchObject({ code: "EBUSY" });
+      await stopped(tree);
+      await owner.step("LAUNCH_SCRIPT_WRITE", () => rename(output, aside));
+    }
+  );
+
+  /** 청한 것을 쥐지 못하면 프로그램을 띄우지 않는다. */
+  async function refusesToStart(io: { fifo: number } | "the other system's") {
+    const tree = ownedTree({
+      ...program(),
+      ...(io !== "the other system's"
+        ? { heldUntilStop: "input", fifo: io.fifo }
+        : process.platform === "win32"
+          ? {
+              heldUntilStop: "input",
+              fifo: opened(process.execPath, "r", "a file").fd,
+            }
+          : { heldUntilStop: "output", output: path.join(dataDir, "output") }),
+    });
+    expect(
+      await owner.wait(
+        owner.observe(tree.started, "the tree's start"),
+        "LAUNCH_TREE_STARTED"
+      )
+    ).toMatchObject({
+      kind: "not-started",
+      failure: { code: "SUPERVISOR_FAILED" },
+    });
+    await stopped(tree);
+    expect(entryState(ran())).toBe("absent");
+  }
+
+  it("must be what this system can hold, or nothing starts", () =>
+    refusesToStart("the other system's"));
+
+  it(
+    "must be an input that is a pipe, or nothing starts",
+    needs("fifo"),
+    async () => {
+      const file = path.join(dataDir, "plain");
+      await owner.step("LAUNCH_SCRIPT_WRITE", () => writeFile(file, ""));
+      await refusesToStart({ fifo: opened(file, "r+", "a plain file").fd });
+    }
+  );
+
+  it(
+    "must be an input's writing end, or nothing starts",
+    needs("fifo"),
+    async () => {
+      const { file } = await pipe();
+      const reading = opened(
+        file,
+        constants.O_RDONLY | constants.O_NONBLOCK,
+        "a reading end"
+      );
+      await refusesToStart({ fifo: reading.fd });
+    }
+  );
 });
 
 describe("the pipes of a launched tree", () => {
