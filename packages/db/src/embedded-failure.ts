@@ -34,9 +34,13 @@ export type InitStage =
 export type LocalSqlCommandOutcome = "not-sent" | "acknowledged" | "unknown";
 export type LocalSqlPhase = "connect" | "catalog" | "create" | "end";
 
+/** 새 Postgres가 다른 Postgres를 본 자리. */
+export type Obstruction = "lock" | "shared-memory";
+
 /** code마다 문구에 든 값 가운데 부르는 쪽이 가르는 것을 함께 싣는다. code로 좁히면 그 값이 정해진다. */
 export type EmbeddedFailureDetail =
   | { code: "EMBEDDED_IN_USE"; ownerPid: number }
+  | { code: "EMBEDDED_POSTGRES_UNKNOWN"; obstruction: Obstruction }
   | {
       /** 앞 Postgres가 그 폴더를 쥐고 있거나 쥐었는지 볼 수 없다. */
       code: "EMBEDDED_POSTGRES_UNCONFIRMED";
@@ -108,6 +112,7 @@ export type EmbeddedFailureDetail =
       code: Exclude<
         EmbeddedFailureCode,
         | "EMBEDDED_IN_USE"
+        | "EMBEDDED_POSTGRES_UNKNOWN"
         | "EMBEDDED_POSTGRES_UNCONFIRMED"
         | "EMBEDDED_NOT_STARTED"
         | "EMBEDDED_START_TIMEOUT"

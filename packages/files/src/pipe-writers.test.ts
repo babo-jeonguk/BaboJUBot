@@ -2,17 +2,20 @@ import {
   closeSync,
   constants,
   openSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { present } from "@babojubot/contracts/testing";
 import { makeFifo } from "@babojubot/process/fifo";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
   openedPipeWriters,
   openPipeReader,
+  openPipeWriter,
   pipeWriters,
 } from "./pipe-writers.ts";
 
@@ -70,6 +73,34 @@ it(
       state: "unreadable",
       cause: { code: "ELOOP" },
     });
+  }
+);
+
+it(
+  "opens the writing end of a pipe only, and changes nothing else in its place",
+  needs("fifo"),
+  async () => {
+    const root = await folder();
+    const pipe = path.join(root, "alive");
+    const file = path.join(root, "file");
+    const link = path.join(root, "link");
+    await makePipe(pipe);
+    await owner.step("PIPE_WRITERS_FIXTURE", async () => {
+      writeFileSync(file, "kept");
+      symlinkSync(pipe, link);
+    });
+    expect(openPipeWriter(file)).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe("kept");
+    expect(() => openPipeWriter(link)).toThrow(
+      expect.objectContaining({ code: "ELOOP" })
+    );
+    const writer = holdOpen(
+      () => present(openPipeWriter(pipe), "the writing end"),
+      "the writing end"
+    );
+    expect(pipeWriters(pipe)).toEqual({ state: "held" });
+    await owner.end(writer);
+    expect(pipeWriters(pipe)).toEqual({ state: "released" });
   }
 );
 

@@ -124,6 +124,26 @@ it("tells a folder no Postgres could have started in apart from a released one",
   expect(await look(dataDir)).toEqual({ state: "never-initialised" });
 });
 
+it(
+  "holds nothing when a file is in the place of the pipe, and leaves that file",
+  needs("fifo"),
+  async () => {
+    const dataDir = await clusterFolder();
+    const place = path.join(ownerDir(dataDir), "alive");
+    await owner.step("CLUSTER_USE_FIXTURE", async () =>
+      fs.writeFileSync(place, "not ours")
+    );
+    expect(
+      await owner.step("CLUSTER_USE_FIXTURE", async () => {
+        await prepareClusterUse(dataDir, realClock);
+        const held = await holdClusterUse(dataDir);
+        if (held !== undefined) fs.closeSync(held);
+        return { held, content: fs.readFileSync(place, "utf8") };
+      })
+    ).toEqual({ held: undefined, content: "not ours" });
+  }
+);
+
 // 쥐지 못한 통로가 남으면 도는 Postgres가 놓은 것으로 보인다.
 it(
   "removes a pipe the new Postgres could not hold",

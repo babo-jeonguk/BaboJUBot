@@ -7,7 +7,11 @@ import {
   orIfMissing,
 } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
-import { pipeWriters, type PipeWriters } from "@babojubot/files";
+import {
+  openPipeWriter,
+  pipeWriters,
+  type PipeWriters,
+} from "@babojubot/files";
 import { pauseOn, runCommand, type Clock } from "@babojubot/process";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 
@@ -141,7 +145,7 @@ export function lookAtLog(dataDir: string): LogUse {
   return { state: "released" };
 }
 
-/** 통로를 만든다(있으면 그대로). 그 폴더에 도는 Postgres가 없음을 아는 때만 부른다(cluster를 만들기 전, 띄운 것의 끝을 본 뒤): 도는 Postgres는 새 통로를 쥐지 않아 놓은 것으로 보인다. */
+/** 통로를 만든다(그 자리에 무엇이든 있으면 그대로). 그 폴더에 도는 Postgres가 없음을 아는 때만 부른다(cluster를 만들기 전, 띄운 것의 끝을 본 뒤): 도는 Postgres는 새 통로를 쥐지 않아 놓은 것으로 보인다. */
 export async function prepareClusterUse(
   dataDir: string,
   clock: Clock
@@ -149,7 +153,7 @@ export async function prepareClusterUse(
   if (windows) return;
   const pipe = pipeOf(dataDir);
   await orWithoutPipe(dataDir, async () => {
-    if (fs.lstatSync(pipe, { throwIfNoEntry: false })?.isFIFO()) return;
+    if (fs.lstatSync(pipe, { throwIfNoEntry: false })) return;
     const made = await runCommand("mkfifo", ["-m", "600", pipe], {
       limitMs: makeLimitMs,
       clock,
@@ -166,14 +170,14 @@ export async function prepareClusterUse(
   });
 }
 
-/** 새 Postgres에 물려줄 통로의 쓰는 쪽. 부른 쪽이 Postgres를 띄운 뒤 닫는다. 통로가 없으면 만들지 않으며, 그 cluster를 누가 쥐었는지는 볼 수 없다. */
+/** 새 Postgres에 물려줄 통로의 쓰는 쪽. 부른 쪽이 Postgres를 띄운 뒤 닫는다. 통로가 없으면 만들지 않으며, 그 cluster를 누가 쥐었는지는 볼 수 없다. 그 자리에 있는 것이 통로가 아니어도 같고, 그대로 둔다. */
 export async function holdClusterUse(
   dataDir: string
 ): Promise<number | undefined> {
   if (windows) return undefined;
   return orWithoutPipe(dataDir, () =>
     orIfMissing(
-      () => fs.openSync(pipeOf(dataDir), fs.constants.O_RDWR),
+      () => openPipeWriter(pipeOf(dataDir)),
       hasErrorCode("ENOENT"),
       undefined
     )

@@ -39,7 +39,10 @@ import {
   ownerSuffix,
   prepareClusterUse,
 } from "./cluster-use.ts";
-import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
+import {
+  EmbeddedPostgresFailure,
+  type Obstruction,
+} from "./embedded-failure.ts";
 import { initialiseDataDir } from "./initdb.ts";
 import { candidatePort } from "./ports.ts";
 
@@ -127,10 +130,13 @@ export async function startEmbeddedCluster(
   const { postgres } = await startPrograms(clock);
   const lease =
     takeLease?.() ?? (await acquireOwner(dataDir, persistent, clock));
+  let earlierLogKept = false;
   try {
     if (fs.existsSync(path.join(dataDir, "PG_VERSION"))) {
       if (!persistent) throw temporaryOverCluster(dataDir);
-      await awaitEarlierRelease(dataDir, clock);
+      const seen = await awaitEarlierRelease(dataDir, clock);
+      // 볼 수 없는 Postgres가 아직 쓰는 로그일 수 있다.
+      earlierLogKept = seen === "no-evidence";
     } else {
       await prepareClusterUse(dataDir, clock);
       await initialiseDataDir(dataDir, clock);
@@ -178,7 +184,9 @@ export async function startEmbeddedCluster(
   try {
     for (let attempt = 1; ; attempt++) {
       const chosen = port ?? (await candidatePort());
-      const earlierLogBytes = await removeEarlierLog(log);
+      const earlierLogBytes = earlierLogKept
+        ? await logBytes(log)
+        : await removeEarlierLog(log);
       const deadline = clock.now() + startLimitMs;
       const earlierLock = await readEarlierLock(dataDir, deadline, clock);
       const tree = await launchPostmaster(postgres, dataDir, log, clock, [
@@ -234,7 +242,8 @@ export async function startEmbeddedCluster(
         couldNotBindPort(tail)
       )
         continue;
-      if (foundAnotherPostgres(tail)) throw anotherPostgres(dataDir);
+      const obstruction = anotherPostgresIn(tail);
+      if (obstruction) throw anotherPostgres(dataDir, obstruction);
       throw new EmbeddedPostgresFailure(
         {
           code: "EMBEDDED_EXITED_BEFORE_READY",
@@ -442,7 +451,7 @@ const restoreClusterUse = (dataDir: string, clock: Clock) =>
 
 /**
  * 앞 프로세스가 켠 Postgres가 아직 그 폴더를 쥐고 있으면 놓기를 기다린다: 서버를 잃은 실행기가 끄는 중일 수 있다.
- * 끝까지 쥐고 있으면 끄지 않고 알린다. 놓였거나 볼 통로가 없으면 켜 보고, 켜도 되는지는 새 Postgres가 잠금 파일과 공유 메모리로 정한다.
+ * 끝까지 쥐고 있으면 끄지 않고 알린다. 놓였거나 볼 통로가 없으면 본 것을 돌려주고, 켜도 되는지는 새 Postgres가 잠금 파일과 공유 메모리로 정한다.
  */
 async function awaitEarlierRelease(dataDir: string, clock: Clock) {
   let seen = await awaitClusterUse(dataDir, 0, clock);
@@ -459,7 +468,7 @@ async function awaitEarlierRelease(dataDir: string, clock: Clock) {
     case "released":
     case "never-initialised":
     case "no-evidence":
-      return;
+      return seen.state;
     case "held":
     case "unreadable":
       throw new EmbeddedPostgresFailure(
@@ -470,9 +479,9 @@ async function awaitEarlierRelease(dataDir: string, clock: Clock) {
   }
 }
 
-const anotherPostgres = (dataDir: string) =>
+const anotherPostgres = (dataDir: string, obstruction: Obstruction) =>
   new EmbeddedPostgresFailure(
-    { code: "EMBEDDED_POSTGRES_UNKNOWN" },
+    { code: "EMBEDDED_POSTGRES_UNKNOWN", obstruction },
     `Postgres did not start in ${dataDir} because its lock file or shared memory looks in use. Check whether another instance uses the folder, then start again.`
   );
 
@@ -489,8 +498,11 @@ async function removeEarlierLog(log: string): Promise<number> {
       { cause: error }
     );
   }
-  return orIfMissing(async () => (await fsp.stat(log)).size, isMissing, 0);
+  return logBytes(log);
 }
+
+const logBytes = (log: string) =>
+  orIfMissing(async () => (await fsp.stat(log)).size, isMissing, 0);
 
 /** 이번 시작이 `from`부터 쓴 로그의 끝부분. */
 async function logTail(log: string, from: number) {
@@ -516,9 +528,11 @@ function couldNotBindPort(log: string) {
 }
 
 /** 새 Postgres가 도는 Postgres를 보고 스스로 거절했다(`miscinit.c`, `sysv_shmem.c`, `win32_shmem.c`). */
-const foundAnotherPostgres = (log: string) =>
-  log.includes('lock file "postmaster.pid" already exists') ||
-  log.includes("pre-existing shared memory block");
+function anotherPostgresIn(log: string): Obstruction | undefined {
+  if (log.includes('lock file "postmaster.pid" already exists')) return "lock";
+  if (log.includes("pre-existing shared memory block")) return "shared-memory";
+  return undefined;
+}
 
 type UnreadLock = { state: "unreadable"; cause: unknown };
 type LockFile =

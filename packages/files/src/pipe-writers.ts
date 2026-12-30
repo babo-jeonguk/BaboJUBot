@@ -37,6 +37,14 @@ export const openPipeReader = (pipe: PathLike): number =>
     constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
   );
 
+/** 통로의 쓰는 쪽을 연다. 읽는 쪽이 없어도 기다리지 않는다. 링크면 던지고, 통로가 아닌 것이면 `undefined`이며 그것을 고치지 않는다. */
+export function openPipeWriter(pipe: PathLike): number | undefined {
+  const opened = openSync(pipe, constants.O_RDWR | constants.O_NOFOLLOW);
+  if (fstatSync(opened).isFIFO()) return opened;
+  closeSync(opened);
+  return undefined;
+}
+
 /** `openPipeReader`로 연 통로를 한 번 본다. 닫지 않는다. */
 export function openedPipeWriters(opened: number): PipeWriters {
   try {

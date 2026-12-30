@@ -18,6 +18,7 @@ import {
   awaitClusterUse,
   holdClusterUse,
   ownerDir,
+  logName,
   prepareClusterUse,
 } from "./cluster-use.ts";
 import {
@@ -865,6 +866,7 @@ describe("a Postgres left by a killed process", () => {
     });
     expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
       code: "EMBEDDED_POSTGRES_UNKNOWN",
+      obstruction: "lock",
     });
     await unrelated.answers();
   });
@@ -963,11 +965,76 @@ describe("a Postgres left by a killed process", () => {
       await owner.end(await acquireEmbeddedDatabase(owner, options));
       const pipe = path.join(ownerDir(cluster.dataDir), "alive");
       await fixture(() => fs.rmSync(pipe));
+      const readLog = () =>
+        fixture(() =>
+          fs.readFileSync(path.join(cluster.dataDir, logName), "utf8")
+        );
+      const earlierLog = await readLog();
       const handle = await acquireEmbeddedDatabase(owner, options);
       expect(await fixture(() => entryState(pipe))).toBe("absent");
+      // 볼 수 없는 Postgres가 아직 쓰는 로그일 수 있어 지우지 않고 뒤에 잇는다.
+      const log = await readLog();
+      expect(log.slice(0, earlierLog.length)).toBe(earlierLog);
+      expect(log.length).toBeGreaterThan(earlierLog.length);
       // 띄운 것의 끝을 본 뒤에는 이 폴더에 도는 Postgres가 없으므로 통로를 다시 둔다.
       await owner.end(handle);
       expect(await status(cluster.look)).toEqual({ state: "released" });
+    }
+  );
+
+  // 주인 기록과 잠금 파일이 지워진 채 도는 Postgres다. 새 Postgres는 그것이 쥔 공유 메모리로 안다.
+  it(
+    "tells that the shared memory refused the start when the lock file is gone",
+    needs("fifo"),
+    async () => {
+      const { dataDir } = await clusterFolder();
+      const options = { dataDir, persistent: true };
+      const running = await acquireEmbeddedDatabase(owner, options);
+      await fixture(() => {
+        for (const name of fs.readdirSync(ownerDir(dataDir)))
+          fs.rmSync(path.join(ownerDir(dataDir), name));
+        fs.rmSync(path.join(dataDir, "postmaster.pid"));
+      });
+      const refusal = await owner.rejection(
+        owner.acquire(
+          () => openDatabase({ embedded: options, clock: realClock }),
+          (opened) => opened.close(),
+          "a database that must be refused",
+          { cap: stageTierMs.boot }
+        ),
+        "EMBEDDED_START"
+      );
+      expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
+        code: "EMBEDDED_POSTGRES_UNKNOWN",
+        obstruction: "shared-memory",
+      });
+      await owner.end(running);
+    }
+  );
+
+  it(
+    "starts beside a file in the place of the pipe, and leaves that file",
+    needs("fifo"),
+    async () => {
+      const cluster = await clusterFolder();
+      const { dataDir } = cluster;
+      const options = { dataDir, persistent: true };
+      await owner.end(await acquireEmbeddedDatabase(owner, options));
+      const place = path.join(ownerDir(dataDir), "alive");
+      await fixture(() => {
+        fs.rmSync(place);
+        fs.writeFileSync(place, "not ours");
+      });
+      await owner.end(await acquireEmbeddedDatabase(owner, options));
+      expect(await fixture(() => fs.readFileSync(place, "utf8"))).toBe(
+        "not ours"
+      );
+      expect(await status(cluster.look)).toEqual({ state: "no-evidence" });
+      // 이 시험이 띄운 Postgres는 모두 끝났다. 정리가 그것을 볼 수 있게 통로를 둔다.
+      await fixture(async () => {
+        fs.rmSync(place);
+        await prepareClusterUse(dataDir, realClock);
+      });
     }
   );
 
@@ -989,6 +1056,7 @@ describe("a Postgres left by a killed process", () => {
       });
       expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
         code: "EMBEDDED_POSTGRES_UNKNOWN",
+        obstruction: "lock",
       });
       expect(await status(cluster.look)).toEqual({ state: "no-evidence" });
       // 이 시험이 띄운 Postgres는 모두 끝났다. 정리가 그것을 볼 수 있게 통로를 되돌린다.
