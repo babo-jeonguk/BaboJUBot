@@ -25,6 +25,8 @@ declare module "@babojubot/process/test-support" {
     CHAOS_SERVER_START: Record<string, never>;
     /** 장면 서버가 서버 프로그램을 띄우기까지. */
     CHAOS_SERVER_LAUNCHED: Record<string, never>;
+    /** 장면 서버가 강제로 끝나기까지. */
+    CHAOS_SERVER_KILLED: Record<string, never>;
     /** 남은 프로세스 시험의 그룹 대표가 끝나기까지. */
     CHAOS_LEADER_EXIT: Record<string, never>;
   }

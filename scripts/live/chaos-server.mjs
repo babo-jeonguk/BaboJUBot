@@ -1,7 +1,7 @@
 // 이 파일을 설정 파일 경로와 함께 직접 실행하면 그 자식 프로세스가 된다(`node chaos-server.mjs <설정 파일>`).
 import { createLateWork, realClock } from "@babojubot/process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
+import { appendFileSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -11,7 +11,9 @@ import {
   attemptEach,
   continueAfterFailure,
   failureCode,
+  hasErrorCode,
   invariantBroken,
+  orIfMissing,
   unreachable,
 } from "@babojubot/contracts";
 import {
@@ -52,7 +54,7 @@ const outputTailChars = 3000;
 
 /** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "START_UNREPORTED", ms: number }} ChaosNotReadyDetail */
 
-/** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE" | "ENDED_BEFORE_KILL", pid: number | undefined } | { code: "POSTGRES_UNCONFIRMED", state: "held" | "no-evidence" | "unreadable" }} ChaosServerFailureDetail */
+/** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE" | "ENDED_BEFORE_KILL", pid: number | undefined } | { code: "POSTGRES_UNCONFIRMED", state: "held" | "no-evidence" | "unreadable" } | { code: "TEMPORARY_POSTGRES_KEPT", dataDirs: readonly string[] }} ChaosServerFailureDetail */
 
 /** @param {ChaosServerFailureDetail} detail */
 function serverFailureText(detail) {
@@ -73,6 +75,8 @@ function serverFailureText(detail) {
       return `chaos server ${detail.pid} had already ended when it was to be killed`;
     case "POSTGRES_UNCONFIRMED":
       return `the scene's Postgres was not seen to let go of its folder (${detail.state})`;
+    case "TEMPORARY_POSTGRES_KEPT":
+      return `the scene's temporary Postgres was not removed (${detail.dataDirs.join(", ")})`;
   }
 }
 
@@ -177,13 +181,13 @@ export function chaosServer({
     budget: budgetFile,
     control: path.join(harnessDir, "control.json"),
     tokens: path.join(harnessDir, "tokens"),
+    temporaryClusters: path.join(harnessDir, "temporary-clusters"),
   };
   /** @type {ReturnType<typeof gateChannel> | undefined} */
   let current;
   /** 강제로 끝낸 서버가 남긴 것(DB·프로바이더)은 다음 시작의 제품 복구가 맡고, 마지막 정리가 모두 끈다. */
   const trees = [];
   let info;
-  let forced = false;
   let starts = 0;
 
   async function start(signal) {
@@ -324,7 +328,6 @@ export function chaosServer({
         code: "ENDED_BEFORE_KILL",
         pid: child.pid,
       });
-    forced = true;
     child.killLeader();
     const pid = child.pid;
     await observeWithin(
@@ -346,6 +349,39 @@ export function chaosServer({
     await current.child.stop({ graceMs: withinMs });
   }
 
+  /** 이 장면의 서버들이 만든 임시 DB 가운데 폴더가 남은 것. 스스로 닫은 서버는 제 것을 지웠다. */
+  const temporaryClustersLeft = () =>
+    orIfMissing(
+      () => readFileSync(files.temporaryClusters, "utf8"),
+      hasErrorCode("ENOENT"),
+      ""
+    )
+      .split("\n")
+      .filter(
+        (dataDir) =>
+          dataDir !== "" &&
+          lstatSync(dataDir, { throwIfNoEntry: false }) !== undefined
+      );
+
+  /** 임시 DB는 다음 임시 DB를 열 때 제품이 정리하고, 정리하지 못한 것은 알리기만 한다. 그래서 놓이기를 기다린 뒤 맡기고 지워졌는지 본다. */
+  async function removeTemporaryClusters() {
+    const left = temporaryClustersLeft();
+    if (left.length === 0) return;
+    const { openEphemeralDatabase } = await import("@babojubot/db");
+    const { awaitClusterUse, earlierReleaseMs } =
+      await import("@babojubot/db/admin");
+    for (const dataDir of left)
+      await awaitClusterUse(dataDir, earlierReleaseMs);
+    const handle = await openEphemeralDatabase(realClock);
+    await handle.close();
+    const dataDirs = temporaryClustersLeft();
+    if (dataDirs.length > 0)
+      throw new ChaosServerFailure({
+        code: "TEMPORARY_POSTGRES_KEPT",
+        dataDirs,
+      });
+  }
+
   /**
    * 다른 작업의 프로세스는 건드리지 않는다(이 홈의 기록과 이 홈의 DB만 본다). 거절은 홈 지우기를 시작하기 전에만 난다(그때 홈은
    * 남긴 것이다). 홈 지우기의 실패·상한 초과는 거절하지 않고 `home: "unconfirmed"`와 그 실패(`homeFailure`)로 돌려준다.
@@ -362,7 +398,6 @@ export function chaosServer({
       /** @type {unknown} */
       homeFailure: undefined,
     };
-    const { openEphemeralDatabase } = await import("@babojubot/db");
     const { awaitClusterUse, earlierReleaseMs, notReleased } =
       await import("@babojubot/db/admin");
     const pgDir = path.join(home, "postgres");
@@ -389,11 +424,7 @@ export function chaosServer({
                   "cause" in seen ? { cause: seen.cause } : undefined
                 );
             }
-            if (database === "ephemeral" && forced) {
-              // 강제로 끝난 프로세스의 임시 DB는 다음 임시 DB를 열 때 제품이 정리한다.
-              const handle = await openEphemeralDatabase(realClock);
-              await handle.close();
-            }
+            await removeTemporaryClusters();
           }
         ),
         reportedStep(
@@ -613,6 +644,14 @@ function fakeLiveAdapter(defaultFakeCapabilities) {
   };
 }
 
+/** 강제로 끝나도 부모의 정리가 찾도록, Postgres를 띄우기 전에 그 폴더를 적는다. */
+async function temporaryCluster(listFile) {
+  const { ephemeralCluster } = await import("@babojubot/db/admin");
+  const cluster = await ephemeralCluster(realClock);
+  appendFileSync(listFile, `${cluster.dataDir}\n`, { mode: 0o600 });
+  return cluster;
+}
+
 async function runChild(configFile) {
   const config = JSON.parse(readFileSync(configFile, "utf8"));
   const { home, files } = config;
@@ -625,7 +664,10 @@ async function runChild(configFile) {
           embedded: { dataDir: path.join(home, "postgres"), persistent: true },
           clock: realClock,
         })
-      : await db.openEphemeralDatabase(realClock);
+      : await db.openDatabase({
+          embedded: await temporaryCluster(files.temporaryClusters),
+          clock: realClock,
+        });
   const gate = {
     ledgerFile: files.ledger,
     budgetFile: files.budget,

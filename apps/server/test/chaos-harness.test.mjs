@@ -3,9 +3,9 @@
 import { spawn } from "node:child_process";
 import http from "node:http";
 import { readFileSync, statSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   claimLiveRun,
   createLedger,
@@ -35,6 +35,7 @@ import {
 import {
   chaosEnvironment,
   chaosServer,
+  ChaosServerFailure,
   folderOutcome,
   scrubEnvironment,
 } from "../../../scripts/live/chaos-server.mjs";
@@ -53,7 +54,7 @@ import {
   prepareSupervisor,
   realClock,
 } from "@babojubot/process";
-import { watchClusterUse } from "@babojubot/db/testing";
+import { ownTemporaryClusters, watchClusterUse } from "@babojubot/db/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { entryState, manualClock } from "@babojubot/process/test-support";
@@ -1730,6 +1731,85 @@ describe("scene server cleanup", () => {
       );
       expect(disposed).toBe(1);
       expect(entryState(harnessDir)).toBe("present");
+    }
+  );
+
+  /** 임시 DB를 쓰는 실제 장면 서버를 띄워 강제로 끝낸다. 임시 DB는 이 시험의 임시 폴더에 생긴다. */
+  const killedTemporaryScene = async () => {
+    const temp = await owner.within(owner.make("bbjb-ct-"), "CHAOS_FOLDER");
+    owner.restore(() => {
+      vi.unstubAllEnvs();
+    }, "restoring the environment");
+    vi.stubEnv("TMPDIR", temp);
+    const clusters = ownTemporaryClusters(owner, temp);
+    const harnessDir = await owner.within(
+      owner.make("chaos-temporary-"),
+      "CHAOS_FOLDER"
+    );
+    const home = path.join(harnessDir, "home");
+    await owner.step("CHAOS_FOLDER", () => mkdir(home));
+    const server = await owner.within(
+      acquireSceneServer(owner, home, () =>
+        chaosServer({
+          home,
+          harnessDir,
+          connection: "fake-live",
+          database: "ephemeral",
+          readyMs: limits.serverReadyMs,
+          timers: realClock,
+          prepare: prepareSupervisor,
+          launch: launchTree,
+        })
+      ),
+      "CHAOS_SCENE_SERVER"
+    );
+    await owner.step("CHAOS_SERVER_START", (signal) => server.start(signal), {
+      cap: stageTierMs.boot,
+      cancel: { endMs: limits.cleanupMs },
+    });
+    const [made, ...others] = clusters.dataDirs();
+    expect(others).toEqual([]);
+    const dataDir = present(made, "the temporary Postgres of the scene");
+    const seen = watchClusterUse(owner, { dataDir });
+    await owner.step("CHAOS_SERVER_KILLED", () => server.kill());
+    return { server, clusters, dataDir, seen };
+  };
+  const disposal = { cap: limits.cleanupMs };
+
+  it(
+    "waits for the temporary Postgres of a killed server to let go, and removes it",
+    needs("fifo"),
+    async () => {
+      const { server, clusters, seen } = await killedTemporaryScene();
+      expect(seen()).toEqual({ state: "held" });
+      await owner.step("CHAOS_SCENE_DISPOSE", () => server.dispose(), disposal);
+      expect(clusters.dataDirs()).toEqual([]);
+    }
+  );
+
+  it(
+    "fails the cleanup when the product left the temporary Postgres of a killed server",
+    needs("fifo"),
+    async () => {
+      const { server, clusters, dataDir } = await killedTemporaryScene();
+      // 증거가 없으면 놓였는지 볼 수 없어, 제품은 폴더를 남기고 알리기만 한다. 되돌려 두면 이 시험의 정리가 다시 치운다.
+      const evidence = `${dataDir}.owner/alive`;
+      const aside = `${dataDir}.aside`;
+      await owner.step("CHAOS_FOLDER", () => rename(evidence, aside));
+      const disposing = owner.acquire(
+        () => server.dispose(),
+        "ends by itself",
+        "the disposal of the scene server",
+        disposal
+      );
+      const failure = await owner.rejection(disposing, "CHAOS_SCENE_DISPOSE");
+      await owner.step("CHAOS_FOLDER", () => rename(aside, evidence));
+      expect(failure).toEqual(
+        failureOf(ChaosServerFailure, {
+          detail: { code: "TEMPORARY_POSTGRES_KEPT", dataDirs: [dataDir] },
+        })
+      );
+      expect(clusters.dataDirs()).toEqual([dataDir]);
     }
   );
 

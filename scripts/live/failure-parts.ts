@@ -58,6 +58,8 @@ function detailFields(
       return detail.pid === undefined ? {} : { pid: detail.pid };
     case "POSTGRES_UNCONFIRMED":
       return { state: detail.state };
+    case "TEMPORARY_POSTGRES_KEPT":
+      return { kept: detail.dataDirs.length };
     default:
       return unreachable(detail, "unknown chaos server failure");
   }
