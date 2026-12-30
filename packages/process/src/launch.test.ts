@@ -1,5 +1,5 @@
-import { present } from "@babojubot/contracts/testing";
-import { execFileSync, spawn } from "node:child_process";
+import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { chmod, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -90,45 +91,83 @@ declare module "./within-support.ts" {
 // 강제 종료 신호가 실행기에 닿지 않는 길: 무장한 호출이 띄운 자식만, 실제 자식은 그대로 두고 kill을 받지 않는 얼굴로 넘긴다.
 const unkillable = callArming<{ refused: number }>();
 /** 실행기를 띄우는 호출이 만드는 통로의 결함. `none-opened`는 Node가 핸들이 모자라 띄우지 못했을 때처럼 통로를 하나도 만들지 않는다. */
-const brokenPipes = callArming<{ kind: "none-opened" | "no-control" }>();
+const brokenPipes = callArming<{
+  kind: "none-opened" | "no-control" | "closed-at-refusal";
+}>();
+/** 실행기가 `hold-for-stop`을 거절하고 닫은 뒤의 통로: 그 말이 든 쓰기까지만 가고, 다음 쓰기는 답을 읽기 전에 EPIPE로 실패한다. */
+function closedAtRefusal(control: Duplex) {
+  let closed = false;
+  const seen = new Duplex({
+    read() {},
+    writev(chunks: { chunk: Buffer }[], done) {
+      if (closed) {
+        done(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+        return;
+      }
+      const sent = Buffer.concat(chunks.map(({ chunk }) => chunk));
+      closed = sent.includes("hold-for-stop");
+      control.write(sent);
+      done();
+    },
+    destroy(error, done) {
+      control.destroy();
+      done(error);
+    },
+  });
+  control.on("data", (chunk: Buffer) => seen.push(chunk));
+  control.once("close", () => seen.destroy());
+  return seen;
+}
+/** 실제 자식은 그대로 두고 `key`만 바꾼 얼굴. */
+const withInstead = (program: ChildProcess, key: string, value: unknown) =>
+  new Proxy(program, {
+    get(target, asked) {
+      if (asked === key) return value;
+      const own: unknown = Reflect.get(target, asked, target);
+      return typeof own === "function" ? (own.bind(target) as unknown) : own;
+    },
+  });
 vi.mock("node:child_process", async (original) => {
   const real = await original<typeof import("node:child_process")>();
   const launched = (...args: Parameters<typeof real.spawn>) => {
-    if (brokenPipes.current()?.kind === "none-opened") {
-      const unstarted = new real.ChildProcess();
-      process.nextTick(() =>
-        unstarted.emit(
-          "error",
-          Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" })
-        )
-      );
-      return unstarted;
+    const broken = brokenPipes.current()?.kind;
+    switch (broken) {
+      case "none-opened": {
+        const unstarted = new real.ChildProcess();
+        process.nextTick(() =>
+          unstarted.emit(
+            "error",
+            Object.assign(new Error("spawn EMFILE"), { code: "EMFILE" })
+          )
+        );
+        return unstarted;
+      }
+      case "no-control": {
+        const program = real.spawn(...args);
+        return withInstead(program, "stdio", program.stdio.slice(0, 3));
+      }
+      case "closed-at-refusal": {
+        const program = real.spawn(...args);
+        const control = program.stdio[3];
+        if (!(control instanceof Duplex))
+          throw new TestEvidenceFailure({
+            code: "VALUE_MISSING",
+            what: "the supervisor's control channel",
+          });
+        return withInstead(program, "stdio", [
+          ...program.stdio.slice(0, 3),
+          closedAtRefusal(control),
+        ]);
+      }
+      case undefined:
+        break;
     }
-    const program = real.spawn(...args);
-    if (brokenPipes.current()?.kind === "no-control")
-      return new Proxy(program, {
-        get(target, key) {
-          if (key === "stdio") return target.stdio.slice(0, 3);
-          const value: unknown = Reflect.get(target, key, target);
-          return typeof value === "function"
-            ? (value.bind(target) as unknown)
-            : value;
-        },
-      });
+    const launchedChild = real.spawn(...args);
     const arming = unkillable.current();
-    if (!arming) return program;
-    return new Proxy(program, {
-      get(target, key) {
-        if (key === "kill")
-          return () => {
-            arming.refused++;
-            return true;
-          };
-        const value: unknown = Reflect.get(target, key, target);
-        return typeof value === "function"
-          ? (value.bind(target) as unknown)
-          : value;
-      },
+    if (!arming) return launchedChild;
+    return withInstead(launchedChild, "kill", () => {
+      arming.refused++;
+      return true;
     });
   };
   return { ...real, spawn: launched };
@@ -842,6 +881,13 @@ describe("what a supervisor holds until its tree is stopped", () => {
 
   it("must be what this system can hold, or nothing starts", () =>
     refusesToStart("the other system's"));
+
+  it("tells why nothing started though the supervisor closed as it refused", () =>
+    brokenPipes.run(
+      { kind: "closed-at-refusal" },
+      () => refusesToStart("the other system's"),
+      owner
+    ));
 
   it(
     "must be an input that is a pipe, or nothing starts",

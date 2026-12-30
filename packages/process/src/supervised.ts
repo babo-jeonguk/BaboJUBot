@@ -1105,6 +1105,8 @@ export function superviseTree(
     if (control && !control.destroyed && control.writable)
       control.write(encodeMessage(message));
   };
+  // 시작까지의 말은 한 번에 쓴다: 실행기가 앞의 말을 거절하고 닫은 뒤 쓰면, 쓰기의 실패가 이미 온 거절의 까닭까지 버린다.
+  control?.cork();
   if (!clean) for (const [name, value] of leases) send(`env ${name}=${value}`);
   if (lease) send(`marker ${lease}`);
   if (clean) send(`recorded ${clean.pid} ${clean.start}`);
@@ -1121,6 +1123,7 @@ export function superviseTree(
   if (options.record)
     send(`record ${recordFile(options.record.folder, lease)}`);
   else send(clean ? "clean" : "start");
+  control?.uncork();
 
   const settleSupervisor = async () => {
     const waited = new AbortController();
