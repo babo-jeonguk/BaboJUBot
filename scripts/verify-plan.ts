@@ -281,7 +281,8 @@ export function plan(
 
   if (changed.some(isShared))
     return {
-      commands: ["pnpm lint", "pnpm typecheck", "pnpm check"],
+      // 로컬 네 코어에서 시험 실행기와 같은 수다. CI의 `pnpm lint`는 나누지 않고, 보고와 종료 코드는 둘이 같다.
+      commands: ["pnpm lint --concurrency 3", "pnpm typecheck", "pnpm check"],
       deferred: {
         suites: testSuites
           .map((suite) => suite.name)

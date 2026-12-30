@@ -462,7 +462,7 @@ const sharedSettings = [
   "patches/some-package.patch",
 ];
 const sharedPlan = {
-  commands: ["pnpm lint", "pnpm typecheck", "pnpm check"],
+  commands: ["pnpm lint --concurrency 3", "pnpm typecheck", "pnpm check"],
   deferred: {
     suites: withoutSuites("check-rules", "check-agents", "check-scripts"),
     files: [],
