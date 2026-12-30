@@ -213,15 +213,16 @@ async function refusedListening<Code extends string>(
   return refused;
 }
 
-/** 넷째 핸들로 첫 조각을 받으면 계속 읽으면서 답을 쓰고, 다음 조각을 받으면 그 답이 나갔는지 알린다. */
+/** 넷째 핸들을 읽기 시작했다고 알리고, 표준 입력으로 청을 받으면 그 핸들에 쓰고, 그 핸들로 조각을 받으면 그 쓰기가 나갔는지 알린다. */
 const writesWhileReading = `const { Socket } = require("node:net");
 const control = new Socket({ fd: 3 });
 let written = false;
-control.once("data", () => {
-  control.once("data", () => { console.log(written ? "written" : "still writing"); process.exit(0); });
+control.once("data", () => { console.log(written ? "written" : "still writing"); process.exit(0); });
+process.stdin.once("data", () => {
   control.write("an answer", () => { written = true; });
   setImmediate(() => console.log("asked"));
-});`;
+});
+setImmediate(() => console.log("reading"));`;
 
 const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
   "file-path-socket": {
@@ -435,28 +436,34 @@ const witnesses: Record<(typeof osBehaviourNames)[number], Witness> = {
       return { seen: stdout.length < size ? "cut" : "whole", received };
     },
   },
-  // 쓰기가 끝났으면 `asked`보다 먼저 안다. Windows의 자식 쪽 통로는 동기 핸들이라 기다리는 읽기가 끝나야 쓰기가 나간다.
+  // Windows의 자식 쪽 통로는 동기 핸들이라 걸린 읽기가 끝나야 쓰기가 나간다. 받은 자리에서 바로 쓰면 다음 읽기가 걸리기 전이라(libuv `uv__process_pipe_read_req`),
+  // 읽기가 걸린 뒤 다른 통로로 쓰기를 청한다. 쓰기가 끝났으면 `asked`보다 먼저 안다.
   "writing-while-reading-a-pipe": {
     has: "written",
     lacks: ["still writing"],
     seen: async () => {
       const child = owner.ownChild(() =>
         spawn(process.execPath, ["-e", writesWhileReading], {
-          stdio: ["ignore", "pipe", "ignore", "pipe"],
+          stdio: ["pipe", "pipe", "ignore", "pipe"],
         })
       );
+      const { stdin } = child;
       const control = child.stdio[3];
-      assert(control instanceof Duplex);
+      assert(stdin && control instanceof Duplex);
       control.resume();
       const lines = new OutputLines(child);
       const over = owner.observe(lines, "end");
+      const reading = owner.observe(lines, "line", {
+        until: lineMatching("reading"),
+      });
       const asked = owner.observe(lines, "line", {
         until: lineMatching("asked"),
       });
       const answered = owner.observe(lines, "line", {
         until: lineMatching(/writ/),
       });
-      control.write("answer me");
+      await owner.wait(reading, "NEED_CHILD_READY", { unless: over });
+      stdin.write("write now");
       await owner.wait(asked, "NEED_CHILD_READY", { unless: over });
       control.write("go on");
       const [line] = await owner.wait(answered, "NEED_BEHAVIOUR", {
