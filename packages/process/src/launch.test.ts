@@ -44,6 +44,7 @@ import {
   SpawnStartFailure,
   trialLimitMs,
   type StartUnknown,
+  type SupervisedTree,
 } from "./supervised.ts";
 import { failureOf } from "./failure-of-support.ts";
 import { diagnosticsIn, manualClock, reportedPid } from "./test-support.ts";
@@ -321,6 +322,24 @@ describe("launchTree", () => {
     });
     await lifelines.closed(left);
   });
+
+  it(
+    "interrupts, before it stops, a program whose start was not told yet",
+    needs("signal-handling"),
+    async () => {
+      const tree = launch(keep);
+      tree.interrupt();
+      await owner.step("LAUNCH_TREE_STOP", () => tree.stop(), {
+        cap: treeStopCapMs,
+      });
+      expect(
+        await owner.wait(
+          owner.observe(tree.exited, "the tree's exit"),
+          "LAUNCH_TREE_EXITED"
+        )
+      ).toEqual({ code: null, signal: "SIGINT" });
+    }
+  );
 
   it("ends only the leader on killLeader, and the rest on stop", async () => {
     const leader = unique("leader");
@@ -852,8 +871,11 @@ describe("what a supervisor holds until its tree is stopped", () => {
     }
   );
 
-  /** 청한 것을 쥐지 못하면 프로그램을 띄우지 않는다. */
-  async function refusesToStart(io: { fifo: number } | "the other system's") {
+  /** 청한 것을 쥐지 못하면 프로그램을 띄우지 않는다. `ask`는 그 답이 오기 전에 부른다. */
+  async function refusesToStart(
+    io: { fifo: number } | "the other system's",
+    ask: (tree: SupervisedTree) => void = () => {}
+  ) {
     const tree = ownedTree({
       ...program(),
       ...(io !== "the other system's"
@@ -866,6 +888,7 @@ describe("what a supervisor holds until its tree is stopped", () => {
           : { heldUntilStop: "output", output: path.join(dataDir, "output") }),
       clock: realClock,
     });
+    ask(tree);
     expect(
       await owner.wait(
         owner.observe(tree.started, "the tree's start"),
@@ -888,6 +911,16 @@ describe("what a supervisor holds until its tree is stopped", () => {
       () => refusesToStart("the other system's"),
       owner
     ));
+
+  it.each(["interrupt", "killLeader"] as const)(
+    "tells why nothing started though %s was asked before the answer",
+    (ask) =>
+      brokenPipes.run(
+        { kind: "closed-at-refusal" },
+        () => refusesToStart("the other system's", (tree) => tree[ask]()),
+        owner
+      )
+  );
 
   it(
     "must be an input that is a pipe, or nothing starts",

@@ -317,7 +317,7 @@ export type SupervisedTree = {
   supervisorStart: Promise<string | undefined>;
   /** 대표가 끝났다. 시작하지 못했거나 시작했는지 모를 때도 이행한다. 자손은 `stop()`까지 남는다. */
   exited: Promise<TreeExit>;
-  /** 대표의 그룹에 중단(SIGINT)을 보내게 한다. 끄기가 아니다. Windows에는 없다. */
+  /** 대표의 그룹에 중단(SIGINT)을 보내게 한다. 끄기가 아니다. 시작 전에 불러도 시작한 뒤에 닿는다. Windows에는 없다. */
   interrupt(): void;
   /** 사고 재현용: 대표만 강제로 끝낸다. 자손은 남고 `stop()`이 끈다. 끄기 대신 쓰지 않는다. */
   killLeader(): void;
@@ -1275,6 +1275,11 @@ export function superviseTree(
         return;
     }
   };
+  /** 시작의 답을 받은 뒤에 보낸다: 그 전에 쓰면 거절하고 닫은 실행기에 대한 쓰기의 실패가 이미 온 거절의 까닭을 버린다. */
+  const tellLeader = (message: "interrupt" | "kill-leader") =>
+    void started.then(({ kind }) => {
+      if (kind === "running" && !leaderDone) send(message);
+    });
   let stopping: Promise<void> | undefined;
 
   const tree: SupervisedTree = {
@@ -1283,12 +1288,8 @@ export function superviseTree(
     started,
     supervisorStart,
     exited,
-    interrupt: () => {
-      if (!leaderDone) send("interrupt");
-    },
-    killLeader: () => {
-      if (!leaderDone) send("kill-leader");
-    },
+    interrupt: () => tellLeader("interrupt"),
+    killLeader: () => tellLeader("kill-leader"),
     stop: (stopOptions) => {
       if (!stopping) {
         stopping = stopTree(stopOptions?.graceMs ?? stopGraceMs);
