@@ -432,6 +432,24 @@ test("the docked Inbox takes focus when opened, is linked from its triggers, and
   await expect(attention).toBeFocused();
 });
 
+test("closing the docked Inbox that no button opened gives focus to the first visible Inbox button", async ({
+  page,
+  owner,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openWithLiveEvents(owner, page, "/inbox");
+  await expect(page).toHaveURL("/");
+  const panel = page.getByRole("complementary", { name: "Inbox" });
+  await expect(panel.getByRole("heading", { name: "Inbox" })).toBeFocused();
+  await panel.getByRole("button", { name: "Inbox 닫기" }).click();
+  await expect(panel).toBeHidden();
+  await expect(
+    page
+      .getByRole("navigation", { name: "연구 조직" })
+      .getByRole("button", { name: /^Inbox · / })
+  ).toBeFocused();
+});
+
 test("choosing the current screen in the narrow navigation sheet returns focus to the sheet button", async ({
   page,
   owner,

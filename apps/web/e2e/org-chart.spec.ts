@@ -105,8 +105,16 @@ test("the owner sees the team as an org chart, renames a worker and customizes i
   const leadFace = node(lead.name).locator("svg.face");
   await page.mouse.move(leadBox.x + leadBox.width + 40, leadBox.y);
   await expect(leadFace).toHaveAttribute("data-tracking", "");
+  const pupils = leadFace.locator(".face-pupil");
+  const lookingRightAndUp =
+    /^transform: translate\(\d[\d.]*px, -\d[\d.]*px\);$/;
+  await expect(pupils).toHaveCount(2);
+  for (const at of [0, 1])
+    await expect(pupils.nth(at)).toHaveAttribute("style", lookingRightAndUp);
   await page.mouse.move(1430, 890);
   await expect(leadFace).not.toHaveAttribute("data-tracking", "");
+  for (const at of [0, 1])
+    await expect(pupils.nth(at)).toHaveAttribute("style", "");
   await shot(page, "org-chart-1440");
 
   const watcher = await context.newPage();

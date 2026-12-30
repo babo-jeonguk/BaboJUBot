@@ -455,6 +455,36 @@ test("research map nodes move focus to the detail heading and back, the pickers 
   await expect(page.getByRole("button", { name: workerName })).toBeVisible();
 });
 
+test("closing the detail panel gives focus to the first HTML element that is the node, not to another kind of element before it", async ({
+  page,
+  owner,
+}) => {
+  const org = await researchingOrganization(owner, page, "A11y map focus");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openMap(owner, page, `/orgs/${org.id}/map`);
+  const node = page
+    .locator(".react-flow__node")
+    .filter({ hasText: "연구 문제 정리 1" });
+  await expect(node).toHaveAttribute("data-id", /.+/);
+  const id = present(await node.getAttribute("data-id"), "the ID of the node");
+  await page.getByTestId("map-canvas").evaluate((canvas, nodeId) => {
+    const other = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    other.setAttribute("class", "react-flow__node");
+    other.setAttribute("data-id", nodeId);
+    other.setAttribute("display", "none");
+    canvas.prepend(other);
+  }, id);
+
+  const panel = page.getByRole("complementary", { name: "노드 상세" });
+  await node.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByTestId("node-heading")).toBeFocused();
+  await panel.getByRole("button", { name: "상세 닫기" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeHidden();
+  await expect(node).toBeFocused();
+});
+
 test("field errors are linked to their field and focused on submit, while server, network and decided errors stay form-level", async ({
   page,
   owner,
