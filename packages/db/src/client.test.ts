@@ -766,7 +766,7 @@ describe("a Postgres left by a killed process", () => {
   });
 
   // 자식이 Postgres를 띄운 뒤 준비 줄 전에 죽어도 정리는 그 Postgres가 폴더를 놓은 것을 본 뒤에 지운다.
-  it("sees the end of the Postgres a child started when the child dies before its ready line", async () => {
+  it("waits until the Postgres of a child that died before its ready line let go of its folder", async () => {
     const dataDir = await acquireClusterFolder(owner);
     const rounds = testedRoundsOn(owner, realClock, "process");
     const cluster = ownCluster(rounds.owner, dataDir);

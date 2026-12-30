@@ -107,7 +107,7 @@ All other callers terminate spawned process trees solely through the `stop()` ha
 
 A cleanup that ends what a Run left accepts only a Run that has ended: `LeftRun`, made by `unconfirmedEnd` when a stop is refused, or a record an earlier server wrote. A live Run of this server has neither, so a recheck cannot end it.
 
-The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. Embedded Postgres follows the same rule: its supervisor is the only one that stops it, and a start that finds a Postgres still holding the data folder waits for the folder to be let go and then refuses, without signalling it. That supervisor holds the folder's stream together with Postgres until it has stopped the tree, so a folder seen as let go is not one whose Postgres is still being ended.
+The supervisor acts through the identity it owns. Test and development observers do not regain that authority from a record. Embedded Postgres follows the same rule: its supervisor is the only one that stops it, and a start that finds the data folder still held waits for it to be let go, without signalling its holder, and refuses only when it did not see that in time. That supervisor holds the folder's stream together with Postgres until its stop is over, so a folder it is still working on is seen as held. Whether a folder that was let go can be used is answered by the new Postgres becoming ready.
 
 ## Seams
 
