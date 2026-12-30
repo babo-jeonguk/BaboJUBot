@@ -3,10 +3,10 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { present, TestEvidenceFailure } from "@babojubot/contracts/testing";
+import { pipeWriters } from "@babojubot/files";
 import {
   listeningAddress,
   prepareSupervisor,
-  readCommand,
   realClock,
 } from "@babojubot/process";
 import {
@@ -14,12 +14,13 @@ import {
   MessageReader,
   shellLauncher,
 } from "@babojubot/process/fake-program";
+import { makeFifo } from "@babojubot/process/fifo";
 import {
   acquireListener,
-  commandEndMs,
   pollFor,
   type TieredOwner,
 } from "@babojubot/process/test-cleanup";
+import { stageTierMs } from "@babojubot/process/test-tiers";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -27,7 +28,7 @@ declare module "@babojubot/process/test-support" {
     LATE_SUPERVISOR_MADE: Record<string, never>;
     /** 실행기가 시킨 대로 대표를 끝내고 알리기까지. */
     LATE_SUPERVISOR_LEADER_ENDED: Record<string, never>;
-    /** 번호로 받은 프로그램들이 끝나기까지. */
+    /** Postgres의 프로그램이 모두 끝나 시험의 통로를 놓기까지. */
     PROGRAMS_ENDED: Record<string, never>;
   }
 }
@@ -44,6 +45,10 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
   file: string;
   /** Postgres를 띄운 실행기에 대표를 강제로 끝내게 하고, 끝났다는 알림을 기다린다. */
   endLeader: () => Promise<void>;
+  /** Postgres의 프로그램 하나라도 도는지. 실행기는 세지 않는다. */
+  programsRun: () => boolean;
+  /** Postgres의 프로그램이 모두 끝나기를 기다린다. */
+  programsEnded: () => Promise<unknown>;
   tellServerEnd: () => void;
 }> {
   const leaderEnded = owner.signal();
@@ -66,20 +71,42 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
     owner.make("babojubot-late-supervisor-"),
     "LATE_SUPERVISOR_MADE"
   );
-  const file = path.join(folder, "supervisor");
-  await owner.step("LATE_SUPERVISOR_MADE", async () => {
-    const real = await prepareSupervisor({ clock: realClock });
-    if (!real.ok)
+  const real = await owner.step("LATE_SUPERVISOR_MADE", async () => {
+    const prepared = await prepareSupervisor({ clock: realClock });
+    if (!prepared.ok)
       throw new TestEvidenceFailure(
         { code: "SETUP_FAILED", what: "the supervisor" },
-        { cause: real.cause }
+        { cause: prepared.cause }
       );
-    await fsp.writeFile(
-      file,
-      shellLauncher([process.execPath, relay, real.file, String(port)]),
-      { mode: 0o700 }
-    );
+    return prepared.file;
   });
+  const file = path.join(folder, "supervisor");
+  // Postgres만 물려받는 통로다: 중계가 Postgres로 바뀔 셸에서 열게 하므로 실행기는 쥐지 않는다.
+  const programs = path.join(folder, "programs");
+  await makeFifo(owner, programs);
+  const programsRun = () => {
+    const seen = pipeWriters(programs);
+    switch (seen.state) {
+      case "held":
+        return true;
+      case "released":
+        return false;
+      case "missing":
+      case "not-a-pipe":
+      case "unreadable":
+        throw new TestEvidenceFailure(
+          { code: "SETUP_FAILED", what: "the pipe of the Postgres programs" },
+          "cause" in seen ? { cause: seen.cause } : undefined
+        );
+    }
+  };
+  await owner.step("LATE_SUPERVISOR_MADE", () =>
+    fsp.writeFile(
+      file,
+      shellLauncher([process.execPath, relay, real, String(port), programs]),
+      { mode: 0o700 }
+    )
+  );
   // Postgres가 준비됐으면 이미 연결했다: 중계는 Postgres의 시작을 전하기 전에 연결한다.
   const connected = () =>
     present(connection, "the connection of the late supervisor");
@@ -89,43 +116,19 @@ export async function lateServerEnd(owner: TieredOwner): Promise<{
       connected().write(encodeMessage("kill-leader"));
       await owner.wait(leaderEnded.arrived, "LATE_SUPERVISOR_LEADER_ENDED");
     },
+    programsRun,
+    programsEnded: () =>
+      owner.step(
+        "PROGRAMS_ENDED",
+        // 남의 자식이라 끝을 알리는 사건은 없다.
+        (signal) =>
+          pollFor(() => (programsRun() ? undefined : true), {
+            intervalMs: 20,
+            signal,
+            timers: realClock,
+          }),
+        { cancel: { endMs: stageTierMs.step } }
+      ),
     tellServerEnd: () => connected().destroy(),
   };
 }
-
-const lookLimitMs = 5_000;
-/**
- * 번호의 프로그램이 모두 끝날 때까지 본다. 남의 자식이라 알리는 사건은 없다. `leader`는 실행기가 거두지 않아 끝난 채(Z) 남아 있어야 한다:
- * 그 줄이 있어야 조회가 답한 것이고, 나머지는 없거나 Z다.
- */
-export const programsEnded = (
-  owner: TieredOwner,
-  { leader, others }: { leader: number; others: readonly number[] }
-) =>
-  owner.step(
-    "PROGRAMS_ENDED",
-    (signal) =>
-      pollFor(
-        async () => {
-          const { stdout } = await readCommand(
-            "ps",
-            ["-o", "pid=,stat=", "-p", [leader, ...others].join(",")],
-            { limitMs: lookLimitMs, maxOutputBytes: 10_000, clock: realClock }
-          );
-          const states = new Map(
-            stdout
-              .split("\n")
-              .map((row) => row.trim().split(/\s+/))
-              .map(([pid, state = ""]) => [Number(pid), state])
-          );
-          const own = present(states.get(leader), "the leader's own row");
-          return (
-            [own, ...others.map((pid) => states.get(pid) ?? "Z")].every(
-              (state) => state.startsWith("Z")
-            ) || undefined
-          );
-        },
-        { intervalMs: 20, signal, timers: realClock }
-      ),
-    { cancel: { endMs: lookLimitMs + commandEndMs } }
-  );

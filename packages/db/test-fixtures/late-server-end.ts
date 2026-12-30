@@ -11,11 +11,21 @@ import { present } from "@babojubot/contracts/testing";
 import { afterOutput } from "@babojubot/process/after-output";
 import { encodeMessage, MessageReader } from "@babojubot/process/fake-program";
 
-const [supervisor, port, ...command] = process.argv.slice(2);
+const [supervisor, port, programs, ...command] = process.argv.slice(2);
+const isPostgres = path.basename(command[0] ?? "") === "postgres";
+/** 시험의 통로를 연 셸이 그대로 Postgres가 된다(`exec`): 번호는 같고 Postgres의 자식도 그 통로를 물려받는다. */
+const holdingPrograms = [
+  "/bin/sh",
+  "-c",
+  'exec 9<>"$0"; exec "$@"',
+  present(programs, "the pipe of the Postgres programs"),
+];
 const server = new net.Socket({ fd: 3 });
-const child = spawn(present(supervisor, "the supervisor's file"), command, {
-  stdio: ["inherit", "inherit", "inherit", "pipe"],
-});
+const child = spawn(
+  present(supervisor, "the supervisor's file"),
+  isPostgres ? [...holdingPrograms, ...command] : command,
+  { stdio: ["inherit", "inherit", "inherit", "pipe"] }
+);
 // Postgres가 물려받을 통로를 이 프로그램은 쥐지 않는다.
 closeSync(0);
 
@@ -33,7 +43,7 @@ const exited = Promise.withResolvers<number>();
 child.once("exit", (code) => exited.resolve(code ?? 1));
 
 const told = Promise.withResolvers<void>();
-if (path.basename(command[0] ?? "") === "postgres") {
+if (isPostgres) {
   const test = net.connect(Number(port), "127.0.0.1");
   test.on("error", onlyDisconnect);
   await once(test, "connect");

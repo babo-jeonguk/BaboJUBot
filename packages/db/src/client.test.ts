@@ -48,7 +48,7 @@ import {
   ownTemporaryClusters,
 } from "./testing.ts";
 import { connectionsClosing } from "./pool-closing-support.ts";
-import { lateServerEnd, programsEnded } from "./late-server-end-support.ts";
+import { lateServerEnd } from "./late-server-end-support.ts";
 import { unrelatedProgram } from "./unrelated-program-support.ts";
 import {
   ChildEndedBeforeLine,
@@ -957,25 +957,17 @@ describe("a Postgres left by a killed process", () => {
         const handle = await db.openDatabase({ embedded: { dataDir: ${JSON.stringify(dataDir)}, persistent: true }, clock: realClock });
         console.log(handle.url);
       `);
-      // 잠금 파일의 첫 줄은 대표의 번호다(PostgreSQL `miscinit.c`의 `CreateLockFile`).
-      const lock = await fixture(() =>
-        fs.readFileSync(path.join(dataDir, "postmaster.pid"), "utf8")
-      );
-      const leader = Number.parseInt(lock, 10);
-      const { rows: programs } = await askServer(url, async (client) => {
-        await client.query(
+      await askServer(url, (client) =>
+        client.query(
           "create table kept (value int); insert into kept values (7)"
-        );
-        return client.query<{ pid: number }>(
-          "select pid from pg_stat_activity where pid <> pg_backend_pid()"
-        );
-      });
+        )
+      );
+      expect(late.programsRun()).toBe(true);
       await late.endLeader();
       await owner.end(server);
-      await programsEnded(owner, {
-        leader,
-        others: programs.map(({ pid }) => pid),
-      });
+      await late.programsEnded();
+      // Postgres의 프로그램은 모두 놓았지만 실행기는 아직 쥐고 있다.
+      expect(await status(cluster.look)).toEqual({ state: "held" });
 
       // 앞의 것을 기다리는 시한은 시험이 움직인다: 쥐고 있는 동안에는 지나지 않는다.
       const clock = manualClock();
