@@ -111,17 +111,16 @@ function expectCleanStart(label) {
 }
 
 /**
- * 그 cluster의 폴더가 놓였는지 `limitMs`까지 보고, 놓이지 않았으면 `result`로 실패한다.
  * @param {number} limitMs
- * @param {import("./boot-check-output.ts").BootCheckFailureResult} result
+ * @param {(seen: import("@babojubot/db/admin").NotReleased["state"]) => import("./boot-check-output.ts").BootCheckFailureResult} failed 놓인 것을 `limitMs`까지 보지 못했을 때의 결과.
  */
-async function expectReleased(limitMs, result) {
+async function expectReleased(limitMs, failed) {
   const seen = notReleased(await awaitClusterUse(dataDir, limitMs, realClock));
   if (seen === undefined) return;
-  throw new BootCheckFailure(result, {
-    ...("cause" in seen && { cause: seen.cause }),
-    detail: `the folder of Postgres: ${seen.state}`,
-  });
+  throw new BootCheckFailure(
+    failed(seen.state),
+    "cause" in seen ? { cause: seen.cause } : {}
+  );
 }
 
 /**
@@ -143,10 +142,11 @@ function expectNormalStop() {
 
 /** 다 끈 뒤의 확인: 서버를 잃은 실행기가 Postgres를 끄는 중일 수 있어 그 상한까지 기다린다. */
 const expectPostgresReleased = () =>
-  expectReleased(cleanupTimeoutMs, {
+  expectReleased(cleanupTimeoutMs, (seen) => ({
     code: "POSTGRES_NOT_STOPPED",
     ms: cleanupTimeoutMs,
-  });
+    seen,
+  }));
 
 function readPort(name) {
   const value = process.env[name];
@@ -235,10 +235,11 @@ const { code } = await runBootCheckFlow({
   folder: home,
   serve: serveAndKill,
   expectSelfEnded: () =>
-    expectReleased(earlierReleaseMs, {
+    expectReleased(earlierReleaseMs, (seen) => ({
       code: "POSTGRES_OUTLIVED_SERVER",
       ms: earlierReleaseMs,
-    }),
+      seen,
+    })),
   expectCleanStart,
   open: async () => {
     const { openDatabase } = await import("@babojubot/db");
@@ -261,9 +262,10 @@ const { code } = await runBootCheckFlow({
   },
   close: (handle) => handle.close(),
   expectClosed: async () => {
-    await expectReleased(clusterReleaseMs, {
+    await expectReleased(clusterReleaseMs, (seen) => ({
       code: "STILL_RUNNING_AFTER_CLOSE",
-    });
+      seen,
+    }));
     expectNormalStop();
     report({ code: "CLOSED_NORMALLY" });
   },

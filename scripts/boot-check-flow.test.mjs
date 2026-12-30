@@ -263,6 +263,7 @@ ownedTest(
     const closing = owner.gate();
     const stillRunning = new BootCheckFailure({
       code: "STILL_RUNNING_AFTER_CLOSE",
+      seen: "held",
     });
     const { ops, requestStop, reached, reports } = fakeRun(owner, {
       close: () => closing.wait(neverAborted),
@@ -377,6 +378,7 @@ ownedTest(
     const outlived = new BootCheckFailure({
       code: "POSTGRES_OUTLIVED_SERVER",
       ms: 10,
+      seen: "held",
     });
     const { events, ops, reports, notes } = fakeRun(owner, {
       expectSelfEnded: () => {
