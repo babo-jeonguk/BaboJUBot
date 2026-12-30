@@ -8,7 +8,7 @@ import { checkMockLoads, checkedTestFiles } from "./check-mock-loads.ts";
 import {
   MockLoadCycle,
   MockLoadUnresolved,
-  analyzeMockLoads,
+  mockLoadAnalysis,
   type ModuleSource,
 } from "./mock-loads.ts";
 import { isTestFile } from "./test-files.mjs";
@@ -27,7 +27,7 @@ const files = (texts: Record<string, string>): ModuleSource => ({
 });
 
 const cyclesOf = (texts: Record<string, string>) =>
-  analyzeMockLoads(at("src/a.test.ts"), files(texts)).cycles.map((cycle) => {
+  mockLoadAnalysis(files(texts))(at("src/a.test.ts")).cycles.map((cycle) => {
     assert.ok(cycle instanceof MockLoadCycle);
     return {
       code: cycle.code,
@@ -148,12 +148,11 @@ test("passes helpers that reach the mocked module only through type imports or l
 
 test("counts every vi.mock and vi.doMock call, with a factory or without", () => {
   assert.equal(
-    analyzeMockLoads(
-      at("src/a.test.ts"),
+    mockLoadAnalysis(
       files({
         "src/a.test.ts": `vi.mock("./target.ts"); vi.doMock("./other.ts", () => ({}));`,
       })
-    ).mockCalls,
+    )(at("src/a.test.ts")).mockCalls,
     2
   );
 });
@@ -163,7 +162,7 @@ test("refuses a load it cannot resolve instead of passing it", () => {
     "src/a.test.ts": `vi.mock("./target.ts", async () => ({ ...(await import("./missing.ts")) }));`,
   });
   assert.throws(
-    () => analyzeMockLoads(at("src/a.test.ts"), source),
+    () => mockLoadAnalysis(source)(at("src/a.test.ts")),
     (error: unknown) =>
       error instanceof MockLoadUnresolved &&
       error.code === "MOCK_LOAD_UNRESOLVED" &&
@@ -192,6 +191,44 @@ test("reports each fixture outcome through the discovery entry", () => {
       chain: ["helper.ts", "target.ts"],
     }))
   );
+});
+
+test("reads a helper that several test files load once, and still finds each file's own cycle", () => {
+  const mocking = (target: string) =>
+    `vi.mock("${target}", async () => ({ ...(await import("./helper.ts")) }));`;
+  const texts = files({
+    "src/a.test.ts": mocking("./target.ts"),
+    "src/b.test.ts": mocking("./other.ts"),
+    "src/c.test.ts": mocking("./target.ts"),
+    "src/helper.ts": `import "./target.ts"; export const helper = 1;`,
+    "src/target.ts": `export const start = 1;`,
+    "src/other.ts": `export const other = 1;`,
+  });
+  const read: string[] = [];
+  const result = checkMockLoads(
+    ["a", "b", "c"].map((name) => at(`src/${name}.test.ts`)),
+    {
+      resolve: texts.resolve,
+      read: (file) => {
+        read.push(path.posix.relative(root, file));
+        return texts.read(file);
+      },
+    }
+  );
+  assert.deepEqual(
+    result.diagnostics.map(({ testFile, chain }) => ({ testFile, chain })),
+    ["a", "c"].map((name) => ({
+      testFile: at(`src/${name}.test.ts`),
+      chain: [at("src/helper.ts"), at("src/target.ts")],
+    }))
+  );
+  assert.deepEqual(read.sort(), [
+    "src/a.test.ts",
+    "src/b.test.ts",
+    "src/c.test.ts",
+    "src/helper.ts",
+    "src/target.ts",
+  ]);
 });
 
 test("leaves deliberate fixtures out of repository discovery", () => {

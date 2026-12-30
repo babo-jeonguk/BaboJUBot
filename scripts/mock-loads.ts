@@ -181,11 +181,13 @@ const outsideName = (specifier: string) =>
 
 export type MockLoadAnalysis = { mockCalls: number; cycles: MockLoadCycle[] };
 
-/** 시험 파일의 대역 부름 수와, factory마다 불러오는 파일이 값 가져오기로 대역 대상에 닿는 고리. */
-export function analyzeMockLoads(
-  testFile: string,
+/**
+ * 시험 파일의 대역 부름 수와, factory마다 불러오는 파일이 값 가져오기로 대역 대상에 닿는 고리를 찾는 함수. 읽어 낸 파일의 가져오기는
+ * 그 함수로 보는 시험 파일들이 함께 쓴다.
+ */
+export function mockLoadAnalysis(
   source: ModuleSource
-): MockLoadAnalysis {
+): (testFile: string) => MockLoadAnalysis {
   const identity = (from: string, specifier: string) => {
     const resolved = source.resolve(from, specifier);
     return "file" in resolved
@@ -210,35 +212,37 @@ export function analyzeMockLoads(
     }
     return loads;
   };
-  const { mockCalls, found } = mockFactories(testFile, readable(testFile));
-  const cycles = found.flatMap(({ mocked, loads }) => {
-    const target = identity(testFile, mocked).key;
-    return loads.flatMap((load) => {
-      const start = identity(testFile, load);
-      if (start.key === target || start.file === undefined) return [];
-      // 너비 우선으로 따라가 가장 짧은 고리를 보인다.
-      const cameFrom = new Map<string, string | undefined>([
-        [start.key, undefined],
-      ]);
-      const queue = [start.file];
-      for (const file of queue)
-        for (const next of loadsFrom(file)) {
-          if (cameFrom.has(next.key)) continue;
-          cameFrom.set(next.key, file);
-          if (next.key === target) {
-            const chain: string[] = [];
-            for (
-              let at: string | undefined = next.key;
-              at !== undefined;
-              at = cameFrom.get(at)
-            )
-              chain.unshift(at);
-            return [new MockLoadCycle(testFile, mocked, load, chain)];
+  return (testFile) => {
+    const { mockCalls, found } = mockFactories(testFile, readable(testFile));
+    const cycles = found.flatMap(({ mocked, loads }) => {
+      const target = identity(testFile, mocked).key;
+      return loads.flatMap((load) => {
+        const start = identity(testFile, load);
+        if (start.key === target || start.file === undefined) return [];
+        // 너비 우선으로 따라가 가장 짧은 고리를 보인다.
+        const cameFrom = new Map<string, string | undefined>([
+          [start.key, undefined],
+        ]);
+        const queue = [start.file];
+        for (const file of queue)
+          for (const next of loadsFrom(file)) {
+            if (cameFrom.has(next.key)) continue;
+            cameFrom.set(next.key, file);
+            if (next.key === target) {
+              const chain: string[] = [];
+              for (
+                let at: string | undefined = next.key;
+                at !== undefined;
+                at = cameFrom.get(at)
+              )
+                chain.unshift(at);
+              return [new MockLoadCycle(testFile, mocked, load, chain)];
+            }
+            if (next.file !== undefined) queue.push(next.file);
           }
-          if (next.file !== undefined) queue.push(next.file);
-        }
-      return [];
+        return [];
+      });
     });
-  });
-  return { mockCalls, cycles };
+    return { mockCalls, cycles };
+  };
 }

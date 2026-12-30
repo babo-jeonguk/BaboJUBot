@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { trackedFiles } from "./git.ts";
 import {
-  analyzeMockLoads,
+  mockLoadAnalysis,
   type MockLoadCycle,
   type ModuleSource,
 } from "./mock-loads.ts";
@@ -42,10 +42,11 @@ export function checkMockLoads(
   testFiles: readonly string[],
   source: ModuleSource
 ): MockLoadCheck {
+  const analyze = mockLoadAnalysis(source);
   let files = 0;
   const diagnostics: MockLoadCycle[] = [];
   for (const file of testFiles) {
-    const analysis = analyzeMockLoads(file, source);
+    const analysis = analyze(file);
     if (analysis.mockCalls > 0) files += 1;
     diagnostics.push(...analysis.cycles);
   }
