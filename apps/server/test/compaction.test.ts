@@ -16,6 +16,7 @@ import { listCompactionCandidates } from "@babojubot/db";
 import { setStoredJson } from "@babojubot/db/testing";
 import { testFolders } from "@babojubot/process/testing";
 import { relayIdentityHeaders } from "@babojubot/runtime";
+import { compactionTimeLimitMs } from "../src/compaction.ts";
 import { leadOf, idle, scriptedAgents, serverHelpers } from "./scenarios.ts";
 
 declare module "@babojubot/process/test-support" {
@@ -379,14 +380,14 @@ it.each([
     );
     await lead.handled();
     expect(runs).toBe(1);
-    now = new Date("2026-01-01T01:08:59Z");
-    // 압축 시한은 250ms마다 보고, 그 확인은 시험이 서버의 시계를 움직일 때만 돈다.
-    // 시한 전 시각을 본 확인은 압축을 멈추지 않는다. 시한 판단은 확인 안에서 바로 하므로 확인을 돌린 직후에 본다.
+    // 시스템 시각이 시한을 넘게 앞으로 가도 압축은 그만큼 돌지 않았다. 시한 판단은 시계의 차례 안에서 바로 하므로 돌린 직후에 본다.
+    now = new Date("2026-01-01T01:54:00Z");
     clock.advance(250);
     expect(compacting?.aborted).toBe(false);
+    clock.advance(compactionTimeLimitMs - 251);
+    expect(compacting?.aborted).toBe(false);
     expect(runs).toBe(1);
-    now = new Date("2026-01-01T01:09:00Z");
-    clock.advance(250);
+    clock.advance(1);
     expect(compacting?.aborted).toBe(true);
     await owner.within(tick, "SERVER_COMPACTION_TICK");
     await t.drain();

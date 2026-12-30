@@ -157,9 +157,8 @@ export class CompactionScheduler {
   private async execute(
     lease: NonNullable<Awaited<ReturnType<typeof claimCompaction>>>
   ) {
-    const { db, providers, place, now, work, clock } = this.options;
+    const { db, providers, place, work, clock } = this.options;
     const leaseCheck = { kind: "lease_check", leaseId: lease.id } as const;
-    const deadline = now().getTime() + compactionTimeLimitMs;
     const { token, digest } = issueRunToken(),
       controller = new AbortController();
     this.tokens.set(digest, {
@@ -168,11 +167,11 @@ export class CompactionScheduler {
       organizationId: lease.organizationId,
     });
     this.controllers.set(lease.id, controller);
+    const limit = clock.setTimeout(
+      () => controller.abort(),
+      compactionTimeLimitMs
+    );
     const stopChecking = repeatOn(clock, 250, () => {
-      if (now().getTime() >= deadline) {
-        controller.abort();
-        return;
-      }
       void track(work, leaseCheck, () =>
         compactionLeaseActive(db, lease.id)
           .then((active) => {
@@ -236,6 +235,7 @@ export class CompactionScheduler {
       /* Provider failures stay out of Run activity; the server log keeps only the failure code. */
     } finally {
       stopChecking();
+      clock.clearTimeout(limit);
       this.tokens.delete(digest);
       this.controllers.delete(lease.id);
     }
