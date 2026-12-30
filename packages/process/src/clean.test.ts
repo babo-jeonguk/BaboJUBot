@@ -32,6 +32,7 @@ declare module "./within-support.ts" {
   interface StageCodes {
     /** 실행기가 표식 정리를 마치고 답할 때까지. */
     CLEAN_SUPERVISOR: Record<string, never>;
+    CLEAN_SUPERVISOR_END: Record<string, never>;
   }
 }
 
@@ -81,22 +82,28 @@ it.each([
       answers: [scene.answer],
       ending: { kind: "after-answering" },
     };
-    const { answered } = superviseTree(
-      {
-        file: process.execPath,
-        args: [fakeSupervisorProgram, JSON.stringify(config)],
-        options: {},
-      },
-      {
-        command: [process.execPath],
-        args: [],
-        cwd: process.cwd(),
-        env: { PATH: process.env.PATH },
-        stdio: ["ignore", "ignore", "ignore"],
-        clock: realClock,
-      },
-      randomUUID(),
-      { inherited: {}, clean: { pid: 42, start: "1" } }
+    const { answered } = owner.acquire(
+      () =>
+        superviseTree(
+          {
+            file: process.execPath,
+            args: [fakeSupervisorProgram, JSON.stringify(config)],
+            options: {},
+          },
+          {
+            command: [process.execPath],
+            args: [],
+            cwd: process.cwd(),
+            env: { PATH: process.env.PATH },
+            stdio: ["ignore", "ignore", "ignore"],
+            clock: realClock,
+          },
+          randomUUID(),
+          { inherited: {}, clean: { pid: 42, start: "1" } }
+        ),
+      ({ abandon }, deadline) =>
+        deadline.within(abandon(), "CLEAN_SUPERVISOR_END"),
+      "the supervisor of the clean"
     );
     expect(
       await owner.step("CLEAN_SUPERVISOR", () => answered(cleanupAnswerMs), {

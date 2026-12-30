@@ -39,14 +39,14 @@ const readyLine = (lineUrl: string): string =>
 const exit: TreeExit = { code: 0, signal: "SIGKILL" };
 const stopWaitMs = 30;
 const endLimitMs = 40;
-const launchOptions: TreeLaunch = {
+const launchOptions = (clock: TreeLaunch["clock"]): TreeLaunch => ({
   command: [process.execPath],
   args: ["apps/server/src/main.ts"],
   cwd: "/tmp/boot-check",
   env: {},
   stdio: ["ignore", "pipe", "pipe"],
-  clock: manualClock(),
-};
+  clock,
+});
 const freshOverview = {
   asOf: "2026-11-23T00:00:00.000Z",
   runs: { running: 0, cancelling: 0 },
@@ -171,7 +171,7 @@ function harness(owner: TieredOwner, overrides: HarnessOverrides = {}) {
       launched.push(options);
       return fake.tree;
     },
-    launchOptions,
+    launchOptions: launchOptions(clock),
     fetchOverview: async (
       calledUrl: string,
       signal: AbortSignal
