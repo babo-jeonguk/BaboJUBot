@@ -16,7 +16,7 @@ import { createdOrganization, organizationState } from "./organization.ts";
 import { tieredTest } from "./owner.ts";
 import { answered } from "./replies.ts";
 import { ServerProcessFailure } from "./server-process.ts";
-import { openClusterEnd } from "@babojubot/db/cluster-end";
+import { openClusterUse } from "@babojubot/db/cluster-end";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -32,7 +32,7 @@ const test = tieredTest("process");
 /** 서버가 지울 폴더에서 돌던 Postgres의 끝. 도움과 따로 열어 두고 본다. */
 function watchPostgres(owner: TieredOwner, dataDir: string) {
   const opened = owner.acquire(
-    () => openClusterEnd(dataDir),
+    () => openClusterUse(dataDir),
     async ({ close }) => close(),
     "the opened end of the server's Postgres"
   );
@@ -47,10 +47,10 @@ test("stopping a server that is still running succeeds after it stops its Postgr
   const rounds = testedRoundsOn(owner, realClock, "process");
   const server = await startIsolatedServer(rounds.owner);
   const postgresEnd = watchPostgres(owner, server.dataDir);
-  expect(postgresEnd()).toMatchObject({ end: "unconfirmed", why: "held" });
+  expect(postgresEnd()).toMatchObject({ state: "held" });
   await server.stop();
   expect(server.child.exitCode).toBe(0);
-  expect(postgresEnd()).toEqual({ end: "ended" });
+  expect(postgresEnd()).toEqual({ state: "released" });
   await server.stop();
   await rounds.finish("passed");
   expect(entryState(server.folder)).toBe("absent");
@@ -83,7 +83,7 @@ test("a server that ended on its own during the test fails the teardown, even wi
     label: "격리 E2E 서버",
     exit: { code: 0, signal: null },
   });
-  expect(postgresEnd()).toEqual({ end: "ended" });
+  expect(postgresEnd()).toEqual({ state: "released" });
   await rounds.finish("passed");
   expect(entryState(server.folder)).toBe("absent");
 });

@@ -1,7 +1,7 @@
 // 이 파일을 설정 파일 경로와 함께 직접 실행하면 그 자식 프로세스가 된다(`node chaos-server.mjs <설정 파일>`).
 import { createLateWork } from "@babojubot/process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -52,7 +52,7 @@ const outputTailChars = 3000;
 
 /** @typedef {{ code: "NOT_STARTED", failure: ChaosStartFailure, reason: string } | { code: "EXITED_BEFORE_READY", afterReadyLine: boolean } & ChaosExitFields | { code: "NOT_READY_IN_TIME", ms: number } | { code: "START_UNREPORTED", ms: number }} ChaosNotReadyDetail */
 
-/** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE" | "ENDED_BEFORE_KILL", pid: number | undefined }} ChaosServerFailureDetail */
+/** @typedef {ChaosNotReadyDetail | { code: "NOT_KILLED", pid: number | undefined, ms: number } | { code: "ENDED_BEFORE_WRITE" | "ENDED_BEFORE_KILL", pid: number | undefined } | { code: "POSTGRES_UNCONFIRMED", state: "held" | "no-evidence" | "unreadable" }} ChaosServerFailureDetail */
 
 /** @param {ChaosServerFailureDetail} detail */
 function serverFailureText(detail) {
@@ -71,6 +71,8 @@ function serverFailureText(detail) {
       return `chaos server ${detail.pid} ended or closed its output before its gate wrote what was awaited`;
     case "ENDED_BEFORE_KILL":
       return `chaos server ${detail.pid} had already ended when it was to be killed`;
+    case "POSTGRES_UNCONFIRMED":
+      return `the scene's Postgres was not seen to let go of its folder (${detail.state})`;
   }
 }
 
@@ -360,8 +362,9 @@ export function chaosServer({
       /** @type {unknown} */
       homeFailure: undefined,
     };
-    const { openDatabase, openEphemeralDatabase } =
-      await import("@babojubot/db");
+    const { openEphemeralDatabase } = await import("@babojubot/db");
+    const { awaitClusterUse, earlierEndMs } =
+      await import("@babojubot/db/admin");
     const pgDir = path.join(home, "postgres");
     await cleanUpScene({
       stopServer: reportedStep(
@@ -373,16 +376,19 @@ export function chaosServer({
           (error) =>
             `cleaning up the scene's leftover database failed (${failureCode(error)})`,
           async () => {
-            if (
-              database === "persistent" &&
-              existsSync(path.join(pgDir, "postmaster.pid"))
-            ) {
-              leftovers.postgres = true;
-              // 남은 DB는 제품 경로로 열면 정상 정지하고 다시 띄운다. 닫으면 정상 정지한다.
-              const handle = await openDatabase({
-                embedded: { dataDir: pgDir, persistent: true },
-              });
-              await handle.close();
+            if (database === "persistent") {
+              const found = await awaitClusterUse(pgDir, 0);
+              leftovers.postgres = found.state === "held";
+              // 서버를 잃은 감독 실행기가 끈다. 놓인 것을 보지 못하면 홈을 남긴다.
+              const seen = await awaitClusterUse(pgDir, earlierEndMs);
+              if (
+                seen.state !== "released" &&
+                seen.state !== "never-initialised"
+              )
+                throw new ChaosServerFailure(
+                  { code: "POSTGRES_UNCONFIRMED", state: seen.state },
+                  "cause" in seen ? { cause: seen.cause } : undefined
+                );
             }
             if (database === "ephemeral" && forced) {
               // 강제로 끝난 프로세스의 임시 DB는 다음 임시 DB를 열 때 제품이 정리한다.

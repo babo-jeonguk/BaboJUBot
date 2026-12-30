@@ -42,7 +42,7 @@ function testCounts({ stats }: RunReport) {
 
 function expectNothingLeft(state: SharedRunState | undefined, output: string) {
   assert(state !== undefined, output);
-  expect(state.after, output).toEqual({ serverExit: 0, postgres: "ended" });
+  expect(state.after, output).toEqual({ serverExit: 0, postgres: "released" });
   expect(entryState(state.folder), output).toBe("absent");
 }
 

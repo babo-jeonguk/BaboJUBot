@@ -170,7 +170,7 @@ describe("the Postgres of a server that ended without closing it", () => {
       const query = await connectionOf(server.url, busy);
       expect(await server.end()).toEqual(exit);
       await query.cut();
-      await owner.step("POSTGRES_STATUS", cluster.ended);
+      await owner.step("POSTGRES_STATUS", cluster.released);
       expect(await openedAgain(cluster)).toEqual({ kept: [7], shutDown });
     });
 

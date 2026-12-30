@@ -22,7 +22,7 @@ import { expect, it } from "vitest";
 import { holdClusterEnd, ownerDir, prepareClusterEnd } from "./cluster-end.ts";
 import { EmbeddedPostgresFailure } from "./embedded.ts";
 import {
-  ClusterEndUnconfirmed,
+  ClusterReleaseUnconfirmed,
   acquireClusterFolder,
   acquireEmbeddedCluster,
   acquireEmbeddedDatabase,
@@ -130,7 +130,7 @@ it(
         cause: failureOf(AggregateError, {
           errors: [
             sameAs(refused),
-            failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+            failureOf(ClusterReleaseUnconfirmed, { dataDir, why: "held" }),
           ],
         }),
       })
@@ -173,7 +173,7 @@ it(
         cause: failureOf(AggregateError, {
           errors: [
             sameAs(refused),
-            failureOf(ClusterEndUnconfirmed, { dataDir, why: "held" }),
+            failureOf(ClusterReleaseUnconfirmed, { dataDir, why: "held" }),
           ],
         }),
       })

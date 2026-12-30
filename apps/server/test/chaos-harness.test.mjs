@@ -46,14 +46,14 @@ import {
   settled,
 } from "@babojubot/contracts";
 import { present } from "@babojubot/contracts/testing";
-import { awaitClusterEnd } from "@babojubot/db/admin";
+import { awaitClusterUse } from "@babojubot/db/admin";
 import {
   launchTree,
   listeningAddress,
   prepareSupervisor,
   realClock,
 } from "@babojubot/process";
-import { watchClusterEnd } from "@babojubot/db/testing";
+import { watchClusterUse } from "@babojubot/db/testing";
 import { acquireLifelines } from "@babojubot/process/lifelines";
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { entryState, manualClock } from "@babojubot/process/test-support";
@@ -65,7 +65,7 @@ import {
 import { bodyTierMs, stageTierMs } from "@babojubot/process/test-tiers";
 import { testedRound } from "./support.ts";
 import { testRunFolder } from "@babojubot/process/run-folder";
-import { openClusterEnd } from "@babojubot/db/cluster-end";
+import { openClusterUse } from "@babojubot/db/cluster-end";
 import { fakeDeclarations } from "@babojubot/runtime/testing";
 import { gatedRun } from "../../../scripts/live/test-fixtures/gated-run.ts";
 
@@ -112,7 +112,7 @@ function sceneHomeMessage(detail) {
     case "HOME_STILL_THERE":
       return `the scene home ${detail.home} is still there although the scene server removed it`;
     case "HOME_POSTGRES_REMAINS":
-      return `Postgres of ${detail.home} was not seen to end (${detail.why})`;
+      return `Postgres of ${detail.home} was not seen to let go (${detail.why})`;
   }
 }
 
@@ -130,12 +130,12 @@ class SceneHomeFailure extends Error {
 const homePostgres = (/** @type {string} */ home) =>
   path.join(home, "postgres");
 
-/** @param {string} home @param {import("@babojubot/db/admin").ClusterEnd} seen */
+/** @param {string} home @param {import("@babojubot/db/admin").ClusterUse} seen */
 const requireHomePostgresEnded = (home, seen) => {
-  if (seen.end === "unconfirmed")
+  if (seen.state !== "released" && seen.state !== "never-initialised")
     throw new SceneHomeFailure(
-      { code: "HOME_POSTGRES_REMAINS", home, why: seen.why },
-      { cause: seen.cause }
+      { code: "HOME_POSTGRES_REMAINS", home, why: seen.state },
+      "cause" in seen ? { cause: seen.cause } : undefined
     );
 };
 
@@ -146,7 +146,7 @@ const requireHomePostgresEnded = (home, seen) => {
  */
 const openHomePostgresEnd = (home) =>
   orIfMissing(
-    () => openClusterEnd(homePostgres(home)),
+    () => openClusterUse(homePostgres(home)),
     hasErrorCode("ENOENT"),
     undefined
   );
@@ -795,7 +795,7 @@ describe("chaos harness on a fake connection", () => {
   it("stops a scene at its time limit after a forced kill and cleans the server, database, and home", async () => {
     /** @type {string | undefined} */
     let home;
-    /** @type {ReturnType<typeof watchClusterEnd> | undefined} */
+    /** @type {ReturnType<typeof watchClusterUse> | undefined} */
     let postgresEnd;
     // 실행의 시한은 시험 시계로 잰다: 본문이 멈춤을 기다리기 시작한 뒤 장면 시한만큼 민다.
     const clock = manualClock();
@@ -811,7 +811,7 @@ describe("chaos harness on a fake connection", () => {
         await sceneTools.startLongRun(ctx, org);
         // 서버만 강제로 끝낸다. 내장 DB는 남는다.
         await ctx.server.kill();
-        postgresEnd = watchClusterEnd(owner, {
+        postgresEnd = watchClusterUse(owner, {
           dataDir: homePostgres(ctx.home),
         });
         held.fire();
@@ -833,7 +833,7 @@ describe("chaos harness on a fake connection", () => {
       postgresEnd,
       "the watch of the scene's Postgres"
     );
-    expect(seenPostgresEnd()).toMatchObject({ why: "held" });
+    expect(seenPostgresEnd()).toMatchObject({ state: "held" });
     clock.advance(limits.sceneMs);
     const { summary } = await owner.within(run, "CHAOS_RUN");
     const [scene] = summary.scenes;
@@ -863,7 +863,7 @@ describe("chaos harness on a fake connection", () => {
       problems: 0,
       failures: [],
     });
-    expect(seenPostgresEnd()).toEqual({ end: "ended" });
+    expect(seenPostgresEnd()).toEqual({ state: "released" });
     expect(entryState(sceneHome)).toBe("absent");
   });
 
@@ -1586,7 +1586,7 @@ describe("chaos harness on a fake connection", () => {
     requireHomePostgresEnded(
       madeHome,
       await owner.step("CHAOS_HOME_POSTGRES", () =>
-        awaitClusterEnd(homePostgres(madeHome), 0)
+        awaitClusterUse(homePostgres(madeHome), 0)
       )
     );
     owner.adopt(madeHome);

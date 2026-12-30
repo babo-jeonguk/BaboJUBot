@@ -10,16 +10,15 @@ import {
 import { failureOf, needs, testFolders } from "@babojubot/process/testing";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
-  awaitClusterEnd,
+  awaitClusterUse,
   holdClusterEnd,
   logName,
   ownerDir,
   prepareClusterEnd,
-  type ClusterEnd,
 } from "./cluster-end.ts";
 import { startEmbeddedCluster } from "./client.ts";
 import {
-  ClusterEndUnconfirmed,
+  ClusterReleaseUnconfirmed,
   ClusterSceneFailure,
   acquireClusterFolder,
   ownCluster,
@@ -41,7 +40,7 @@ declare module "@babojubot/process/test-support" {
 
 const ran = vi.hoisted(() => ({
   commands: [] as (readonly string[])[],
-  /** 있으면 제품과 도움이 준 상한 대신 끝을 기다릴 짧은 상한. */
+  /** 있으면 제품과 도움이 준 상한 대신 놓기를 기다릴 짧은 상한. */
   endLimitMs: undefined as number | undefined,
   /** 있으면 이 파일을 읽을 때마다 부른다. 읽기는 진짜로 한다. */
   watchedRead: undefined as { file: string; read: () => void } | undefined,
@@ -58,11 +57,11 @@ vi.mock("node:fs/promises", async (original) => {
 });
 vi.mock("./cluster-end.ts", async (original) => {
   const real = await original<typeof import("./cluster-end.ts")>();
-  const endWithin: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
+  const useWithin: typeof real.awaitClusterUse = (dataDir, limitMs) => {
     const { endLimitMs = limitMs } = ran;
-    return real.awaitClusterEnd(dataDir, Math.min(limitMs, endLimitMs));
+    return real.awaitClusterUse(dataDir, Math.min(limitMs, endLimitMs));
   };
-  return { ...real, awaitClusterEnd: endWithin };
+  return { ...real, awaitClusterUse: useWithin };
 });
 vi.mock("@babojubot/process", async (original) => {
   const real = await original<typeof import("@babojubot/process")>();
@@ -98,10 +97,8 @@ const lookLikeCluster = (dataDir: string) =>
     fs.writeFileSync(path.join(dataDir, "PG_VERSION"), "18\n");
   });
 
-const unconfirmed = (
-  dataDir: string,
-  why: Extract<ClusterEnd, { end: "unconfirmed" }>["why"]
-) => failureOf(ClusterEndUnconfirmed, { dataDir, why });
+const unconfirmed = (dataDir: string, why: ClusterReleaseUnconfirmed["why"]) =>
+  failureOf(ClusterReleaseUnconfirmed, { dataDir, why });
 
 it("sends no stop to a folder whose Postgres it cannot see, and keeps the folder", async () => {
   const unrelated = await unrelatedProgram(owner);
@@ -331,10 +328,10 @@ it("stops the Postgres left in a temporary folder even when another one there ca
   );
   expect(started.port).toBeGreaterThan(0);
   const running = clusters.at(dataDir);
-  expect(await fixture(running.look)).toMatchObject({ why: "held" });
+  expect(await fixture(running.look)).toMatchObject({ state: "held" });
   expect(await rounds.settle()).toEqual([unconfirmed(unseen, "no-evidence")]);
   expect(stops()).toEqual([dataDir]);
-  expect(await fixture(() => awaitClusterEnd(dataDir, 0))).toEqual({
-    end: "ended",
+  expect(await fixture(() => awaitClusterUse(dataDir, 0))).toEqual({
+    state: "released",
   });
 });

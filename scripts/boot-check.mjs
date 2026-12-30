@@ -9,7 +9,7 @@ import {
 } from "@babojubot/process/test-cleanup";
 import { attemptEach } from "@babojubot/contracts";
 import {
-  awaitClusterEnd,
+  awaitClusterUse,
   clusterEndMs,
   earlierEndMs,
   lastRunLog,
@@ -110,16 +110,16 @@ function expectCleanStart(label) {
 }
 
 /**
- * 그 cluster의 끝을 `limitMs`까지 보고, 끝나지 않았으면 `result`로 실패한다.
+ * 그 cluster의 폴더가 놓였는지 `limitMs`까지 보고, 놓이지 않았으면 `result`로 실패한다.
  * @param {number} limitMs
  * @param {import("./boot-check-output.ts").BootCheckFailureResult} result
  */
-async function expectEnd(limitMs, result) {
-  const seen = await awaitClusterEnd(dataDir, limitMs);
-  if (seen.end === "ended") return;
+async function expectReleased(limitMs, result) {
+  const seen = await awaitClusterUse(dataDir, limitMs);
+  if (seen.state === "released" || seen.state === "never-initialised") return;
   throw new BootCheckFailure(result, {
     ...("cause" in seen && { cause: seen.cause }),
-    detail: `the end of Postgres: ${seen.why}`,
+    detail: `the folder of Postgres: ${seen.state}`,
   });
 }
 
@@ -142,7 +142,7 @@ function expectNormalStop() {
 
 /** 다 끈 뒤의 확인: 서버를 잃은 실행기가 Postgres를 끄는 중일 수 있어 그 상한까지 기다린다. */
 const expectPostgresEnd = () =>
-  expectEnd(cleanupTimeoutMs, {
+  expectReleased(cleanupTimeoutMs, {
     code: "POSTGRES_NOT_STOPPED",
     ms: cleanupTimeoutMs,
   });
@@ -233,7 +233,7 @@ const { code } = await runBootCheckFlow({
   folder: home,
   serve: serveAndKill,
   expectSelfEnded: () =>
-    expectEnd(earlierEndMs, {
+    expectReleased(earlierEndMs, {
       code: "POSTGRES_OUTLIVED_SERVER",
       ms: earlierEndMs,
     }),
@@ -244,21 +244,21 @@ const { code } = await runBootCheckFlow({
       embedded: { dataDir, port: dbPort || undefined, persistent: true },
     });
   },
-  // 끝을 보는 방법이 운영체제마다 다르다. 도는 Postgres를 끝난 것으로 보면 다른 확인이 모두 거짓으로 통과한다.
+  // 폴더를 쥔 것을 보는 방법이 운영체제마다 다르다. 도는 Postgres를 놓은 것으로 보면 다른 확인이 모두 거짓으로 통과한다.
   expectHeld: async () => {
-    const seen = await awaitClusterEnd(dataDir, 0);
-    if (seen.end === "ended" || seen.why !== "held")
+    const seen = await awaitClusterUse(dataDir, 0);
+    if (seen.state !== "held")
       throw new BootCheckFailure(
         { code: "RUNNING_NOT_SEEN" },
         {
           ...("cause" in seen && { cause: seen.cause }),
-          detail: `the end of Postgres: ${"why" in seen ? seen.why : seen.end}`,
+          detail: `the folder of Postgres: ${seen.state}`,
         }
       );
   },
   close: (handle) => handle.close(),
   expectClosed: async () => {
-    await expectEnd(clusterEndMs, { code: "STILL_RUNNING_AFTER_CLOSE" });
+    await expectReleased(clusterEndMs, { code: "STILL_RUNNING_AFTER_CLOSE" });
     expectNormalStop();
     report({ code: "CLOSED_NORMALLY" });
   },

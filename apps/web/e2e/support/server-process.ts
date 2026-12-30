@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import { awaitClusterEnd, type ClusterEnd } from "@babojubot/db/admin";
+import { awaitClusterUse, type ClusterUse } from "@babojubot/db/admin";
 import { realClock } from "@babojubot/process";
 import {
   observeWithin,
@@ -12,7 +12,7 @@ import {
   reportAfter,
 } from "@babojubot/process/test-cleanup";
 import { OutputLines, stageTierMs } from "@babojubot/process/test-support";
-import { openClusterEnd, type OpenClusterEnd } from "@babojubot/db/cluster-end";
+import { openClusterUse, type OpenClusterUse } from "@babojubot/db/cluster-end";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -46,19 +46,19 @@ export const stopWaitMs = reportAfter(serverShutdownMs);
 
 type Exit = { code: number | null; signal: string | null };
 
-/** 내장 Postgres의 끝은 DB 패키지의 답으로만 본다. 실제 Postgres를 띄우지 않는 가짜 서버의 시험만 다른 답을 준다. */
-export type PostgresEnds = {
-  awaitEnd: (dataDir: string, limitMs: number) => Promise<ClusterEnd>;
-  open: (dataDir: string) => OpenClusterEnd;
+/** 내장 Postgres가 폴더를 놓았는지는 DB 패키지의 답으로만 본다. 실제 Postgres를 띄우지 않는 가짜 서버의 시험만 다른 답을 준다. */
+export type PostgresUse = {
+  awaitUse: (dataDir: string, limitMs: number) => Promise<ClusterUse>;
+  open: (dataDir: string) => OpenClusterUse;
 };
 
-/** 폴더를 남긴 까닭: 어떤 Postgres가 있는지 보지 못함, 그 폴더의 Postgres가 끝났음을 확인하지 못함. */
+/** 폴더를 남긴 까닭: 어떤 Postgres가 있는지 보지 못함, 그 폴더의 Postgres가 놓은 것을 보지 못함. */
 type FolderKeptReason =
   | { kind: "postgres_unchecked" }
   | {
       kind: "postgres_unconfirmed";
       dataDir: string;
-      why: Extract<ClusterEnd, { end: "unconfirmed" }>["why"];
+      why: Exclude<ClusterUse["state"], "released" | "never-initialised">;
     };
 
 /** `output`은 그때까지 받은 서버의 stdout·stderr다. */
@@ -89,6 +89,19 @@ export type ServerProcessFailureDetail =
   /** 뜬 서버의 임시 내장 Postgres 폴더가 하나가 아니다. */
   | { code: "POSTGRES_COUNT"; label: string; dataDirs: string[] };
 
+/** 폴더가 놓인 것을 보지 못한 답. 놓였거나 쥔 적이 없으면 없다. */
+function notReleased(seen: ClusterUse) {
+  switch (seen.state) {
+    case "released":
+    case "never-initialised":
+      return undefined;
+    case "held":
+    case "no-evidence":
+    case "unreadable":
+      return seen;
+  }
+}
+
 const exitNamed = ({ code, signal }: Exit) => `code ${code}, signal ${signal}`;
 
 function folderKeptMessage(label: string, reason: FolderKeptReason) {
@@ -96,7 +109,7 @@ function folderKeptMessage(label: string, reason: FolderKeptReason) {
     case "postgres_unchecked":
       return `남은 Postgres를 확인하지 못해 ${label}의 폴더를 지우지 않았다`;
     case "postgres_unconfirmed":
-      return `내장 Postgres(${reason.dataDir})가 끝났음을 확인하지 못해(${reason.why}) ${label}의 폴더를 지우지 않았다`;
+      return `내장 Postgres(${reason.dataDir})가 폴더를 놓은 것을 보지 못해(${reason.why}) ${label}의 폴더를 지우지 않았다`;
   }
 }
 
@@ -192,13 +205,13 @@ export async function startServerProcess(
     env,
     label,
     stopFailureExpected = false,
-    postgresEnds = { awaitEnd: awaitClusterEnd, open: openClusterEnd },
+    postgresUse = { awaitUse: awaitClusterUse, open: openClusterUse },
   }: {
     command: readonly [string, ...string[]];
     env: Record<string, string>;
     label: string;
     stopFailureExpected?: boolean;
-    postgresEnds?: PostgresEnds;
+    postgresUse?: PostgresUse;
   }
 ): Promise<ServerProcess> {
   const folder = await owner.within(
@@ -218,7 +231,7 @@ export async function startServerProcess(
     exit?: Exit;
     stopped?: true;
     /** 뜬 Postgres의 폴더와 그 끝. 폴더가 지워진 뒤에도 답한다. */
-    postgres?: OpenClusterEnd & { dataDir: string };
+    postgres?: OpenClusterUse & { dataDir: string };
   } = {};
   const heardExit = () => state.exit;
   owner.own(
@@ -376,8 +389,8 @@ export async function startServerProcess(
   }
 
   /**
-   * 서버가 끝난 뒤 그 Postgres도 끝났는지 본다. 신호하지 않는다: 정상으로 멈춘 서버는 끝나기 전에 멈췄어야 하므로 한 번만 보고, 그 밖의
-   * 서버가 띄운 것은 끝나기를 기다린다. 끝을 확인하지 못하면 폴더를 남긴다.
+   * 서버가 끝난 뒤 그 Postgres도 폴더를 놓았는지 본다. 신호하지 않는다: 정상으로 멈춘 서버는 끝나기 전에 멈췄어야 하므로 한 번만 보고, 그 밖의
+   * 서버가 띄운 것은 놓기를 기다린다. 놓인 것을 보지 못하면 폴더를 남긴다.
    */
   async function endPostgres(deadline: StageDeadline) {
     const kept = (reason: FolderKeptReason, options?: ErrorOptions) =>
@@ -385,7 +398,7 @@ export async function startServerProcess(
         { code: "FOLDER_KEPT", label, folder, reason },
         options
       );
-    const ends = new Map<string, ClusterEnd>();
+    const uses = new Map<string, ClusterUse>();
     const unseen = await attemptEach([
       async () => {
         let dataDirs: string[];
@@ -399,50 +412,50 @@ export async function startServerProcess(
           Promise.all(
             dataDirs.map(
               async (dataDir) =>
-                [
-                  dataDir,
-                  await postgresEnds.awaitEnd(dataDir, limitMs),
-                ] as const
+                [dataDir, await postgresUse.awaitUse(dataDir, limitMs)] as const
             )
           ),
           "WEB_SERVER_POSTGRES_END"
         );
-        for (const [dataDir, end] of answers) ends.set(dataDir, end);
+        for (const [dataDir, use] of answers) uses.set(dataDir, use);
       },
       () => {
         if (!state.postgres) return;
         const { dataDir, look } = state.postgres;
-        if (ends.get(dataDir)?.end !== "unconfirmed") ends.set(dataDir, look());
+        const seen = uses.get(dataDir);
+        // 앞의 답이 놓지 않았다는 것이면 그 까닭을 남긴다.
+        if (seen === undefined || notReleased(seen) === undefined)
+          uses.set(dataDir, look());
       },
     ]);
-    const unended = await attemptEach(
-      [...ends].flatMap(([dataDir, seen]) =>
-        seen.end === "ended"
-          ? []
-          : [
-              () => {
-                if (state.stopped && seen.why === "held")
-                  throw new ServerProcessFailure({
-                    code: "POSTGRES_LEFT",
-                    label,
-                    dataDir,
-                    output: output(),
-                  });
-              },
-              () => {
-                throw kept(
-                  { kind: "postgres_unconfirmed", dataDir, why: seen.why },
-                  { cause: seen.cause }
-                );
-              },
-            ]
-      )
+    const unreleased = await attemptEach(
+      [...uses].flatMap(([dataDir, use]) => {
+        const seen = notReleased(use);
+        if (seen === undefined) return [];
+        return [
+          () => {
+            if (state.stopped && seen.state === "held")
+              throw new ServerProcessFailure({
+                code: "POSTGRES_LEFT",
+                label,
+                dataDir,
+                output: output(),
+              });
+          },
+          () => {
+            throw kept(
+              { kind: "postgres_unconfirmed", dataDir, why: seen.state },
+              "cause" in seen ? { cause: seen.cause } : undefined
+            );
+          },
+        ];
+      })
     );
-    const failures = [...unseen, ...unended];
+    const failures = [...unseen, ...unreleased];
     if (failures.length > 0)
       throw combinedFailure(
         failures,
-        `the Postgres of ${label} could not be confirmed as ended`
+        `the Postgres of ${label} was not seen to let go of its folder`
       );
   }
 
@@ -483,7 +496,7 @@ export async function startServerProcess(
       label,
       dataDirs: clusters,
     });
-  state.postgres = { dataDir: cluster, ...postgresEnds.open(cluster) };
+  state.postgres = { dataDir: cluster, ...postgresUse.open(cluster) };
   return {
     url: present(readyUrl(line), `${label}의 시작 줄에 있는 주소`),
     dataDir: cluster,

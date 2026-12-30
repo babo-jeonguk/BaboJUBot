@@ -24,8 +24,8 @@ export type EmbeddedFailureCode =
   | "EMBEDDED_INIT_TARGET_CONFLICT"
   | "EMBEDDED_INIT_PUBLISH_FAILED";
 
-/** 정지한 Postgres의 끝을 확인하지 못한 까닭: `held`는 아직 쥔 프로세스가 있고, `no-evidence`는 볼 통로가 없고, `unreadable`은 보지 못했다. */
-export type EndUnconfirmedReason = "held" | "no-evidence" | "unreadable";
+/** 폴더가 놓인 것을 보지 못한 까닭: `held`는 아직 쥔 프로세스가 있고, `no-evidence`는 볼 통로가 없고, `unreadable`은 보지 못했다. */
+export type NotReleasedReason = "held" | "no-evidence" | "unreadable";
 
 /** initdb를 돌린 옆 폴더의 끝: 만들지 않음, 지움, 남김(끝을 확인하지 못했거나 옮기지 못한 cluster), 지우지 못함. */
 export type InitStage =
@@ -42,13 +42,14 @@ export type EmbeddedFailureDetail =
   | {
       /** 앞 Postgres가 그 폴더를 쥐고 있거나 쥐었는지 볼 수 없다. */
       code: "EMBEDDED_POSTGRES_UNCONFIRMED";
-      why: Exclude<EndUnconfirmedReason, "no-evidence">;
+      why: Exclude<NotReleasedReason, "no-evidence">;
     }
   | { code: "EMBEDDED_NOT_STARTED"; start: StartFailure }
   | { code: "EMBEDDED_START_TIMEOUT"; limitMs: number }
   | {
       code: "EMBEDDED_END_UNCONFIRMED";
-      why: EndUnconfirmedReason;
+      /** `supervisor-unconfirmed`는 이 실행의 정지가 끝을 확인하지 못한 것이고, 나머지는 지울 임시 폴더가 놓인 것을 보지 못한 것이다. */
+      why: NotReleasedReason | "supervisor-unconfirmed";
     }
   | {
       /** Postgres의 끝을 알릴 통로를 만들지 못했다. */

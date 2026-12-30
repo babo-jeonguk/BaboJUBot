@@ -15,7 +15,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { ephemeralCluster, openDatabase } from "./client.ts";
 import {
-  awaitClusterEnd,
+  awaitClusterUse,
   holdClusterEnd,
   ownerDir,
   prepareClusterEnd,
@@ -102,7 +102,7 @@ const holds = vi.hoisted(() => ({
   noSupervisor: undefined as Error | undefined,
   /** 있으면 그 뒤 뜬 Postgres의 정지에 제품이 준 유예 대신 쓸 짧은 유예. */
   graceMs: undefined as number | undefined,
-  /** 있으면 제품이 준 상한 대신 앞 Postgres의 끝을 기다릴 짧은 상한. */
+  /** 있으면 제품이 준 상한 대신 앞 Postgres가 놓기를 기다릴 짧은 상한. */
   earlierLimitMs: undefined as number | undefined,
   /** `dataDir`의 시작에, 제품이 통로를 주지 않았으면 대신 물려줄 쓰는 쪽. */
   given: undefined as { dataDir: string; held: number } | undefined,
@@ -110,9 +110,9 @@ const holds = vi.hoisted(() => ({
   remove: undefined as Hold | undefined,
   /** 있으면 그 폴더의 Postgres를 맡은 실행기가 `gone`에 끝을 알리지 않고 끝난 것으로 보인다. */
   lost: undefined as { dataDir: string; gone: Promise<void> } | undefined,
-  /** 있으면 그 뒤 그 폴더에서 뜬 Postgres의 정지는 `stop`으로 실패하고, 이어서 한 번 보는 끝은 `look` 때문에 읽지 못한다. */
+  /** 있으면 그 뒤 그 폴더에서 뜬 Postgres의 다음 정지 한 번은 끝난 뒤 `stop`으로 실패한다. */
   unknownEnd: undefined as
-    { dataDir: string; stop: Error; look: Error } | undefined,
+    { dataDir: string; stop: Error; told: boolean } | undefined,
 }));
 vi.mock("pg", async (original) =>
   (await import("./pool-closing-support.ts")).reportingPoolClose(
@@ -146,7 +146,9 @@ vi.mock("@babojubot/process", async (original) => {
         await hold.released;
       }
       await tree.stop(graceMs === undefined ? given : { ...given, graceMs });
-      if (unknownEnd?.dataDir === dataDir) throw unknownEnd.stop;
+      if (unknownEnd?.dataDir !== dataDir || unknownEnd.told) return;
+      unknownEnd.told = true;
+      throw unknownEnd.stop;
     };
     const exited =
       lost?.dataDir === dataDir
@@ -159,29 +161,20 @@ vi.mock("@babojubot/process", async (original) => {
   };
   return { ...real, ensureSupervisor, launchTree };
 });
-/** 제품이 끝을 볼 때마다 본 폴더와 기다릴 상한. */
+/** 제품이 놓였는지 볼 때마다 본 폴더와 기다릴 상한. */
 const seen = vi.hoisted(() => ({
   looks: [] as { dataDir: string; limitMs: number }[],
 }));
 vi.mock("./cluster-end.ts", async (original) => {
   const real = await original<typeof import("./cluster-end.ts")>();
-  const lookedAtEnd: typeof real.awaitClusterEnd = (dataDir, limitMs) => {
+  const lookedAtUse: typeof real.awaitClusterUse = (dataDir, limitMs) => {
     const { earlierLimitMs = limitMs } = holds;
     seen.looks.push({ dataDir, limitMs });
-    const unknown = holds.unknownEnd;
-    if (unknown?.dataDir === dataDir) {
-      holds.unknownEnd = undefined;
-      return Promise.resolve({
-        end: "unconfirmed",
-        why: "unreadable",
-        cause: unknown.look,
-      });
-    }
-    return real.awaitClusterEnd(dataDir, Math.min(limitMs, earlierLimitMs));
+    return real.awaitClusterUse(dataDir, Math.min(limitMs, earlierLimitMs));
   };
-  return { ...real, awaitClusterEnd: lookedAtEnd };
+  return { ...real, awaitClusterUse: lookedAtUse };
 });
-/** 그 폴더의 끝을 볼 때마다 준 상한. */
+/** 그 폴더를 볼 때마다 준 상한. */
 const limitsGivenTo = (dataDir: string) =>
   seen.looks
     .filter((look) => look.dataDir === dataDir)
@@ -313,7 +306,7 @@ describe("embedded Postgres lifetime", () => {
     });
     const warned = watchDiagnostics(owner, "error");
     await status(cluster.stopNow);
-    await status(cluster.ended);
+    await status(cluster.released);
     // 스스로 죽은 Postgres는 잠금 파일을 지우지 못한다.
     await fixture(() => cluster.leaveDeadLock({ port: portOf(handle.url) }));
 
@@ -452,12 +445,12 @@ describe("embedded Postgres lifetime", () => {
     }
   );
 
-  it("keeps both why Postgres could not be stopped and why its folder could not be seen", async () => {
+  // 실행기가 끝을 확인하지 못했다. 아무도 폴더를 쥐지 않는 것은 그 실행이 끝났다는 확인이 아니므로 주인 자격을 내려놓지 않는다.
+  it("keeps its folder owned when the supervisor could not confirm the end, even though nothing holds the folder", async () => {
     const { dataDir } = await clusterFolder();
     const options = { dataDir, persistent: true };
     const stop = new Error("injected: the stop failed");
-    const look = new Error("injected: the folder could not be read");
-    holds.unknownEnd = { dataDir, stop, look };
+    holds.unknownEnd = { dataDir, stop, told: false };
     owner.atClose(() => {
       holds.unknownEnd = undefined;
     });
@@ -469,13 +462,22 @@ describe("embedded Postgres lifetime", () => {
       present(cluster, "the started cluster").stop()
     ).rejects.toEqual(
       failureOf(EmbeddedPostgresFailure, {
-        detail: { code: "EMBEDDED_END_UNCONFIRMED", why: "unreadable" },
-        cause: failureOf(AggregateError, {
-          errors: [sameAs(stop), sameAs(look)],
-        }),
+        detail: {
+          code: "EMBEDDED_END_UNCONFIRMED",
+          why: "supervisor-unconfirmed",
+        },
+        cause: sameAs(stop),
       })
     );
+    const refusal = await acquireEmbeddedCluster(owner, options, {
+      refused: true,
+    });
+    expect(await embeddedFailure(Promise.reject(refusal))).toEqual({
+      code: "EMBEDDED_IN_USE",
+      ownerPid: process.pid,
+    });
     await owner.end(owned);
+    await owner.end(await acquireEmbeddedCluster(owner, options));
   });
 
   // 복제 연결 하나가 정상 종료를 막는다. 유예가 지나면 강제로 끝내고 알리며, 다음 시작이 기록으로 복구한다.
@@ -548,8 +550,8 @@ describe("embedded Postgres lifetime", () => {
         start: async () => (cluster = await startEmbeddedCluster(options)),
       });
       await owner.end(written);
-      expect(await status(() => awaitClusterEnd(witness, 0))).toMatchObject({
-        why: "held",
+      expect(await status(() => awaitClusterUse(witness, 0))).toMatchObject({
+        state: "held",
       });
       expect(
         await embeddedFailure(present(cluster, "the started cluster").stop())
@@ -572,8 +574,8 @@ describe("embedded Postgres lifetime", () => {
       ]);
       // 모두 끝난 것을 이 시험이 따로 본 뒤 아무도 쥐지 않은 통로를 두어, 정리의 정지가 폴더를 지우게 한다.
       expect(
-        await status(() => awaitClusterEnd(witness, clusterEndMs))
-      ).toEqual({ end: "ended" });
+        await status(() => awaitClusterUse(witness, clusterEndMs))
+      ).toEqual({ state: "released" });
       vi.unstubAllEnvs();
       await fixture(() => prepareClusterEnd(dataDir));
     }
@@ -726,7 +728,7 @@ describe("a Postgres left by a killed process", () => {
       failureOf(ChildEndedBeforeLine, { code: null, signal: "SIGKILL" })
     );
     expect(await rounds.settle()).toEqual([]);
-    expect(await status(cluster.look)).toEqual({ end: "ended" });
+    expect(await status(cluster.look)).toEqual({ state: "released" });
   });
 
   // 주인이 살아 있는지는 기록한 번호가 아니라 주인이 쥔 연결로 본다. 기록한 번호의 프로그램이 돌아도 연결이 없으면 주인이 죽은 것이다.
@@ -855,22 +857,22 @@ describe("a Postgres left by a killed process", () => {
     }
   );
 
-  // 통로가 생기기 전 판이 만든 폴더다. 정상 종료했으면 잠금 파일이 없으므로, 이제 뜨는 Postgres부터 끝을 본다.
+  // 잠금 파일이 없는 것은 그 폴더를 쥔 Postgres가 없다는 증거가 아니다. 새 통로를 두면 그 Postgres는 쥐지 않아 놓은 것으로 보인다.
   it(
-    "gives a folder of an earlier version a way to see its end",
+    "gives no new pipe to a folder that already has a database but no way to see who holds it",
     needs("fifo"),
     async () => {
       const cluster = await clusterFolder();
       const options = { dataDir: cluster.dataDir, persistent: true };
       await owner.end(await acquireEmbeddedDatabase(owner, options));
-      await fixture(() =>
-        fs.rmSync(path.join(ownerDir(cluster.dataDir), "alive"))
-      );
-      expect(await status(cluster.look)).toMatchObject({ why: "no-evidence" });
+      const pipe = path.join(ownerDir(cluster.dataDir), "alive");
+      await fixture(() => fs.rmSync(pipe));
       const handle = await acquireEmbeddedDatabase(owner, options);
-      expect(await status(cluster.look)).toMatchObject({ why: "held" });
+      expect(await fixture(() => entryState(pipe))).toBe("absent");
       await owner.end(handle);
-      expect(await status(cluster.look)).toEqual({ end: "ended" });
+      expect(await fixture(() => entryState(pipe))).toBe("absent");
+      // 닫기가 끝을 확인했다. 지운 통로를 되돌려 이 시험의 정리가 폴더를 볼 수 있게 한다.
+      await fixture(() => prepareClusterEnd(cluster.dataDir));
     }
   );
 
@@ -898,7 +900,9 @@ describe("a Postgres left by a killed process", () => {
     ]);
     expect(await fixture(() => entryState(dataDir))).toBe("present");
     await fixture(() => fs.rmSync(path.join(dataDir, "PG_VERSION")));
-    expect(await status(clusters.at(dataDir).look)).toEqual({ end: "ended" });
+    expect(await status(clusters.at(dataDir).look)).toEqual({
+      state: "never-initialised",
+    });
   });
 
   it("is removed by the next temporary cluster when it was temporary", async () => {
@@ -1214,7 +1218,7 @@ async function killedTemporary(
     console.log(options.dataDir);
   `);
   await owner.end(held.child);
-  await status(clusters.at(held.line).ended);
+  await status(clusters.at(held.line).released);
   return held.line;
 }
 

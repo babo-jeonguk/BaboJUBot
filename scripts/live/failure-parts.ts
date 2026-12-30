@@ -56,6 +56,8 @@ function detailFields(
     case "ENDED_BEFORE_WRITE":
     case "ENDED_BEFORE_KILL":
       return detail.pid === undefined ? {} : { pid: detail.pid };
+    case "POSTGRES_UNCONFIRMED":
+      return { state: detail.state };
     default:
       return unreachable(detail, "unknown chaos server failure");
   }

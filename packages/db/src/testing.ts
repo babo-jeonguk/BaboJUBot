@@ -49,11 +49,11 @@ import {
   type AgentRoleSource,
 } from "@babojubot/core";
 import {
-  awaitClusterEnd,
+  awaitClusterUse,
   logName,
   ownerDir,
   ownerSuffix,
-  type ClusterEnd,
+  type ClusterUse,
 } from "./cluster-end.ts";
 import {
   clusterUrl,
@@ -73,7 +73,7 @@ import {
   type EmbeddedFailureDetail,
   type EmbeddedOptions,
 } from "./embedded.ts";
-import type { EndUnconfirmedReason } from "./embedded-failure.ts";
+import type { NotReleasedReason } from "./embedded-failure.ts";
 import { insertInstructionCopies } from "./harness.ts";
 import { databaseLimits } from "./local-sql.ts";
 import {
@@ -106,7 +106,7 @@ import {
   readJson,
   stageTierMs,
 } from "@babojubot/process/test-support";
-import { openClusterEnd } from "./cluster-end-support.ts";
+import { openClusterUse } from "./cluster-end-support.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
@@ -198,19 +198,27 @@ export async function listConversationMessages(
   return [...(page === "invalid_cursor" ? [] : page.messages), ...queued];
 }
 
-/** 시작이나 놓기가 실패한 뒤 `dataDir`를 쓰던 Postgres가 모두 끝났는지 확인하지 못했다. 정리는 폴더를 남긴다. */
-export class ClusterEndUnconfirmed extends Error {
-  override readonly name = "ClusterEndUnconfirmed";
+/** `dataDir`를 쓰던 Postgres가 그 폴더를 놓은 것을 보지 못했다. 정리는 폴더를 남긴다. */
+export class ClusterReleaseUnconfirmed extends Error {
+  override readonly name = "ClusterReleaseUnconfirmed";
   readonly dataDir: string;
-  readonly why: EndUnconfirmedReason;
+  readonly why: NotReleasedReason;
   constructor(
     dataDir: string,
-    { why, cause }: Extract<ClusterEnd, { end: "unconfirmed" }>
+    seen: Extract<ClusterUse, { state: NotReleasedReason }>
   ) {
-    super(`a Postgres may still use ${dataDir} (${why})`, { cause });
+    super(
+      `a Postgres may still use ${dataDir} (${seen.state})`,
+      "cause" in seen ? { cause: seen.cause } : undefined
+    );
     this.dataDir = dataDir;
-    this.why = why;
+    this.why = seen.state;
   }
+}
+
+function requireReleased(dataDir: string, seen: ClusterUse) {
+  if (seen.state !== "released" && seen.state !== "never-initialised")
+    throw new ClusterReleaseUnconfirmed(dataDir, seen);
 }
 
 /** 거절된 시작의 끝을 확인하지 못함: initdb 트리의 끝을 모르는 실패라, 그것이 띄운 postgres가 옆 폴더에 쓸 수 있다. 정리는 폴더를 남긴다. */
@@ -241,7 +249,7 @@ export function refuseUnconfirmedStartEnd(
 }
 
 /**
- * 내장 Postgres 장면. `failedStop: "judged"`면 일부러 실패시킨 정지도 그 폴더의 끝을 판정해 끝난 것으로 받는다.
+ * 내장 Postgres 장면. `failedStop: "judged"`면 일부러 실패시킨 정지도 그 폴더가 놓였는지 판정해 놓은 것으로 받는다.
  * `alsoConfirm`은 폴더 판정 뒤에 더 볼 끝이다. `refused`면 시작의 거절을 기다려 그 원인을 돌려준다.
  */
 type EmbeddedScene<T> = {
@@ -268,14 +276,15 @@ async function acquireEmbedded<T, V>(
     release: (value: V, deadline: StageDeadline) => Promise<unknown>;
   }
 ): Promise<unknown> {
-  // 제품과 같은 함수로 그 폴더를 쓰던 Postgres가 모두 끝났는지 본다. 확인하지 못하면 던진다.
+  // 제품과 같은 함수로 그 폴더를 쓰던 Postgres가 놓았는지 본다. 보지 못하면 던진다.
   const judge = async (deadline: StageDeadline) => {
-    const seen = await deadline.within(
-      awaitClusterEnd(dataDir, clusterEndMs),
-      "POSTGRES_STATUS"
+    requireReleased(
+      dataDir,
+      await deadline.within(
+        awaitClusterUse(dataDir, clusterEndMs),
+        "POSTGRES_STATUS"
+      )
     );
-    if (seen.end === "unconfirmed")
-      throw new ClusterEndUnconfirmed(dataDir, seen);
     await alsoConfirm?.(deadline);
   };
   const starting = owner.acquire(() => opening.start(), opening.release, what, {
@@ -410,14 +419,14 @@ export class ClusterSceneFailure extends Error {
 export type TestCluster = {
   readonly dataDir: string;
   /** 지금 그 폴더를 쥔 프로세스가 있는지 한 번 본다. */
-  look: () => Promise<ClusterEnd>;
+  look: () => Promise<ClusterUse>;
   /** 이 폴더에서 처음 뜬 Postgres가 잠금 파일을 만들기를 `signal`이 멈출 때까지 기다린다. 전에 뜬 적이 있으면 그 로그로 바로 풀린다. */
   firstStarted: (signal: AbortSignal) => Promise<void>;
-  /** 모두 끝나기를 기다린다. 확인하지 못하면 `ClusterEndUnconfirmed`다. */
-  ended: () => Promise<void>;
+  /** 그 폴더가 놓이기를 기다린다. 보지 못하면 `ClusterReleaseUnconfirmed`다. */
+  released: () => Promise<void>;
   /** 즉시 정지하고 postmaster가 끝났음을 본다. 그것이 띄운 프로그램은 남을 수 있다(`look`). */
   stopNow: () => Promise<void>;
-  /** 모두 끝난 것을 본 뒤 잠금 파일을 둔다. 적은 번호는 남의 것이라 그 뒤로 이 자리에는 정지를 보내지 않는다. */
+  /** 놓인 것을 본 뒤 잠금 파일을 둔다. 적은 번호는 남의 것이라 그 뒤로 이 자리에는 정지를 보내지 않는다. */
   leaveLock: (lock: { pid: number; port: number }) => Promise<void>;
   /** 정지로 지워진 잠금 파일을 스스로 죽은 postmaster가 남긴 것처럼 둔다. 띄운 프로그램은 남아 있을 수 있어 아무도 가질 수 없는 번호만 적는다. */
   leaveDeadLock: (lock: { port: number }) => Promise<void>;
@@ -455,38 +464,39 @@ async function sendImmediateStop({ dataDir }: ClusterPlace) {
     });
 }
 
-async function requireClusterEnd(dataDir: string, limitMs: number) {
-  const seen = await awaitClusterEnd(dataDir, limitMs);
-  if (seen.end === "unconfirmed")
-    throw new ClusterEndUnconfirmed(dataDir, seen);
-}
+const awaitRelease = async (dataDir: string, limitMs: number) =>
+  requireReleased(dataDir, await awaitClusterUse(dataDir, limitMs));
 
-/** 정리: 도는 것이 보일 때만 정지하고, 끝을 확인하지 못하면 실패해 폴더를 남긴다. 정지가 실패했어도 끝을 보았으면 된다. */
+/** 정리: 쥔 것이 보일 때만 정지하고, 놓인 것을 보지 못하면 실패해 폴더를 남긴다. 정지가 실패했어도 놓인 것을 보았으면 된다. */
 async function stopLeftCluster(place: ClusterPlace, deadline: StageDeadline) {
   const { dataDir, lockReplaced } = place;
   const seen = await deadline.within(
-    awaitClusterEnd(dataDir, 0),
+    awaitClusterUse(dataDir, 0),
     "POSTGRES_STATUS"
   );
-  if (seen.end === "ended") return;
-  if (seen.why !== "held" || lockReplaced)
-    throw new ClusterEndUnconfirmed(dataDir, seen);
-  let ended = false;
+  switch (seen.state) {
+    case "released":
+    case "never-initialised":
+      return;
+    case "no-evidence":
+    case "unreadable":
+      throw new ClusterReleaseUnconfirmed(dataDir, seen);
+    case "held":
+      if (lockReplaced) throw new ClusterReleaseUnconfirmed(dataDir, seen);
+  }
+  let released = false;
   const failures = await attemptEach([
     () => deadline.within(sendImmediateStop(place), "LEFTOVER_POSTGRES_STOP"),
     async () => {
       const limitMs = Math.min(clusterEndMs, deadline.remainingMs());
-      await deadline.within(
-        requireClusterEnd(dataDir, limitMs),
-        "POSTGRES_STATUS"
-      );
-      ended = true;
+      await deadline.within(awaitRelease(dataDir, limitMs), "POSTGRES_STATUS");
+      released = true;
     },
   ]);
-  if (!ended)
+  if (!released)
     throw combinedFailure(
       failures,
-      "the Postgres left in the folder was not stopped, and its end was not seen"
+      "the Postgres left in the folder was not stopped, and it was not seen to let go"
     );
 }
 
@@ -518,20 +528,26 @@ function clusterAt(place: ClusterPlace): TestCluster {
   };
   return {
     dataDir,
-    look: () => awaitClusterEnd(dataDir, 0),
+    look: () => awaitClusterUse(dataDir, 0),
     firstStarted: (signal) => untilFirstStart(dataDir, signal),
-    ended: () => requireClusterEnd(dataDir, clusterEndMs),
+    released: () => awaitRelease(dataDir, clusterEndMs),
     stopNow: async () => {
       if (place.lockReplaced)
         throw new ClusterSceneFailure("CLUSTER_NOT_OWNED", dataDir);
-      const seen = await awaitClusterEnd(dataDir, 0);
-      if (seen.end === "ended")
-        throw new ClusterSceneFailure("CLUSTER_NOT_RUNNING", dataDir);
-      if (seen.why !== "held") throw new ClusterEndUnconfirmed(dataDir, seen);
-      await sendImmediateStop(place);
+      const seen = await awaitClusterUse(dataDir, 0);
+      switch (seen.state) {
+        case "released":
+        case "never-initialised":
+          throw new ClusterSceneFailure("CLUSTER_NOT_RUNNING", dataDir);
+        case "no-evidence":
+        case "unreadable":
+          throw new ClusterReleaseUnconfirmed(dataDir, seen);
+        case "held":
+          await sendImmediateStop(place);
+      }
     },
     leaveLock: async ({ pid, port }) => {
-      await requireClusterEnd(dataDir, 0);
+      await awaitRelease(dataDir, 0);
       writeLock(pid, port);
     },
     leaveDeadLock: async ({ port }) => {
@@ -602,15 +618,15 @@ export function ownTemporaryClusters(
   };
 }
 
-/** `openClusterEnd`를 시험이 맡는다: 그 뒤에 지워질 폴더의 끝도 본다. */
-export function watchClusterEnd(
+/** `openClusterUse`를 시험이 맡는다: 그 뒤에 지워질 폴더도 놓였는지 본다. */
+export function watchClusterUse(
   owner: Pick<TieredOwner, "acquire">,
   { dataDir }: Pick<TestCluster, "dataDir">
-): () => ClusterEnd {
+): () => ClusterUse {
   const watched = owner.acquire(
-    () => openClusterEnd(dataDir),
+    () => openClusterUse(dataDir),
     async (opened) => opened.close(),
-    "the opened end of the cluster"
+    "the opened look at the cluster"
   );
   return watched.look;
 }

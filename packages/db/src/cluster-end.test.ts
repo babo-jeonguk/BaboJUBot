@@ -7,7 +7,7 @@ import { entryState } from "@babojubot/process/test-support";
 import { needs, testFolders } from "@babojubot/process/testing";
 import { expect, it } from "vitest";
 import {
-  awaitClusterEnd,
+  awaitClusterUse,
   holdClusterEnd,
   ownerDir,
   prepareClusterEnd,
@@ -40,7 +40,7 @@ async function clusterFolder() {
 }
 
 const look = (dataDir: string, limitMs = 0) =>
-  owner.step("CLUSTER_END_LOOK", () => awaitClusterEnd(dataDir, limitMs));
+  owner.step("CLUSTER_END_LOOK", () => awaitClusterUse(dataDir, limitMs));
 
 /** 새 Postgres가 물려받을 쓰는 쪽을 이 시험이 대신 쥔다. */
 async function holding(dataDir: string) {
@@ -57,7 +57,7 @@ async function holding(dataDir: string) {
 }
 
 it(
-  "answers held while anything holds the pipe, and ended once it is let go",
+  "answers held while anything holds the pipe, and released once it is let go",
   needs("fifo"),
   async () => {
     const dataDir = await clusterFolder();
@@ -65,22 +65,20 @@ it(
     const first = await holding(dataDir);
     const second = await holding(dataDir);
     expect(await look(dataDir, 50)).toMatchObject({
-      end: "unconfirmed",
-      why: "held",
+      state: "held",
     });
     await owner.end(first);
-    expect(await look(dataDir)).toMatchObject({ why: "held" });
+    expect(await look(dataDir)).toMatchObject({ state: "held" });
     const waiting = awaitedLater(look(dataDir, 5_000));
     await owner.end(second);
-    expect(await waiting).toEqual({ end: "ended" });
+    expect(await waiting).toEqual({ state: "released" });
   }
 );
 
 it("does not take a cluster without a pipe or a log as ended, and does not wait for it", async () => {
   const dataDir = await clusterFolder();
   expect(await look(dataDir, 60_000)).toEqual({
-    end: "unconfirmed",
-    why: "no-evidence",
+    state: "no-evidence",
   });
 });
 
@@ -95,20 +93,19 @@ it("gives an existing cluster without a pipe none", async () => {
     })
   ).toBeUndefined();
   expect(await look(dataDir)).toEqual({
-    end: "unconfirmed",
-    why: "no-evidence",
+    state: "no-evidence",
   });
 });
 
-it("takes a folder no Postgres could have started in as ended", async () => {
+it("tells a folder no Postgres could have started in apart from a released one", async () => {
   const dataDir = await clusterFolder();
   await owner.step("CLUSTER_END_FIXTURE", async () => {
     fs.rmSync(path.join(dataDir, "PG_VERSION"));
   });
-  expect(await look(dataDir)).toEqual({ end: "ended" });
+  expect(await look(dataDir)).toEqual({ state: "never-initialised" });
 });
 
-// 쥐지 못한 통로가 남으면 도는 Postgres가 끝난 것으로 보인다.
+// 쥐지 못한 통로가 남으면 도는 Postgres가 놓은 것으로 보인다.
 it(
   "removes a pipe the new Postgres could not hold",
   needs("fifo"),
@@ -127,8 +124,7 @@ it(
     ).toBeUndefined();
     expect(entryState(pipe)).toBe("absent");
     expect(await look(dataDir)).toEqual({
-      end: "unconfirmed",
-      why: "no-evidence",
+      state: "no-evidence",
     });
   }
 );

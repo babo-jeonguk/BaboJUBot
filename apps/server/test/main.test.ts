@@ -16,7 +16,7 @@ import {
   holdFastStop,
   ownCluster,
   ownTemporaryClusters,
-  watchClusterEnd,
+  watchClusterUse,
 } from "@babojubot/db/testing";
 import { listOrganizations } from "@babojubot/db";
 import {
@@ -240,14 +240,14 @@ ${member.code}`,
     );
     await child.ready();
     await lifelines.connected("the group member");
-    const postgresEnd = watchClusterEnd(owner, onlyCluster(clusters));
+    const postgresEnd = watchClusterUse(owner, onlyCluster(clusters));
     present(child.stdin, "the terminal's input").write(`${ask}\n`);
     const { code } = await waitExit(child);
     await outputClosed(child);
     expect(code, child.stderrText()).toBe(0);
     expect(child.stderrText()).toBe("");
     expect(await owner.wait(heard, "MAIN_MEMBER_REPORT")).toBe(signal);
-    expect(postgresEnd()).toEqual({ end: "ended" });
+    expect(postgresEnd()).toEqual({ state: "released" });
   }
 );
 
@@ -280,7 +280,7 @@ for (const { name, ipc, options, send } of stopRequests)
       await outputClosed(child);
       expect(code, child.stderrText()).toBe(0);
       expect(child.stdoutText()).not.toContain("BaboJUBot server on");
-      await owner.step("MAIN_POSTGRES_GONE", cluster.ended);
+      await owner.step("MAIN_POSTGRES_GONE", cluster.released);
       expect(entryState(path.join(cluster.dataDir, "postmaster.pid"))).toBe(
         "absent"
       );
@@ -314,7 +314,7 @@ for (const { name, ipc, options, send } of stopRequests)
           cause: "EMBEDDED_EXITED_BEFORE_READY",
         },
       ]);
-      await owner.step("MAIN_POSTGRES_GONE", cluster.ended);
+      await owner.step("MAIN_POSTGRES_GONE", cluster.released);
     }
   );
 
@@ -424,7 +424,7 @@ it.each(stopRequests)(
 
     // 서버가 정지를 마치지 못한 Postgres도, 막은 것을 놓으면 다음 시작 없이 끝난다.
     await owner.end(stopHeld);
-    await owner.step("MAIN_POSTGRES_GONE", cluster.ended);
+    await owner.step("MAIN_POSTGRES_GONE", cluster.released);
   }
 );
 
@@ -468,14 +468,14 @@ it("finishes its own shutdown on a stop request from the parent and leaves no te
     { ipc: true }
   );
   await child.ready();
-  const postgresEnd = watchClusterEnd(owner, onlyCluster(clusters));
-  expect(postgresEnd()).toMatchObject({ why: "held" });
+  const postgresEnd = watchClusterUse(owner, onlyCluster(clusters));
+  expect(postgresEnd()).toMatchObject({ state: "held" });
   child.send(stopRequest);
   const { code } = await waitExit(child);
   await outputClosed(child);
   expect(code, child.stderrText()).toBe(0);
   expect(child.stderrText()).toBe("");
-  expect(postgresEnd()).toEqual({ end: "ended" });
+  expect(postgresEnd()).toEqual({ state: "released" });
   expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
 });
 
@@ -488,13 +488,13 @@ it("finishes its own shutdown when the parent's channel closes", async () => {
     { ipc: true }
   );
   await child.ready();
-  const postgresEnd = watchClusterEnd(owner, onlyCluster(clusters));
+  const postgresEnd = watchClusterUse(owner, onlyCluster(clusters));
   child.disconnect();
   const { code } = await waitExit(child);
   await outputClosed(child);
   expect(code, child.stderrText()).toBe(0);
   expect(child.stderrText()).toBe("");
-  expect(postgresEnd()).toEqual({ end: "ended" });
+  expect(postgresEnd()).toEqual({ state: "released" });
   expect(temporaryPostgresEntries(temp.dir)).toEqual([]);
 });
 

@@ -10,18 +10,19 @@ import {
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import { pipeWriters, type PipeWriters } from "@babojubot/files";
 import { runCommand } from "@babojubot/process";
-import {
-  EmbeddedPostgresFailure,
-  type EndUnconfirmedReason,
-} from "./embedded-failure.ts";
+import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 
 /**
- * 내장 Postgres의 끝은 그 프로세스들이 물려받아 쥔 것이 모두 놓였는지로 안다. postmaster의 끝은 그것 하나만 말한다.
- * POSIX는 주인 기록 옆의 이름 있는 통로(FIFO), Windows는 로그 파일을 쥔다.
+ * 내장 Postgres의 프로세스들이 물려받아 쥔 것을 본 답. POSIX는 주인 기록 옆의 이름 있는 통로(FIFO), Windows는 로그 파일이다.
+ * `released`는 본 순간 쥔 것이 없었다는 뜻뿐이다: 실행의 끝은 `LaunchedTree.stop`이, 다시 켤 수 있는지는 새 Postgres가 답한다.
  */
-export type ClusterEnd =
-  | { end: "ended" }
-  | { end: "unconfirmed"; why: EndUnconfirmedReason; cause?: unknown };
+export type ClusterUse =
+  | { state: "released" }
+  /** 통로도 `PG_VERSION`도 없다. */
+  | { state: "never-initialised" }
+  | { state: "held" }
+  | { state: "no-evidence" }
+  | { state: "unreadable"; cause: unknown };
 
 export const ownerSuffix = ".owner";
 export const logName = "postgres.log";
@@ -37,18 +38,18 @@ const makeLimitMs = 5_000;
 const windows = process.platform === "win32";
 export const pipeOf = (dataDir: string) =>
   path.join(ownerDir(dataDir), "alive");
-const ended: ClusterEnd = { end: "ended" };
 
-/** 보기만 한다. 끝났으면 바로, 아니면 `limitMs`까지 다시 본 마지막 답을 돌려준다. 0이면 한 번만 본다. */
-export async function awaitClusterEnd(
+/** 보기만 한다. 쥐었거나 읽지 못하면 `limitMs`까지 다시 보고 마지막 답을 돌려준다. 0이면 한 번만 본다. */
+export async function awaitClusterUse(
   dataDir: string,
   limitMs: number
-): Promise<ClusterEnd> {
+): Promise<ClusterUse> {
   const deadline = performance.now() + limitMs;
   for (;;) {
     const seen = windows ? lookAtLog(dataDir) : lookAtPipe(dataDir);
-    if (seen.end === "ended") return seen;
-    switch (seen.why) {
+    switch (seen.state) {
+      case "released":
+      case "never-initialised":
       case "no-evidence":
         return seen;
       case "held":
@@ -62,49 +63,46 @@ export async function awaitClusterEnd(
 }
 
 const lookAtPipe = (dataDir: string) =>
-  endSeen(pipeWriters(pipeOf(dataDir)), dataDir);
+  useSeen(pipeWriters(pipeOf(dataDir)), dataDir);
 
-export function endSeen(seen: PipeWriters, dataDir: string): ClusterEnd {
+export function useSeen(seen: PipeWriters, dataDir: string): ClusterUse {
   switch (seen.state) {
     case "released":
-      return ended;
     case "held":
-      return { end: "unconfirmed", why: "held" };
+      return { state: seen.state };
     case "missing":
       return lookWithoutEvidence(dataDir);
     case "not-a-pipe":
-      return { end: "unconfirmed", why: "no-evidence" };
+      return { state: "no-evidence" };
     case "unreadable":
-      return { end: "unconfirmed", why: "unreadable", cause: seen.cause };
+      return { state: "unreadable", cause: seen.cause };
   }
 }
 
 /** Postgres는 `PG_VERSION`이 없는 폴더에서 뜨지 않으므로, 그 파일도 없으면 그 폴더를 쥔 적이 없다. */
-function lookWithoutEvidence(dataDir: string): ClusterEnd {
+function lookWithoutEvidence(dataDir: string): ClusterUse {
   try {
     return fs.lstatSync(path.join(dataDir, "PG_VERSION"), {
       throwIfNoEntry: false,
     })
-      ? { end: "unconfirmed", why: "no-evidence" }
-      : ended;
+      ? { state: "no-evidence" }
+      : { state: "never-initialised" };
   } catch (cause) {
-    return { end: "unconfirmed", why: "unreadable", cause };
+    return { state: "unreadable", cause };
   }
 }
 
 /** 이 로그는 감독 실행기가 삭제를 공유하지 않고 연 것(`protocol.rs`의 `open_output`)이라, 쥔 프로그램이 있으면 Windows가 이름을 바꾸지 않는다. */
-export function lookAtLog(dataDir: string): ClusterEnd {
+export function lookAtLog(dataDir: string): ClusterUse {
   const log = path.join(dataDir, logName);
   const aside = `${log}.looked`;
   try {
     fs.renameSync(log, aside);
   } catch (cause) {
     if (hasErrorCode("ENOENT")(cause)) return lookWithoutEvidence(dataDir);
-    return {
-      end: "unconfirmed",
-      why: hasErrorCode("EBUSY")(cause) ? "held" : "unreadable",
-      cause,
-    };
+    return hasErrorCode("EBUSY")(cause)
+      ? { state: "held" }
+      : { state: "unreadable", cause };
   }
   continueAfterFailure(
     () => fs.renameSync(aside, log),
@@ -116,10 +114,10 @@ export function lookAtLog(dataDir: string): ClusterEnd {
         { fields: { file: aside }, cause: error }
       )
   );
-  return ended;
+  return { state: "released" };
 }
 
-/** 통로를 만든다(있으면 그대로). cluster를 만들기 전이나 정상 종료한 cluster에만 부른다: 도는 Postgres는 새 통로를 쥐지 않아 끝난 것으로 보인다. */
+/** 통로를 만든다(있으면 그대로). cluster를 만들기 전에만 부른다: 이미 있는 cluster의 Postgres는 새 통로를 쥐지 않아 놓은 것으로 보인다. */
 export async function prepareClusterEnd(dataDir: string): Promise<void> {
   if (windows) return;
   const pipe = pipeOf(dataDir);
@@ -140,7 +138,7 @@ export async function prepareClusterEnd(dataDir: string): Promise<void> {
   });
 }
 
-/** 새 Postgres에 물려줄 통로의 쓰는 쪽. 부른 쪽이 Postgres를 띄운 뒤 닫는다. 통로가 없으면 만들지 않으며, 그 cluster의 끝은 확인할 수 없다. */
+/** 새 Postgres에 물려줄 통로의 쓰는 쪽. 부른 쪽이 Postgres를 띄운 뒤 닫는다. 통로가 없으면 만들지 않으며, 그 cluster를 누가 쥐었는지는 볼 수 없다. */
 export async function holdClusterEnd(
   dataDir: string
 ): Promise<number | undefined> {
@@ -154,7 +152,7 @@ export async function holdClusterEnd(
   );
 }
 
-/** 통로를 쓰지 못해도 시작은 막지 않는다. 다만 쥐지 않은 통로가 남으면 끝난 것으로 보이므로 치우고, 치우지 못하면 두 원인을 함께 던진다. */
+/** 통로를 쓰지 못해도 시작은 막지 않는다. 다만 쥐지 않은 통로가 남으면 놓은 것으로 보이므로 치우고, 치우지 못하면 두 원인을 함께 던진다. */
 function orWithoutPipe<T>(
   dataDir: string,
   work: () => T | Promise<T>
