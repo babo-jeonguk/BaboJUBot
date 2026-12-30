@@ -1877,8 +1877,10 @@ describe("isolated run relay", needs("file-path-socket"), () => {
       "the destination"
     );
     const { port } = listeningAddress(server);
-    const holding = <T>(call: () => T, onHeld?: (socket: net.Socket) => void) =>
-      holdingConnectsDuring(folders, port, call, onHeld);
+    const holding = <T>(
+      call: () => T,
+      onHeld?: Parameters<typeof holdingConnectsDuring<T>>[3]
+    ) => holdingConnectsDuring(folders, port, call, onHeld);
     return { port, holding };
   };
   const ask = (
@@ -2022,24 +2024,26 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     const { port, holding } = await heldDestination();
     const clock = manualClock();
     const { relays, setResearch } = hub({}, folders, { clock });
-    setResearch([
-      destination({ host: "relay-slow.test", port, addresses: ["127.0.0.1"] }),
-    ]);
+    const addresses = ["127.0.0.1", "127.0.0.2"];
+    setResearch([destination({ host: "relay-slow.test", port, addresses })]);
     const { onHeld, connection } = heldConnects();
-    let passed: Promise<void> | undefined;
+    const dialed: unknown[] = [];
+    const firstLimit: { passed?: Promise<void> } = {};
     const {
       result: { held, result: relay },
     } = answeringNamesDuring(
       folders,
-      { host: "relay-slow.test", addresses: ["127.0.0.1", "127.0.0.1"] },
+      { host: "relay-slow.test", addresses },
       () =>
         holding(
           () => relays.open({ identity, required: [] }),
-          (socket) => {
+          (socket, host) => {
+            dialed.push(host);
             onHeld(socket);
             // 첫 주소의 시한은 붙잡은 자리(이 시험이 연 중계의 호출 문맥)에서 지나게 해야 다음 주소 시도도 붙잡기에 걸린다.
-            passed ??= connectLimitArmed(clock).then(() =>
-              clock.advance(connectLimitMs)
+            if (firstLimit.passed) return;
+            firstLimit.passed = awaitedLater(
+              connectLimitArmed(clock).then(() => clock.advance(connectLimitMs))
             );
           }
         )
@@ -2047,11 +2051,12 @@ describe("isolated run relay", needs("file-path-socket"), () => {
     await ready(relay);
     ask(relay, "CONNECT", `relay-slow.test:${port}`);
     const first = await connection(1);
-    await present(passed, "the passing of the first limit");
+    await present(firstLimit.passed, "the passing of the first limit");
     const second = await connection(2);
     expect(first.destroyed).toBe(true);
     expect(second.destroyed).toBe(false);
     expect(held).toEqual([first, second]);
+    expect(dialed).toEqual(addresses);
   });
 
   // 이름을 주소 셋으로 풀어, 둘째 주소를 붙잡은 사이 닫기가 시작돼도 남은 셋째 주소가 있게 한다.

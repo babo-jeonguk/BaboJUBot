@@ -27,6 +27,8 @@ declare module "@babojubot/process/test-support" {
     PROCESS_HIDDEN_FRAME: Record<string, never>;
     /** The run's process records were listed. */
     PROCESS_HIDDEN_RECORDS: Record<string, never>;
+    /** The limit of the short command was set on the test's clock. */
+    PROCESS_HIDDEN_PROBE_LIMIT_SET: Record<string, never>;
     /** The short command returned its answer. */
     PROCESS_HIDDEN_PROBE: Record<string, never>;
   }
@@ -206,6 +208,9 @@ setInterval(() => {}, 1000);
       probeEndMs
     );
     await lifelines.connected("probe");
+    await folders.step("PROCESS_HIDDEN_PROBE_LIMIT_SET", () =>
+      clock.whenScheduled(probeTimeoutMs)
+    );
     const hidden = hiddenProgram(lifelines);
     folders.ownChild(() =>
       spawn("python3", ["-c", hidden], { detached: true, stdio: "ignore" })

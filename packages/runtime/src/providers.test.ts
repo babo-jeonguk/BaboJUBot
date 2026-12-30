@@ -25,7 +25,7 @@ declare module "@babojubot/process/test-support" {
     PROVIDER_MODELS_LOGGED: Record<string, never>;
     /** 목록 요청의 기다림 시한이 걸리기까지. */
     PROVIDER_MODELS_WAIT_LIMIT: Record<string, never>;
-    /** 목록 요청의 기다림과 받기 시한이 걸리기까지. */
+    /** 목록 받기의 시한과, 기다리는 요청이 있으면 그 시한이 걸리기까지. */
     PROVIDER_MODELS_LIMITS_SET: Record<string, never>;
   }
 }
@@ -287,6 +287,9 @@ describe("model lists", () => {
     version = 2;
     expect(await models()).toEqual(listed([{ id: "live-1", label: "모델" }]));
     await owner.wait(started.arrived, "PROVIDER_MODELS_REFRESH");
+    await owner.step("PROVIDER_MODELS_LIMITS_SET", () =>
+      clock.whenScheduled(modelListFetchLimitMs)
+    );
     released.open();
     expect(await models(true)).toEqual(
       listed([{ id: "live-2", label: "모델" }])

@@ -447,13 +447,17 @@ function failedSocket(real: typeof netModule, failure: Error) {
 }
 
 /** 만든 순간부터 닫힘을 듣는다(`closed`). 끊기면 실제 연결 중 소켓처럼 `close`를 낸다. */
-function heldSocket(real: typeof netModule, fault: HoldConnectFault) {
+function heldSocket(
+  real: typeof netModule,
+  fault: HoldConnectFault,
+  host: unknown
+) {
   const socket = new real.Socket();
   const closed = new Promise<void>((resolve) =>
     socket.once("close", () => resolve())
   );
   fault.held.push(socket);
-  fault.onHeld(socket);
+  fault.onHeld(socket, host);
   return { socket, closed };
 }
 
@@ -484,7 +488,8 @@ export function failingNet(real: typeof netModule) {
     const held =
       hold && connectTarget(args[0])?.target.port === hold.port
         ? holdConnectCalls.acquire(
-            (fault) => heldSocket(real, fault),
+            (fault) =>
+              heldSocket(real, fault, connectTarget(args[0])?.target.host),
             releaseHeld,
             "a held connect"
           )
@@ -570,7 +575,7 @@ const connectCalls = callArming<ConnectFault>();
 type HoldConnectFault = {
   port: number;
   held: netModule.Socket[];
-  onHeld: (socket: netModule.Socket) => void;
+  onHeld: (socket: netModule.Socket, host: unknown) => void;
 };
 const holdConnectCalls = callArming<HoldConnectFault>();
 /** 이름은 시험마다 다르게 두지만 그 다름에 기대지 않도록 그 시험이 부른 제품 호출에 묶는다. */
@@ -620,7 +625,7 @@ export function holdingConnectsDuring<T>(
   owner: Owner,
   port: number,
   call: () => T,
-  onHeld: (socket: netModule.Socket) => void = () => {}
+  onHeld: HoldConnectFault["onHeld"] = () => {}
 ) {
   const fault: HoldConnectFault = { port, held: [], onHeld };
   const result = holdConnectCalls.run(fault, call, owner);

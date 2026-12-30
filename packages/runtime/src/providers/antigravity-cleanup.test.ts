@@ -23,9 +23,11 @@ vi.mock("./antigravity-config.ts", async (original) => {
   const real = await original<typeof import("./antigravity-config.ts")>();
   return {
     ...real,
-    clearOwnedConfig: async (cwd: string) => {
+    clearOwnedConfig: async (
+      ...args: Parameters<typeof real.clearOwnedConfig>
+    ) => {
       helper.clears++;
-      await real.clearOwnedConfig(cwd, realClock);
+      await real.clearOwnedConfig(...args);
     },
   };
 });
