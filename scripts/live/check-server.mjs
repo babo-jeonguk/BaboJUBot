@@ -2,7 +2,6 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { attemptEach, combinedFailure } from "@babojubot/contracts";
-import { realClock } from "@babojubot/process";
 import { folderRemoval, observeWithin } from "@babojubot/process/test-cleanup";
 
 /** @import { Clock } from "@babojubot/process" */
@@ -52,7 +51,7 @@ function withinLimit(timers, run, ms, code) {
 
 /**
  * @template {Closing} D @template {Closing} S @typedef CheckServerOptions
- * @type {{ prefix: string, openDatabase: () => Promise<D>, timers?: Clock, startServer: StartWith<D, S> }}
+ * @type {{ prefix: string, openDatabase: () => Promise<D>, timers: Clock, startServer: StartWith<D, S> }}
  */
 
 /** @template D, S @typedef {(started: { database: D, workspace: string }) => Promise<S>} StartWith */
@@ -62,7 +61,7 @@ function withinLimit(timers, run, ms, code) {
  * @param {CheckServerOptions<D, S>} options @param {(opened: { workspace: string, database: D, server: S }) => T | Promise<T>} check
  */
 export async function withCheckServer(
-  { prefix, openDatabase, startServer, timers = realClock },
+  { prefix, openDatabase, startServer, timers },
   check
 ) {
   const database = await withinLimit(

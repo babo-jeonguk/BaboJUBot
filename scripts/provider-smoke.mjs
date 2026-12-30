@@ -212,6 +212,7 @@ await withCheckServer(
   {
     prefix: "babojubot-smoke-",
     openDatabase: () => openEphemeralDatabase(realClock),
+    timers: realClock,
     startServer: startSmokeServer,
   },
   smoke

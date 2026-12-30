@@ -613,6 +613,7 @@ const passedAll = await withCheckServer(
   {
     prefix: "babojubot-live-",
     openDatabase: () => openEphemeralDatabase(realClock),
+    timers: realClock,
     startServer: startLiveServer,
   },
   runScenes
