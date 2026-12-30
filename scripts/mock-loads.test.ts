@@ -193,20 +193,43 @@ test("reports each fixture outcome through the discovery entry", () => {
   );
 });
 
-test("reads a helper that several test files load once, and still finds each file's own cycle", () => {
+test("passes a name that cannot be resolved when no mock factory leads to it", () => {
+  const texts = files({
+    "src/a.test.ts": `import "refused"; vi.mock("./target.ts", async () => ({ ...(await import("./helper.ts")) }));`,
+    "src/helper.ts": `export const helper = 1;`,
+  });
+  const resolved: string[] = [];
+  const { files: checked, diagnostics } = checkMockLoads(
+    [at("src/a.test.ts")],
+    {
+      read: texts.read,
+      resolve: (from, specifier) => {
+        resolved.push(specifier);
+        return texts.resolve(from, specifier);
+      },
+    }
+  );
+  assert.deepEqual({ checked, diagnostics }, { checked: 1, diagnostics: [] });
+  assert.deepEqual(resolved, ["./target.ts", "./helper.ts"]);
+});
+
+test("reads each file once, a helper that is also a test file included, and still finds each file's own cycle", () => {
   const mocking = (target: string) =>
     `vi.mock("${target}", async () => ({ ...(await import("./helper.ts")) }));`;
   const texts = files({
     "src/a.test.ts": mocking("./target.ts"),
     "src/b.test.ts": mocking("./other.ts"),
     "src/c.test.ts": mocking("./target.ts"),
+    // 다른 시험 파일을 도움 파일로 불러온다: a는 자신을 보기 전에, b는 본 뒤에.
+    "src/d.test.ts": `vi.mock("./target.ts", async () => ({ ...(await import("./a.test.ts")) }));`,
+    "src/e.test.ts": `vi.mock("./target.ts", async () => ({ ...(await import("./b.test.ts")) }));`,
     "src/helper.ts": `import "./target.ts"; export const helper = 1;`,
     "src/target.ts": `export const start = 1;`,
     "src/other.ts": `export const other = 1;`,
   });
   const read: string[] = [];
   const result = checkMockLoads(
-    ["a", "b", "c"].map((name) => at(`src/${name}.test.ts`)),
+    ["d", "a", "b", "c", "e"].map((name) => at(`src/${name}.test.ts`)),
     {
       resolve: texts.resolve,
       read: (file) => {
@@ -226,6 +249,8 @@ test("reads a helper that several test files load once, and still finds each fil
     "src/a.test.ts",
     "src/b.test.ts",
     "src/c.test.ts",
+    "src/d.test.ts",
+    "src/e.test.ts",
     "src/helper.ts",
     "src/target.ts",
   ]);
