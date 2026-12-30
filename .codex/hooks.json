@@ -1,0 +1,17 @@
+{
+  "description": "Deny edits to protected documents and ask the agent to report them.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^apply_patch$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(git rev-parse --show-toplevel)/scripts/protect-documents.ts\" codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -15,9 +15,9 @@ How to delegate product-code edits during implementation and review fixes. A **c
 
 Test/config write denials and allowed shell commands are enforced by `.opencode/agents/dev-worker.md` (backed by `.agents/scripts/protected-files.ts`) and re-verified by the post-run check in §6.
 
-## 2. Models
+## 2. Models for the standalone script
 
-Select models in `primary` → `fallback` order from [worker-models.json](../../.agents/worker-models.json) (keep model IDs in that JSON only; omit them from docs and briefs). Reserve the final free tier strictly as a last resort.
+Only when the maintainer requests the standalone runner, select models in `primary` → `fallback` order from [worker-models.json](../../.agents/worker-models.json) (keep model IDs in that JSON only; omit them from docs and briefs). Reserve the final free tier strictly as a last resort.
 
 ## 3. Brief
 
@@ -43,7 +43,7 @@ Both execution paths run under the `dev-worker` agent (`.opencode/agents/dev-wor
 
   Store output JSONL, stderr (`.err`), and brief files in a Git-ignored local folder separate from product runtime data.
 
-- **Paseo:** Materialize the `worker-deepseek` profile into `create_agent` per [Launching Subagents](dev-orchestration.md#3-launching-subagents).
+- **Paseo:** Materialize the `worker-deepseek` profile into `create_agent` as specified in `AGENTS.md`.
 
 ## 5. Exit Codes and Retries
 

@@ -2,5 +2,5 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "checkJs": true, "noImplicitAny": false },
-  "include": ["*", "docker/**/*"]
+  "include": ["*", "docker/**/*", ".opencode/plugins/**/*"]
 }

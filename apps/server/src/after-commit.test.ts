@@ -78,7 +78,7 @@ describe("applyAfterCommit", () => {
     );
     expect(result).toEqual({ kind: "ok", value: { id: "saved" } });
     expect(f.calls).toEqual(["publish 1", "kick lead"]);
-    // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#product-code).
+    // 진단에는 오류 문구 대신 원인 코드를 남긴다(docs/agents/CODING_STANDARDS.md#product-code).
     expect(errors.seen()).toEqual([
       {
         event: "workspace.preparation-failed",
@@ -230,7 +230,7 @@ describe("applyAfterCommit when an effect fails", () => {
         )
       ).toEqual({ kind: "ok", value: { id: "saved" } });
       expect(f.calls).toEqual(all);
-      // 진단에는 오류 문구 대신 원인 코드를 남긴다(CODING_STANDARDS.md#product-code).
+      // 진단에는 오류 문구 대신 원인 코드를 남긴다(docs/agents/CODING_STANDARDS.md#product-code).
       expect(errors.seen()).toEqual([{ ...reported, cause: "Error" }]);
     }
   );

@@ -1,42 +1,42 @@
-# Issue Tracker: GitHub
+# Issue Tracker
 
-Repository: `babo-jeonguk/BaboJUBot` via `gh` (inferred from the git remote inside a clone). Confirm with the Owner before creating or posting issues outside an authorized skill workflow.
+Issues and specs live in this repository's GitHub Issues. Use `gh` 2.94 or later. Follow [public content](public-content.md) for all writes and use the [issue templates](../../.github/ISSUE_TEMPLATE/). Confirm with the Owner before posting issues outside an authorized workflow.
 
-## Query, Update and Link
+## Issues
 
-| Action | Command |
-| --- | --- |
-| View issue | `gh issue view <n> --comments` (`--json labels` for labels) |
-| List issues | `gh issue list --state open --json number,title,body,labels,comments` (narrow with `--label`, `--state`, `--jq`) |
-| Create / comment | `node scripts/gh-post.mjs issue create --title "..." --body-file <file>` / `node scripts/gh-post.mjs issue comment <n> --body-file <file>` (use `--body-file` for multi-line bodies) |
-| Edit labels / close | `gh issue edit <n> --add-label "..." --remove-label "..."`; post closing notes via `node scripts/gh-post.mjs issue comment <n> --body "..."` before `gh issue close <n>` (see [triage labels](triage-labels.md)) |
-| Numeric database ID | `gh api repos/<owner>/<repo>/issues/<n> --jq .id` |
-| Add blocker | `gh api --method POST repos/<owner>/<repo>/issues/<blocked>/dependencies/blocked_by -F issue_id=<blocker-db-id>` |
-| Link parent / sub-issue | `gh api --method POST repos/<owner>/<repo>/issues/<parent>/sub_issues -F sub_issue_id=<child-db-id>` |
+- **Check the target** once per session before the first write: `gh repo view --json nameWithOwner`. In a fork, `gh` can point at the upstream repository. Ask the user when the repository is not theirs.
+- **Create:** `node scripts/gh-post.mjs issue create --title "<title>" --body-file <file> --label "<category>,<state>"`. This skips the issue forms and the labels they add, so pass both. The state is `needs-triage` unless the running skill names another.
+- **Read:** `gh issue view <number> --json number,title,state,body,labels,comments,parent,subIssues,blockedBy`. A brief that triage saved is in `$SCRATCH/triage/<number>.md`.
+- **Who opened it:** `gh api 'repos/{owner}/{repo}/issues/<number>' --jq .author_association`, for pull requests too. `OWNER`, `MEMBER`, and `COLLABORATOR` are maintainers. Anyone else is an outside contributor.
+- **Make a sub-issue:** `gh issue edit <parent> --add-sub-issue <child>`, or `--parent <parent>` when creating it.
+- **Block:** `gh issue edit <issue> --add-blocked-by <blocker>`, or `--blocked-by <blocker>` when creating it. An issue can start once every issue in its `blockedBy` is closed.
+- **Close:** post the explanation with `node scripts/gh-post.mjs issue comment`, then run `gh issue close <number>`. Its own `--comment` is lost when the issue is already closed.
 
-- Structure new issue bodies from the matching template in [`.github/ISSUE_TEMPLATE/`](../../.github/ISSUE_TEMPLATE/) (spec, ticket, or bug) and apply the template's frontmatter labels via `--label` (preferring any state label specified by the invoking skill). If a label does not exist yet, create it from the triage labels table and retry.
-- In skill instructions, *"publish to the issue tracker"* means creating issues and linking blockers; *"fetch the relevant ticket"* means viewing the issue with comments.
-- Confirm the target repo with `gh repo view --json nameWithOwner` before the first `gh issue create` in a session (forks can default to an upstream parent) and ask the Owner if it does not match the Owner's repository.
-- Post closing comments with `issue comment` *before* `gh issue close`—`gh issue close --comment` silently drops comments on already-closed issues while exiting 0.
+Issues and pull requests share one number space. Resolve a bare `#<number>` with `gh pr view` first, then `gh issue view`.
 
-## Posted Paths and Links
+## Pull requests as requests
 
-Reference only resources readers can open from the repository in any GitHub issue or PR title, body, or comment. Summarize evidence inline or link committed files using full GitHub blob URLs (`https://github.com/<owner>/<repo>/blob/<branch-or-full-SHA>/<path>`), since relative links do not resolve on GitHub issue/PR pages.
+**PRs as a request surface: no.** When this says `yes`, `mattpocock-skills:/triage` treats pull requests from outside contributors as issues, with the same labels. List them with:
 
-- Route every `gh issue` / `gh pr` command that writes a title, body, comment, review, or merge message through `node scripts/gh-post.mjs` with the same arguments. The wrapper validates the content before calling `gh` and exits 1 without posting on violations.
-- Avoid referencing Git-ignored folders by path; refer to product runtime locations by config variable (such as `BABOJUBOT_HOME`) and artifact output destinations by generic phrases (such as "a temporary folder outside the repository"). Bare filenames like `auth.json` are fine. Follow this rule even for phrasings the checker cannot catch automatically.
-- Write all links in standard Markdown (raw HTML `href` is rejected), using clean repo-relative paths and GitHub blob refs pointing to an `origin` branch or a full 40-character SHA pushed to `origin` (local branches, tags, short SHAs, and `origin/...` refs are rejected).
-- Local paths passed to `--body-file` are never posted; only their contents are checked.
+```bash
+gh api --paginate 'repos/{owner}/{repo}/pulls?state=open' --jq '.[]
+  | select(.author_association | IN("OWNER", "MEMBER", "COLLABORATOR") | not)
+  | {number, title, author: .user.login, labels: [.labels[].name]}'
+```
 
-## PRs
+Outside a terminal, `gh pr view <number> --comments` prints only the comments. Read the body without that flag.
 
-**PRs as a request surface: no.** (Consumed by `triage`: external PRs are not triaged as feature requests.)
+## Wayfinding operations
 
-When given a bare number, probe `gh pr view <n>` first and fall back to `gh issue view <n>`. Read PR details with `gh pr view <n>`, comments with `gh pr view <n> --comments` (prints comments only in non-TTY), and diffs with `gh pr diff <n>`. Route text-writing PR operations (`gh pr comment`, `gh pr edit`, `gh pr merge`, etc.) through [Posted Paths and Links](#posted-paths-and-links).
+For `mattpocock-skills:/wayfinder`. The map is an issue labelled `wayfinder:map`, and its tickets are sub-issues labelled `wayfinder:<type>`. Apply the project category and state labels as well. Create a missing label with `gh label create`.
 
-## Wayfinder
+- **Frontier:** take the first of these tickets in the map's order:
 
-1. **Map:** Keep `Notes`, `Decisions-so-far`, and `Fog` in the `wayfinder:map` issue. Link child issues as native sub-issues with `wayfinder:<type>` (`research` / `prototype` / `grilling` / `task`) labels; if the API is unavailable, use a task list in the map and `Part of #<map>` on line 1 of each child.
-2. **Frontier:** Pick the first open, unassigned child in map order with zero open blockers (`issue_dependencies_summary.blocked_by == 0`, or confirm all issues listed in `Blocked by: #<n>, ...` on line 1 are closed).
-3. **Claim:** Assign yourself as the first write of the session via `gh issue edit <n> --add-assignee @me`.
-4. **Resolve:** Post the answer as a comment, close the issue, and append a summary with link to `Decisions-so-far` on the map.
+  ```bash
+  gh issue list --state open --limit 1000 --json number,title,parent,assignees,blockedBy --jq '.[]
+    | select(.parent.number == <map> and .assignees == []
+      and all(.blockedBy.nodes[]; .state != "OPEN")) | {number, title}'
+  ```
+
+- **Claim:** `gh issue edit <ticket> --add-assignee @me`, before any other work.
+- **Resolve:** comment the answer, close the ticket, and add a one-line summary with its link to the map's decisions.

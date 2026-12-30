@@ -1260,7 +1260,7 @@ test("product code does not chain follow-up work inside settled", async () => {
       );
 });
 
-// 한계: 이름으로 부른 async 함수 안은 모양으로 볼 수 없다. CODING_STANDARDS.md의 지침과 리뷰가 본다.
+// 한계: 이름으로 부른 async 함수 안은 모양으로 볼 수 없다. docs/agents/CODING_STANDARDS.md의 지침과 리뷰가 본다.
 test("the settled rule does not see a chain inside a function called by name", async () => {
   for (const place of productPlaces)
     assert.deepEqual(

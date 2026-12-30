@@ -24,6 +24,7 @@ const scriptPlaces = [
   "scripts/provider-live.mjs",
   "scripts/live/chaos-run.mjs",
   ".agents/scripts/run-worker.ts",
+  ".opencode/plugins/protect-documents.ts",
 ];
 const scriptTestPlaces = Object.freeze([
   "scripts/gh-post.test.mjs",

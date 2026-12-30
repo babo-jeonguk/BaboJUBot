@@ -23,7 +23,7 @@ export const addedJavaScript = (changes: readonly NameChange[]): string[] =>
     .map((change) => change.path);
 
 export const refusal = (file: string) =>
-  `${file}: a new JavaScript file. Write scripts, tests and tools in TypeScript; Node runs .ts directly (CODING_STANDARDS.md).`;
+  `${file}: a new JavaScript file. Write scripts, tests and tools in TypeScript; Node runs .ts directly (docs/agents/CODING_STANDARDS.md).`;
 
 export const annotation = (file: string) =>
   `::error file=${file}::${refusal(file)}`;

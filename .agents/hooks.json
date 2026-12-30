@@ -1,0 +1,16 @@
+{
+  "protect-documents": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../scripts/protect-documents.ts antigravity",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

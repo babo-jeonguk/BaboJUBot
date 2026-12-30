@@ -19,7 +19,7 @@ import {
 /** @import { TieredOwner } from "@babojubot/process/test-cleanup" */
 
 const repository = fileURLToPath(new URL("..", import.meta.url));
-const area = "docs/agents/code-map/area.md";
+const area = "docs/code-map/area.md";
 /** @typedef {import("./check-code-map.mjs").Scope} Scope */
 /**
  * 이름·시험 이름을 찾은 범위: 줄이 가리키는 파일들 또는 저장소 전체.
@@ -72,8 +72,8 @@ ownedTest(
         ...core,
         [area]: table([
           "실행 시작",
-          "[core/run.ts](../../../packages/core/src/run.ts) `planRunStart`",
-          "[core](../../../packages/core/src/run.test.ts)",
+          "[core/run.ts](../../packages/core/src/run.ts) `planRunStart`",
+          "[core](../../packages/core/src/run.test.ts)",
         ]),
       }),
       []
@@ -90,7 +90,7 @@ ownedTest(
         ...core,
         [area]: table([
           "실행 시작",
-          "[core/run.ts](../../../packages/core/src/run.ts) `planRunBegin`",
+          "[core/run.ts](../../packages/core/src/run.ts) `planRunBegin`",
           "",
         ]),
       }),
@@ -895,7 +895,7 @@ ownedTest(
         [area]: table([
           "Inbox",
           "",
-          "[알림 API](../../../apps/server/test/notifications.test.ts) `Inbox`·`respondWithTools`·`InboxGone`",
+          "[알림 API](../../apps/server/test/notifications.test.ts) `Inbox`·`respondWithTools`·`InboxGone`",
         ]),
       }),
       [
@@ -1041,12 +1041,12 @@ ownedTest(
           [
             "격리",
             "",
-            "[서버](../../../apps/server/test/isolation.test.ts) `isolated runs on…`·`keeps the relay`·`container mounts`",
+            "[서버](../../apps/server/test/isolation.test.ts) `isolated runs on…`·`keeps the relay`·`container mounts`",
           ],
           [
             "격리",
             "",
-            "[서버](../../../apps/server/test/isolation.test.ts) `isolated runs`·`stale runs`",
+            "[서버](../../apps/server/test/isolation.test.ts) `isolated runs`·`stale runs`",
           ]
         ),
       }),
@@ -1106,17 +1106,17 @@ ownedTest(
           [
             "실행 끝",
             "core/run.ts",
-            "[core](../../../packages/core/src/run.test.ts) `run termination`",
+            "[core](../../packages/core/src/run.test.ts) `run termination`",
           ],
           [
             "실행 끝 앞부분",
             "core/run.ts",
-            "[core](../../../packages/core/src/run.test.ts) `run termin…`",
+            "[core](../../packages/core/src/run.test.ts) `run termin…`",
           ],
           [
             "실행 끝 옛 이름",
             "core/run.ts",
-            "[core](../../../packages/core/src/run.test.ts) `run ending`",
+            "[core](../../packages/core/src/run.test.ts) `run ending`",
           ]
         ),
       }),
@@ -1210,14 +1210,14 @@ ownedTest(
     assert.deepEqual(
       await problemsOf(owner, {
         ...core,
-        "docs/agents/code-map.md": "목차: `planRunStart`, `planRunGone`\n",
-        "docs/current-implementation.md": "`planRunGone`\n",
-        "docs/agents/code-map/nested/old.md": "`planRunGone`\n",
+        "docs/code-map/README.md": "목차: `planRunStart`, `planRunGone`\n",
+        "docs/operations.md": "`planRunGone`\n",
+        "docs/code-map/nested/old.md": "`planRunGone`\n",
       }),
       [
         {
           code: "NAME_MISSING",
-          file: "docs/agents/code-map.md",
+          file: "docs/code-map/README.md",
           line: 1,
           name: "planRunGone",
           scope: all,
@@ -1515,7 +1515,7 @@ ownedTest(
           "`planRunInHtml`",
           "</div>",
           "",
-          "[run]: ../../../packages/core/src/run.ts",
+          "[run]: ../../packages/core/src/run.ts",
           "",
         ].join("\n"),
       }),
@@ -1555,8 +1555,8 @@ ownedTest(
           "| --- | --- | --- |",
           "| 실행 | [core][run] `planRunStart`·`otherOnly` | |",
           "",
-          "[run]: ../../../packages/core/src/run.ts",
-          "[RUN]: ../../../packages/core/src/other.ts",
+          "[run]: ../../packages/core/src/run.ts",
+          "[RUN]: ../../packages/core/src/other.ts",
           "",
         ].join("\n"),
       }),

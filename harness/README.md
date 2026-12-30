@@ -1,6 +1,6 @@
 # Research Harness
 
-Library of Role, Soul, Skill, and Research Flow Template assets following `AGENTS.md`, `SOUL.md`, and `SKILL.md` conventions. Architecture and per-agent copy freeze rules live in [architecture.md](../docs/architecture.md#research-harness-to-control-plane-and-agent-runtime).
+Library of Role, Soul, Skill, and Research Flow Template assets following `AGENTS.md`, `SOUL.md`, and `SKILL.md` conventions. Architecture and per-agent copy freeze rules live in [architecture.md](../docs/architecture/research-harness.md#research-harness-to-control-plane-and-agent-runtime).
 
 The server reads this directory on demand. Changes here apply only to newly created Organizations and Workers; existing per-agent copies stay intact.
 
@@ -27,6 +27,6 @@ templates/<name>/template.json  Research Flow Template: label, description, node
 ## Language and Authoring
 
 - Write agent-facing instructions (Role docs, Souls, Skills) in **English** using canonical English terms from [GLOSSARY.md](../GLOSSARY.md) (for example, `the Owner`).
-- User-facing Organization records are in **Korean** (see `Language` in [features.md](../docs/features.md)), so every Role doc includes an instruction to communicate with the Owner and produce deliverables in Korean.
+- Agent-facing instructions, memory and inter-agent messages use English. User-facing Organization records are in **Korean**, so every Role doc includes an instruction to communicate with the Owner and produce deliverables in Korean.
 - Keep `role.json` `label` and `template.json` `label`/`description` in Korean (shown in the UI), while keeping identifiers (`name`) in English.
 - Keep tool facts (behavior, recorded effects, refusal rules, input constraints) exclusively in `packages/contracts/src/tools.ts`. Role docs cover phase workflows, tool ordering, and output quality criteria (referencing tools by name only); Skills cover multi-tool procedures; Souls cover disposition only.

@@ -64,7 +64,7 @@ test("a page whose stream never sends ready fails within the deadline, naming wh
     route.fulfill({ contentType: "text/html", body: "<p>조용한 화면</p>" })
   );
   const before = listeners(page);
-  // 실패의 `ms`는 실패를 낸 시한이다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#time).
+  // 실패의 `ms`는 실패를 낸 시한이다. 걸린 시간은 재지 않는다(docs/agents/CODING_STANDARDS.md#time).
   const clock = manualClock();
   const rounds = testedRoundsOn(owner, clock, "process");
   const opened = awaitedLater(openWithLiveEvents(rounds.owner, page, "/"));
@@ -90,7 +90,7 @@ test("a stream the server refuses fails at once as a socket error on its path", 
   );
   const before = listeners(page);
   // 시한까지 기다렸다면 `NO_READY`로 실패한다. `SOCKET_ERROR`로 실패했다는 것이 오류에서 바로 멈췄다는 뜻이다. 걸린 시간은
-  // 재지 않는다(CODING_STANDARDS.md#time).
+  // 재지 않는다(docs/agents/CODING_STANDARDS.md#time).
   const refused = await openWithLiveEvents(owner, page, "/").then(
     () => undefined,
     (error: unknown) => error

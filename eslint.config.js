@@ -71,6 +71,7 @@ const clockReceivers = [
 const scriptFiles = [
   `scripts/**/*.${codeFormats}`,
   `.agents/scripts/*.${codeFormats}`,
+  `.opencode/plugins/*.${codeFormats}`,
   `.agents/skills/*/scripts/*.${codeFormats}`,
   // 제품과 시험 폴더 밖에서 빌드·러너·lint를 정하는 파일.
   `*.${codeFormats}`,
