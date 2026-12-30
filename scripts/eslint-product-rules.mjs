@@ -2,7 +2,7 @@
 import { METHODS } from "node:http";
 import { existsSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import ts from "typescript";
 import {
   asyncLaunchers,
@@ -3794,6 +3794,83 @@ const noOwnExpressRoute = {
     ),
 };
 
+/** TypeScript의 DOM 선언 파일(`lib.dom.d.ts`, `lib.dom.iterable.d.ts` 등). */
+const declaresDom = (file) => basename(file).startsWith("lib.dom.");
+const namesType = (node, name) =>
+  (ts.isIdentifier(node) && node.text === name) ||
+  ts.forEachChild(node, (child) => namesType(child, name)) === true;
+/** DOM 메서드의 형 변수 가운데 매개변수에 나오지 않는 것. 실행 때 아무것도 확인하지 않고 부르는 쪽이 결과의 형을 정한다. */
+const claimedParameter = (declaration) =>
+  declaration &&
+  declaresDom(declaration.getSourceFile().fileName) &&
+  declaration.typeParameters?.find(
+    ({ name }) =>
+      !declaration.parameters.some((each) => namesType(each, name.text))
+  );
+
+/**
+ * 알려진 한계: 메서드를 형이 적힌 함수 자리에 부르지 않고 넘기는 것(`const find: (s: string) => HTMLElement | null = root.querySelector`)은
+ * 보지 못한다.
+ */
+const noClaimedElement = {
+  meta: {
+    /** @type {"problem"} */
+    type: "problem",
+    docs: {
+      description:
+        "Disallow naming the class of an element looked up in the DOM without checking it",
+      requiresTypeChecking: true,
+    },
+    schema: [],
+    messages: {
+      written:
+        "`querySelector<HTMLElement>(…)`의 형 인자는 단언(`as`)과 같아, 찾은 요소가 그 class인지 아무도 확인하지 않습니다. 형 인자를 빼고 `instanceof`로 확인한 요소만 쓰세요(화면 코드는 apps/web/src/elements.ts의 elementsOf).",
+      inferred:
+        "찾은 요소를 더 좁은 형의 자리에 바로 넣으면 그 형이 형 인자로 정해져 단언(`as`)과 같습니다. `Element`로 받아 `instanceof`로 확인한 요소만 쓰세요(화면 코드는 apps/web/src/elements.ts의 elementsOf).",
+    },
+  },
+  create(context) {
+    const services = context.sourceCode.parserServices;
+    if (!services?.program)
+      throw new NeedsTypeInformation("product/no-claimed-element");
+    const checker = services.program.getTypeChecker();
+    return {
+      "CallExpression:not([callee.type='TSInstantiationExpression'])"(node) {
+        const signature = checker.getResolvedSignature(
+          services.esTreeNodeToTSNodeMap.get(node)
+        );
+        const claimed = claimedParameter(signature?.declaration);
+        if (!claimed) return;
+        if (node.typeArguments)
+          return context.report({ node, messageId: "written" });
+        const [chosen] =
+          checker.getTypeArgumentsForResolvedSignature(signature) ?? [];
+        const unchosen = claimed.default ?? claimed.constraint;
+        if (
+          chosen &&
+          unchosen &&
+          !checker.isTypeAssignableTo(
+            checker.getTypeFromTypeNode(unchosen),
+            chosen
+          )
+        )
+          context.report({ node, messageId: "inferred" });
+      },
+      TSInstantiationExpression(node) {
+        const method = checker.getTypeAtLocation(
+          services.esTreeNodeToTSNodeMap.get(node.expression)
+        );
+        if (
+          method
+            .getCallSignatures()
+            .some(({ declaration }) => claimedParameter(declaration))
+        )
+          context.report({ node, messageId: "written" });
+      },
+    };
+  },
+};
+
 export default {
   rules: {
     "no-history-comment": noHistoryComment,
@@ -3801,6 +3878,7 @@ export default {
     "max-comment-lines": maxCommentLinesRule,
     "no-assertion-on-parsed-data": noAssertionOnParsedData,
     "no-definite-assignment": noDefiniteAssignment,
+    "no-claimed-element": noClaimedElement,
     "no-computed-in": noComputedIn,
     "no-file-url-pathname": noFileUrlPathname,
     "sync-command-timeout": syncCommandTimeout,
