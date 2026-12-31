@@ -761,6 +761,10 @@ export const artifacts = pgTable(
       "artifacts_format_check",
       sql`${t.format} in (${inList(artifactFormats)})`
     ),
+    check(
+      "artifacts_file_snapshot_check",
+      sql`(${t.file} is null) = (${t.fileBytes} is null)`
+    ),
     foreignKey({
       columns: [t.organizationId, t.taskId],
       foreignColumns: [tasks.organizationId, tasks.id],
