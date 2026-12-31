@@ -140,7 +140,7 @@ test("the command names a new file whose characters fall on a chunk boundary", (
 test("names a new JavaScript file and its error annotation", () => {
   const file = "scripts/new.mjs";
   const text =
-    "scripts/new.mjs: a new JavaScript file. Write scripts, tests and tools in TypeScript; Node runs .ts directly (CODING_STANDARDS.md).";
+    "scripts/new.mjs: a new JavaScript file. Write scripts, tests and tools in TypeScript; Node runs .ts directly (docs/agents/CODING_STANDARDS.md).";
   assert.equal(refusal(file), text);
   assert.equal(annotation(file), `::error file=${file}::${text}`);
 });

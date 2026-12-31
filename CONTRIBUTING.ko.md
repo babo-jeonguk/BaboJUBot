@@ -2,7 +2,7 @@
 
 # BaboJUBot 기여 및 개발 가이드
 
-이 문서는 BaboJUBot에 기여하는 방법, 로컬 개발 환경 구성, 데모 시나리오, 로컬 검사 및 CI 통과 기준을 안내합니다. 제품 소개와 사용자 시작 방법은 [README](README.ko.md), 현재 구현된 동작은 [현재 구현 현황](docs/current-implementation.md)을 참고하세요.
+이 문서는 BaboJUBot에 기여하는 방법, 로컬 개발 환경 구성, 데모 시나리오, 로컬 검사 및 CI 통과 기준을 안내합니다. 제품 소개와 사용자 시작 방법은 `README.ko.md`, 재시작 복구와 종료 방법은 [서버 운영](docs/operations.md)을 참고하세요.
 
 ## 기여 방법
 
@@ -13,9 +13,9 @@
   - [작업 티켓](.github/ISSUE_TEMPLATE/ticket.md)
   - [기능 명세](.github/ISSUE_TEMPLATE/spec.md)
 - **브랜치와 PR 형식:** 작업 브랜치(외부 기여자는 fork의 브랜치)에서 작업하고 `main`을 대상으로 PR을 열어 주세요. [PR 양식](.github/PULL_REQUEST_TEMPLATE.md)을 따릅니다.
-- **언어와 커밋:** 커밋 메시지, GitHub 이슈, PR 본문은 **영어**로 작성합니다. 커밋 메시지는 [커밋 규칙](docs/agents/commit-messages.md)(`<type>(<scope>): <summary>`)을 따릅니다.
-- **AI 에이전트를 활용한 기여:** AI 코딩 에이전트를 사용하는 경우에도 [AGENTS.md](AGENTS.md)와 [CODING_STANDARDS.md](CODING_STANDARDS.md)를 따르도록 안내해 주세요. 제출하는 변경을 이해하고 직접 검토·검증할 책임은 기여자에게 있습니다.
-- **품질 관문 (필수):** 모든 PR은 [CODING_STANDARDS.md](CODING_STANDARDS.md)를 준수하고 정적 분석·시험·필수 CI 검사(`ci / …`)를 통과해야 합니다:
+- **언어와 커밋:** 커밋 메시지, GitHub 이슈, PR 본문은 **영어**로 작성합니다. 커밋 메시지는 [커밋 규칙](docs/agents/public-content.md#commits-and-branches)(`<type>(<scope>): <summary>`)을 따릅니다.
+- **AI 에이전트를 활용한 기여:** AI 코딩 에이전트를 사용하는 경우에도 `AGENTS.md`와 [CODING_STANDARDS.md](docs/agents/CODING_STANDARDS.md)를 따르도록 안내해 주세요. 제출하는 변경을 이해하고 직접 검토·검증할 책임은 기여자에게 있습니다.
+- **품질 관문 (필수):** 모든 PR은 [CODING_STANDARDS.md](docs/agents/CODING_STANDARDS.md)를 준수하고 정적 분석·시험·필수 CI 검사(`ci / …`)를 통과해야 합니다:
   - `pnpm verify:changed` (바뀐 것과 관련된 로컬 시험; 모든 묶음은 CI가 돌림)
   - `pnpm lint` (`eslint-disable` 인라인 주석 금지; [개발 시작](#개발-시작) 참고)
   - `pnpm typecheck`
@@ -108,7 +108,7 @@ BABOJUBOT_PROVIDERS=opencode pnpm start # 파일 감시 없이 대시보드와 A
 - 다른 변경에서도 `gh workflow run CI --ref <branch>`(특정 커밋은 `-f sha=<40자 SHA>`)로 전체 검사를 수동 실행할 수 있습니다.
 - 표준 GitHub-hosted runner를 사용하는 공개 저장소이므로 CI 실행 시간은 무료입니다([GitHub Actions 과금 문서](https://docs.github.com/en/billing/concepts/product-billing/github-actions)).
 
-CI 판정·결과 보고 스크립트 위치는 [코드 지도: 개발 환경](docs/agents/code-map/dev-environment.md)에 정리되어 있습니다.
+CI 판정·결과 보고 스크립트 위치는 [코드 지도: 개발 환경](docs/code-map/dev-environment.md)에 정리되어 있습니다.
 
 ## 데이터베이스 및 설정
 
@@ -116,18 +116,18 @@ CI 판정·결과 보고 스크립트 위치는 [코드 지도: 개발 환경](d
 - **`BABOJUBOT_HOME`당 서버 하나 원칙:** embedded Postgres는 같은 폴더에서 두 번째 서버가 뜨는 것을 막지만, `DATABASE_URL`이나 `BABOJUBOT_EPHEMERAL_DB=1`을 쓰면 막지 않습니다. 같은 `BABOJUBOT_HOME`에 두 번째 서버를 띄우면 나중에 시작한 서버의 시작 정리가 먼저 돈 서버의 컨테이너와 프로세스 기록을 지울 수 있고, 조직 로그인 자리도 서버 간에 조율되지 않습니다.
 - 운영 환경에서는 `pnpm build` 후 `DATABASE_URL=… pnpm start`로 실행하면 서버가 API와 빌드된 대시보드를 함께 제공합니다.
 - 서버를 이름, HTTPS proxy, 주소 변환을 거쳐 열려면 `BABOJUBOT_PUBLIC_ORIGINS`에 그 출처를 `https://research.example`처럼 정확히 적습니다. 여럿이면 쉼표로 나눕니다. proxy는 원래 `Host`를 그대로 넘겨야 합니다. 이 컴퓨터의 이름(`localhost` 등), 서버가 듣는 주소, 여기에 적은 출처가 아닌 곳에서 온 요청은 거절합니다.
-- 그 밖의 서버 환경 변수(`PORT`, `HOST`, `EMBEDDED_POSTGRES_PORT`, `BABOJUBOT_SHUTDOWN_TIMEOUT_MS`, `BABOJUBOT_FAKE_PROVIDERS`)는 [`apps/server/src/main.ts`](apps/server/src/main.ts) 상단에 정리되어 있습니다. 서버 종료와 데이터 폴더 동작은 [현재 구현 현황](docs/current-implementation.md#server-shutdown-and-data-directory)을, 기술 스택은 [ADR-0004](docs/adr/0004-paperclip-aligned-stack.md)를 따릅니다.
+- 그 밖의 서버 환경 변수(`PORT`, `HOST`, `EMBEDDED_POSTGRES_PORT`, `BABOJUBOT_SHUTDOWN_TIMEOUT_MS`, `BABOJUBOT_FAKE_PROVIDERS`)는 [`apps/server/src/main.ts`](apps/server/src/main.ts) 상단에 정리되어 있습니다. 서버 종료와 데이터 폴더 동작은 [서버 운영](docs/operations.md#server-shutdown-and-data-directory)을, 기술 스택은 [ADR-0004](docs/adr/0004-paperclip-aligned-stack.md)를 따릅니다.
 
 ## 검증 기준
 
 - 검사 시점·완료 기준·결과 재사용: [검증 기준](docs/agents/verification.md)
-- 제품 코드·시험·CI 작성 규칙: [CODING_STANDARDS.md](CODING_STANDARDS.md)
+- 제품 코드·시험·CI 작성 규칙: [CODING_STANDARDS.md](docs/agents/CODING_STANDARDS.md)
 
 ## 문서
 
-- 기능·구조·용어·개발 운영 문서는 [문서 지도](docs/README.md)에서 질문별로 찾을 수 있습니다.
-- 패키지별 책임: [전체 구조](docs/architecture.md#package-layout)
-- 코드 및 테스트 위치: [코드 지도](docs/agents/code-map.md)
+- 문서별 담당 범위는 [문서 작성 규칙](docs/agents/documentation.md)에서 확인합니다.
+- 패키지별 책임: [패키지 구성](docs/packages.md#package-layout)
+- 코드 및 테스트 위치: [코드 지도](docs/code-map/README.md)
 - 실제 실행 인스턴스의 파일·기억·실험 결과는 `BABOJUBOT_HOME`(기본값은 저장소의 Git 제외 로컬 데이터 폴더) 아래 또는 설정된 외부 저장소에 저장되며, 최종 저장 방식은 후속 이슈에서 결정합니다.
 
 ## 라이선스 및 외부 코드 참고

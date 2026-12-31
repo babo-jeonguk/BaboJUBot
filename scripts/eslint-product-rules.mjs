@@ -647,7 +647,7 @@ const noChainedSettled = {
     schema: [],
     messages: {
       chained:
-        "settled의 인자에서 {{how}} 다음 일을 잇습니다. settled는 실패를 받지 않으므로 이은 일의 실패도 원인 없이 버려집니다. 화면의 저장 성공 뒤 일은 mutate의 onSuccess로, 실패해도 이어갈 일은 continueAfterFailure로 원인을 남기고, 정리는 그 실패가 결과를 기다리는 쪽에 닿게 정리를 붙인 promise를 돌려주세요(CODING_STANDARDS.md#product-code).",
+        "settled의 인자에서 {{how}} 다음 일을 잇습니다. settled는 실패를 받지 않으므로 이은 일의 실패도 원인 없이 버려집니다. 화면의 저장 성공 뒤 일은 mutate의 onSuccess로, 실패해도 이어갈 일은 continueAfterFailure로 원인을 남기고, 정리는 그 실패가 결과를 기다리는 쪽에 닿게 정리를 붙인 promise를 돌려주세요(docs/agents/CODING_STANDARDS.md#product-code).",
     },
   },
   create(context) {
@@ -1610,7 +1610,7 @@ const boundedCommand = {
  * 입구가 아닌 안쪽 파일은 이 규칙이 보지 않는다(다른 패키지 안쪽과 내보내지 않은 하위 경로는 product/package-entry-only가 본다).
  */
 const importScopeAlternatives =
-  "프로세스 띄우기·끄기와 짧은 명령은 @babojubot/process(launchTree·runTree·runCommand·readCommand), 시험의 정리 도움은 @babojubot/process/test-cleanup·/remove-folder·/lifelines·/testing에 있습니다. 서버와 함께 죽은 실행의 정리와 부팅을 읽는 입구(@babojubot/process/recovery)는 runtime의 재시작 복구만 씁니다. 다른 곳은 띄울 때 launchTree가 돌려준 stop()으로 끕니다(docs/architecture.md 패키지 구성).";
+  "프로세스 띄우기·끄기와 짧은 명령은 @babojubot/process(launchTree·runTree·runCommand·readCommand), 시험의 정리 도움은 @babojubot/process/test-cleanup·/remove-folder·/lifelines·/testing에 있습니다. 서버와 함께 죽은 실행의 정리와 부팅을 읽는 입구(@babojubot/process/recovery)는 runtime의 재시작 복구만 씁니다. 다른 곳은 띄울 때 launchTree가 돌려준 stop()으로 끕니다(docs/packages.md 패키지 구성).";
 const packageImportScope = {
   meta: {
     /** @type {"problem"} */
@@ -1685,9 +1685,9 @@ const packageEntryOnly = {
     schema: [],
     messages: {
       relative:
-        "{{source}}: 다른 패키지({{name}})의 폴더 안을 상대 경로로 가져옵니다. 그 패키지 안을 바꿀 때 함께 깨지고, 패키지 경계를 넘는 모양이 퍼집니다. 패키지 이름으로 그 package.json exports의 입구({{entries}})에서 가져오세요. 필요한 것이 입구에 없으면 그 패키지 exports에 의미 있는 입구를 더합니다(시험 전용이면 시험 입구로). docs/architecture.md 패키지 구성",
+        "{{source}}: 다른 패키지({{name}})의 폴더 안을 상대 경로로 가져옵니다. 그 패키지 안을 바꿀 때 함께 깨지고, 패키지 경계를 넘는 모양이 퍼집니다. 패키지 이름으로 그 package.json exports의 입구({{entries}})에서 가져오세요. 필요한 것이 입구에 없으면 그 패키지 exports에 의미 있는 입구를 더합니다(시험 전용이면 시험 입구로). docs/packages.md 패키지 구성",
       unexported:
-        "{{source}}: {{name}}이 package.json exports로 내보내지 않은 하위 경로입니다. 내보낸 입구({{entries}})에서 가져오세요. 필요한 것이 입구에 없으면 그 패키지 exports에 의미 있는 입구를 더합니다(시험 전용이면 시험 입구로). docs/architecture.md 패키지 구성",
+        "{{source}}: {{name}}이 package.json exports로 내보내지 않은 하위 경로입니다. 내보낸 입구({{entries}})에서 가져오세요. 필요한 것이 입구에 없으면 그 패키지 exports에 의미 있는 입구를 더합니다(시험 전용이면 시험 입구로). docs/packages.md 패키지 구성",
     },
   },
   create(context) {
@@ -3375,7 +3375,7 @@ const noFoldedUnionBranch = {
   },
 };
 
-const commentGuide = "(CODING_STANDARDS.md#comments)";
+const commentGuide = "(docs/agents/CODING_STANDARDS.md#comments)";
 // lint·TypeScript·시험 러너·번들러가 읽는 지시 주석. 주석 모양 규칙은 이것을 보지 않는다.
 const directiveComment =
   /^\s*(eslint|globals? |exported |@ts-|[vc]8 ignore|istanbul |prettier-ignore|@vitest-environment|\/ *<|[@#]__PURE__)/;

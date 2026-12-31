@@ -113,7 +113,7 @@ function checkProject() {
     ".gitignore",
     "AGENTS.md",
     "GLOSSARY.md",
-    "docs/features.md",
+    "docs/operations.md",
   ];
   for (const location of required)
     if (!fs.existsSync(path.join(root, location)))

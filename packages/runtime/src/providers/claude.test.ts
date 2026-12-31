@@ -1039,7 +1039,7 @@ it("cancels a run that is waiting for a background command", async () => {
     "PROVIDER_EXECUTE"
   );
   // 백그라운드 명령을 기다리는 중에 취소했다. 그 명령은 끝나지 않으므로 취소가 기다림을 끊지 않았다면 실행이 끝나지 않고
-  // 시험 시한에 걸린다. 걸린 시간은 재지 않는다(CODING_STANDARDS.md#time).
+  // 시험 시한에 걸린다. 걸린 시간은 재지 않는다(docs/agents/CODING_STANDARDS.md#time).
   expect(await activities.progress()).toContain(
     "백그라운드 작업이 끝나기를 기다립니다."
   );

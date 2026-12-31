@@ -97,6 +97,12 @@ The **Isolated execution** switch (off by default) runs each real-model run insi
 
 ---
 
+### Working with your team
+
+Use **＋ 새 대화** to start another thread with the Lead. The first message saves the thread. To contact a Worker, leave a comment on their Task. You can edit or remove a queued message before the Agent receives it. If a Run ends while you steer it, delivery alone cannot guarantee that the model used the message.
+
+When the evidence falls short, request a revision in the Inbox. The Lead receives your feedback and can submit a new result. Earlier submissions remain available for comparison.
+
 ## Support & Current Scope
 
 - **Platforms**: Real-model runs have been verified on **Linux**. **macOS** and **Windows** are covered by automated CI checks only.

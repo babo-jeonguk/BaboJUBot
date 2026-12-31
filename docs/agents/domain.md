@@ -2,6 +2,10 @@
 
 Repository-specific rules for [GLOSSARY.md](../../GLOSSARY.md) and [docs/adr/](../adr/). For glossary/ADR formats and modeling workflow, use the `domain-modeling` skill.
 
+## Before exploring
+
+Read the root glossary and the ADRs governing the area. Name any ADR a proposal would reopen and explain why.
+
 ## Terminology
 
 - Use canonical terms from `GLOSSARY.md` across issues, code, tests, contracts, docs, and reports, avoiding `_Avoid_` synonyms.

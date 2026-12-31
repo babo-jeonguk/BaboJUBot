@@ -119,7 +119,7 @@ export function checkComments(
   };
 }
 
-const guide = "See CODING_STANDARDS.md#comments.";
+const guide = "See docs/agents/CODING_STANDARDS.md#comments.";
 
 function problemMessage(problem: Problem): string {
   switch (problem.kind) {

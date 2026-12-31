@@ -2,7 +2,7 @@ import { attemptEach } from "@babojubot/contracts";
 import { diagnostic } from "@babojubot/contracts/diagnostic";
 import type { Clock } from "@babojubot/process";
 
-/** 끄기를 시작한 때부터 프로세스가 끝날 때까지의 시한. 지난 뒤의 내장 Postgres: docs/current-implementation.md#server-shutdown-and-data-directory. */
+/** 끄기를 시작한 때부터 프로세스가 끝날 때까지의 시한. 지난 뒤의 내장 Postgres: docs/operations.md#server-shutdown-and-data-directory. */
 export const defaultShutdownDeadlineMs = 30_000;
 
 /** 서버는 시작 중에 멈추라고 했으면 없다. */

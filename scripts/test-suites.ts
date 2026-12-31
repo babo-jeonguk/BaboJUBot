@@ -209,7 +209,6 @@ export const testSuites: TestSuite[] = [
       ".agents/scripts/worker-permissions.test.ts",
       ".agents/scripts/worker-run.test.ts",
       ".agents/scripts/worker-summary.test.ts",
-      ".agents/skills/reference-first/scripts/mock-llm.test.ts",
     ],
   },
   {
@@ -219,8 +218,10 @@ export const testSuites: TestSuite[] = [
     owner: { test: true, suite: false },
     files: [
       "scripts/check-project.test.mjs",
+      "scripts/protect-documents.test.ts",
       "scripts/check-code-map.test.mjs",
       "scripts/document-links.test.ts",
+      "scripts/document-navigation.test.ts",
       "scripts/package-exports.test.ts",
       "scripts/markdown.test.ts",
       "scripts/boot-check-overview.test.ts",

@@ -86,7 +86,7 @@ async function createFixture(owner) {
   fs.writeFileSync(path.join(fixture, "AGENTS.md"), "# AGENTS\n");
   fs.writeFileSync(path.join(fixture, "GLOSSARY.md"), "# GLOSSARY\n");
   fs.mkdirSync(path.join(fixture, "docs"), { recursive: true });
-  fs.writeFileSync(path.join(fixture, "docs/features.md"), "# Features\n");
+  fs.writeFileSync(path.join(fixture, "docs/operations.md"), "# Operations\n");
   return fixture;
 }
 
@@ -205,38 +205,42 @@ ownedTest(
     const fixture = await createFixture(owner);
     gitRepository(fixture);
     fs.writeFileSync(
-      path.join(fixture, "docs/features.md"),
-      "# Features\n\n## Saved Runs\n\n[위](#features) [절](features.md#saved-runs)\n"
+      path.join(fixture, "docs/operations.md"),
+      "# Operations\n\n## Saved Runs\n\n[위](#operations) [절](operations.md#saved-runs)\n"
     );
     fs.writeFileSync(
       path.join(fixture, "code.ts"),
-      "// docs/features.md#saved-runs, docs/features.md의 차례, docs/features.md.\n// docs/features.md#saved-runs.\nexport const text = 'docs/gone.md#gone';\n"
+      "// docs/operations.md#saved-runs, docs/operations.md의 차례, docs/operations.md.\n// docs/operations.md#saved-runs.\nexport const text = 'docs/gone.md#gone';\n"
     );
     await runChecker(owner, fixture, 4);
 
     const section = "BROKEN_SECTION_LINK";
     /** @type {{ file: string, link: string, url?: string, code: "BROKEN_SECTION_LINK" | "SECTION_BY_TITLE" | "BROKEN_LOCAL_LINK" }[]} */
     const cases = [
-      { file: "code.ts", link: "docs/features.md#gone", code: section },
-      { file: "code.ts", link: "docs/features.md#saved-runs의", code: section },
+      { file: "code.ts", link: "docs/operations.md#gone", code: section },
       {
         file: "code.ts",
-        link: "docs/features.md#saved-runs%2Dgone",
+        link: "docs/operations.md#saved-runs의",
         code: section,
       },
-      { file: "code.ts", link: "docs/features.md#%EA%B0%80", code: section },
-      { file: "code.ts", link: "docs/features.md#", code: section },
       {
         file: "code.ts",
-        link: "docs/features.md › Saved Runs",
-        url: "docs/features.md",
+        link: "docs/operations.md#saved-runs%2Dgone",
+        code: section,
+      },
+      { file: "code.ts", link: "docs/operations.md#%EA%B0%80", code: section },
+      { file: "code.ts", link: "docs/operations.md#", code: section },
+      {
+        file: "code.ts",
+        link: "docs/operations.md › Saved Runs",
+        url: "docs/operations.md",
         code: "SECTION_BY_TITLE",
       },
       { file: "code.ts", link: "docs/gone.md", code: "BROKEN_LOCAL_LINK" },
-      { file: "run.sh", link: "docs/features.md#gone", code: section },
-      { file: "a.md", link: "docs/features.md#gone", code: section },
+      { file: "run.sh", link: "docs/operations.md#gone", code: section },
+      { file: "a.md", link: "docs/operations.md#gone", code: section },
       { file: "b.md", link: "#gone", code: section },
-      { file: "c.md", link: "docs/features.md#saved-runs을", code: section },
+      { file: "c.md", link: "docs/operations.md#saved-runs을", code: section },
     ];
     /** @type {Record<string, (link: string) => string>} */
     const written = {
@@ -339,7 +343,7 @@ ownedTest(
         first: { code: "BROKEN_SECTION_LINK", line: 1, url: "#gone" },
       },
       {
-        text: "[fine](./features.md)\n\n[missing](./missing.md)\n\n[outside](../..)\n",
+        text: "[fine](./operations.md)\n\n[missing](./missing.md)\n\n[outside](../..)\n",
         first: { code: "BROKEN_LOCAL_LINK", line: 3, url: "./missing.md" },
       },
       {
@@ -370,7 +374,7 @@ ownedTest(
     const fixture = await createFixture(owner);
     fs.writeFileSync(
       path.join(fixture, "docs/links.md"),
-      "[a](../AGENTS.md)\n\n[b](../GLOSSARY.md)\n\n[c](./features.md)\n"
+      "[a](../AGENTS.md)\n\n[b](../GLOSSARY.md)\n\n[c](./operations.md)\n"
     );
     gitRepository(fixture).add();
     const trace = path.join(fixture, ".git/trace.txt");

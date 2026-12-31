@@ -225,7 +225,7 @@ test("every restricted syntax entry has its own message and is what the config a
     ].map(placeWith(testEntries)),
     ...[
       ...scriptPlaces,
-      ".agents/skills/reference-first/scripts/lint-sample.mjs",
+      ".agents/skills/example-skill/scripts/lint-sample.mjs",
       "apps/server/src/lint-sample.ts",
       "apps/server/src/after-commit.ts",
       "apps/server/src/dispatcher.ts",
@@ -276,7 +276,7 @@ for (const [shape, code] of Object.entries(folderRemovals))
   test(`a script may not remove a folder by ${shape}`, async () => {
     for (const place of [
       ...scriptPlaces,
-      ".agents/skills/reference-first/scripts/lint-sample.mjs",
+      ".agents/skills/example-skill/scripts/lint-sample.mjs",
     ])
       await reportedAs(code, place, removalRules, [removalOf("raw")], place);
   });
@@ -526,7 +526,7 @@ const commentPlaces = [
   "scripts/test-fixtures/lint-sample.mjs",
   ".agents/scripts/lint-sample.ts",
   ".agents/scripts/lint-sample.test.ts",
-  ".agents/skills/reference-first/scripts/lint-sample.ts",
+  ".agents/skills/example-skill/scripts/lint-sample.ts",
   "lint-sample.config.js",
   "docker/runner/lint-sample.mjs",
   "a-folder-added-later/src/lint-sample.ts",

@@ -213,11 +213,11 @@ test("every code file that is not a test gets the failure and asserted type rule
 /** 타입 정보는 디스크에 있는 파일만 받으므로 설정의 스크립트 glob마다 실제 파일 하나씩 본다. */
 const scriptsOnDisk = [
   ".agents/scripts/worker-run.ts",
+  ".opencode/plugins/protect-documents.ts",
   "scripts/test-suites.ts",
   "scripts/provider-smoke.mjs",
   "scripts/live/chaos-interrupt.ts",
   "scripts/live/chaos-run.mjs",
-  ".agents/skills/reference-first/scripts/mock-llm.ts",
 ];
 async function missingOnDisk(rules) {
   const gaps = [];

@@ -27,7 +27,7 @@
     "lint": "eslint .",
     "lint:unreached-code": "node scripts/check-unreached-code.ts",
     "check": "pnpm run check:docs && pnpm run check:comments && pnpm run check:mock-loads && pnpm run check:rules && pnpm run check:agents && pnpm run check:scripts",
-    "check:docs": "node scripts/check-project.mjs && node scripts/check-code-map.mjs",
+    "check:docs": "node scripts/check-project.mjs && node scripts/document-navigation.ts && node scripts/check-code-map.mjs",
     "check:comments": "node scripts/check-comments.ts",
     "check:mock-loads": "node scripts/check-mock-loads.ts",
     "check:rules": "node scripts/run-node-tests.mjs check-rules",

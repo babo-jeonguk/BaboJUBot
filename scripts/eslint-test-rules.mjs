@@ -1605,7 +1605,7 @@ const noHistoryTitle = {
     schema: [repositoryOption],
     messages: {
       history:
-        "시험·묶음·단계 제목에 작업 이력(이슈·PR 번호, 회차)이 있습니다. 제목은 그 시험이 지키는 동작을 말하게 하고 이력은 git과 PR에 남기세요. 다른 저장소의 이슈는 `owner/repo#번호`로 적습니다(CODING_STANDARDS.md#comments).",
+        "시험·묶음·단계 제목에 작업 이력(이슈·PR 번호, 회차)이 있습니다. 제목은 그 시험이 지키는 동작을 말하게 하고 이력은 git과 PR에 남기세요. 다른 저장소의 이슈는 `owner/repo#번호`로 적습니다(docs/agents/CODING_STANDARDS.md#comments).",
     },
   },
   create(context) {

@@ -1,6 +1,6 @@
 # Real Provider Connections
 
-By default, the server registers only the fake Provider connection. Register real CLI connections by prefixing the server command with `BABOJUBOT_PROVIDERS=claude,codex,opencode,antigravity,kiro,grok,cursor`. For real-model research, build first (`pnpm build`) and run `BABOJUBOT_PROVIDERS=… pnpm start`—use `pnpm dev` only for quick checks because file changes restart the server and interrupt active Runs ([Development vs. Long-Running Research](../CONTRIBUTING.md#development-vs-long-running-research)).
+By default, the server registers only the fake Provider connection. Register real CLI connections by prefixing the server command with `BABOJUBOT_PROVIDERS=claude,codex,opencode,antigravity,kiro,grok,cursor`. For real-model research, build first (`pnpm build`) and run `BABOJUBOT_PROVIDERS=… pnpm start`—use `pnpm dev` only for quick checks because file changes restart the server and interrupt active Runs.
 
 Use aliases such as `claude:work` to register separate account connections of the same CLI with isolated product folders. Select and save active connections in Global Settings. The Owner installs CLIs and performs product logins; real model calls consume subscription quota or billed usage.
 
@@ -303,7 +303,7 @@ Rust Supervisor (own session; does NOT carry BABOJUBOT_PROCESS_LEASE)
 
 ### Notices for What Is Left
 
-One in-memory list per server process (`cleanup-list.ts`) holds what a person must settle. Screen behavior is in [current-implementation.md](current-implementation.md#what-is-left-to-settle).
+One in-memory list per server process (`cleanup-list.ts`) holds what a person must settle.
 
 - **What is listed:** Programs confirmed to be an ended Run's, a Supervisor that cannot be used, process records in the states the [Restart recovery table](#run-launch-cancellation-recovery-and-background-tasks) names, and containers of earlier Runs that could not be removed. Programs that only *may* be a Run's are logged, not listed.
 - **What a recheck does:** It checks every entry again; that table says how for records and Runs. An entry leaves once it is settled, or once no program confirmed to be the Run's is left. In the second case the record stays and later rechecks still include it. A recheck that could not look keeps the entry as it was. Notices never block a new Run.

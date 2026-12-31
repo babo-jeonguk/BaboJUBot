@@ -7,7 +7,7 @@ Defines when to run checks, completion gates, and when prior check results may b
 - **During implementation and review fixes:** Run targeted tests and affected package typechecks (`typecheck:test` for test code, `typecheck:src` for product code, `typecheck` for both). Include callers for shared changes, widen scope when impact is unclear, or run `pnpm verify:changed` to select scope automatically.
 - **Worker handoff:** The worker passes its brief's test, typecheck, and lint commands and runs `pnpm verify:changed --base <test-commit>` immediately before reporting. At acceptance, the parent re-runs the slice's core tests and `pnpm verify:changed --base <test-commit>` (typecheck may be reused if run after the last code edit). Expand parent verification whenever evidence is thin or changes touch permissions, state transitions, or shared contracts.
 - **Before push:** Pass `pnpm verify:changed`. It checks what changed since the last commit it fully passed in this worktree (or since the merge-base with `origin/main`), runs only the tests related to those changes inside their own packages, and names the suites and files it leaves to CI.
-- **After push:** CI and the external review run at the same time. Merge only after every required CI check passes and the review approves.
+- **After push:** Merge only after every required CI check passes and the reviewed head has no unresolved findings or conversations.
 - **After local review convergence:** Confirm formatting with only commit-intended changes present, then run [Completion Checks](#completion-checks).
 - **E2E concurrency:** Playwright E2E uses fixed ports (`3199`/`5199`), so run E2E in one worktree at a time.
 

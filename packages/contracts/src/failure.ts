@@ -1,4 +1,4 @@
-// 화면도 쓰므로 Node 기능에 기대지 않는다. 함수를 고르는 기준은 CODING_STANDARDS.md#product-code.
+// 화면도 쓰므로 Node 기능에 기대지 않는다. 함수를 고르는 기준은 docs/agents/CODING_STANDARDS.md#product-code.
 
 export function hasErrorCode(...codes: string[]): (error: unknown) => boolean {
   const wanted = new Set(codes);

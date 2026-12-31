@@ -17,7 +17,7 @@ const run = (input, args = []) =>
   });
 
 test("runs nothing but the document check for Markdown-only changes", () => {
-  assert.deepEqual(classify(["README.md", "docs/current-implementation.md"]), {
+  assert.deepEqual(classify(["README.md", "docs/operations.md"]), {
     code: false,
     files: false,
   });
