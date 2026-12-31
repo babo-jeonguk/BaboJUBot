@@ -64,7 +64,7 @@ create_workspace(isolation: "worktree", mode: "checkout-branch", branch: "<exist
 Before you do one of these, on your own or because a document sends you to it, read its document and follow it. Where a document and a skill differ, follow the document.
 
 - Design a change, research a question, or run an experiment → [workflow-design](docs/agents/workflow-design.md)
-- Implement a change → [workflow-implementation](docs/agents/workflow-implementation.md)
+- Implement a change or check a code worker’s brief or result → [workflow-implementation](docs/agents/workflow-implementation.md)
 - Review a change or answer findings → [workflow-review](docs/agents/workflow-review.md)
 - Open, merge, or clean up after a pull request → [workflow-pull-request](docs/agents/workflow-pull-request.md)
 - Explore the code or name a domain concept → [domain](docs/agents/domain.md)
@@ -78,7 +78,6 @@ Before you do one of these, on your own or because a document sends you to it, r
 - Trace a symptom or locate tests → [code map](docs/code-map/README.md)
 - Configure Providers, isolation, auth relay, or live tests → [providers](docs/providers.md)
 - Write or judge code and tests → [coding standards](docs/agents/CODING_STANDARDS.md)
-- Check a code worker’s brief, permissions or result → [worker](docs/agents/worker.md)
 - Investigate startup recovery or shutdown → [operations](docs/operations.md)
 - Edit library assets → [research harness](harness/README.md)
 

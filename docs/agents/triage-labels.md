@@ -1,19 +1,36 @@
 # Triage Labels
 
-The repository's GitHub labels match the canonical role names in `mattpocock/skills`. Apply one `category` label and one `state` label to every issue.
+Apply exactly one category and one state to each triaged issue. Replace a template default when the issue fits another category.
 
-| Group | Label | Meaning |
-| --- | --- | --- |
-| category | `bug` | Broken behavior |
-| category | `enhancement` | New capability or improvement |
-| state | `needs-triage` | Awaiting maintainer evaluation |
-| state | `needs-info` | Awaiting more details from reporter |
-| state | `ready-for-agent` | Specified clearly enough for AFK agent implementation |
-| state | `ready-for-human` | Requires human implementation |
-| state | `wontfix` | Declined |
+## Category
 
-Optional labels (`priority:*`, `research-required`, `foundation`, `feature`, `orchestration`, `research-harness`, `wayfinder:*`, and GitHub defaults) supplement rather than replace `category` and `state`.
+| Label | Meaning |
+| --- | --- |
+| `bug` | Broken behavior or a regression |
+| `enhancement` | A new capability or an improvement to existing behavior |
+| `refactor` | Internal restructuring without an intended behavior change |
+| `documentation` | Documentation, templates, or contributor guidance |
+| `research` | Investigation, evidence gathering, or a comparison that precedes a decision |
+| `maintenance` | Repository upkeep, tooling, dependencies, or CI |
+
+Choose the most specific category or split independent outcomes into separate issues. When the triage skill branches on bug versus enhancement, use its enhancement procedure for all five non-bug categories. Keep the chosen category on GitHub.
+
+## State
+
+| Label | Meaning |
+| --- | --- |
+| `needs-triage` | Maintainer needs to evaluate this issue |
+| `needs-info` | Waiting on the reporter for more information |
+| `ready-for-agent` | Fully specified and ready for an AFK agent |
+| `ready-for-human` | Requires human implementation or judgment |
+| `wontfix` | Will not be actioned |
+
+When a skill names a triage role, use the matching label string from this table.
 
 Before moving a `bug` to `ready-for-agent`, record three items in the issue or Agent Brief: the boundary to fix, expected behavior per input/state, and the target platforms to verify.
 
-For `gh` label commands, see [issue-tracker.md](issue-tracker.md).
+## Added by this project
+
+Use `priority:*`, `foundation`, `feature`, `orchestration`, `research-harness`, `wayfinder:*` and GitHub contributor labels as optional context. Use `research-required` when another kind of work needs investigation first. Use the `research` category when the investigation itself is the deliverable.
+
+For issue operations, see [issue-tracker.md](issue-tracker.md).

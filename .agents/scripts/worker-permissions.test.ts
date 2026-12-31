@@ -1,5 +1,5 @@
-// The code worker may not edit tests (docs/agents/worker.md). Its permission file is not code, so it cannot import the
-// test scope (scripts/test-files.mjs); this test keeps the denied files in line with it.
+// The worker permission file cannot import the test scope from scripts/test-files.mjs.
+// Keep its denied files in sync with that scope.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

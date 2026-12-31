@@ -24,7 +24,6 @@ CONTRIBUTING.md                         | Contributors set up the workspace and 
 docs/agents/workflow-*.md               | Maintainers follow one procedure per stage
 docs/agents/*.md                        | Agents consult the guide for a specific task
 docs/agents/issue-tracker.md            | Maintainers manage issue dependencies and state
-docs/agents/worker.md                   | Maintainers delegate and check a code change
 docs/agents/verification.md             | Maintainers select checks and assess evidence
 docs/agents/public-content.md           | Authors prepare public changes and GitHub posts
 docs/agents/documentation.md            | Authors locate the owner of each topic
