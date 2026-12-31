@@ -1,4 +1,4 @@
-// 지도 쓰는 규칙은 docs/code-map/README.md#maintenance-rules 에, 표기마다의 판정은 scripts/check-code-map.test.mjs의 시험 제목에 있다.
+// 지도 쓰는 규칙은 docs/agents/documentation.md#code-map 에, 표기마다의 판정은 scripts/check-code-map.test.mjs의 시험 제목에 있다.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";

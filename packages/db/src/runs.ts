@@ -401,7 +401,7 @@ export async function endRunBeforeModel(
   });
 }
 
-/** 실행 시도를 돌리는 서버 프로세스가 하나라는 전제다(docs/architecture/architecture.md). worker를 나누면 프로세스별 소유 기록이 필요하다. */
+/** 실행 시도를 돌리는 서버 프로세스가 하나라는 전제다(docs/packages.md). worker를 나누면 프로세스별 소유 기록이 필요하다. */
 export async function recoverInterruptedRuns(
   db: Database,
   source: Pick<RecordSource, "now">

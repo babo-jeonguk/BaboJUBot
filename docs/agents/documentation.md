@@ -12,27 +12,42 @@ What do you have to write down?
 └─ anything else ────────────────────────────> the document below that owns it
 ```
 
-Each line names a document, its reader, and what it owns.
+Link only to documents on lower rows. A document may link to its own sections. Use the document that sends readers here to point to a higher-level topic. Mentioning a filename in backticks creates no link.
 
-```text
-│ README.md                          product users: what the product does today, how to install and use it
-│ CLAUDE.md                          Claude Code: the import of AGENTS.md, nothing else
-│ AGENTS.md                          agents, every session: what every task needs, and when to read the rest
-│ CONTRIBUTING.md                    outside contributors: from reporting a problem to a merged pull request
-│ docs/agents/*.md                   agents and maintainers, for one kind of task: one procedure or rule set per file
-│ docs/code-map/                     maintainers: task and symptom entrypoints and tests
-│ docs/providers.md                  operators: Provider setup, isolation and live checks
-│ docs/operations.md                 operators: shutdown, recovery and limits
-│ harness/README.md                  harness authors: library and instruction conventions
-│ docs/architecture/architecture.md  anyone learning the system: its modules and which ones connect
-│ docs/architecture/<module>.md      the same readers: one module, as seen from outside it
-│ docs/adr/                          anyone reopening a decision: what was decided and why
-▼ GLOSSARY.md                        the same readers: each term of one context, its meaning, and the synonyms to avoid
+`pnpm check:docs` reads the order below. An exact path takes precedence. Otherwise the first matching pattern sets the row. Each translation shares its original's row. Only the language switches in README and CONTRIBUTING and the historical references between ADR-0003 and ADR-0005 may link both ways.
+
+```text navigation
+README.md                               | Users start here and learn what the product does
+CLAUDE.md                               | Claude Code imports AGENTS.md
+AGENTS.md                               | Agents find the rules and entry points for each task
+CONTRIBUTING.md                         | Contributors set up the workspace and submit changes
+docs/agents/workflow-*.md               | Maintainers follow one procedure per stage
+docs/agents/*.md                        | Agents consult the guide for a specific task
+docs/agents/issue-tracker.md            | Maintainers manage issue dependencies and state
+docs/agents/worker.md                   | Maintainers delegate and check a code change
+docs/agents/verification.md             | Maintainers select checks and assess evidence
+docs/agents/public-content.md           | Authors prepare public changes and GitHub posts
+docs/agents/documentation.md            | Authors locate the owner of each topic
+docs/code-map/README.md                 | Developers route a symptom to an area
+docs/code-map/runs-and-conversations.md | Developers follow Runs into approval and Provider code
+docs/code-map/*.md                      | Developers locate code and tests for an area
+docs/code-map/shared-path.md            | Developers trace changes across boundaries
+docs/code-map/dev-environment.md        | Developers locate tools and test infrastructure
+harness/README.md                       | Authors maintain research instructions
+docs/architecture/architecture.md       | Readers identify modules and their connections
+docs/architecture/*.md                  | Readers look up one module's contracts
+docs/packages.md                        | Developers check package boundaries and entry points
+docs/operations.md                      | Operators handle shutdown and recovery
+docs/providers.md                       | Operators configure Providers, isolation and live checks
+docs/adr/*.md                           | Maintainers revisit recorded decisions
+GLOSSARY.md                             | Everyone uses the same domain terms
+.github/**/*.md                         | Contributors fill in issue and PR templates
+.opencode/**/*.md                       | OpenCode loads development worker definitions
+harness/**/*.md                         | Research Agents read their instructions
+packages/**/*.md                        | Package maintainers use local reference material
 ```
 
-Keep navigation acyclic. Link from a workflow to its guides and from a guide to a more specific reference. Treat a pair of translations as one document. Preserve historical ADR cross-references. When the fact belongs to a higher line, leave it out. If the reader could miss it, link it from the document that sends them here. A name in backticks is not a link.
-
-When no document owns a topic, add `docs/<topic>.md` and link it from the document that should send readers there. When a topic is gone, delete its document and the links to it.
+Make each page under `docs/` reachable from README, AGENTS or CLAUDE through actual Markdown links. Link to a directory to open its README. When introducing a topic, give it a path in this order and link it from the page where readers need it. Delete obsolete pages and their inbound links together.
 
 ## How to write it
 
@@ -50,6 +65,18 @@ When no document owns a topic, add `docs/<topic>.md` and link it from the docume
 
 **docs/agents/**: write these with `mattpocock-skills:/writing-for-agents`. `docs/agents/CODING_STANDARDS.md` holds only principles that code design, lint, and typecheck cannot enforce. A specific banned pattern goes to the linter.
 
+### Code Map
+
+Use [the index](../code-map/README.md) to route a task or symptom to one area. Add an area file and index entry together when its code exists.
+
+- Give each task or symptom one row in a `Task / Symptom → Entrypoints → Tests` table. Record locations only. Keep behavior and exceptions in the owning module and tests, and design decisions in ADRs.
+- Identify each file unambiguously. Put symbols on the same line as their defining file. Name test files or suite titles in the Tests column. Reserve backticks for identifiers, paths, commands and literals.
+- For work crossing module boundaries, end the area file with a Flow Path in a fenced `text` block. Trace the entrypoints in call order.
+- Update rows and paths in the same PR that adds, moves, renames or removes files, symbols or tests. Leave the map alone when only behavior changes.
+- Run `pnpm check:docs` to check file references, symbols, test titles, package exports and pnpm scripts. Check fenced flow paths manually because the checker skips code blocks.
+
+### Architecture
+
 **docs/architecture/architecture.md**: one table row per module, `| [Module](module.md) | What it is responsible for, in one sentence |`, and one ASCII graph with an unlabelled arrow from sender to receiver. The sender's document says what it sends:
 
 ```markdown
@@ -64,8 +91,10 @@ When no document owns a topic, add `docs/<topic>.md` and link it from the docume
 - **Receiving module**: what this module sends to it.
 ```
 
+### Decisions and terminology
+
 **docs/adr/, GLOSSARY.md**: use `mattpocock-skills:/domain-modeling`, which owns their formats and the conditions for adding an entry.
 
 ## Done
 
-Update code-map entries for changed locations. `pnpm check:docs` passes, and a search of the documents for each name or behavior you changed finds no statement that is now wrong. ADRs are history and keep their original text.
+`pnpm check:docs` passes, and a search of the documents for each name or behavior you changed finds no statement that is now wrong. ADRs are history and keep their original text.

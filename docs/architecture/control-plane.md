@@ -132,7 +132,7 @@ The Control Plane snapshots file Artifacts before settlement. Result Submissions
 
 ### Execution Intent Write Pipeline
 
-Every write tool call passes through a single server write pipeline—neither HTTP nor MCP assembles these steps:
+HTTP and MCP send write calls through one server pipeline. Each accepted call has one `Execution Intent` in `tool_operations`.
 
 ```text
 Tool Write Call (HTTP / MCP)
@@ -144,7 +144,7 @@ Tool Write Call (HTTP / MCP)
 [2. Off-lock Prep]  Prepare external source outside DB locks (e.g., Artifact file read)
         |
         v
-[3. Accept]         Commit Execution Intent (tool, input, prepared source)
+[3. Accept]         Commit intent with tool, exact JSON input (path + body) and prepared source
         |
         v
 [4. Settle]         Single Tx under lock order: Organization -> Run -> Execution Intent
@@ -153,7 +153,6 @@ Tool Write Call (HTTP / MCP)
 
 - Because source material is captured before settlement, DB Artifact writes never read files while holding DB locks, and retries or recovery settlements never re-read source files.
 - File-read failures return typed read results that map to error codes through `problemResponses` alongside tool-rule rejections.
-- Unsettled `Execution Intent`s from `Server Restart` Runs are settled before the Agent's next Run invokes a Provider. If settlement cannot complete, the Agent enters `Recovery Block`, blocking admission until the Owner triggers a recovery retry.
 - Folder-preparation failures never roll back committed DB changes; subsequent Run requests recreate missing folders, and failures stay isolated to that Organization.
 
 ### Tool Categories
@@ -162,7 +161,7 @@ Tasks, intra-organization messages, `Artifact`s, `Research Map`, memory, `Approv
 
 ### Execution Intents and Idempotency
 
-- Every write Organization tool call is handled as an `Execution Intent` (`tool_operations`): after Role/Stage/input checks, the server prepares source material outside DB locks, commits the intent with exact JSON input (path params + body) and prepared source, then settles effect + first result (or definitive no-effect rejection) in one transaction. If settlement fails on a DB error, the Artifact, original bytes, first result, and Event roll back together while the accepted intent and frozen source remain so a same-key resend or post-restart recovery settles it once.
+- A settlement failure rolls back the Artifact, original bytes, first result and Event together. The committed intent retains its frozen source for a same-key retry or restart recovery.
 - **File Artifact pre-checks:** Verifies the linked Task belongs to the Organization before reading the file (missing/cross-org Task returns `404 not_found` without reading or creating an intent, re-checked on settlement). Because reads happen off-lock, slow reads never block pause/abort/interrupt; if cancelled mid-read, returns `401` with no intent or effect. On a `500` server read error, if a concurrent identical-key call succeeded while the Run is valid, returns that first result; otherwise returns `500` with no intent. Workspace identity marker errors always fail regardless of concurrent calls.
 - **Idempotency (`Idempotency-Key`):** Same Agent + key maps to one intent. Replaying a settled intent returns its original result without new records/Events/Wakes—even if `Lifecycle Stage` subsequently closed the tool (a valid current Run token is still required). Mismatched tool or input returns `409 idempotency_conflict`; concurrent identical-key calls execute once and share the result. Different keys or keyless calls are distinct intents. Unsettled intents from Owner-cancelled Runs are discarded (`409 intent_cancelled` on replay; key and result retained).
 - **`intent_recovery` & `복구 멈춤`:**

@@ -141,7 +141,7 @@ For `BABOJUBOT_PROVIDERS`, see [Real Provider Connections](docs/providers.md).
 ## Documentation
 
 - Find the owner of each topic in [Documentation](docs/agents/documentation.md).
-- Package responsibilities: [Architecture](docs/architecture/architecture.md#package-layout)
+- Package responsibilities: [Package layout](docs/packages.md#package-layout)
 - Code and test locations: [Code Map](docs/code-map/README.md)
 - Live instance files, memory, and experiment outputs are stored under `BABOJUBOT_HOME` (default: a Git-ignored local data folder in the repository) or configured external storage; final storage backends will be decided in follow-up issues.
 

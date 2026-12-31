@@ -221,6 +221,7 @@ export const testSuites: TestSuite[] = [
       "scripts/protect-documents.test.ts",
       "scripts/check-code-map.test.mjs",
       "scripts/document-links.test.ts",
+      "scripts/document-navigation.test.ts",
       "scripts/package-exports.test.ts",
       "scripts/markdown.test.ts",
       "scripts/boot-check-overview.test.ts",

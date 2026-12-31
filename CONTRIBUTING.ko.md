@@ -126,7 +126,7 @@ CI 판정·결과 보고 스크립트 위치는 [코드 지도: 개발 환경](d
 ## 문서
 
 - 문서별 담당 범위는 [문서 작성 규칙](docs/agents/documentation.md)에서 확인합니다.
-- 패키지별 책임: [전체 구조](docs/architecture/architecture.md#package-layout)
+- 패키지별 책임: [패키지 구성](docs/packages.md#package-layout)
 - 코드 및 테스트 위치: [코드 지도](docs/code-map/README.md)
 - 실제 실행 인스턴스의 파일·기억·실험 결과는 `BABOJUBOT_HOME`(기본값은 저장소의 Git 제외 로컬 데이터 폴더) 아래 또는 설정된 외부 저장소에 저장되며, 최종 저장 방식은 후속 이슈에서 결정합니다.
 

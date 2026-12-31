@@ -14,6 +14,16 @@ How to shut down the server, recover interrupted work and interpret cleanup warn
 
 ## Restart recovery
 
+```text
+Server stop ──┬─ graceful ──> persist interrupted Runs ────────┐
+              └─ crash ─────> finalize leftovers on startup ──┤
+                                                             v
+                                              return Wakes to pending
+                                                             |
+                                                             v
+                                                new Run and token
+```
+
 - Runs active when the server stops terminate as `서버 재시작` and return their admitted Wakes to pending for delivery to a new Run with a new token.
 - Graceful shutdown cancels Providers and persists `서버 재시작` immediately; after a crash, startup finalizes every leftover Run (termination + Wake restoration + Event) in one transaction per Run **before** invoking any Provider, notifying Events and nudging Agents only after all leftover Runs are recorded (so Owner Messages arriving during recovery wait until recovery finishes).
 - If recovery persistence fails mid-way, server startup aborts without starting any Runs; the next startup finalizes only remaining Runs. Already-finished Run details preserve their original Wakes. Runs with an existing Owner cancel request terminate as `취소됨` without re-delivering inputs.
@@ -28,11 +38,8 @@ How to shut down the server, recover interrupted work and interpret cleanup warn
 ## Guarantees and Unverified Scope
 
 - **Local trusted Owner API:** No authentication; server and DB bind loopback by default. The server answers `403` before reading anything, on every path and upgrade, unless `Host` is a loopback name (any port), the address that received the connection, or an entry of `BABOJUBOT_PUBLIC_ORIGINS`, and any `Origin` is that same origin. API paths carry the code `forbidden`; screens say which setting to change. This refuses other websites open in the Owner's browser, not other programs, which can send any header. Without `격리 실행`, Agents run under the server's OS account and OS permissions do not block Agents from mutating peer folders, workspace markers, or host loopback APIs/DBs.
-- **Isolated execution & auth relay:** Under `격리 실행`, containers never receive host login credentials; the server auth relay injects model auth per Run ([providers.md](providers.md#auth-relay)). Claude, Codex, OpenCode, and Antigravity are verified with real subscriptions inside containers; Kiro CLI, Grok Build, and Cursor Agent lack auth relay and report `준비안됨` (`격리 실행 미지원`). Codex and Antigravity isolated execution also works on symlink-restricted hosts ([providers.md](providers.md#per-organization-product-folders)). Failed relays lock the connection as `준비안됨` (`인증 중계 실패`) until a different login is read. Unisolated Runs receive none of these protections ([providers.md](providers.md#isolated-execution)).
-- **Accessibility verification:** E2E checks Chromium accessibility tree, keyboard navigation, computed contrast, and Chrome 200% zoom, but not real screen readers. Secondary text `slate-500` is darkened past Tailwind default to exceed 4.5:1 on `canvas` and `slate-100`, and `slate-400` text is unused. On the Research Map, dimmed text beneath `rm-veil` on unselected nodes intentionally falls below 4.5:1 to prioritize selection contrast. Reduced motion stops all repeating `spin`/`pulse`/flowing-edge animations immediately.
-- **Steering boundary:** An accepted `실행 중 끼워 넣기` guarantees handoff to an active Run, not model incorporation if the Run finishes simultaneously. Missing ACK reverts the message to `Queued Message`, risking duplicate delivery on the next Run (Codex checks its transcript once for the message ID, but a message waiting behind a long tool call may not yet appear).
-- **Untested races & platform gaps:**
-  - Cancel-vs-Provider-registration race in `실행 중단` / `중단하고 보내기` is not reproduced in API tests.
+- For real Runs, check [isolation support](providers.md#isolated-execution), [per-Organization folders](providers.md#per-organization-product-folders) and [authentication relay recovery](providers.md#auth-relay) before choosing a connection.
+- **Platform limits**
   - Hidden token entry during product login is tested on real POSIX TTYs only (not Windows ConPTY).
   - Standard-privilege Windows embedded DB and console `Ctrl+C` shutdown are untested (Windows CI verifies parent IPC stop-message shutdown and E2E; simultaneous parent+server hard kill leaves orphan Postgres for next startup). macOS does not run entrypoint shutdown or E2E in CI.
   - Supervisor finds new-session and escaped descendants via the Run marker env var. It ends them on Linux; on macOS it signals none of them and the Owner is told instead ([What Is Left to Settle](#what-is-left-to-settle)). Processes that deliberately strip the marker escape detection. Unreadable same-user processes created during the Run in the same cgroup (or time window on macOS) are logged as cleanup failures without being ended or shown, and unrelated ones can cause such log lines — see [providers.md](providers.md#linux-and-macos-new-session-cleanup).

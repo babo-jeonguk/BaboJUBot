@@ -35,18 +35,25 @@ Each Organization pins its Default Conversation. A new Conversation is persisted
   - Inbound replies and button clicks submit "reply to Notification X" directly to the Control Plane (never via self-HTTP), reusing the exact same storage and rejection rules as the dashboard.
   - Organization and target record derive strictly from the Notification, never from reply content. Allowed reply types depend on Notification kind, and replies not referencing a Notification are rejected.
   - Buttons embed the Notification ID; text replies match via the external message ID returned by the adapter on send (stored alongside the channel name).
-  - The server accepts a list of channels (currently capped at one). Phase 1 ships a fake channel covering Lead messages, Approvals, Result Submissions, and failed Runs (Owner To-dos and budget/job alerts deferred).
-  - Outbox intent commits in the same transaction as the domain record; the Event signal only expedites dispatch and is not the source of truth. Delivery success never marks an Inbox item read or approves it.
+  - Delivery never marks an Inbox item read or approves it.
 
 ## Notification Outbox and Fake Channel
 
 - **Outbox persistence & delivery:** Lead messages (reports/questions), Approvals (Initial Research Approval, Worker addition), Result Submissions, and failed Runs enqueue outbox rows in the same transaction as their domain record and Event. The server polls on post-commit Event nudge, at startup, and every 5 seconds, claiming due rows briefly, dispatching outside DB transactions, and recording the delivery result only if the claim still holds. Failures retry with exponential backoff from 1s to 5m; crashed claims retry after expiry.
-- **Fake channel API:** Ships as the sole Phase 1 channel (server accepts a channel list capped at one):
+- **Fake channel API:** The server supports one channel. The fake channel omits Owner To-dos and budget and job alerts.
   - `GET /api/channels/fake/messages` (sent log), `GET /api/notifications` (outbox state; `lastError` holds the last failure's code, not its text; failures that ended together give their codes joined as `A+B`), `POST /api/channels/fake/messages/:id/reply`.
   - Lead message replies accept `{ body, delivery? }` (default `줄 세우기`) and route to that message's Conversation. Approval and Result Submission replies accept `{ decision, note? }` (plus Worker `choices` for approvals).
   - Organization and target entity derive strictly from the Notification, reusing dashboard validation and error codes directly in-process (no self-HTTP): failed-Run replies or text replies to Approvals/Result Submissions return `422 reply_not_allowed`; closed-org replies return `409 organization_closed`; rejected replies persist nothing.
   - Every reply writes one metadata-only server log line (channel, notification ID, reply kind, accepted/rejection reason) without logging body text.
   - Owner Messages, normal completions, Owner cancellations, and `Server Restart` never enqueue notifications; historical events are never backfilled.
+
+## Provider selection and approval
+
+Global Settings lets the Owner choose default connections and Models. The form focuses the first invalid field. When a stale list causes a `422` response, refresh the choices and highlight the invalid field. Network and server errors appear below the form.
+
+Approval Detail and Inbox Detail preserve drafts across navigation. The Owner can revert a `변경` badge to the Lead’s proposal. Validate only changed cells. Channel replies use the same choices. After approval, display `Lead 제안` and `결정` side by side and mark only overrides. Run lists and Run Detail show the selection pinned at admission.
+
+Readiness badges appear on creation, approval and Agent forms. A `준비안됨` connection remains selectable. Show `로그인 명령 복사` only for missing product login.
 
 ## Inbox and Global Shell
 
@@ -63,6 +70,8 @@ Each Organization pins its Default Conversation. A new Conversation is persisted
   - Fake Lead trigger `실패 연습` ends a Run in failure without writing anything.
 
 ### Global Shell Accessibility
+
+- **Accessibility verification:** E2E checks Chromium accessibility tree, keyboard navigation, computed contrast, and Chrome 200% zoom, but not real screen readers. Secondary text `slate-500` is darkened past Tailwind default to exceed 4.5:1 on `canvas` and `slate-100`, and `slate-400` text is unused. On the Research Map, dimmed text beneath `rm-veil` on unselected nodes intentionally falls below 4.5:1 to prioritize selection contrast. Reduced motion stops all repeating `spin`/`pulse`/flowing-edge animations immediately.
 
 - Route changes via link or back navigation move focus to the new screen's `h1` (or `main` if no `h1` exists once loaded), waiting during load, deferring if the view sets its own focus (e.g., new Conversation composer) or the Owner interacts, and skipping live updates and `replace` navigations.
 - Below `768px`, closing the navigation sheet or re-selecting the active route returns focus to `탐색 열기`.
