@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { combinedFailure, combinedParts } from "@babojubot/contracts/failure";
 import type { Clock } from "./clock.ts";
 import { collectOutput } from "./collect-output.ts";
 import type { Timers } from "./within.ts";
@@ -39,9 +40,10 @@ export class BoundChildFailure extends Error {
   override readonly name = "BoundChildFailure";
   readonly code: BoundChildDetail["code"];
   readonly detail: BoundChildDetail;
-  constructor(detail: BoundChildDetail) {
+  constructor(detail: BoundChildDetail, options?: ErrorOptions) {
     super(
-      `process ${detail.pid} did not end within ${detail.graceMs} ms after SIGKILL`
+      `process ${detail.pid} did not end within ${detail.graceMs} ms after SIGKILL`,
+      options
     );
     this.code = detail.code;
     this.detail = detail;
@@ -66,6 +68,7 @@ export function boundChild(
     let killed = false;
     let settled = false;
     let grace: unknown;
+    let failure: unknown;
     const finish = (done: () => void) => {
       if (settled) return;
       settled = true;
@@ -78,31 +81,43 @@ export function boundChild(
       if (killed || settled) return;
       killed = true;
       // 이미 끝나 신호를 보내지 못해도 끝은 아래 exit가 알린다.
-      child.kill("SIGKILL");
       grace = clock.setTimeout(
         () =>
           finish(() =>
             reject(
-              new BoundChildFailure({
-                code: "NOT_ENDED_AFTER_KILL",
-                pid: child.pid,
-                graceMs,
-              })
+              new BoundChildFailure(
+                { code: "NOT_ENDED_AFTER_KILL", pid: child.pid, graceMs },
+                failure === undefined ? undefined : { cause: failure }
+              )
             )
           ),
         graceMs
       );
+      child.kill("SIGKILL");
     };
     const limit = clock.setTimeout(kill, limitMs);
-    signal?.addEventListener("abort", kill, { once: true });
-    if (signal?.aborted) kill();
+    // An already-aborted signal can make kill emit an error synchronously.
     child.on("error", (error) => {
       // 띄운 뒤의 오류(신호를 보내지 못함)는 끝이 아니다. 끝은 exit와 유예가 정한다.
       if (child.pid === undefined) finish(() => reject(error));
+      else if (!settled) {
+        failure =
+          failure === undefined
+            ? error
+            : combinedFailure(
+                [...combinedParts(failure), error],
+                "child process errors"
+              );
+      }
     });
     child.once("exit", (code, exitSignal) =>
-      finish(() => resolve({ code, signal: exitSignal, killed }))
+      finish(() => {
+        if (failure !== undefined) reject(failure);
+        else resolve({ code, signal: exitSignal, killed });
+      })
     );
+    signal?.addEventListener("abort", kill, { once: true });
+    if (signal?.aborted) kill();
   });
 }
 

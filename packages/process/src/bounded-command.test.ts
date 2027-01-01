@@ -14,7 +14,7 @@ import {
   acquireLifelines,
   type TieredLifelineWatch,
 } from "./lifeline-support.ts";
-import { failureOf } from "./failure-of-support.ts";
+import { failureOf, sameAs } from "./failure-of-support.ts";
 import { testFolders } from "./test-folders.ts";
 import { manualClock } from "./test-support.ts";
 import { awaitedLater, lifelineHolder } from "./test-cleanup.ts";
@@ -206,6 +206,72 @@ describe("runCommand", () => {
 });
 
 describe("boundChild", () => {
+  function refusesSignal(error: Error) {
+    const events = new EventEmitter();
+    return Object.assign(events, {
+      pid: 4242,
+      kill: () => {
+        events.emit("error", error);
+        return false;
+      },
+    }) satisfies WatchedChild;
+  }
+
+  it.each(["deadline", "already aborted"])(
+    "keeps a refused signal as the cause when grace expires (%s)",
+    async (trigger) => {
+      const clock = manualClock();
+      const refused = new Error("signal refused");
+      const child = refusesSignal(refused);
+      const bound = awaitedLater(
+        boundChild(child, {
+          clock,
+          limitMs: 10,
+          graceMs: 50,
+          ...(trigger === "already aborted"
+            ? { signal: AbortSignal.abort() }
+            : {}),
+        })
+      );
+      if (trigger === "deadline") clock.advance(10);
+      clock.advance(50);
+      await expect(bound).rejects.toEqual(
+        failureOf(BoundChildFailure, {
+          code: "NOT_ENDED_AFTER_KILL",
+          cause: sameAs(refused),
+        })
+      );
+      expect(clock.scheduled()).toEqual([]);
+    }
+  );
+
+  it("keeps the original error if the child exits before the deadline", async () => {
+    const clock = manualClock();
+    const error = new Error("child error");
+    const child = refusesSignal(new Error("unexpected signal"));
+    const bound = awaitedLater(boundChild(child, { clock, limitMs: 10 }));
+    child.emit("error", error);
+    expect(clock.scheduled()).toEqual([10]);
+    child.emit("exit", 0, null);
+    await expect(bound).rejects.toBe(error);
+    expect(clock.scheduled()).toEqual([]);
+  });
+
+  it("waits for exit and preserves every error after launch", async () => {
+    const clock = manualClock();
+    const first = new Error("child error");
+    const refused = new Error("signal refused");
+    const child = refusesSignal(refused);
+    const bound = awaitedLater(boundChild(child, { clock, limitMs: 10 }));
+    child.emit("error", first);
+    clock.advance(10);
+    child.emit("exit", 0, null);
+    await expect(bound).rejects.toEqual(
+      failureOf(AggregateError, { errors: [sameAs(first), sameAs(refused)] })
+    );
+    expect(clock.scheduled()).toEqual([]);
+  });
+
   // SIGKILL로도 끝나지 않는 프로세스(커널 작업에 묶임)는 실제로 만들 수 없어 대역으로 본다. 기다림은 유예 뒤 끝나고 실패한다.
   it("fails when a process does not end after SIGKILL", async () => {
     const signals: string[] = [];
