@@ -14,8 +14,11 @@ declare module "@babojubot/process/test-support" {
 const owner = testFolders({ tier: "process" });
 
 const structure = `
+  select json_build_array('relation', relkind, relname)::text as line
+  from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p', 'v', 'm')
+  union all
   select json_build_array('column', c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
-    a.attnotnull, a.attidentity, a.attgenerated, pg_get_expr(d.adbin, d.adrelid))::text as line
+    a.attnotnull, a.attidentity, a.attgenerated, pg_get_expr(d.adbin, d.adrelid))::text
   from pg_attribute a
   join pg_class c on c.oid = a.attrelid
   left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
@@ -28,8 +31,12 @@ const structure = `
   select json_build_array('index', tablename, indexname, indexdef)::text
   from pg_indexes where schemaname = 'public'
   union all
-  select json_build_array('sequence', relname)::text
-  from pg_class where relnamespace = 'public'::regnamespace and relkind = 'S'
+  select json_build_array('sequence', c.relname, format_type(s.seqtypid, null), s.seqstart, s.seqincrement, s.seqmax)::text
+  from pg_sequence s join pg_class c on c.oid = s.seqrelid where c.relnamespace = 'public'::regnamespace
+  union all
+  select json_build_array('enum', t.typname, json_agg(e.enumlabel order by e.enumsortorder))::text
+  from pg_enum e join pg_type t on t.oid = e.enumtypid where t.typnamespace = 'public'::regnamespace
+  group by t.oid, t.typname
   order by line`;
 
 type Queries = {
