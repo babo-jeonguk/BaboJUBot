@@ -786,7 +786,7 @@ const queriesOf = (pool: pg.Pool): SideDatabaseQueries => ({
   ) => pool.query<R>(text, values),
 });
 
-/** 마이그레이션을 적용하지 않은 빈 곁 DB. 풀 닫기 뒤 DB를 지운다. */
+/** A side database without any migration. It is dropped after its pool closes. */
 async function sideDatabase(owner: Pick<TieredOwner, "acquire" | "step">) {
   const name = reservedName(owner, "side", "a side database name");
   await owner.step("DATABASE_CREATE", () => createDatabase(name));

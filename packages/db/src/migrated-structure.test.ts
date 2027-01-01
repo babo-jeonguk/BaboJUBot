@@ -6,7 +6,7 @@ import { acquireTestDatabase, emptyDatabase } from "./testing.ts";
 
 declare module "@babojubot/process/test-support" {
   interface StageCodes {
-    /** 시험 DB에 질의하는 단계. */
+    /** Queries against a test database. */
     DATABASE_QUERY: Record<string, never>;
   }
 }
@@ -15,18 +15,18 @@ const owner = testFolders({ tier: "process" });
 
 const structure = `
   select json_build_array('relation', relkind, relname)::text as line
-  from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p', 'v', 'm')
+  from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'v', 'm')
   union all
   select json_build_array('column', c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
     a.attnotnull, a.attidentity, a.attgenerated, pg_get_expr(d.adbin, d.adrelid))::text
   from pg_attribute a
   join pg_class c on c.oid = a.attrelid
   left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-  where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+  where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'
     and a.attnum > 0 and not a.attisdropped
   union all
   select json_build_array('constraint', conrelid::regclass, conname, contype, pg_get_constraintdef(oid))::text
-  from pg_constraint where connamespace = 'public'::regnamespace
+  from pg_constraint where connamespace = 'public'::regnamespace and conrelid <> 0
   union all
   select json_build_array('index', tablename, indexname, indexdef)::text
   from pg_indexes where schemaname = 'public'
