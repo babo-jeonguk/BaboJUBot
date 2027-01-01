@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { combinedFailure, combinedParts } from "@babojubot/contracts/failure";
+import { combinedFailure } from "@babojubot/contracts/failure";
 import type { Clock } from "./clock.ts";
 import { collectOutput } from "./collect-output.ts";
 import type { Timers } from "./within.ts";
@@ -17,6 +17,8 @@ export type BoundedExit = {
   signal: NodeJS.Signals | null;
   /** 시한·취소로 SIGKILL을 보냈다. */
   killed: boolean;
+  /** A post-launch error does not tell us how the child ended. */
+  childError?: unknown;
 };
 
 export type WatchedChild = {
@@ -68,7 +70,7 @@ export function boundChild(
     let killed = false;
     let settled = false;
     let grace: unknown;
-    let failure: unknown;
+    let childError: unknown;
     const finish = (done: () => void) => {
       if (settled) return;
       settled = true;
@@ -87,7 +89,7 @@ export function boundChild(
             reject(
               new BoundChildFailure(
                 { code: "NOT_ENDED_AFTER_KILL", pid: child.pid, graceMs },
-                failure === undefined ? undefined : { cause: failure }
+                childError === undefined ? undefined : { cause: childError }
               )
             )
           ),
@@ -100,20 +102,16 @@ export function boundChild(
     child.on("error", (error) => {
       // 띄운 뒤의 오류(신호를 보내지 못함)는 끝이 아니다. 끝은 exit와 유예가 정한다.
       if (child.pid === undefined) finish(() => reject(error));
-      else if (!settled) {
-        failure =
-          failure === undefined
+      else if (!settled)
+        childError =
+          childError === undefined
             ? error
-            : combinedFailure(
-                [...combinedParts(failure), error],
-                "child process errors"
-              );
-      }
+            : combinedFailure([childError, error], "child process errors");
     });
     child.once("exit", (code, exitSignal) =>
       finish(() => {
-        if (failure !== undefined) reject(failure);
-        else resolve({ code, signal: exitSignal, killed });
+        const exit = { code, signal: exitSignal, killed };
+        resolve(childError === undefined ? exit : { ...exit, childError });
       })
     );
     signal?.addEventListener("abort", kill, { once: true });
@@ -142,7 +140,9 @@ export async function runCommand(
     stdio: "ignore",
     windowsHide: true,
   });
-  return boundChild(child, bound);
+  const exit = await boundChild(child, bound);
+  if (exit.childError !== undefined) throw exit.childError;
+  return exit;
 }
 
 export type BoundedRun = BoundedExit & {
@@ -158,7 +158,10 @@ export class CommandOutputOpen extends Error {
   readonly code = "OUTPUT_OPEN_AFTER_END";
   readonly run: BoundedRun;
   constructor(run: BoundedRun) {
-    super("the output did not close after the command ended");
+    super(
+      "the output did not close after the command ended",
+      run.childError === undefined ? undefined : { cause: run.childError }
+    );
     this.run = run;
   }
 }

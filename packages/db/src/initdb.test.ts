@@ -1,15 +1,21 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { only } from "@babojubot/contracts/testing";
 import {
   BoundChildFailure,
+  boundChild,
   CommandOutputOpen,
   type BoundedRun,
   realClock,
 } from "@babojubot/process";
 import { callArming } from "@babojubot/process/call-arming";
 import { failureOf, sameAs, testFolders } from "@babojubot/process/testing";
-import { entryState, watchDiagnostics } from "@babojubot/process/test-support";
+import {
+  entryState,
+  manualClock,
+  watchDiagnostics,
+} from "@babojubot/process/test-support";
 import { describe, expect, it, vi } from "vitest";
 import { EmbeddedPostgresFailure } from "./embedded-failure.ts";
 import { initdbLimitMs, initialiseDataDir, stagePrefix } from "./initdb.ts";
@@ -254,6 +260,43 @@ describe("creating a cluster beside its folder", () => {
     }
   );
 
+  it("keeps the stage if signalling at the deadline fails and initdb exits by signal", async () => {
+    const { parent, dataDir } = await place();
+    const denied = Object.assign(new Error("signal refused"), {
+      code: "EPERM",
+    });
+    const result = async () => {
+      const clock = manualClock();
+      const events = new EventEmitter();
+      const child = Object.assign(events, {
+        pid: 4242,
+        kill: () => {
+          events.emit("error", denied);
+          return false;
+        },
+      });
+      const exit = boundChild(child, { clock, limitMs: 10 });
+      clock.advance(10);
+      events.emit("exit", null, "SIGTERM");
+      return { ...exited(0), ...(await exit) };
+    };
+    const refused = await refusal({ ran: [], result }, dataDir);
+    expect(refused).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_INIT_TIMEOUT",
+          limitMs: initdbLimitMs,
+          treeEnd: "unconfirmed",
+          stage: "kept",
+          stagePath: expect.any(String),
+        },
+        cause: sameAs(denied),
+      })
+    );
+    expect(await exists(await onlyStage(parent))).toBe("present");
+    expect(await exists(dataDir)).toBe("absent");
+  });
+
   // 시한이 아닌 신호로 끝났거나 끝난 모양을 모르는 initdb는 띄운 postgres를 기다리고 끝났다는 근거가 없다.
   it.each<{ case: string; signal: NodeJS.Signals | null }>([
     { case: "a signal it did not get from the limit", signal: "SIGTERM" },
@@ -321,6 +364,23 @@ describe("creating a cluster beside its folder", () => {
     );
     expect(await exists(stage)).toBe("present");
     expect(await exists(dataDir)).toBe("absent");
+  });
+
+  it("does not publish an errored run even if initdb exited with code zero", async () => {
+    const { parent, dataDir } = await place();
+    const childError = new Error("child error");
+    const result = async () => ({ ...exited(0), childError });
+    expect(await refusal({ ran: [], result }, dataDir)).toEqual(
+      failureOf(EmbeddedPostgresFailure, {
+        detail: {
+          code: "EMBEDDED_CREATE_FAILED",
+          treeEnd: "confirmed",
+          stage: "removed",
+        },
+        cause: sameAs(childError),
+      })
+    );
+    expect(await listing(parent)).toEqual([]);
   });
 
   it("removes its folder when initdb fails", async () => {

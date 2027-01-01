@@ -1,5 +1,6 @@
 import { realClock, type Clock } from "./clock.ts";
 import { EventEmitter } from "node:events";
+import { combinedFailure } from "@babojubot/contracts/failure";
 import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
@@ -253,22 +254,35 @@ describe("boundChild", () => {
     child.emit("error", error);
     expect(clock.scheduled()).toEqual([10]);
     child.emit("exit", 0, null);
-    await expect(bound).rejects.toBe(error);
+    await expect(bound).resolves.toEqual({
+      code: 0,
+      signal: null,
+      killed: false,
+      childError: sameAs(error),
+    });
     expect(clock.scheduled()).toEqual([]);
   });
 
   it("waits for exit and preserves every error after launch", async () => {
     const clock = manualClock();
-    const first = new Error("child error");
+    const first = combinedFailure(
+      [new Error("child error"), new Error("child cleanup")],
+      "child failed"
+    );
     const refused = new Error("signal refused");
     const child = refusesSignal(refused);
     const bound = awaitedLater(boundChild(child, { clock, limitMs: 10 }));
     child.emit("error", first);
     clock.advance(10);
-    child.emit("exit", 0, null);
-    await expect(bound).rejects.toEqual(
-      failureOf(AggregateError, { errors: [sameAs(first), sameAs(refused)] })
-    );
+    child.emit("exit", null, "SIGTERM");
+    await expect(bound).resolves.toEqual({
+      code: null,
+      signal: "SIGTERM",
+      killed: true,
+      childError: failureOf(AggregateError, {
+        errors: [sameAs(first), sameAs(refused)],
+      }),
+    });
     expect(clock.scheduled()).toEqual([]);
   });
 

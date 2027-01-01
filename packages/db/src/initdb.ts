@@ -133,16 +133,17 @@ async function create(target: string, clock: Clock) {
     );
   }
   // 시한에 끊으면 initdb가 띄운 postgres가 남아 옆 폴더에 쓰고 있을 수 있다.
-  if (run.killed) throw timedOut(target, stage);
+  if (run.killed) throw timedOut(target, stage, run.childError);
   // 스스로 낸 종료 code만 initdb가 띄운 postgres를 기다리고 끝났다는 근거다. 다른 끝은 옆 폴더를 남긴다.
   if (run.code === null || run.signal !== null)
     throw endUnconfirmed(target, stage, run);
-  if (run.code !== 0)
+  if (run.code !== 0 || run.childError !== undefined)
     throw await failedIn(
       stage,
       clock,
       createFailed,
-      `could not create embedded Postgres in ${target}: ${outputTail(run)}`
+      `could not create embedded Postgres in ${target}: ${outputTail(run)}`,
+      run.childError
     );
   await publish(target, stage, data, clock);
 }
@@ -170,7 +171,7 @@ const timedOut = (target: string, stage: string, cause?: unknown) =>
 const endUnconfirmed = (
   target: string,
   stage: string,
-  { code, signal }: BoundedRun,
+  { code, signal, childError }: BoundedRun,
   outputOpen?: CommandOutputOpen
 ) =>
   new EmbeddedPostgresFailure(
@@ -184,7 +185,9 @@ const endUnconfirmed = (
       stagePath: stage,
     },
     `initdb for ${target} ended by ${signal ?? (code === null ? "an unknown end" : `code ${code}`)}${outputOpen ? " but its output stayed open" : " instead of exiting by itself"}; its folder ${stage} was left`,
-    outputOpen === undefined ? undefined : { cause: outputOpen }
+    outputOpen === undefined && childError === undefined
+      ? undefined
+      : { cause: outputOpen ?? childError }
   );
 
 function outputTail(run: BoundedRun) {

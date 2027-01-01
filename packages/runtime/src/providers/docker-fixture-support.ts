@@ -193,6 +193,7 @@ async function docker(
     if (!(error instanceof CommandOutputOpen)) throw error;
     throw refusedRun(error.run, operation, error);
   });
+  if (run.childError !== undefined) throw run.childError;
   if (run.code !== 0) throw refusedRun(run, operation);
   return {
     /** 표준 출력을 답으로 읽는다. 잘린 출력은 답이 아니다. */
