@@ -16,7 +16,7 @@
 
 The Memory Port consists of a `core` interface and a minimal `db` implementation.
 
-`packages/db/migrations` must produce what `packages/db/src/schema.ts` declares. After changing the schema, run `pnpm --filter @babojubot/db run generate` in a terminal, because a rename asks a question. Commit the SQL and metadata together and never edit a snapshot by hand. Check the result with `pnpm --filter @babojubot/db exec vitest run src/migration-snapshot-drift.test.ts src/migrated-structure.test.ts`. Functions, ordinary triggers, row level security and sequence cycling are not compared.
+`packages/db/migrations` must produce what `packages/db/src/schema.ts` declares. After changing the schema, run `pnpm --filter @babojubot/db run generate` in a terminal, because a rename asks a question. Commit the SQL and metadata together and never edit a snapshot by hand. Check the result with `pnpm --filter @babojubot/db exec vitest run src/migration-snapshot-drift.test.ts src/migrated-structure.test.ts`. The second test compares only ordinary tables with their columns, constraints and indexes, the type, start, increment and maximum of sequences, the names of views, and enums.
 
 ## Entry Points
 
