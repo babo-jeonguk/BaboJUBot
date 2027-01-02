@@ -786,6 +786,21 @@ const queriesOf = (pool: pg.Pool): SideDatabaseQueries => ({
   ) => pool.query<R>(text, values),
 });
 
+/** A side database without any migration. It is dropped after its pool closes. */
+async function sideDatabase(owner: Pick<TieredOwner, "acquire" | "step">) {
+  const name = reservedName(owner, "side", "a side database name");
+  await owner.step("DATABASE_CREATE", () => createDatabase(name));
+  return owner.acquire(
+    () => sidePool(name),
+    (created, deadline) => deadline.within(created.end(), "DATABASE_CLOSE"),
+    "the side database connections"
+  );
+}
+
+export const emptyDatabase = async (
+  owner: Pick<TieredOwner, "acquire" | "step">
+) => queriesOf(await sideDatabase(owner));
+
 const migrationsFolder = () =>
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../migrations");
 
@@ -807,13 +822,7 @@ export async function databaseBefore(
   await owner.step("MIGRATIONS_FOLDER", () =>
     migrationsBefore(migrations, before, tag)
   );
-  const name = reservedName(owner, "before", "a side database name");
-  await owner.step("DATABASE_CREATE", () => createDatabase(name));
-  const pool = owner.acquire(
-    () => sidePool(name),
-    (created, deadline) => deadline.within(created.end(), "DATABASE_CLOSE"),
-    "the side database connections"
-  );
+  const pool = await sideDatabase(owner);
   const db = drizzle(pool);
   await owner.step("DATABASE_MIGRATE", () =>
     migrate(db, { migrationsFolder: before })

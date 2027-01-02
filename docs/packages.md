@@ -16,6 +16,8 @@
 
 The Memory Port consists of a `core` interface and a minimal `db` implementation.
 
+`packages/db/migrations` must produce what `packages/db/src/schema.ts` declares. After changing the schema, run `pnpm --filter @babojubot/db run generate` in a terminal, because a rename asks a question. Commit the SQL and metadata together and never edit a snapshot by hand. Check the result with `pnpm --filter @babojubot/db exec vitest run src/migration-snapshot-drift.test.ts src/migrated-structure.test.ts`. The query in the second file decides which parts of the database are compared.
+
 ## Entry Points
 
 - **Exported entry points only (`product/package-entry-only`):** Cross-package imports must use the package name and an entry point declared in `package.json` `exports`. Relative paths into another package (including its entry file) and unexported subpaths are blocked across product code, dev scripts, tests, and configs. Self-imports by package name also resolve exclusively through `exports` (matching Node.js self-reference). Ownership-grouping rules (such as group teardown) evaluate the resolved target file rather than path spelling. When a needed symbol is missing from an entry point, add a meaningful export (or a test-only export).

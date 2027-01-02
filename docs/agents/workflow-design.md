@@ -18,7 +18,7 @@ Read the issue with its comments, parent, and blocking issues, or the request wh
 ## 2. Evidence
 
 - **Research** what a source outside this repository can answer. Call Paseo `create_agent` with the profile `research-codex-main`, or `research-codex-sub` when main has no quota left, as the agent that `mattpocock-skills:/research` asks for. Save the findings in `$SCRATCH/research/`.
-- **Experiment** when only running something can answer. Write down which result would decide the question, then call Paseo `create_agent` with the profile `worker-deepseek` to write and run the smallest throwaway code that can produce it. Follow `mattpocock-skills:/diagnosing-bugs` to find the cause of a bug and `mattpocock-skills:/prototype` for logic and UI. Save the code and its output in `$SCRATCH/experiment/`, the only place the worker may write.
+- **Experiment** when only running something can answer. Write down which result would decide the question, then call Paseo `create_agent` with the profile `experiment-deepseek` to write and run the smallest throwaway code that can produce it. Follow `mattpocock-skills:/diagnosing-bugs` to find the cause of a bug and `mattpocock-skills:/prototype` for logic and UI. Save the code and its output in `$SCRATCH/experiment/`, the only place the worker may write.
 - **Ask the maintainer** for product decisions, with the options and what each one costs. Continue with the questions that do not depend on the answer.
 
 Check every finding the design relies on yourself, at its primary source or in the experiment's output. When an answer changes the requirements, revise them. When it defeats the purpose of the request, report the evidence to the maintainer and stop.
