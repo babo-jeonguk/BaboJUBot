@@ -1,5 +1,9 @@
 {
   "worktree": {
-    "setup": "pnpm install --frozen-lockfile"
+    "setup": [
+      "for d in triage design review; do [ ! -d \"$PASEO_SOURCE_CHECKOUT_PATH/.scratch/$d\" ] || { mkdir -p .scratch && cp -Rp \"$PASEO_SOURCE_CHECKOUT_PATH/.scratch/$d\" .scratch/ || exit 1; }; done",
+      "pnpm install --frozen-lockfile"
+    ],
+    "teardown": "[ ! -d .scratch ] || { mkdir -p \"$PASEO_SOURCE_CHECKOUT_PATH/.scratch\" && cp -Rpu .scratch/. \"$PASEO_SOURCE_CHECKOUT_PATH/.scratch/\"; }"
   }
 }
